@@ -377,8 +377,9 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
             <h3 style={{ margin: 0 }}>Install browser policy</h3>
             <p className="muted small" style={{ margin: '4px 0 0' }}>
               Writes a managed policy for Chromium, Chrome and every other Chromium-based browser found on this machine that force-installs the bundled
-              extension from this app and pins the port; asks for your password (pkexec). The file is for your user account alone — owned by root, so
-              nothing here can be edited without a password, and readable only by you, so other users of this computer keep their own.
+              extension from this app, pins the port and allows loopback network access; asks for your password (pkexec). The file is for your user
+              account alone — owned by root, so nothing here can be edited without a password, and readable only by you, so other users of this
+              computer keep their own.
             </p>
           </div>
           <button
@@ -497,8 +498,8 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
               ) : null}
             </li>
             <li>
-              it force-installs extension <code>{status.installedExtensionId}</code> from <code>{status.updateUrl}</code> (this app, on this computer only)
-              and tells it to use port {status.requestedPort}
+              it force-installs extension <code>{status.installedExtensionId}</code> from <code>{status.updateUrl}</code> (this app, on this computer only),
+              tells it to use port {status.requestedPort} and allows loopback/local network access so pages can load local assets without prompts
             </li>
             <li>
               the file stays owned by root and only your account may read it, so no character and no program of yours can change the policy, and another

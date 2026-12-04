@@ -616,7 +616,7 @@ browser_policy_targets() {
 browser_policy_json() { # browser_policy_json <id> <update-url> <port>
   # The same JSON as apps/desktop/src/main/browser/policy.ts. The home page is not in here: only a
   # character sets one, through sdk.browser.setHomePage and the extension's new-tab override.
-  printf '{\n  "ExtensionInstallForcelist": ["%s;%s"],\n  "ExtensionInstallSources": ["http://127.0.0.1:%s/*"],\n  "3rdparty": { "extensions": { "%s": { "policy": { "port": %s } } } }\n}\n' "$1" "$2" "$3" "$1" "$3"
+  printf '{\n  "ExtensionInstallForcelist": ["%s;%s"],\n  "ExtensionInstallSources": ["http://127.0.0.1:%s/*"],\n  "LoopbackNetworkAllowedForUrls": ["*"],\n  "LocalNetworkAccessAllowedForUrls": ["*"],\n  "3rdparty": { "extensions": { "%s": { "policy": { "port": %s } } } }\n}\n' "$1" "$2" "$3" "$1" "$3"
 }
 
 # The user the policy is for: --user, else whoever called sudo/pkexec, else root (who is running it).
