@@ -319,6 +319,20 @@ Contracts: `@rp/shared/system.ts` (`PolicyFile`, `DaemonRequest/Response`, `Syst
   `packages/sdk/src/modules/crypto.ts`. The encryption log (path, before/after md5, key id) and
   the actual file encryption/decryption are entirely the app's doing, running as the user; the
   daemon never sees a file path or touches a file, only key material.
+- **Browser extension policy** (`src/browser_policy.rs`): `browser-policy-install`
+  `{ extensionId, updateUrl, port, extraPolicyDirs? }` writes the requesting peer's
+  `rpchat-<user>.json` (`rpchat-uid-<n>.json` for an awkward or missing name) into Chromium's and
+  Chrome's managed-policy directories, every other known browser that looks installed, and the
+  extra directories; `browser-policy-remove { extraPolicyDirs? }` deletes the peer's file and the
+  legacy `rpchat.json`. Content, ownership (`0600` daemon-owned, read ACL for the user, `0640`
+  group or `0644` fallback with a note) and directory choice mirror `install.sh`. Extra
+  directories: under `/etc`, ending in `/policies/managed`, at most 16, no `.`/`..`/empty
+  segments; existing ancestors must be non-symlink directories owned by the daemon and not
+  group/world-writable. With a policy in force (sealed, a readable file, or a broken one) removal
+  is `POLICY`, and so is an install over a file for another extension id. Both answer
+  `BrowserPolicyReport` (`file`, `entries[]` of `written`/`unchanged`/`removed`/`absent`/
+  `skipped` + `reason`, `complete`, `notes?`); a write the unit's read-only `/etc` blocks is
+  `skipped` and the report incomplete, which is the app's cue to run the installer.
 - Layout: `src/chain.rs` (the policy chain and the Remote Link: canonical bytes, Ed25519
   verification, the walk, rotation — all pure),
   `src/seal.rs` (the seal, its modes, its mirrors, the lockout ladder, the immutable attribute),
