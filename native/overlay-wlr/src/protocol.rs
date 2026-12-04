@@ -170,6 +170,10 @@ pub struct ShowParams {
     pub opacity: f64,
     #[serde(default)]
     pub click_through: bool,
+    /// The page takes typed input (a widget with form fields): clicking into the overlay gives it
+    /// keyboard focus. Never while `click_through`. Default false — media never steals focus.
+    #[serde(default)]
+    pub keyboard: bool,
     #[serde(default)]
     pub namespace: Option<String>,
 }
