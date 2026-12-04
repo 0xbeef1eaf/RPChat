@@ -437,14 +437,15 @@ export class MediaManager {
 
   /**
    * What a video item actually opens. A pack may ship any of the video formats `docs/spec/pack.md`
-   * lists, but the page behind an overlay is Chromium, which decodes a narrower set than those
+   * lists, but the page behind an HTML overlay is Chromium, which decodes a narrower set than those
    * containers can hold: a QuickTime file holding HEVC or ProRes is converted once (see
-   * `video-compat.ts`) and played from the cache. Images and sounds, and videos that play as they
-   * are, are opened where they lie. A converter that fails changes nothing: the page gets the
-   * original and reports the error it would have reported anyway.
+   * `video-compat.ts`) and played from the cache. Native media backends (`nativeMediaDecode`),
+   * images and sounds, and videos that play as they are, are opened where they lie. A converter
+   * that fails changes nothing: the page gets the original and reports the error it would have
+   * reported anyway.
    */
   private async playable(kind: MediaKind, located: { file: string; url: string }): Promise<{ file: string; url: string }> {
-    if (kind !== 'video' || !this.deps.video) return located;
+    if (kind !== 'video' || !this.deps.video || this.deps.backend().nativeMediaDecode === true) return located;
     try {
       return (await this.deps.video.playable(located.file)) ?? located;
     } catch (err) {

@@ -26,9 +26,11 @@ import type { Bounds } from './placement.js';
 import { DEFAULT_MARGIN_PX, DEFAULT_OVERLAY_WIDTH, randomSizeBox, randomSizeFraction, randomSource, selectMonitor } from './placement.js';
 import type { ScreenLike } from './electron.js';
 import { ElectronBackend } from './electron.js';
+import { GpuiMediaBackend } from './gpui-media-backend.js';
 import { createHyprlandBackend } from './hyprland.js';
 import type { HyprTransport } from './hyprland.js';
-import type { HelperProcess } from './helper-process.js';
+import { createMediaHelperProcess } from './helper-process.js';
+import type { HelperProcess, MediaHelperMode } from './helper-process.js';
 import type { LoopbackServerLike } from '../loopback.js';
 import { detectWindowSystem, isHyprland, isOverlayLayer, clampOpacity } from './layers.js';
 
@@ -99,13 +101,27 @@ export interface OverlayHandle {
   on(event: OverlayEvent, listener: OverlayEventListener): () => void;
 }
 
+export interface MediaSnapshotStats {
+  width: number;
+  height: number;
+  frameCount: number;
+  opaque: number;
+  distinct: number;
+  mean: [number, number, number];
+  tealMatch: number;
+}
+
 export interface DisplayBackend {
   readonly name: string;
+  /** True when `image` / `video` / `fullscreen` overlays decode files directly (skipping Chromium VideoCompat pre-transcoding). */
+  readonly nativeMediaDecode?: boolean;
   info(): DisplayBackendInfo;
   monitors(): Promise<MonitorInfo[]>;
   createOverlay(spec: OverlaySpec): Promise<OverlayHandle>;
   closeAll(): Promise<void>;
   dispose(): Promise<void>;
+  /** Live rendered pixel statistics for a native media overlay (used by smoke verification). */
+  snapshotOverlay?(id: string): Promise<MediaSnapshotStats | undefined>;
   /**
    * The URL under which this backend's media pages can load an `rp-asset://` URL (widget HTML
    * embeds such URLs for `{{asset:…}}` placeholders). Omitted: the pages load `rp-asset://` as is.
@@ -239,23 +255,62 @@ export interface BackendContext {
   createWindow(title: string): OverlayWindowLike;
   /** Path of the `rp-overlay-wlr` helper binary, if any. */
   findHelper(): string | undefined;
+  /** Path of the `rp-media-gpui` binary, if any. */
+  findMediaHelper?(): string | undefined;
   /** Lazily started loopback server (helper backends only). */
   loopback(): Promise<LoopbackServerLike>;
   /** Test hooks. */
   hyprTransport?: HyprTransport;
   helperFactory?: (binary: string) => HelperProcess;
+  mediaHelperFactory?: (binary: string, mode: 'wayland' | 'x11' | 'auto') => HelperProcess;
 }
 
 /** Choose the backend for the `displayBackend` setting (`auto` → hyprland when running under Hyprland). */
 export async function selectBackend(setting: AppSettings['displayBackend'], ctx: BackendContext): Promise<DisplayBackend> {
   const platform = ctx.platform ?? process.platform;
   const useHyprland = setting === 'hyprland' || (setting !== 'electron' && platform === 'linux' && isHyprland(ctx.env));
-  if (useHyprland) return createHyprlandBackend(ctx);
-  return new ElectronBackend({
-    screen: ctx.screen,
-    createWindow: ctx.createWindow,
-    platform,
-    windowSystem: detectWindowSystem(ctx.env, platform),
-    logger: ctx.logger,
-  });
+  const fallback: DisplayBackend = useHyprland
+    ? await createHyprlandBackend(ctx)
+    : new ElectronBackend({
+        screen: ctx.screen,
+        createWindow: ctx.createWindow,
+        platform,
+        windowSystem: detectWindowSystem(ctx.env, platform),
+        logger: ctx.logger,
+      });
+
+  if (setting === 'electron' || ctx.env.RP_DISABLE_GPUI_MEDIA === '1') {
+    return fallback;
+  }
+  const mediaBinary = ctx.findMediaHelper?.();
+  if (!mediaBinary) {
+    return fallback;
+  }
+
+  const mode: MediaHelperMode =
+    useHyprland || Boolean(ctx.env.RP_OVERLAY_WAYLAND_DISPLAY) || detectWindowSystem(ctx.env, platform) === 'wayland'
+      ? 'wayland'
+      : platform === 'linux'
+        ? 'x11'
+        : 'auto';
+
+  const helper = ctx.mediaHelperFactory
+    ? ctx.mediaHelperFactory(mediaBinary, mode)
+    : createMediaHelperProcess({ binary: mediaBinary, mode, env: ctx.env, logger: ctx.logger });
+
+  try {
+    const ready = await helper.start();
+    ctx.logger.info(`[display] GPUI media helper ready (${mediaBinary}, mode=${mode}) — image and video overlays run natively`);
+    return new GpuiMediaBackend({
+      helper,
+      ready,
+      fallback,
+      ...(ctx.hyprTransport ? { hypr: ctx.hyprTransport } : {}),
+      logger: ctx.logger,
+    });
+  } catch (err) {
+    await helper.dispose().catch(() => undefined);
+    ctx.logger.warn(`[display] GPUI media helper unavailable (${(err as Error).message}); falling back to ${fallback.name}`);
+    return fallback;
+  }
 }

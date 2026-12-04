@@ -10,6 +10,15 @@ rendering the app's own `media.html`. One process hosts any number of overlays.
 Spec: `docs/spec/overlay-helper.md` (this crate) and `docs/spec/overlay.md` §1.2 (how the
 `hyprland` display backend uses it).
 
+> **Role alongside `rp-media-gpui` (`native/media-gpui/`):** image, video and full-screen tiled
+> overlays (`sdk.media.showImage`, `sdk.media.playVideo`, `sdk.media.overlay`) are played first by
+> `rp-media-gpui` (`docs/spec/media-gpui.md`), which decodes files directly from disk onto GPU
+> surfaces with Rust + GPUI + GStreamer without opening a WebKitGTK web view or HTTP loopback URL.
+> `rp-overlay-wlr` remains the Wayland `wlr-layer-shell` host for **HTML-based overlays**
+> (`sdk.widgets` sandboxed iframes, `sdk.avatar`, `sdk.screen.draw`) and serves as the Wayland
+> fallback for `sdk.media` overlays whenever `rp-media-gpui` is absent or fails its startup GPU
+> probe.
+
 ## Build
 
 ```sh

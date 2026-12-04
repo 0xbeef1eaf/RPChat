@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 /**
  * Builds the native Linux pieces and copies them where electron-builder picks them up:
+ *  - native/media-gpui  → resources/bin/rp-media-gpui (GPUI + GStreamer media overlay helper;
+ *    needs GStreamer, Wayland, xkbcommon and XCB development libraries),
  *  - native/overlay-wlr → resources/bin/rp-overlay-wlr (wlr-layer-shell overlay helper; needs
  *    the GTK/WebKit development libraries),
  *  - native/rpchatd   → resources/bin/rpchatd (input lock / injection daemon; no system
@@ -52,6 +54,15 @@ function cargoBuild(name, manifest, target) {
   copyFileSync(built, target);
   chmodSync(target, 0o755);
   console.log(`[build-native] copied to ${target}`);
+}
+
+function buildMediaHelper() {
+  const manifest = resolve(nativeDir, 'media-gpui/Cargo.toml');
+  if (!existsSync(manifest)) return skip('rp-media-gpui', `${manifest} not found`);
+  if (!has('pkg-config', ['--exists', 'gstreamer-1.0', 'gstreamer-app-1.0', 'gstreamer-video-1.0', 'wayland-client', 'xkbcommon', 'xcb'])) {
+    return skip('rp-media-gpui', 'gstreamer-1.0 / wayland-client / xkbcommon / xcb development libraries not found (pkg-config)');
+  }
+  cargoBuild('rp-media-gpui', manifest, resolve(appDir, 'resources/bin/rp-media-gpui'));
 }
 
 function buildOverlayHelper() {
@@ -162,11 +173,12 @@ function buildQwenTts() {
 }
 
 if (process.platform !== 'linux') {
-  skip('rp-overlay-wlr, rpchatd and qwen_tts', `only built on Linux (this is ${process.platform})`);
+  skip('rp-media-gpui, rp-overlay-wlr, rpchatd and qwen_tts', `only built on Linux (this is ${process.platform})`);
 } else {
   if (!has('cargo', ['--version'])) {
-    skip('rp-overlay-wlr and rpchatd', 'cargo is not on PATH (install Rust to build the native helpers)');
+    skip('rp-media-gpui, rp-overlay-wlr and rpchatd', 'cargo is not on PATH (install Rust to build the native helpers)');
   } else {
+    buildMediaHelper();
     buildOverlayHelper();
     buildDaemon();
   }

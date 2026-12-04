@@ -499,11 +499,32 @@ export async function runBrowserSmoke(services: BrowserSmokeServices, logger: Lo
   }
 }
 
+export interface SmokeMediaSnapshot {
+  width: number;
+  height: number;
+  frameCount: number;
+  opaque: number;
+  distinct: number;
+  mean: [number, number, number];
+  tealMatch: number;
+}
+
+export interface SmokeBackendProbe {
+  readonly name?: string;
+  snapshotOverlay?(id: string): Promise<SmokeMediaSnapshot | undefined>;
+}
+
 /**
  * `RP_SMOKE=1`: drive one mock turn through the engine (session → message → run_action →
  * media overlay) and log what happened, so a headless run can prove the whole path.
  */
-export async function runSmokeTurn(engine: Engine, logger: Logger, mediaList: () => unknown[], prepareTour?: () => Promise<void>): Promise<void> {
+export async function runSmokeTurn(
+  engine: Engine,
+  logger: Logger,
+  mediaList: () => unknown[],
+  prepareTour?: () => Promise<void>,
+  backend?: () => SmokeBackendProbe,
+): Promise<void> {
   const character = engine.packs.characters()[0];
   if (!character) {
     logger.warn('[smoke] no character available');
@@ -529,7 +550,7 @@ export async function runSmokeTurn(engine: Engine, logger: Logger, mediaList: ()
     if (prepareTour) await prepareTour().catch((err: unknown) => logger.warn('[smoke] tour preparation failed', err));
     // The media checks come first and on their own clock: the mock turn's image closes itself
     // after 20 s, so nothing slower may run before the tour and the compositor captures.
-    await captureWindows(logger, mediaList);
+    await captureWindows(logger, mediaList, process.env, backend);
     await verifyCodeEditor(logger);
     await verifyPromptWindow(engine, session.id, logger);
     logger.info('[smoke] smoke done');
@@ -657,7 +678,12 @@ export async function verifyPromptWindow(engine: Engine, sessionId: string, logg
  * `RP_SCREENSHOT_DIR=<dir>`: after the smoke turn, capture every BrowserWindow (main UI and
  * overlays) to `<dir>/<n>-<kind>.png` via Electron, so a headful run under Xvfb can be inspected.
  */
-export async function captureWindows(logger: Logger, mediaList: () => unknown[] = () => [], env: NodeJS.ProcessEnv = process.env): Promise<void> {
+export async function captureWindows(
+  logger: Logger,
+  mediaList: () => unknown[] = () => [],
+  env: NodeJS.ProcessEnv = process.env,
+  backend?: () => SmokeBackendProbe,
+): Promise<void> {
   const dir = env.RP_SCREENSHOT_DIR;
   if (!dir) return;
   logger.debug(`[smoke] capture: start (dir ${dir})`);
@@ -701,7 +727,7 @@ export async function captureWindows(logger: Logger, mediaList: () => unknown[] 
       }
     }
   }
-  await verifyMedia(logger, mediaList);
+  await verifyMedia(logger, mediaList, backend, env);
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
     const title = (win.getTitle() || 'window').replace(/[^a-z0-9._-]+/gi, '_').slice(0, 60);
@@ -778,47 +804,94 @@ async function captureStats(win: BrowserWindow, target?: [number, number, number
  * - video: the overlay shows many colours (the ffmpeg test card) and two captures differ (frames advance);
  * - audio: the item was accepted and no error was reported (ends by itself when an output device exists).
  */
-export async function verifyMedia(logger: Logger, mediaList: () => unknown[]): Promise<void> {
+export async function verifyMedia(
+  logger: Logger,
+  mediaList: () => unknown[],
+  backend?: () => SmokeBackendProbe,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
   const items = mediaList() as Array<{ id: string; kind: string; asset: string }>;
   const image = items.find((i) => i.kind === 'image' && i.asset.endsWith('teal-card.png'));
   const video = items.find((i) => i.kind === 'video');
   const audio = items.find((i) => i.kind === 'audio');
+  const activeBackend = backend?.();
 
   if (!image) logger.error('[smoke] verify image: FAIL (no teal-card image item)');
   else {
     const win = overlayWindowFor(image.id);
-    if (!win) logger.info('[smoke] verify image: EXTERNAL (overlay is not an Electron window — a native backend owns it; verify from a compositor capture)');
-    else {
+    if (win) {
       const st = await captureStats(win, [0x2a, 0x9d, 0x8f]);
       const ok = st.opaque > 5000 && st.match > 0.3;
       logger[ok ? 'info' : 'error'](`[smoke] verify image: ${ok ? 'PASS' : 'FAIL'} (${st.width}x${st.height}, opaque=${st.opaque}, teal=${(st.match * 100).toFixed(0)}%, mean=${st.mean.join(',')})`);
+    } else if (activeBackend?.snapshotOverlay) {
+      try {
+        const snap = await activeBackend.snapshotOverlay(image.id);
+        if (snap) {
+          const ok = snap.opaque > 5000 && snap.tealMatch > 0.3;
+          logger[ok ? 'info' : 'error'](
+            `[smoke] verify image: ${ok ? 'PASS' : 'FAIL'} (gpui ${snap.width}x${snap.height}, opaque=${snap.opaque}, teal=${(snap.tealMatch * 100).toFixed(0)}%, mean=${snap.mean.join(',')})`,
+          );
+        } else {
+          logger.info('[smoke] verify image: EXTERNAL (overlay is not an Electron window — a native backend owns it; verify from a compositor capture)');
+        }
+      } catch (err) {
+        logger.error(`[smoke] verify image: FAIL (gpui snapshot failed: ${(err as Error).message})`);
+      }
+    } else {
+      logger.info('[smoke] verify image: EXTERNAL (overlay is not an Electron window — a native backend owns it; verify from a compositor capture)');
     }
   }
 
-  // Widgets are windows of the same backend as the image: on a native backend the compositor capture
-  // verifies them (wlr-smoke.sh checks the top-left region), so only an Electron-owned image makes a
-  // missing widget window a failure.
+  // On X11, image/video run in rp-media-gpui while widgets remain Electron BrowserWindows; on
+  // Wayland/Hyprland, widgets run in rp-overlay-wlr and are verified from the compositor capture.
   const widgetWin = overlayWindowFor('widget-smoke-widget');
-  const electronOwned = image !== undefined && overlayWindowFor(image.id) !== undefined;
-  if (!widgetWin && !electronOwned) logger.info('[smoke] verify widget: EXTERNAL (overlay is not an Electron window — a native backend owns it; verify from a compositor capture)');
-  else if (!widgetWin) logger.error('[smoke] verify widget: FAIL (no window for widget "smoke-widget" — see the action result for the sdk.widgets.show error)');
-  else {
+  if (widgetWin) {
     const st = await captureStats(widgetWin, [0x2a, 0x9d, 0x8f]);
     const ok = st.opaque > 5000 && st.match > 0.25;
-    logger[ok ? 'info' : 'error'](`[smoke] verify widget: ${ok ? 'PASS' : 'FAIL'} (${st.width}x${st.height}, opaque=${st.opaque}, teal=${(st.match * 100).toFixed(0)}% — the iframe ${ok ? 'loaded' : 'did not load'} the rp-asset:// image behind {{asset:…}})`);
+    logger[ok ? 'info' : 'error'](
+      `[smoke] verify widget: ${ok ? 'PASS' : 'FAIL'} (${st.width}x${st.height}, opaque=${st.opaque}, teal=${(st.match * 100).toFixed(0)}% — the iframe ${ok ? 'loaded' : 'did not load'} the rp-asset:// image behind {{asset:…}})`,
+    );
+  } else {
+    const nativeWidgetBackend = Boolean(env.RP_OVERLAY_WAYLAND_DISPLAY) || activeBackend?.name === 'hyprland';
+    if (nativeWidgetBackend) {
+      logger.info('[smoke] verify widget: EXTERNAL (overlay is not an Electron window — a native backend owns it; verify from a compositor capture)');
+    } else {
+      logger.error('[smoke] verify widget: FAIL (no window for widget "smoke-widget" — see the action result for the sdk.widgets.show error)');
+    }
   }
 
   if (!video) logger.error('[smoke] verify video: FAIL (no video item)');
   else {
     const win = overlayWindowFor(video.id);
-    if (!win) logger.info('[smoke] verify video: EXTERNAL (overlay is not an Electron window — a native backend owns it; verify from a compositor capture)');
-    else {
+    if (win) {
       const first = await captureStats(win);
       await new Promise((r) => setTimeout(r, 400));
       const second = await captureStats(win);
       const moving = first.mean.some((v, i) => Math.abs(v - second.mean[i]!) >= 1) || first.distinct !== second.distinct;
       const ok = first.opaque > 5000 && first.distinct >= 12 && moving;
       logger[ok ? 'info' : 'error'](`[smoke] verify video: ${ok ? 'PASS' : 'FAIL'} (${first.width}x${first.height}, opaque=${first.opaque}, colours=${first.distinct}→${second.distinct}, mean=${first.mean.join(',')}→${second.mean.join(',')}, framesAdvance=${moving})`);
+    } else if (activeBackend?.snapshotOverlay) {
+      try {
+        const first = await activeBackend.snapshotOverlay(video.id);
+        await new Promise((r) => setTimeout(r, 450));
+        const second = await activeBackend.snapshotOverlay(video.id);
+        if (first && second) {
+          const moving =
+            second.frameCount > first.frameCount ||
+            first.mean.some((v, i) => Math.abs(v - second.mean[i]!) >= 1) ||
+            first.distinct !== second.distinct;
+          const ok = first.opaque > 5000 && first.distinct >= 12 && moving;
+          logger[ok ? 'info' : 'error'](
+            `[smoke] verify video: ${ok ? 'PASS' : 'FAIL'} (gpui ${first.width}x${first.height}, opaque=${first.opaque}, frames=${first.frameCount}→${second.frameCount}, colours=${first.distinct}→${second.distinct}, mean=${first.mean.join(',')}→${second.mean.join(',')}, framesAdvance=${moving})`,
+          );
+        } else {
+          logger.info('[smoke] verify video: EXTERNAL (overlay is not an Electron window — a native backend owns it; verify from a compositor capture)');
+        }
+      } catch (err) {
+        logger.error(`[smoke] verify video: FAIL (gpui snapshot failed: ${(err as Error).message})`);
+      }
+    } else {
+      logger.info('[smoke] verify video: EXTERNAL (overlay is not an Electron window — a native backend owns it; verify from a compositor capture)');
     }
   }
 

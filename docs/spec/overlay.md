@@ -40,14 +40,17 @@ export interface OverlayHandle {
 }
 export interface DisplayBackend {
   readonly name: string;
+  /** True when the backend decodes image/video files directly (e.g. GStreamer in rp-media-gpui), bypassing VideoCompat. */
+  readonly nativeMediaDecode?: boolean;
   info(): DisplayBackendInfo;
   monitors(): Promise<MonitorInfo[]>;
   createOverlay(spec: OverlaySpec): Promise<OverlayHandle>;
   closeAll(): Promise<void>;
   dispose(): Promise<void>;
+  pageAssetUrl?(assetUrl: string): string;
 }
 export function resolveOverlayOptions(opts: OverlayOptions, monitors: MonitorInfo[], defaults: { layer: OverlayLayer }): ResolvedOverlayOptions;  // pure, unit-tested
-export async function selectBackend(setting: AppSettings['displayBackend'], ctx: { env, findHelper(): string | undefined, logger }): Promise<DisplayBackend>;
+export async function selectBackend(setting: AppSettings['displayBackend'], ctx: { env, findHelper(): string | undefined, findMediaHelper?(): string | undefined, logger }): Promise<DisplayBackend>;
 ```
 
 The media capability handler no longer touches windows: it resolves the asset, builds an `OverlaySpec`,
@@ -55,13 +58,19 @@ calls `backend.createOverlay`, tracks `MediaItem`s and handles `durationMs`/`clo
 creates an overlay: it plays in one hidden Electron window regardless of backend.
 
 Backends in v1: `electron` (generic, base for every platform) and `hyprland` (composed of the
-`wlr-layer-shell` helper with an `hyprland-ipc` emulation fallback). Future backends (`kde`, `gnome`,
+`wlr-layer-shell` HTML helper `rp-overlay-wlr` with a `hyprland-ipc` emulation fallback), wrapped on
+Linux by `GpuiMediaBackend` (§1.3, `docs/spec/media-gpui.md`) when `rp-media-gpui` is available so
+`image`, `video` and `fullscreen` overlays decode directly onto GPU surfaces while HTML overlays
+(`widget`, `avatar`, `draw`) delegate to the underlying backend. Future backends (`kde`, `gnome`,
 `windows`, `macos`) implement the same interface; they are NOT built now. `selectBackend('auto')`:
-`HYPRLAND_INSTANCE_SIGNATURE` set → `hyprland`, else `electron`.
+`HYPRLAND_INSTANCE_SIGNATURE` set → `hyprland`, else `electron` (with `GpuiMediaBackend` layered in
+front for `sdk.media` when `rp-media-gpui` passes its startup probe).
 
 ### 1.0 Loopback media server (`apps/desktop/src/main/loopback.ts`)
 
-Native backends render `media.html` in their own web view, which cannot use `rp-asset://`. `LoopbackServer`
+Web-view helper backends (`rp-overlay-wlr` for widgets, avatars, screen draw, and fallback media)
+render `media.html` in their own web view, which cannot use `rp-asset://` (`GpuiMediaBackend` reads
+`OverlaySpec.file` directly from disk and never touches `LoopbackServer` or `media.html`). `LoopbackServer`
 (Node `http`, bound to `127.0.0.1`, random port, random 32-byte token in every path) serves:
 `/t/<token>/media.html` (+ its built JS/CSS from `out/renderer`, or proxies `ELECTRON_RENDERER_URL` in dev),
 and `/t/<token>/asset/<packId>/<path>` with the same pack-root guard and Range support as the protocol
@@ -159,6 +168,38 @@ A question (`sdk.ui.confirm`/`choose`/`ask`, and a permission request) is asked 
 | float one prompt window | `keyword windowrule float,title:^(<title>)$` | `hl.window_rule({ name = "rpchat-prompt-<n>", match = { title = "^(<title>)$" }, float = true })`, its handle appended to `__rp_float_rules` |
 
 The title is a regex to Hyprland: escape its specials, and match a comma (which separates the fields of a rule and cannot be escaped) with `.`. One rule per distinct title, registered at most once — `configreloaded` drops the dynamic rules, so it also clears that memory. The dialect is learned exactly as in §1.2.2 (a `keyword` refusal switches this session to `eval` for good) and `dispose()` disables the Lua handles. Nothing here may hold a question up: a transport that fails or never answers is a debug line and the window is shown regardless after `DEFAULT_RULE_TIMEOUT_MS`. Built only under `HYPRLAND_INSTANCE_SIGNATURE`, and independent of which of the two tiers above drives the overlays — a prompt window is an ordinary Electron window either way.
+
+### 1.3 `GpuiMediaBackend` (`rp-media-gpui`, Wayland layer-shell & X11 popup)
+
+Full crate and wire-protocol specification: `docs/spec/media-gpui.md`.
+
+`GpuiMediaBackend` is a composite `DisplayBackend` that routes `OverlaySpec`s by `kind`:
+
+- **`image`, `video`, `fullscreen`** (`sdk.media.showImage`, `sdk.media.playVideo`,
+  `sdk.media.overlay`) go to the Rust + GPUI helper `rp-media-gpui` (`native/media-gpui/`), which
+  opens Wayland `wlr-layer-shell` (`zwlr_layer_surface_v1`) surfaces via GPUI's
+  `WindowKind::LayerShell` or X11 frameless transparent `override_redirect` popups via
+  `WindowKind::PopUp` (with `x11rb` XShape empty input rectangles for `clickThrough`).
+- **`avatar`, `widget`, `draw`** (`sdk.avatar`, `sdk.widgets`, `sdk.screen.draw`) require HTML/CSS,
+  sandboxed `allow-scripts` iframes, or full-viewport SVG and delegate straight to the wrapped HTML
+  `DisplayBackend` (`rp-overlay-wlr` on Wayland/Hyprland, `ElectronBackend` elsewhere).
+
+Binary lookup checks `process.env.RP_MEDIA_HELPER`, then bundled `resources/bin/rp-media-gpui`
+(`process.resourcesPath` when packaged, `apps/desktop/resources/bin/rp-media-gpui` in dev), then
+`rp-media-gpui` on `PATH`. At startup `hello` opens and tears down a 16×16 GPU + layer-shell/popup
+probe window before replying `ready`; if the binary is missing or the probe fails (broken Vulkan/GL
+driver, missing `zwlr_layer_shell_v1`), `selectBackend` keeps the unwrapped HTML backend, and if an
+individual `show` fails or the helper exits unexpectedly, media overlays fall back to the HTML
+backend as well.
+
+Because `rp-media-gpui` reads `OverlaySpec.file` directly from disk, decodes still/animated images
+with `image` and plays video/audio pipelines with GStreamer (`playbin` + BGRA `appsink` +
+`autoaudiosink` with `fakesink` fallback), natural dimensions are known on decode/preroll *before*
+the surface maps (no initial placeholder size and no DOM `ResizeObserver` `content-size` round trip),
+uploaded video `RenderImage`s are evicted on every frame replacement via `cx.drop_image(...)`,
+`fullscreen` overlays tile one `Arc<RenderImage>` across each monitor in a single GPU pass using the
+same `tileLayout` geometry, and `GpuiMediaBackend.nativeMediaDecode` is `true` — instructing
+`MediaManager` to bypass `VideoCompat` MP4 pre-transcoding (`docs/spec/desktop.md`).
 
 ## 2. Command templates (`wallpaper`, `browser`, `input`)
 

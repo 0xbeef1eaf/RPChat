@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Headful smoke test: runs the desktop app on an Xvfb display with a file-backed framebuffer,
-# drives two mock-LLM turns (RP_MOCK_LLM=1 RP_SMOKE=1) — one showing media (an image, a video, audio and a
-# widget embedding the image through an asset placeholder), one asking a
-# question in a prompt window — captures every Electron window via
-# capturePage and the whole framebuffer via xwd, and fails if the main process raised an
+# drives two mock-LLM turns (RP_MOCK_LLM=1 RP_SMOKE=1) — one showing media (an image and video
+# rendered via rp-media-gpui when available or Electron fallback, audio, and an Electron widget
+# embedding the image through an asset placeholder), one asking a
+# question in a prompt window — verifies image/video/widget pixels, captures every Electron window
+# via capturePage and the whole framebuffer via xwd, and fails if the main process raised an
 # uncaught exception (Electron shows those as an "Error" dialog window).
 #
 # Requires: Xvfb, xwd, xdotool, ImageMagick `convert`, and a built app (`pnpm --filter @rp/desktop build`).
@@ -13,8 +14,9 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-/tmp/rp-headful-shots}"
-# Resolve a packaged binary relative to the caller's directory before we cd anywhere.
+# Resolve a packaged binary or media helper override relative to the caller's directory before we cd anywhere.
 if [ -n "${RP_APP_BIN:-}" ]; then RP_APP_BIN="$(cd "$(dirname "$RP_APP_BIN")" && pwd)/$(basename "$RP_APP_BIN")"; fi
+if [ -n "${RP_MEDIA_HELPER:-}" ] && [ -e "$RP_MEDIA_HELPER" ]; then RP_MEDIA_HELPER="$(cd "$(dirname "$RP_MEDIA_HELPER")" && pwd)/$(basename "$RP_MEDIA_HELPER")"; fi
 DISPLAY_NUM="${RP_DISPLAY:-:97}"
 USERDATA="$(mktemp -d /tmp/rp-headful-data.XXXX)"
 FBDIR="$(mktemp -d /tmp/rp-headful-fb.XXXX)"
@@ -31,7 +33,7 @@ if [ -n "${RP_APP_BIN:-}" ]; then
 else
   APP_CMD=(./node_modules/.bin/electron --no-sandbox out/main/index.js)
 fi
-DISPLAY="$DISPLAY_NUM" RP_MOCK_LLM=1 RP_SMOKE=1 RP_USER_DATA="$USERDATA" RP_SCREENSHOT_DIR="$OUT" \
+env -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE DISPLAY="$DISPLAY_NUM" RP_MOCK_LLM=1 RP_SMOKE=1 RP_USER_DATA="$USERDATA" RP_SCREENSHOT_DIR="$OUT" \
   timeout "${RP_SMOKE_SECONDS:-90}" "${APP_CMD[@]}" >"$OUT/app.log" 2>&1 &
 APP_PID=$!
 
@@ -52,7 +54,7 @@ WINDOWS="$(DISPLAY="$DISPLAY_NUM" xdotool search --onlyvisible --name "" 2>/dev/
 kill "$APP_PID" 2>/dev/null
 
 echo "--- windows"; echo "$WINDOWS"
-echo "--- smoke log"; grep -E "\[(smoke|error)\]" "$OUT/app.log" | cut -c1-160
+echo "--- smoke log"; grep -E "\[(smoke|display[^]]*|error)\]" "$OUT/app.log" | cut -c1-170
 STATUS=0
 if echo "$WINDOWS" | grep -qx "Error"; then echo "FAIL: Electron error dialog was shown (uncaught main-process exception)"; STATUS=1; fi
 if ! grep -q "\[smoke\] action ok" "$OUT/app.log"; then echo "FAIL: the mock action did not run"; STATUS=1; fi
