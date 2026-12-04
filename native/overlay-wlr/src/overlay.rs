@@ -19,7 +19,7 @@ use crate::events::EventSink;
 use crate::layer_shell::{self, Edge, KeyboardMode, LayerShell};
 use crate::monitors::MonitorSource;
 use crate::plan::{plan, OverlayPlan, OverlaySettings};
-use crate::protocol::{Event, Layer, ShowParams, UpdatePatch};
+use crate::protocol::{Event, Layer, ShowParams, UpdatePatch, DEFAULT_HEIGHT};
 
 /// Name of the script message handler the page posts to
 /// (`window.webkit.messageHandlers.rp.postMessage(...)`).
@@ -30,6 +30,9 @@ const HELPER_MARKER_SCRIPT: &str = "window.__rpHelper = true;";
 
 /// Where the synthetic click below lands: the page's own margin, clear of the media stage.
 const ACTIVATION_POINT: f64 = 1.0;
+
+/// Smallest default size of a `window`-mode overlay (logical px).
+const MIN_WINDOW_SIZE: i32 = 64;
 
 /// Hand the page the user gesture WebKit wants before it will play a video.
 ///
@@ -90,6 +93,8 @@ fn shell_layer(layer: Layer) -> layer_shell::Layer {
 
 pub struct Overlay {
     id: String,
+    /// An ordinary application window (`ShowParams::window`), not a layer-shell overlay.
+    is_window: bool,
     window: gtk::Window,
     webview: WebView,
     settings: RefCell<OverlaySettings>,
@@ -118,22 +123,45 @@ impl Overlay {
         let settings = OverlaySettings::from_show(show);
 
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
-        window.set_title(&format!("rp-overlay:{}", show.id));
-        window.set_decorated(false);
-        window.set_app_paintable(true);
-        window.set_accept_focus(false);
-        window.set_focus_on_map(false);
-        window.set_skip_taskbar_hint(true);
-        window.set_type_hint(gdk::WindowTypeHint::Notification);
-        if let Some(visual) = WidgetExt::screen(&window).and_then(|s| s.rgba_visual()) {
-            window.set_visual(Some(&visual));
-        }
+        if show.window {
+            // An ordinary window: the compositor decides where it goes, it takes focus when the user
+            // clicks it, and it shows the widget's title. No close button, and a close request from
+            // the compositor (or the user's close keybind) is refused below: only the app closes it.
+            let title = show
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .unwrap_or("Widget");
+            window.set_title(title);
+            window.set_deletable(false);
+            window.set_default_size(
+                (show.width.round() as i32).max(MIN_WINDOW_SIZE),
+                (show
+                    .height
+                    .unwrap_or(show.max_height.unwrap_or(DEFAULT_HEIGHT))
+                    .round() as i32)
+                    .max(MIN_WINDOW_SIZE),
+            );
+            window.connect_delete_event(|_, _| glib::Propagation::Stop);
+        } else {
+            window.set_title(&format!("rp-overlay:{}", show.id));
+            window.set_decorated(false);
+            window.set_app_paintable(true);
+            window.set_accept_focus(false);
+            window.set_focus_on_map(false);
+            window.set_skip_taskbar_hint(true);
+            window.set_type_hint(gdk::WindowTypeHint::Notification);
+            if let Some(visual) = WidgetExt::screen(&window).and_then(|s| s.rgba_visual()) {
+                window.set_visual(Some(&visual));
+            }
 
-        // Layer-shell setup must happen before the window is realised.
-        window.init_layer_shell();
-        window.set_namespace(&settings.namespace);
-        window.set_exclusive_zone(0);
-        window.set_keyboard_mode(KeyboardMode::None);
+            // Layer-shell setup must happen before the window is realised.
+            window.init_layer_shell();
+            window.set_namespace(&settings.namespace);
+            window.set_exclusive_zone(0);
+            window.set_keyboard_mode(KeyboardMode::None);
+        }
 
         // Web view with the `rp` message handler and the helper marker script.
         let ucm = UserContentManager::new();
@@ -158,12 +186,18 @@ impl Overlay {
         web_settings.set_media_playback_requires_user_gesture(false);
         web_settings.set_enable_media(true);
         webview.set_settings(&web_settings);
-        webview.set_background_color(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.0));
-        webview.set_can_focus(false);
+        if show.window {
+            // Opaque, matching the page's windowed widget background: nothing to see through.
+            webview.set_background_color(&gdk::RGBA::new(0.094, 0.094, 0.11, 1.0));
+        } else {
+            webview.set_background_color(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.0));
+            webview.set_can_focus(false);
+        }
         window.add(&webview);
 
         let overlay = Rc::new(Overlay {
             id: show.id.clone(),
+            is_window: show.window,
             window,
             webview,
             settings: RefCell::new(settings),
@@ -177,14 +211,20 @@ impl Overlay {
             alive: Cell::new(true),
         });
         overlay.connect_signals(&ucm);
-        overlay.apply_plan();
+        if !overlay.is_window {
+            overlay.apply_plan();
+        }
 
-        log_info!(
-            "[{}] show {} (layer {:?})",
-            overlay.id,
-            show.url,
-            show.layer
-        );
+        if overlay.is_window {
+            log_info!("[{}] show {} (window)", overlay.id, show.url);
+        } else {
+            log_info!(
+                "[{}] show {} (layer {:?})",
+                overlay.id,
+                show.url,
+                show.layer
+            );
+        }
         overlay.webview.load_uri(&show.url);
         overlay.window.show_all();
         overlay
@@ -216,7 +256,7 @@ impl Overlay {
         // Re-apply the input shape after realisation (GTK only stores it before).
         let w = weak.clone();
         self.window.connect_realize(move |_| {
-            if let Some(o) = w.upgrade() {
+            if let Some(o) = w.upgrade().filter(|o| !o.is_window) {
                 let click_through = o
                     .last_plan
                     .borrow()
@@ -255,10 +295,14 @@ impl Overlay {
             // Committed *and* Finished: the page calls play() as soon as React mounts, which can be
             // either side of Finished, and an activation that arrives late is only a click on a
             // page that already has one. See `grant_user_activation`.
+            // A window-mode widget fills its window edge to edge: (1, 1) would be a click on the
+            // widget's own content, and widgets play no video, so they get no activation click.
             match event {
-                LoadEvent::Committed => grant_user_activation(view, &o.id),
+                LoadEvent::Committed if !o.is_window => grant_user_activation(view, &o.id),
                 LoadEvent::Finished => {
-                    grant_user_activation(view, &o.id);
+                    if !o.is_window {
+                        grant_user_activation(view, &o.id);
+                    }
                     log_debug!("[{}] page load finished", o.id);
                 }
                 _ => {}
@@ -397,6 +441,10 @@ impl Overlay {
 
     /// Compute the plan for the current settings and push it into GTK/layer-shell.
     fn apply_plan(&self) {
+        // A window is placed and sized by the compositor (and the user); none of the plan applies.
+        if self.is_window {
+            return;
+        }
         let monitors = self.monitors.monitors();
         let next = plan(&self.settings.borrow(), &monitors);
         let previous = self.last_plan.borrow().clone();

@@ -250,13 +250,16 @@ export class HelperBackend implements DisplayBackend {
     await this.helper.start();
     const overlay = new HelperOverlay(spec, this);
     this.overlays.set(spec.id, overlay);
-    const command = showCommand(spec, this.loopback.rewriteAssetUrl(spec.assetUrl));
+    // A widget is not an overlay: it opens as an ordinary window the compositor places like any
+    // other, takes focus and typing like any other, and the user cannot close (only the character
+    // or the app can). Every other kind stays a layer-shell overlay.
+    const windowed = spec.kind === 'widget';
+    const shown = showCommand(spec, this.loopback.rewriteAssetUrl(spec.assetUrl));
+    const command = windowed && shown.type === 'widget-show' ? { ...shown, windowed: true } : shown;
     const url = this.loopback.mediaPageUrl(command);
     try {
-      // A widget is a page the character wrote, often with fields to type into: it takes keyboard
-      // focus when clicked into. Every other overlay leaves the user's focus where it is.
-      const keyboard = spec.kind === 'widget';
-      await this.helper.request('show', { id: spec.id, url, ...helperPlacement(spec.options), ...(keyboard ? { keyboard } : {}) });
+      const title = spec.widget?.title?.trim();
+      await this.helper.request('show', { id: spec.id, url, ...helperPlacement(spec.options), ...(windowed ? { window: true, ...(title ? { title } : {}) } : {}) });
     } catch (err) {
       this.overlays.delete(spec.id);
       throw err;

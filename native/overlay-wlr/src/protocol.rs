@@ -174,6 +174,15 @@ pub struct ShowParams {
     /// keyboard focus. Never while `click_through`. Default false — media never steals focus.
     #[serde(default)]
     pub keyboard: bool,
+    /// Open an ordinary application window instead of a layer-shell overlay: the compositor places
+    /// and sizes it like any other window (placement, layer, opacity and click-through are ignored),
+    /// it takes keyboard focus like any other window, and it refuses the compositor's close request —
+    /// only a `close` from the app removes it. Used for widgets.
+    #[serde(default)]
+    pub window: bool,
+    /// Window title for `window` mode (the widget's title). Overlays keep `rp-overlay:<id>`.
+    #[serde(default)]
+    pub title: Option<String>,
     #[serde(default)]
     pub namespace: Option<String>,
 }
@@ -428,6 +437,18 @@ mod tests {
             }
             other => panic!("expected show, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn show_window_mode() {
+        let r = parse(r#"{"op":"show","id":"a","url":"u","window":true,"title":"Lock"}"#);
+        let Op::Show(s) = r.op else { panic!() };
+        assert!(s.window);
+        assert_eq!(s.title.as_deref(), Some("Lock"));
+        let r = parse(r#"{"op":"show","id":"a","url":"u"}"#);
+        let Op::Show(s) = r.op else { panic!() };
+        assert!(!s.window);
+        assert_eq!(s.title, None);
     }
 
     #[test]

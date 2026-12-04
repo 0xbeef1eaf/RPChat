@@ -292,18 +292,21 @@ describe('HelperBackend', () => {
     await backend.dispose();
   });
 
-  it('lets widgets take keyboard focus and nothing else', async () => {
+  it('opens widgets as ordinary windows and everything else as overlays', async () => {
     const { helper, children } = makeHelper();
     const ready = await helper.start();
     const backend = new HelperBackend({ helper, loopback, ready });
     const monitors = await backend.monitors();
     const options = resolveOverlayOptions({}, monitors, { layer: 'top' });
     const base = { file: '', assetUrl: '', packId: 'com.x.p', asset: '', options, page: {} };
-    await backend.createOverlay({ ...base, id: 'w', kind: 'widget', widget: { html: '<input>', width: 300, height: 200 } });
+    await backend.createOverlay({ ...base, id: 'w', kind: 'widget', widget: { id: 'w', title: ' Lock ', html: '<input>', width: 300, height: 200 } });
     await backend.createOverlay({ ...base, id: 'a', kind: 'avatar' });
     const shows = children[0]!.received.filter((r) => r.op === 'show');
-    expect(shows.find((r) => r.id === 'w')).toMatchObject({ keyboard: true });
-    expect(shows.find((r) => r.id === 'a')).not.toHaveProperty('keyboard');
+    const widget = shows.find((r) => r.id === 'w');
+    expect(widget).toMatchObject({ window: true, title: 'Lock' });
+    const url = String(widget?.url);
+    expect(decodeCommandHash(url.slice(url.indexOf('#')))).toMatchObject({ type: 'widget-show', windowed: true });
+    expect(shows.find((r) => r.id === 'a')).not.toHaveProperty('window');
     await backend.dispose();
   });
 

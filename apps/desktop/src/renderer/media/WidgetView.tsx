@@ -9,7 +9,7 @@ interface WidgetViewProps {
 
 /** `widget` page: title bar + sandboxed iframe (`allow-scripts` only) with parent↔iframe postMessage. */
 export function WidgetView({ entry, onEvent }: WidgetViewProps) {
-  const { id, widget, options, revision, outbox } = entry;
+  const { id, widget, options, revision, outbox, windowed } = entry;
   const frameRef = useRef<HTMLIFrameElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const clickThrough = Boolean(options.clickThrough);
@@ -42,6 +42,16 @@ export function WidgetView({ entry, onEvent }: WidgetViewProps) {
     if (r && r.width > 0 && r.height > 0) onEvent({ type: 'content-size', id, width: Math.ceil(r.width), height: Math.ceil(r.height) });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, widget.width, widget.height, Boolean(widget.title)]);
+
+  // In a window of its own the widget is the whole window: the window carries the title, and only
+  // the app closes it, so there is neither a title bar nor a close button.
+  if (windowed) {
+    return (
+      <div ref={boxRef} className="widget-page windowed">
+        <iframe key={revision} ref={frameRef} className="widget-frame" title={widget.title ?? 'Widget'} sandbox="allow-scripts" srcDoc={widget.html} />
+      </div>
+    );
+  }
 
   const style: CSSProperties = {
     width: options.width ?? widget.width,
