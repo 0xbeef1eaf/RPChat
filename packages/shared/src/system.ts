@@ -611,6 +611,26 @@ export interface CryptoKeyRecord {
   key: string;
 }
 
+/** One file a `browser-policy-install`/`-remove` touched. */
+export interface BrowserPolicyEntry {
+  /** Absolute path, e.g. `/etc/chromium/policies/managed/rpchat-alice.json`. */
+  path: string;
+  /** `skipped`: could not be written or removed (`reason` says why; usually a directory the daemon's unit keeps read-only). */
+  action: 'written' | 'unchanged' | 'removed' | 'absent' | 'skipped';
+  reason?: string;
+}
+
+/** What `rpchatd` did with the requesting user's browser policy. */
+export interface BrowserPolicyReport {
+  /** The per-user file name (`rpchat-<user>.json`, or `rpchat-uid-<n>.json`). */
+  file: string;
+  entries: BrowserPolicyEntry[];
+  /** False when any entry is `skipped`: the installer (pkexec) has to finish the job. */
+  complete: boolean;
+  /** Warnings, e.g. that ACLs were unavailable and the file is group-readable instead. Omitted when empty. */
+  notes?: string[];
+}
+
 /** JSON-lines protocol between the app and `rpchatd` over the unix socket. */
 export type DaemonRequest =
   | { op: 'hello'; version: 1 }
@@ -707,7 +727,17 @@ export type DaemonRequest =
    */
   | { op: 'crypto-keys' }
   /** Generate a new key for the requesting user, append it to their history and make it active. */
-  | { op: 'crypto-rotate-key' };
+  | { op: 'crypto-rotate-key' }
+  /**
+   * Write the requesting user's Chromium managed policy for the app's extension into every
+   * browser's policy directory — what `install.sh --browser-only` does, without pkexec. The user
+   * is the peer (`SO_PEERCRED`), never a field. `extraPolicyDirs` must be under `/etc` and end in
+   * `/policies/managed`. On a machine with a policy file, replacing an installed file for a
+   * different extension id is refused (`POLICY`).
+   */
+  | { op: 'browser-policy-install'; extensionId: string; updateUrl: string; port: number; extraPolicyDirs?: string[] }
+  /** Remove the requesting user's policy files. Refused (`POLICY`) on a machine with a policy file. */
+  | { op: 'browser-policy-remove'; extraPolicyDirs?: string[] };
 
 export type DaemonResponse =
   | { ok: true; op: 'hello'; version: string; protocol: 1; devices: { keyboards: number; pointers: number; uinput: boolean } }
@@ -736,6 +766,7 @@ export type DaemonResponse =
   | { ok: true; op: 'subscribe'; events: DaemonEventName[] }
   /** `keys` oldest first; `activeKeyId` is what `sdk.crypto.encrypt` should use from now on. */
   | { ok: true; op: 'crypto-keys' | 'crypto-rotate-key'; keys: CryptoKeyRecord[]; activeKeyId: string }
+  | ({ ok: true; op: 'browser-policy-install' | 'browser-policy-remove' } & BrowserPolicyReport)
   | { ok: false; error: string; code: 'REFUSED' | 'POLICY' | 'NO_DEVICES' | 'BUSY' | 'INVALID' | 'INTERNAL' | 'EXISTS' | 'CODE' };
 
 export const DAEMON_SOCKET_PATH = '/run/rpchat/daemon.sock';

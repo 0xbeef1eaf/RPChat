@@ -74,6 +74,19 @@ ReadWritePaths=-/etc/rpchat
 # The policy seal (README "Sealing the policy"): its mirror copies live outside /etc so that
 # removing one place does not unseal the machine. Both "-": created on the first seal.
 ReadWritePaths=-/var/lib/rpchat
+# Browser extension policy (`browser-policy-install`/`-remove`, docs/browser-extension.md): the
+# per-user rpchat-<user>.json in each Chromium-based browser's managed-policy directory. The
+# browsers' own /etc directories, not their policy subdirectories, so the daemon can create
+# `policies/managed` under a browser installed after it started. All "-": a browser that is not
+# installed has no directory. install.sh creates the Chromium and Chrome ones before the
+# service starts, since those two always get the file. Anything else (an extra directory for a
+# Chromium fork) stays read-only here, and the app falls back to the installer for it.
+ReadWritePaths=-/etc/chromium
+ReadWritePaths=-/etc/opt/chrome
+ReadWritePaths=-/etc/brave
+ReadWritePaths=-/etc/opt/edge
+ReadWritePaths=-/etc/vivaldi
+ReadWritePaths=-/etc/opera
 # The runtime policy filesystem (/run/rpchat/policy) is a tmpfs the daemon mounts itself and
 # remounts read-only after each publish. A unit with sandboxing options runs in its own mount
 # namespace whose propagation systemd sets to `slave` by default, which would keep that mount

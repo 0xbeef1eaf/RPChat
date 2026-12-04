@@ -3,7 +3,7 @@ import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { AppSettings, DaemonEvent, DaemonRequest, DaemonResponse, GuardInfo, InstallInfo } from '@rp/shared';
+import type { AppSettings, BrowserPolicyReport, DaemonEvent, DaemonRequest, DaemonResponse, GuardInfo, InstallInfo } from '@rp/shared';
 import { defaultSettings } from '@rp/core';
 import { DEFAULT_APP_RESTRICTIONS, RpError } from '@rp/shared';
 import { APPLY_UPDATE_TIMEOUT_MS, DaemonClient, DaemonError, rpErrorCodeFor } from './daemon-client.js';
@@ -21,7 +21,7 @@ function sandboxedSources(tmp: string): { runtime: string; marker: string } {
 }
 
 /** Fake rpchatd: answers the protocol from an in-memory lock state. */
-function fakeDaemon(socketPath: string, opts: { hang?: boolean; policyPath?: string; install?: InstallInfo; applyDelayMs?: number; restartDaemon?: boolean; guard?: GuardInfo; noSubscribe?: boolean } = {}) {
+function fakeDaemon(socketPath: string, opts: { hang?: boolean; policyPath?: string; install?: InstallInfo; applyDelayMs?: number; restartDaemon?: boolean; guard?: GuardInfo; noSubscribe?: boolean; browserPolicy?: boolean } = {}) {
   let locked: { until: string; reason?: string; devices: 'keyboard' | 'mouse' | 'both' } | null = null;
   const seen: DaemonRequest[] = [];
   const conns = new Set<net.Socket>();
@@ -128,6 +128,18 @@ function fakeDaemon(socketPath: string, opts: { hang?: boolean; policyPath?: str
             }
             break;
           }
+          case 'browser-policy-install':
+          case 'browser-policy-remove': {
+            // Like rpchatd: the file is named after the peer; an older daemon has never heard of the op.
+            if (!opts.browserPolicy) {
+              res = { ok: false, error: `invalid request: unknown variant \`${req.op}\``, code: 'INVALID' };
+              break;
+            }
+            const dirs = ['/etc/chromium/policies/managed', ...(req.extraPolicyDirs ?? [])];
+            const action = req.op === 'browser-policy-install' ? 'written' : 'removed';
+            res = { ok: true, op: req.op, file: 'rpchat-alice.json', entries: dirs.map((d) => ({ path: `${d}/rpchat-alice.json`, action })), complete: true };
+            break;
+          }
           default:
             res = { ok: true, op: req.op as 'type' };
         }
@@ -205,6 +217,37 @@ describe('DaemonClient', () => {
     const silent = new DaemonClient({ socketPath: sock, timeoutMs: 300 });
     await expect(silent.request({ op: 'status' })).rejects.toThrow(/within 300 ms/);
     await daemon.close();
+  });
+
+  it('asks for the browser policy and reports a daemon that predates it as outdated', async () => {
+    const sock = path.join(tmp, 'browser.sock');
+    const daemon = fakeDaemon(sock, { browserPolicy: true });
+    await daemon.listen();
+    const client = new DaemonClient({ socketPath: sock, timeoutMs: 1000 });
+    const report = await client.browserPolicyInstall({ extensionId: 'abcdefghijklmnopabcdefghijklmnop', updateUrl: 'http://127.0.0.1:47821/extension/update.xml', port: 47821, extraPolicyDirs: ['/etc/helium/policies/managed'] });
+    expect(report).toEqual({
+      file: 'rpchat-alice.json',
+      entries: [
+        { path: '/etc/chromium/policies/managed/rpchat-alice.json', action: 'written' },
+        { path: '/etc/helium/policies/managed/rpchat-alice.json', action: 'written' },
+      ],
+      complete: true,
+    });
+    expect((await client.browserPolicyRemove()).entries).toEqual([{ path: '/etc/chromium/policies/managed/rpchat-alice.json', action: 'removed' }]);
+    // No user on the wire, and no empty extra-directory list either.
+    expect(daemon.seen.filter((r) => r.op.startsWith('browser-policy'))).toEqual([
+      { op: 'browser-policy-install', extensionId: 'abcdefghijklmnopabcdefghijklmnop', updateUrl: 'http://127.0.0.1:47821/extension/update.xml', port: 47821, extraPolicyDirs: ['/etc/helium/policies/managed'] },
+      { op: 'browser-policy-remove' },
+    ]);
+    client.close();
+    await daemon.close();
+
+    const older = fakeDaemon(sock);
+    await older.listen();
+    const outdated = new DaemonClient({ socketPath: sock, timeoutMs: 1000 });
+    await expect(outdated.browserPolicyRemove()).rejects.toMatchObject({ code: 'CAPABILITY_FAILED', details: { op: 'browser-policy-remove' } });
+    outdated.close();
+    await older.close();
   });
 
   it('applies updates with the long timeout, maps daemon refusals, reports install info and waits for a restarted daemon', async () => {
@@ -927,6 +970,88 @@ describe('SystemIntegration', () => {
     expect(commands.at(-1)).toEqual(['pkexec', path.join(stage, 'install.sh'), '--remove-browser-policy', '--browser-policy-dir', '/etc/helium/policies/managed', '--user', 'alice']);
     await expect(integration.installBrowserPolicy({ extensionId: 'nope', updateUrl: 'http://127.0.0.1:47821/extension/update.xml', port: 47821 })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await expect(integration.installBrowserPolicy({ extensionId: 'abcdefghijklmnopabcdefghijklmnop', updateUrl: 'http://evil.test/update.xml', port: 47821 })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('writes the browser policy through rpchatd and falls back to the installer only when it must', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-sys-'));
+    const resources = path.join(tmp, 'resources');
+    fs.mkdirSync(path.join(resources, 'system'), { recursive: true });
+    fs.writeFileSync(path.join(resources, 'system', 'install.sh'), '#!/bin/sh\necho ok\n');
+    const commands: string[][] = [];
+    const calls: unknown[] = [];
+    let next: () => Promise<BrowserPolicyReport>;
+    const daemon = {
+      isAvailable: async () => true,
+      browserPolicyInstall: async (input: unknown) => {
+        calls.push(['install', input]);
+        return next();
+      },
+      browserPolicyRemove: async (dirs: unknown) => {
+        calls.push(['remove', dirs]);
+        return next();
+      },
+    } as unknown as DaemonClient;
+    const integration = new SystemIntegration({
+      platform: 'linux',
+      daemon,
+      policy: new PolicyWatcher(path.join(tmp, 'policy.json'), undefined, sandboxedSources(tmp)),
+      resourcesDirs: [resources],
+      homeDir: path.join(tmp, 'home'),
+      appBin: '/usr/bin/rpchat',
+      userName: 'alice',
+      run: async (file, args, onOutput) => {
+        commands.push([file, ...args]);
+        onOutput?.('[ok]   installer\n');
+        return { code: 0, stdout: '[ok]   installer\n', stderr: '' };
+      },
+      logger: { info: () => undefined, warn: () => undefined, debug: () => undefined },
+    });
+    const input = { extensionId: 'abcdefghijklmnopabcdefghijklmnop', updateUrl: 'http://127.0.0.1:47821/extension/update.xml', port: 47821 };
+    const file = '/etc/chromium/policies/managed/rpchat-alice.json';
+
+    // Every directory handled: no pkexec at all.
+    next = async () => ({ file: 'rpchat-alice.json', entries: [{ path: file, action: 'written' }, { path: '/etc/opt/chrome/policies/managed/rpchat-alice.json', action: 'unchanged' }], complete: true });
+    const streamed: string[] = [];
+    const done = await integration.installBrowserPolicy({ ...input, extraPolicyDirs: ['/etc/helium/policies/managed/', ' '] }, (c) => streamed.push(c));
+    expect(commands).toEqual([]);
+    expect(calls.at(-1)).toEqual(['install', { ...input, extraPolicyDirs: ['/etc/helium/policies/managed'] }]);
+    expect(done.ok).toBe(true);
+    expect(done.output).toContain(`[ok]   wrote ${file}`);
+    expect(done.output).toContain('/etc/opt/chrome/policies/managed/rpchat-alice.json is up to date');
+    expect(done.output).toContain('[ok]   browser policy installed');
+    expect(streamed.join('')).toBe(done.output);
+
+    // A directory the daemon may not write: its report, then the installer for the rest.
+    next = async () => ({ file: 'rpchat-alice.json', entries: [{ path: file, action: 'written' }, { path: '/etc/helium/policies/managed/rpchat-alice.json', action: 'skipped', reason: 'Read-only file system (os error 30)' }], complete: false });
+    const partial = await integration.installBrowserPolicy({ ...input, extraPolicyDirs: ['/etc/helium/policies/managed'] });
+    expect(commands.at(-1)).toContain('--browser-only');
+    expect(commands.at(-1)!.slice(-4)).toEqual(['--browser-policy-dir', '/etc/helium/policies/managed', '--user', 'alice']);
+    expect(partial.output).toMatch(/Read-only file system[\s\S]*installer finishes the job[\s\S]*\[ok\] {3}installer/);
+
+    // A daemon older than the op: straight to the installer, with a word about why.
+    next = async () => {
+      throw new RpError('CAPABILITY_FAILED', 'the installed rpchatd is older than this app', { daemonCode: 'INVALID', op: 'browser-policy-install' });
+    };
+    const old = await integration.installBrowserPolicy(input);
+    expect(commands).toHaveLength(2);
+    expect(old.output).toMatch(/^\[skip\] rpchatd is older than this app/);
+
+    // A managed machine's daemon refuses removal: the installer (an administrator) is the way.
+    next = async () => {
+      throw new RpError('PERMISSION_DENIED', 'rpchatd refused browser-policy-remove: this machine is managed', { daemonCode: 'POLICY' });
+    };
+    const removed = await integration.removeBrowserPolicy();
+    expect(calls.at(-1)).toEqual(['remove', []]);
+    expect(commands.at(-1)).toEqual(['pkexec', path.join(tmp, 'home', '.cache', 'rpchat', 'system-install', 'install.sh'), '--remove-browser-policy', '--user', 'alice']);
+    expect(removed.output).toContain('this machine is managed');
+
+    // Removal the daemon finishes needs no prompt either.
+    next = async () => ({ file: 'rpchat-alice.json', entries: [{ path: file, action: 'removed' }, { path: '/etc/brave/policies/managed/rpchat-alice.json', action: 'absent' }], complete: true });
+    const quiet = await integration.removeBrowserPolicy();
+    expect(commands).toHaveLength(3);
+    expect(quiet.output).toContain(`[ok]   removed ${file}`);
+    expect(quiet.output).toContain('[ok]   browser policy removed');
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 });

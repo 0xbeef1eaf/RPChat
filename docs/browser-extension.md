@@ -186,7 +186,9 @@ access is disabled in Settings → Browser".
 
 ### Through the browser policy (recommended, Linux)
 
-**Settings → Browser → Install browser policy…** runs the bundled installer with `pkexec`:
+**Settings → Browser → Install browser policy…** asks `rpchatd` to write it when the
+[system integration](system-integration.md) is installed (`browser-policy-install`, no password
+prompt), and otherwise runs the bundled installer with `pkexec`:
 
 ```sh
 install.sh --browser-only --browser-extension <id> --browser-update-url http://127.0.0.1:<port>/extension/update.xml --browser-port <port> --user <you>
@@ -219,15 +221,38 @@ therefore writes **one file per user, restricted to that user**:
 - Chromium **skips a policy file it cannot read** and loads the rest, so another user's browser
   never sees this one and is free to have its own (their own rpchat, their own id and port).
 - Root ownership is what it always was: the user cannot edit or delete their own policy, and
-  neither can anything running as them — characters included. Removing it needs a password again
-  (Settings → Browser → *Remove policy*, or `install.sh --remove-browser-policy`).
+  neither can anything running as them — characters included. Settings → Browser → *Remove
+  policy* deletes it through `rpchatd` (or `install.sh --remove-browser-policy` with a password);
+  on a machine with a policy file the daemon refuses, and only an administrator can.
 - A machine-wide `rpchat.json` from an older version applied to everyone who used that browser;
   installing a per-user policy deletes it wherever it is found.
 - A user name that does not fit a policy file name (anything outside `A-Za-z0-9._-`, such as
   `CORP\\alice`) gives `rpchat-uid-<uid>.json` instead.
 
-This is unrelated to the [system integration](system-integration.md): the policy is written by the
-same installer through `pkexec` either way, and it is root-owned either way.
+### Through rpchatd, or the installer
+
+With the [system integration](system-integration.md) installed, the app asks the daemon
+(`browser-policy-install` / `browser-policy-remove`, `native/rpchatd/src/browser_policy.rs`). It
+writes the same bytes as the installer, with the same ownership, mode and ACL, so either one sees
+the other's file as up to date. What keeps a root daemon writing into `/etc` on a user's behalf
+in bounds:
+
+- The user is the socket peer (`SO_PEERCRED`), never a field: nobody can write or remove another
+  user's file. The content is fixed — an `[a-p]{32}` id, the loopback update URL, a port.
+- Extra directories (`settings.browser.extraPolicyDirs`) must be under `/etc` and end in
+  `/policies/managed`, and every directory on the way that exists must be a real directory (no
+  symlink) that only root can write to.
+- On a machine with a policy file (sealed, local, or present but broken), removal is refused, and
+  so is replacing an installed file with one for a different extension id — that would uninstall
+  the extension the managed setup relies on. A first install, or a new port, is fine.
+- The unit's `ProtectSystem=full` keeps `/etc` read-only except for the browsers' own `/etc`
+  directories (`ReadWritePaths`). `install.sh` creates the Chromium and Chrome ones before the
+  service starts. Anything else — an extra directory, a browser whose `/etc` directory appeared
+  after the daemon started — comes back `skipped` and the report incomplete.
+
+The app falls back to the installer through `pkexec` when there is no daemon, when the daemon is
+older than these ops, when it refuses, or when its report is incomplete; the output pane shows the
+daemon's part first. The file is root-owned either way.
 
 The file itself (`apps/desktop/src/main/browser/policy.ts` builds the same JSON):
 

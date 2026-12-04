@@ -218,6 +218,9 @@ POLICY_USER="${SUDO_USER:-$USER_NAME}"
 POLICY_FILE="$BP/rpchat-$POLICY_USER.json"
 EXT_ID=abcdefghijklmnopabcdefghijklmnop
 EXT_URL=http://127.0.0.1:47821/extension/update.xml
+# The installs above created the always-on directories: rpchatd's unit can only open them for
+# writing (ReadWritePaths) when they exist before it starts.
+check "the install created the Chromium and Chrome policy dirs" test -d "$BP" -a -d "$PREFIX/etc/opt/chrome/policies/managed"
 mkdir -p "$BP"
 echo '{"machine-wide": true}' > "$BP/rpchat.json"          # what older versions wrote for everybody
 echo '{"someone else": true}' > "$BP/rpchat-nobody.json"   # another user's policy, not ours to touch

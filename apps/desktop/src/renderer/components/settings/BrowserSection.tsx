@@ -377,9 +377,10 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
             <h3 style={{ margin: 0 }}>Install browser policy</h3>
             <p className="muted small" style={{ margin: '4px 0 0' }}>
               Writes a managed policy for Chromium, Chrome and every other Chromium-based browser found on this machine that force-installs the bundled
-              extension from this app, pins the port and allows loopback network access; asks for your password (pkexec). The file is for your user
-              account alone — owned by root, so nothing here can be edited without a password, and readable only by you, so other users of this
-              computer keep their own.
+              extension from this app, pins the port and allows loopback network access. With the system integration installed, rpchatd writes it
+              without a password prompt; otherwise (or for a directory the daemon may not touch) the installer asks for your password (pkexec).
+              The file is for your user account alone — owned by root, so nothing here can edit it, and readable only by you, so other users of
+              this computer keep their own.
             </p>
           </div>
           <button
@@ -524,7 +525,8 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
       {removeDialog ? (
         <Modal title="Remove the browser policy?" onClose={() => setRemoveDialog(false)}>
           <p>
-            Deletes the policy files the installer wrote for your user account (administrator rights, pkexec); other users&apos; are left alone.
+            Deletes the policy files written for your user account — through rpchatd when the system integration is installed, the installer
+            (administrator rights, pkexec) otherwise or when a policy manages this machine; other users&apos; are left alone.
             Browsers uninstall the force-installed extension on their next policy refresh.
           </p>
           <div className="form-actions">

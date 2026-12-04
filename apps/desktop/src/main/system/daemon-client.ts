@@ -4,7 +4,7 @@
  * 10 s timeout (`apply-update`: 5 min), reconnect on the next request after the socket drops.
  */
 import * as net from 'node:net';
-import type { DaemonRequest, DaemonResponse, DaemonStatus, GuardInfo, PolicyFile, RemoteInfo, RpErrorCode, RuntimeInfo, SealInfo, SealMode, TotpConfig, VtInfo } from '@rp/shared';
+import type { BrowserPolicyReport, DaemonRequest, DaemonResponse, DaemonStatus, GuardInfo, PolicyFile, RemoteInfo, RpErrorCode, RuntimeInfo, SealInfo, SealMode, TotpConfig, VtInfo } from '@rp/shared';
 import { DAEMON_SOCKET_PATH, RpError } from '@rp/shared';
 
 export type HelloResponse = Extract<DaemonResponse, { op: 'hello' }>;
@@ -22,6 +22,7 @@ export type VtStatusResponse = Extract<DaemonResponse, { op: 'vt-status' }>;
 export type VtActivateResponse = Extract<DaemonResponse, { op: 'vt-activate' }>;
 export type VtLockResponse = Extract<DaemonResponse, { op: 'vt-lock' }>;
 export type ApplyUpdateResponse = Extract<DaemonResponse, { op: 'apply-update' }>;
+export type BrowserPolicyResponse = Extract<DaemonResponse, { op: 'browser-policy-install' | 'browser-policy-remove' }>;
 
 /** `apply-update` extracts a few hundred MB and may copy the daemon: give it minutes, not seconds. */
 export const APPLY_UPDATE_TIMEOUT_MS = 5 * 60_000;
@@ -83,6 +84,12 @@ export function toRpErrorOrOutdated(err: unknown, op: DaemonRequest['op']): unkn
     });
   }
   return toRpError(err, op);
+}
+
+function browserPolicyReport(res: BrowserPolicyResponse): BrowserPolicyReport {
+  const out: BrowserPolicyReport = { file: res.file, entries: res.entries ?? [], complete: res.complete };
+  if (res.notes && res.notes.length > 0) out.notes = res.notes;
+  return out;
 }
 
 export interface DaemonClientOptions {
@@ -251,6 +258,32 @@ export class DaemonClient {
       await this.request({ op: 'vt-unlock' });
     } catch (err) {
       throw toRpErrorOrOutdated(err, 'vt-unlock');
+    }
+  }
+
+  /**
+   * Write this user's browser extension policy (the daemon names the file after the peer).
+   * An older daemon that does not know the op comes back as `CAPABILITY_FAILED` with
+   * `details.op` (see `toRpErrorOrOutdated`), so the caller can fall back to the installer.
+   */
+  async browserPolicyInstall(input: { extensionId: string; updateUrl: string; port: number; extraPolicyDirs?: string[] }): Promise<BrowserPolicyReport> {
+    const req: DaemonRequest = { op: 'browser-policy-install', extensionId: input.extensionId, updateUrl: input.updateUrl, port: input.port };
+    if (input.extraPolicyDirs && input.extraPolicyDirs.length > 0) req.extraPolicyDirs = input.extraPolicyDirs;
+    try {
+      return browserPolicyReport(await this.request<BrowserPolicyResponse>(req));
+    } catch (err) {
+      throw toRpErrorOrOutdated(err, 'browser-policy-install');
+    }
+  }
+
+  /** Remove this user's browser extension policy files. Refused (`PERMISSION_DENIED`, `daemonCode: 'POLICY'`) on a managed machine. */
+  async browserPolicyRemove(extraPolicyDirs?: string[]): Promise<BrowserPolicyReport> {
+    const req: DaemonRequest = { op: 'browser-policy-remove' };
+    if (extraPolicyDirs && extraPolicyDirs.length > 0) req.extraPolicyDirs = extraPolicyDirs;
+    try {
+      return browserPolicyReport(await this.request<BrowserPolicyResponse>(req));
+    } catch (err) {
+      throw toRpErrorOrOutdated(err, 'browser-policy-remove');
     }
   }
 
