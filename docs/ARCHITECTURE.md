@@ -61,7 +61,8 @@ Non-goals (v1)
 ├── apps/
 │   └── browser-extension/  @rp/browser-extension  Manifest V3 extension (Chromium-based browsers) bridging tabs to the app
 ├── native/
-│   └── overlay-wlr/        rp-overlay-wlr  Rust wlr-layer-shell overlay helper (Hyprland & co.)
+│   ├── media-gpui/         rp-media-gpui   Rust + GPUI GPU-accelerated image/video overlay player
+│   └── overlay-wlr/        rp-overlay-wlr  Rust wlr-layer-shell HTML overlay helper (Hyprland & co.)
 ├── examples/packs/         Sample packs used by tests and as user documentation
 └── docs/                   This document + per-package specs
 ```
@@ -487,24 +488,36 @@ version with per-pack grants is ignored and deleted on start.
 - **Pack editor**: projects are pack folders (workspace or any folder); forms for
   manifest, the pack's character, its function library (Scripts), media tags and
   README with live validation, export and install-to-app. See `docs/spec/editor.md`.
-- **Media window**: separate frameless BrowserWindow that renders one or many
-  media items (image, video, audio) driven by IPC commands.
+- **Media window**: separate frameless BrowserWindow (`media.html`) that plays
+  hidden audio, renders HTML-based overlays (`sdk.widgets`, `sdk.avatar`,
+  `sdk.screen.draw`), and acts as the fallback image/video player when the
+  native GPUI helper (`rp-media-gpui`) is unavailable.
 
 ---
 
 ## 10a. Display backends and external commands
 
 Overlays are created and controlled by a `DisplayBackend` that owns their
-lifecycle. `electron` is the generic backend (BrowserWindows). `hyprland` uses
-a native Rust helper (`native/overlay-wlr`, GTK3 + gtk-layer-shell + WebKitGTK)
-that renders the same media page as a real wlr-layer-shell surface, with a
-Hyprland-IPC emulation fallback when the helper is unavailable. Future
+lifecycle. Image, video and full-screen tiled overlays (`sdk.media.showImage`,
+`sdk.media.playVideo`, `sdk.media.overlay`) route through `GpuiMediaBackend` to
+`native/media-gpui` (`rp-media-gpui`, Rust + GPUI + wgpu + GStreamer — see
+`docs/spec/media-gpui.md`), which decodes `OverlaySpec.file` straight from disk
+onto real `wlr-layer-shell` surfaces on Wayland or frameless `override_redirect`
+popups on X11 without touching `media.html`, `LoopbackServer` or `VideoCompat`
+pre-transcoding. HTML-based overlays (`sdk.widgets` sandboxed iframes,
+`sdk.avatar`, `sdk.screen.draw`) — and `sdk.media` overlays whenever
+`rp-media-gpui` is absent or fails its startup GPU probe — run on the HTML
+display backend: `hyprland` uses a native Rust helper (`native/overlay-wlr`,
+GTK3 + gtk-layer-shell + WebKitGTK, `docs/spec/overlay-helper.md`) that renders
+`media.html` as a real wlr-layer-shell surface with a Hyprland-IPC emulation
+fallback when unavailable, and `electron` uses frameless BrowserWindows. Future
 backends (KDE, GNOME, Windows, macOS) implement the same interface. The app
 shell stays Electron: a native layer-shell client is required either way, and
 this keeps the TypeScript engine in-process. Wallpaper and browser run
 user-editable **command templates** (argv-tokenised, placeholder substituted,
 no shell by default); input locking and injection go through the `rpchatd`
-system daemon only (`docs/system-integration.md`). See `docs/spec/overlay.md`.
+system daemon only (`docs/system-integration.md`). See `docs/spec/overlay.md`
+and `docs/spec/media-gpui.md`.
 
 ## 11. Extending the system
 

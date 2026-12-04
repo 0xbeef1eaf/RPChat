@@ -99,12 +99,18 @@ jobs:
           # is what pull requests restore.
           shared-key: native-linux
           workspaces: |
+            native/media-gpui
             native/overlay-wlr
             native/rpchatd
       - name: Install system packages (native helper build, clang and libbpf for the IPC guard's BPF program, OpenBLAS for the Qwen voice engine)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-3-dev libgtk-layer-shell-dev libwebkit2gtk-4.1-dev pkg-config libopenblas-dev clang libbpf-dev
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev libgtk-layer-shell-dev libwebkit2gtk-4.1-dev pkg-config \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-shape0-dev libvulkan-dev \
+            libopenblas-dev clang libbpf-dev
       - run: pnpm install --frozen-lockfile
       - name: Stamp version
         run: |
@@ -140,6 +146,6 @@ jobs:
           body: |
             Automated release of `${{ needs.version.outputs.sha }}` from `main`.
 
-            - **Linux**: AppImage or `.deb` (the wlr-layer-shell overlay helper for Hyprland/Sway is bundled; it needs `gtk3`, `gtk-layer-shell` and `webkit2gtk-4.1` runtime libraries).
+            - **Linux**: AppImage or `.deb` (image and video overlays run natively via the bundled GPUI + GStreamer helper `rp-media-gpui`, and Wayland layer-shell widget overlays on Hyprland/Sway use `rp-overlay-wlr`; the `.deb` declares the GStreamer, Vulkan and xkbcommon runtime dependencies, while Wayland widget overlays also use `gtk3`, `gtk-layer-shell` and `webkit2gtk-4.1`).
             - `latest-linux.yml` is the update manifest read by the app's in-place updater (Settings → Updates); leave it attached.
             - Windows and macOS builds are not produced yet.

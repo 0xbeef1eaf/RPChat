@@ -90,11 +90,13 @@ function make(
   media?: Partial<MediaConcurrencySettings>,
   video?: { playable(file: string): Promise<{ file: string; url: string } | undefined> },
   remote?: RemoteMediaFiles,
+  nativeMediaDecode?: boolean,
 ) {
   const specs: OverlaySpec[] = [];
   const handles: FakeHandle[] = [];
   const backend: DisplayBackend = {
     name: 'fake',
+    ...(nativeMediaDecode !== undefined ? { nativeMediaDecode } : {}),
     info: () => ({ name: 'fake', platform: 'linux', windowSystem: 'x11', supports: { layers: ['top', 'bottom'], opacity: true, clickThrough: true, monitorSelection: true, exactPosition: true } }),
     monitors: async () => monitors,
     createOverlay: async (spec) => {
@@ -525,6 +527,24 @@ describe('MediaManager video conversion', () => {
     const { media, specs } = make([MONITOR], undefined, compat(asked, true));
     await media.show('video', ctx, 'media/phone.mov', {});
     expect(specs[0]!.assetUrl).toBe('rp-asset://com.x.p/media/phone.mov');
+  });
+
+  it('skips VideoCompat.playable when backend.nativeMediaDecode is true and still runs it when false', async () => {
+    fs.writeFileSync(path.join(root, 'media', 'phone.mov'), 'x');
+    const nativeAsked: string[] = [];
+    const native = make([MONITOR], undefined, compat(nativeAsked), undefined, true);
+    await native.media.show('video', ctx, 'media/phone.mov', {});
+    await native.media.overlay(ctx, 'media/phone.mov', {});
+    expect(nativeAsked).toEqual([]);
+    expect(native.specs[0]!.file).toBe(path.join(root, 'media', 'phone.mov'));
+    expect(native.specs[0]!.assetUrl).toBe('rp-asset://com.x.p/media/phone.mov');
+    expect(native.specs[1]!.file).toBe(path.join(root, 'media', 'phone.mov'));
+
+    const nonNativeAsked: string[] = [];
+    const nonNative = make([MONITOR], undefined, compat(nonNativeAsked), undefined, false);
+    await nonNative.media.show('video', ctx, 'media/phone.mov', {});
+    expect(nonNativeAsked).toEqual([path.join(root, 'media', 'phone.mov')]);
+    expect(nonNative.specs[0]!.file).toBe('/cache/abc.mp4');
   });
 });
 

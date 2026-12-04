@@ -358,12 +358,18 @@ async function main(): Promise<void> {
     await smokeLoadPlugin(active.plugins, APP_ROOT, logger, env);
     setTimeout(
       () =>
-        void runSmokeTurn(active.engine, logger, () => active.media.list(), async () => {
-          // Give the editor tour a project to open: the installed Luna pack copied into the workspace.
-          const packs = await active.engine.packs.list();
-          const luna = packs.find((p) => p.packId === 'com.example.luna');
-          if (luna && !(await active.editor.listProjects()).some((p) => p.packId === luna.packId)) await active.editor.importInstalled(luna.packId);
-        }),
+        void runSmokeTurn(
+          active.engine,
+          logger,
+          () => active.media.list(),
+          async () => {
+            // Give the editor tour a project to open: the installed Luna pack copied into the workspace.
+            const packs = await active.engine.packs.list();
+            const luna = packs.find((p) => p.packId === 'com.example.luna');
+            if (luna && !(await active.editor.listProjects()).some((p) => p.packId === luna.packId)) await active.editor.importInstalled(luna.packId);
+          },
+          () => active.backend(),
+        ),
       1500,
     );
   }

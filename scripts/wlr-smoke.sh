@@ -1,27 +1,33 @@
 #!/usr/bin/env bash
-# Layer-shell smoke test: verifies the rp-overlay-wlr helper end to end against a nested
-# wlr-layer-shell compositor (Sway, headless, software rendered).
+# Layer-shell smoke test: verifies the rp-media-gpui (GPUI + GStreamer) and rp-overlay-wlr
+# (WebKitGTK) helpers end to end against a nested wlr-layer-shell compositor (Sway, headless,
+# software rendered).
 #
 #  1. Starts Sway headless on its own WAYLAND_DISPLAY and an Xvfb display for the app itself
 #     (Chromium's Wayland path needs a DRM render node, which CI containers lack), handing the
-#     compositor to the helper only, through RP_OVERLAY_WAYLAND_DISPLAY / RP_OVERLAY_XDG_RUNTIME_DIR.
-#  2. Runs the app on X11 with displayBackend=hyprland and RP_OVERLAY_HELPER pointing at the
-#     built helper; the app spawns the helper, which connects to Sway and renders media.html
-#     from the app's loopback server as real layer surfaces.
-#  3. Drives one mock-LLM turn (image + video + audio), captures the compositor with grim, and
-#     verifies from pixels: the teal image bottom-right, the test-card video top-right and playing.
+#     compositor to the helpers only, through RP_OVERLAY_WAYLAND_DISPLAY / RP_OVERLAY_XDG_RUNTIME_DIR.
+#  2. Runs the app on X11 with displayBackend=hyprland and RP_MEDIA_HELPER / RP_OVERLAY_HELPER
+#     pointing at the built helpers; rp-media-gpui renders image and video overlays natively and
+#     rp-overlay-wlr renders HTML widget overlays from the app's loopback server as layer surfaces.
+#  3. Drives one mock-LLM turn (image + video + audio + widget), captures the compositor with grim,
+#     and verifies from pixels: the widget top-left, the teal image bottom-right, the test-card
+#     video top-right and playing.
 #
-# Requires: sway, grim, Xvfb, ImageMagick, a built app and helper
+# Requires: sway, grim, Xvfb, ImageMagick, a built app and helpers
 # (`pnpm --filter @rp/desktop build`, `pnpm build:native`).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-/tmp/rp-wlr-shots}"
 HELPER="${RP_OVERLAY_HELPER:-$ROOT/native/overlay-wlr/target/release/rp-overlay-wlr}"
+MEDIA_HELPER="${RP_MEDIA_HELPER:-$ROOT/native/media-gpui/target/release/rp-media-gpui}"
+if [ -e "$HELPER" ]; then HELPER="$(cd "$(dirname "$HELPER")" && pwd)/$(basename "$HELPER")"; fi
+if [ -e "$MEDIA_HELPER" ]; then MEDIA_HELPER="$(cd "$(dirname "$MEDIA_HELPER")" && pwd)/$(basename "$MEDIA_HELPER")"; fi
 XDISPLAY="${RP_DISPLAY:-:96}"
 RUNTIME="$(mktemp -d /tmp/rp-wlr-runtime.XXXX)"; chmod 700 "$RUNTIME"
 USERDATA="$(mktemp -d /tmp/rp-wlr-data.XXXX)"
 rm -rf "$OUT"; mkdir -p "$OUT"
 [ -x "$HELPER" ] || { echo "helper binary not found: $HELPER (run pnpm build:native)"; exit 2; }
+[ -x "$MEDIA_HELPER" ] || { echo "GPUI media helper binary not found: $MEDIA_HELPER (run pnpm build:native)"; exit 2; }
 
 cat >"$RUNTIME/sway.conf" <<CFG
 output HEADLESS-1 resolution 1600x1000 position 0,0 bg #203040 solid_color
@@ -43,8 +49,8 @@ echo '{"displayBackend":"hyprland"}' >"$USERDATA/data/settings.json"
 cd "$ROOT/apps/desktop"
 # Electron itself stays a plain X11 client (a WAYLAND_DISPLAY in its environment makes Chromium's GPU
 # process probe Wayland/DRM and the window never paints); the helper gets the compositor via RP_OVERLAY_*.
-env -u WAYLAND_DISPLAY DISPLAY="$XDISPLAY" RP_OVERLAY_WAYLAND_DISPLAY="$WL" RP_OVERLAY_XDG_RUNTIME_DIR="$RUNTIME" \
-RP_OVERLAY_HELPER="$HELPER" RP_MOCK_LLM=1 RP_SMOKE=1 RP_USER_DATA="$USERDATA" RP_SCREENSHOT_DIR="$OUT" \
+env -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE DISPLAY="$XDISPLAY" RP_OVERLAY_WAYLAND_DISPLAY="$WL" RP_OVERLAY_XDG_RUNTIME_DIR="$RUNTIME" \
+RP_OVERLAY_HELPER="$HELPER" RP_MEDIA_HELPER="$MEDIA_HELPER" RP_MOCK_LLM=1 RP_SMOKE=1 RP_USER_DATA="$USERDATA" RP_SCREENSHOT_DIR="$OUT" \
   timeout "${RP_SMOKE_SECONDS:-90}" ./node_modules/.bin/electron --no-sandbox --ozone-platform=x11 out/main/index.js >"$OUT/app.log" 2>&1 &
 APP_PID=$!
 # The mock turn's image closes itself 20 s after it is shown, so the compositor captures happen
@@ -56,8 +62,9 @@ G "$OUT/00-compositor-a.png"; sleep 0.5; G "$OUT/00-compositor-b.png"
 for _ in $(seq 1 40); do grep -q "\[smoke\] smoke done" "$OUT/app.log" 2>/dev/null && break; sleep 0.5; done
 kill "$APP_PID" 2>/dev/null
 
-echo "--- app log"; grep -E "\[(smoke|display|error)\]" "$OUT/app.log" | cut -c1-170
+echo "--- app log"; grep -E "\[(smoke|display[^]]*|error)\]" "$OUT/app.log" | cut -c1-170
 STATUS=0
+grep -q "GPUI media helper ready" "$OUT/app.log" || { echo "FAIL: GPUI media helper did not start"; STATUS=1; }
 grep -q "layer-shell helper ready" "$OUT/app.log" || { echo "FAIL: helper tier was not selected"; STATUS=1; }
 grep -q "\[smoke\] action ok" "$OUT/app.log" || { echo "FAIL: mock action did not run"; STATUS=1; }
 grep -qiE "typeerror|unhandled" "$OUT/app.log" && { echo "FAIL: TypeError/unhandled in app log"; STATUS=1; }
