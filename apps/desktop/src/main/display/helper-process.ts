@@ -310,3 +310,68 @@ export function findHelperBinary(opts: {
   }
   return opts.onPath('rp-overlay-wlr') ? 'rp-overlay-wlr' : undefined;
 }
+
+/** Where the GPUI media helper binary (`rp-media-gpui`) may live: env override, bundled resources, PATH. */
+export function findMediaHelperBinary(opts: {
+  env: NodeJS.ProcessEnv;
+  resourcesDirs: string[];
+  exists(file: string): boolean;
+  onPath(name: string): boolean;
+}): string | undefined {
+  const override = opts.env.RP_MEDIA_HELPER;
+  if (override && opts.exists(override)) return override;
+  for (const dir of opts.resourcesDirs) {
+    const candidate = `${dir}/bin/rp-media-gpui`;
+    if (opts.exists(candidate)) return candidate;
+  }
+  return opts.onPath('rp-media-gpui') ? 'rp-media-gpui' : undefined;
+}
+
+export type MediaHelperMode = 'wayland' | 'x11' | 'auto';
+
+/** Ensure `--backend <mode>` is passed to `rp-media-gpui` unless the caller already specified `--backend`. */
+export function mediaHelperArgs(args: readonly string[], mode: MediaHelperMode): string[] {
+  if (args.includes('--backend') || args.some((a) => a.startsWith('--backend='))) return [...args];
+  return ['--backend', mode, ...args];
+}
+
+/**
+ * Environment for `rp-media-gpui`: forwards `RP_OVERLAY_WAYLAND_DISPLAY` / `RP_OVERLAY_XDG_RUNTIME_DIR`
+ * for nested-compositor tests without injecting GTK3/WebKitGTK workarounds (`GDK_BACKEND`, `WEBKIT_DISABLE_DMABUF_RENDERER`).
+ */
+export function mediaHelperEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return {
+    ...baseEnv,
+    ...(baseEnv.RP_OVERLAY_WAYLAND_DISPLAY ? { WAYLAND_DISPLAY: baseEnv.RP_OVERLAY_WAYLAND_DISPLAY } : {}),
+    ...(baseEnv.RP_OVERLAY_XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: baseEnv.RP_OVERLAY_XDG_RUNTIME_DIR } : {}),
+  };
+}
+
+export function spawnMediaHelper(
+  binary: string,
+  args: string[],
+  mode: MediaHelperMode,
+  env: NodeJS.ProcessEnv = process.env,
+): HelperChildLike {
+  return spawn(binary, mediaHelperArgs(args, mode), {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+    env: mediaHelperEnv(env),
+  }) as unknown as HelperChildLike;
+}
+
+export interface MediaHelperProcessOptions extends HelperProcessOptions {
+  mode?: MediaHelperMode;
+  env?: NodeJS.ProcessEnv;
+}
+
+export function createMediaHelperProcess(opts: MediaHelperProcessOptions): HelperProcess {
+  const mode = opts.mode ?? 'auto';
+  const env = opts.env ?? process.env;
+  const args = mediaHelperArgs(opts.args ?? [], mode);
+  return new HelperProcess({
+    ...opts,
+    args,
+    spawnImpl: opts.spawnImpl ?? ((binary, spawnArgs) => spawnMediaHelper(binary, spawnArgs, mode, env)),
+  });
+}

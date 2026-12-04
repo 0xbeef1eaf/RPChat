@@ -1,0 +1,33 @@
+[package]
+name = "rp-media-gpui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "GPU-accelerated image and video overlay helper for rpchat (GPUI + GStreamer)"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "rp-media-gpui"
+path = "src/main.rs"
+
+[dependencies]
+gpui = { package = "gpui-ce", version = "0.3.0", default-features = false, features = ["font-kit", "wayland", "x11", "image-default-formats"] }
+gpui_platform = { package = "gpui_ce_platform", version = "0.3.0", default-features = false, features = ["wayland", "x11"] }
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = "0.25"
+image = { version = "0.25.1", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
+smallvec = "1.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+async-channel = "2.5"
+raw-window-handle = "0.6"
+x11rb = { version = "0.13", features = ["shape"] }
+
+[profile.release]
+opt-level = 2
+debug = false
+strip = true
+lto = "thin"
+codegen-units = 4

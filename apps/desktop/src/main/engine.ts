@@ -76,7 +76,7 @@ import { REMOTE_MEDIA_DIRNAME, REMOTE_MEDIA_PACK_ID, RemoteMediaCache } from './
 import { WallpaperHandler } from './capabilities/wallpaper.js';
 import type { DisplayBackend } from './display/backend.js';
 import { selectBackend } from './display/backend.js';
-import { findHelperBinary } from './display/helper-process.js';
+import { findHelperBinary, findMediaHelperBinary } from './display/helper-process.js';
 import { ensureExamplePack, ensureMockProvider, isMockLlm, isSmokeRun, mockProviderFactory } from './dev-mode.js';
 import { LoopbackServer } from './loopback.js';
 import { BrowserBridge } from './browser/bridge.js';
@@ -218,6 +218,13 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   const resourcesDirs = [...(app.isPackaged ? [process.resourcesPath] : []), path.join(opts.appRoot, 'resources'), path.join(app.getAppPath(), 'resources')];
 
   // ---- display backend ----------------------------------------------------
+  const isRegularFile = (file: string): boolean => {
+    try {
+      return fs.statSync(file).isFile();
+    } catch {
+      return false;
+    }
+  };
   const backendContext = {
     env,
     logger,
@@ -227,13 +234,14 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       findHelperBinary({
         env,
         resourcesDirs,
-        exists: (file) => {
-          try {
-            return fs.statSync(file).isFile();
-          } catch {
-            return false;
-          }
-        },
+        exists: isRegularFile,
+        onPath: (name) => hasExecutable(name, env),
+      }),
+    findMediaHelper: () =>
+      findMediaHelperBinary({
+        env,
+        resourcesDirs,
+        exists: isRegularFile,
         onPath: (name) => hasExecutable(name, env),
       }),
     loopback: loopbackFor,

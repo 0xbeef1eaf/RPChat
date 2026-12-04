@@ -5,7 +5,7 @@ import type { OverlaySpec } from './backend.js';
 import { resolveOverlayOptions } from './backend.js';
 import { HelperBackend, commandScript, helperPlacement, mergeMonitorNames, pageCommand } from './helper-backend.js';
 import type { HelperChildLike } from './helper-process.js';
-import { HelperProcess, findHelperBinary } from './helper-process.js';
+import { HelperProcess, createMediaHelperProcess, findHelperBinary, findMediaHelperBinary, mediaHelperArgs, mediaHelperEnv, spawnMediaHelper } from './helper-process.js';
 import { decodeCommandHash, rewriteAssetUrl } from '../loopback.js';
 
 /** An in-process fake of the Rust helper speaking the JSON-lines protocol. */
@@ -187,6 +187,66 @@ describe('HelperProcess', () => {
     expect(findHelperBinary({ env: {}, resourcesDirs: ['/nope', '/res'], exists, onPath: () => false })).toBe('/res/bin/rp-overlay-wlr');
     expect(findHelperBinary({ env: {}, resourcesDirs: [], exists, onPath: (n) => n === 'rp-overlay-wlr' })).toBe('rp-overlay-wlr');
     expect(findHelperBinary({ env: {}, resourcesDirs: [], exists: () => false, onPath: () => false })).toBeUndefined();
+  });
+
+  it('finds rp-media-gpui via RP_MEDIA_HELPER, resources or PATH', () => {
+    const exists = (f: string) => f === '/res/bin/rp-media-gpui' || f === '/opt/rp-media-gpui';
+    expect(findMediaHelperBinary({ env: { RP_MEDIA_HELPER: '/opt/rp-media-gpui' }, resourcesDirs: ['/res'], exists, onPath: () => false })).toBe('/opt/rp-media-gpui');
+    expect(findMediaHelperBinary({ env: {}, resourcesDirs: ['/nope', '/res'], exists, onPath: () => false })).toBe('/res/bin/rp-media-gpui');
+    expect(findMediaHelperBinary({ env: {}, resourcesDirs: [], exists, onPath: (n) => n === 'rp-media-gpui' })).toBe('rp-media-gpui');
+    expect(findMediaHelperBinary({ env: {}, resourcesDirs: [], exists: () => false, onPath: () => false })).toBeUndefined();
+  });
+
+  it('spawns rp-media-gpui with --backend and Wayland env overrides without GTK/WebKit workarounds', async () => {
+    expect(mediaHelperArgs([], 'wayland')).toEqual(['--backend', 'wayland']);
+    expect(mediaHelperArgs(['--verbose'], 'x11')).toEqual(['--backend', 'x11', '--verbose']);
+    expect(mediaHelperArgs(['--backend', 'auto'], 'wayland')).toEqual(['--backend', 'auto']);
+    expect(mediaHelperArgs(['--backend=x11'], 'wayland')).toEqual(['--backend=x11']);
+
+    const cleanEnv = mediaHelperEnv({
+      PATH: '/usr/bin',
+      DISPLAY: ':99',
+      RP_OVERLAY_WAYLAND_DISPLAY: 'wayland-nested',
+      RP_OVERLAY_XDG_RUNTIME_DIR: '/tmp/xdg-nested',
+    });
+    expect(cleanEnv.WAYLAND_DISPLAY).toBe('wayland-nested');
+    expect(cleanEnv.XDG_RUNTIME_DIR).toBe('/tmp/xdg-nested');
+    expect(cleanEnv.GDK_BACKEND).toBeUndefined();
+    expect(cleanEnv.WEBKIT_DISABLE_DMABUF_RENDERER).toBeUndefined();
+
+    const spawnedArgs: string[][] = [];
+    const proc = createMediaHelperProcess({
+      binary: '/fake/rp-media-gpui',
+      mode: 'wayland',
+      spawnImpl: (_bin, args) => {
+        spawnedArgs.push(args);
+        return new FakeHelperChild();
+      },
+    });
+    await proc.start();
+    expect(spawnedArgs).toEqual([['--backend', 'wayland']]);
+    await proc.dispose();
+
+    // Verify real process spawn passes --backend args cleanly.
+    const child = spawnMediaHelper(
+      '/bin/echo',
+      ['hello'],
+      'wayland',
+      {
+        PATH: process.env.PATH,
+        RP_OVERLAY_WAYLAND_DISPLAY: 'wayland-smoke-0',
+        RP_OVERLAY_XDG_RUNTIME_DIR: '/tmp/smoke-runtime',
+      },
+    );
+    const out = await new Promise<string>((resolve, reject) => {
+      let data = '';
+      child.stdout?.on('data', (chunk: Buffer) => {
+        data += chunk.toString();
+      });
+      child.on('error', reject);
+      child.on('exit', () => resolve(data));
+    });
+    expect(out.trim()).toBe('--backend wayland hello');
   });
 });
 
