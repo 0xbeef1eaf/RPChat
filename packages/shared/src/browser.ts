@@ -68,11 +68,15 @@ export interface BrowserBridgeEvent {
 
 /**
  * Chromium policy JSON the installer writes into every managed-policy directory (`policy.ts`), as
- * one file per user. It force-installs the extension and pins the port, and nothing else: the home
- * page is a character's to set (`sdk.browser.setHomePage`), not the policy's.
+ * one file per user. It force-installs the extension, pins the port, and allows loopback/local
+ * network access so pages and the extension can reach the app's loopback server without LNA
+ * prompts — and nothing else: the home page is a character's to set (`sdk.browser.setHomePage`),
+ * not the policy's.
  */
 export interface BrowserPolicyJson {
   ExtensionInstallForcelist: string[];
   ExtensionInstallSources: string[];
+  LoopbackNetworkAllowedForUrls: string[];
+  LocalNetworkAccessAllowedForUrls: string[];
   '3rdparty': { extensions: Record<string, { policy: { port: number } }> };
 }

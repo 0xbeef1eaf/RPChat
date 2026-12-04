@@ -1,4 +1,8 @@
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
 import type * as http from 'node:http';
+import * as path from 'node:path';
+import * as url from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { RpError } from '@rp/shared';
 import type { BrowserBridgeEvent, BrowserBridgeStatus } from '@rp/shared';
@@ -234,6 +238,8 @@ describe('policy', () => {
     expect(policy).toEqual({
       ExtensionInstallForcelist: [`${ID_A};http://127.0.0.1:47821/extension/update.xml`],
       ExtensionInstallSources: ['http://127.0.0.1:47821/*'],
+      LoopbackNetworkAllowedForUrls: ['*'],
+      LocalNetworkAccessAllowedForUrls: ['*'],
       '3rdparty': { extensions: { [ID_A]: { policy: { port: 47821 } } } },
     });
     expect(JSON.parse(browserPolicyText(ID_A, 5000, 'http://127.0.0.1:5000/extension/update.xml'))).toEqual(browserPolicy(ID_A, 5000));
@@ -264,6 +270,19 @@ describe('policy', () => {
     expect(browserPolicyFilename('', 1002)).toBe('rpchat-uid-1002.json');
     // The machine-wide file older versions wrote; the installer deletes it wherever it finds one.
     expect(LEGACY_BROWSER_POLICY_FILENAME).toBe('rpchat.json');
+  });
+
+  it.skipIf(process.platform === 'win32')('matches the JSON written by native/rpchatd/install.sh', () => {
+    const installer = path.resolve(url.fileURLToPath(import.meta.url), '../../../../../../native/rpchatd/install.sh');
+    const src = fs.readFileSync(installer, 'utf8');
+    const fn = src.match(/^browser_policy_json\(\) \{[\s\S]*?^\}/m);
+    expect(fn).not.toBeNull();
+    const out = execFileSync(
+      'sh',
+      ['-c', `${fn![0]}\nbrowser_policy_json "$1" "$2" "$3"`, 'sh', ID_A, 'http://127.0.0.1:47821/extension/update.xml', '47821'],
+      { encoding: 'utf8' },
+    );
+    expect(JSON.parse(out)).toEqual(browserPolicy(ID_A, 47821));
   });
 });
 

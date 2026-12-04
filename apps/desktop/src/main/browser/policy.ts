@@ -56,7 +56,10 @@ export function startUrlFor(port: number): string {
 }
 
 /**
- * The policy document: force-install from the loopback update URL and hand the extension its port.
+ * The policy document: force-install from the loopback update URL, allow loopback/local network
+ * access (`LoopbackNetworkAllowedForUrls` for newer Chromium's split Loopback Network permission
+ * and `LocalNetworkAccessAllowedForUrls` as the fallback on older builds, so pages and the
+ * extension can load loopback assets without LNA prompts), and hand the extension its port.
  * The `3rdparty` block reaches the extension's `chrome.storage.managed` verbatim (Chromium passes
  * the JSON through, checked against the extension's `schema.json`); the nested `policy` object is
  * the layout Chrome documents for the Windows registry / macOS plist, and the extension accepts
@@ -68,6 +71,8 @@ export function browserPolicy(extensionId: string, port: number, updateUrl: stri
   return {
     ExtensionInstallForcelist: [`${extensionId};${updateUrl}`],
     ExtensionInstallSources: [`http://127.0.0.1:${port}/*`],
+    LoopbackNetworkAllowedForUrls: ['*'],
+    LocalNetworkAccessAllowedForUrls: ['*'],
     '3rdparty': { extensions: { [extensionId]: { policy: { port } } } },
   };
 }
