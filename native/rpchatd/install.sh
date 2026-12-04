@@ -658,6 +658,17 @@ browser_policy_restrict() { # browser_policy_restrict <path> <user> <uid>
   BROWSER_ACL_NOTE="neither ACLs nor the user's group could be used: the file is world-readable, so other users' browsers get this policy too"
 }
 
+# The always-on policy directories must exist before rpchatd starts: its unit lists them as
+# ReadWritePaths, and systemd ignores one that is missing at start, which would leave the
+# daemon unable to write the browser policy without the installer (browser-policy-install).
+browser_policy_dirs_prepare() {
+  local dir
+  for dir in $BROWSER_ALWAYS; do
+    if [ -d "$dir" ]; then skip "$dir exists"; continue; fi
+    if run install -d -m 0755 -o root -g root "$dir" 2>/dev/null; then ok "created $dir"; else warn "cannot create $dir (rpchatd falls back to the installer for that browser)"; fi
+  done
+}
+
 install_browser_policy() {
   local content dir dst legacy user uid file
   user="$(browser_policy_user)"; uid="$(browser_policy_uid)"; file="$(browser_policy_file "$user" "$uid")"
@@ -776,6 +787,7 @@ if $REFRESH_DAEMON; then
   udev_changed=false
   install_file "$DIST/70-rpchat.rules" "$UDEV_DST" 0644 && udev_changed=true || true
   install_file "$DIST/rpchat.conf" "$MODULES_DST" 0644 || true
+  browser_policy_dirs_prepare
   if [ -f "$MENU_DST" ]; then
     content="$(sed "s|^Exec=.*|Exec=$APP_EXEC %U|; s|^TryExec=.*|TryExec=$APP_EXEC|" "$DIST/rpchat.desktop")"
     if [ "$(cat "$MENU_DST")" = "$content" ]; then skip "$MENU_DST is up to date"; else
@@ -897,6 +909,8 @@ install_file "$DIST/rpchatd.service" "$UNIT_DST" 0644 && unit_changed=true || tr
 if [ -d "$POLICY_DIR" ]; then skip "$POLICY_DIR exists"; else run install -d -m 0755 -o root -g root "$POLICY_DIR"; ok "created $POLICY_DIR"; fi
 # The seal's mirror directory, for the same reason: it must exist before the daemon writes one.
 if [ -d "$STATE_DIR" ]; then skip "$STATE_DIR exists"; else run install -d -m 0750 -o root -g root "$STATE_DIR"; ok "created $STATE_DIR"; fi
+# The browser policy directories the unit lets the daemon write, for the same reason.
+browser_policy_dirs_prepare
 if ! $SYSTEM_CMDS; then
   skip "systemd service (--prefix)"
 elif have systemctl && [ -d /run/systemd/system ]; then

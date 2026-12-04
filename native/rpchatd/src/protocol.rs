@@ -230,6 +230,32 @@ pub enum Request {
     /// active one `sdk.crypto.encrypt` uses from now on.
     #[serde(rename = "crypto-rotate-key")]
     CryptoRotateKey,
+    /// Write the requesting user's Chromium managed policy for the app's extension into every
+    /// browser's policy directory (`browser_policy.rs`). The user is the peer, never a field.
+    #[serde(rename = "browser-policy-install")]
+    BrowserPolicyInstall {
+        #[serde(rename = "extensionId")]
+        extension_id: String,
+        #[serde(rename = "updateUrl")]
+        update_url: String,
+        port: u32,
+        #[serde(
+            rename = "extraPolicyDirs",
+            default,
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        extra_policy_dirs: Vec<String>,
+    },
+    /// Remove the requesting user's policy files (refused on a managed machine).
+    #[serde(rename = "browser-policy-remove")]
+    BrowserPolicyRemove {
+        #[serde(
+            rename = "extraPolicyDirs",
+            default,
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        extra_policy_dirs: Vec<String>,
+    },
 }
 
 impl Request {
@@ -264,6 +290,8 @@ impl Request {
             Request::Subscribe { .. } => "subscribe",
             Request::CryptoKeys => "crypto-keys",
             Request::CryptoRotateKey => "crypto-rotate-key",
+            Request::BrowserPolicyInstall { .. } => "browser-policy-install",
+            Request::BrowserPolicyRemove { .. } => "browser-policy-remove",
         }
     }
 }
@@ -630,6 +658,17 @@ pub enum Ok {
         keys: Vec<crate::crypto_keys::CryptoKeyRecord>,
         #[serde(rename = "activeKeyId")]
         active_key_id: String,
+    },
+    /// What was written, left alone or skipped; `complete` is false when anything was skipped.
+    #[serde(rename = "browser-policy-install")]
+    BrowserPolicyInstall {
+        #[serde(flatten)]
+        report: crate::browser_policy::BrowserPolicyReport,
+    },
+    #[serde(rename = "browser-policy-remove")]
+    BrowserPolicyRemove {
+        #[serde(flatten)]
+        report: crate::browser_policy::BrowserPolicyReport,
     },
 }
 
@@ -1094,6 +1133,18 @@ mod tests {
             (json!({"op":"vt-activate"}), "vt-activate"),
             (json!({"op":"vt-lock","durationMs":1}), "vt-lock"),
             (json!({"op":"vt-unlock"}), "vt-unlock"),
+            (
+                json!({"op":"browser-policy-install","extensionId":"a","updateUrl":"u","port":1}),
+                "browser-policy-install",
+            ),
+            (
+                json!({"op":"browser-policy-remove","extraPolicyDirs":["/etc/x/policies/managed"]}),
+                "browser-policy-remove",
+            ),
+            (
+                json!({"op":"browser-policy-remove"}),
+                "browser-policy-remove",
+            ),
         ] {
             let req: Request = serde_json::from_value(v).unwrap();
             assert_eq!(req.op(), name);
@@ -1393,6 +1444,26 @@ mod tests {
                 active_key_id: "abc123".into(),
             }),
             json!({"ok":true,"op":"crypto-rotate-key","keys":[key_json],"activeKeyId":"abc123"}),
+        );
+        let report = crate::browser_policy::BrowserPolicyReport {
+            file: "rpchat-alice.json".into(),
+            entries: vec![crate::browser_policy::BrowserPolicyEntry {
+                path: "/etc/x/policies/managed/rpchat-alice.json".into(),
+                action: crate::browser_policy::EntryAction::Skipped,
+                reason: Some("Read-only file system (os error 30)".into()),
+            }],
+            complete: false,
+            notes: Vec::new(),
+        };
+        round_trip_response(
+            &Response::ok(Ok::BrowserPolicyInstall {
+                report: report.clone(),
+            }),
+            json!({"ok":true,"op":"browser-policy-install","file":"rpchat-alice.json","entries":[{"path":"/etc/x/policies/managed/rpchat-alice.json","action":"skipped","reason":"Read-only file system (os error 30)"}],"complete":false}),
+        );
+        round_trip_response(
+            &Response::ok(Ok::BrowserPolicyRemove { report }),
+            json!({"ok":true,"op":"browser-policy-remove","file":"rpchat-alice.json","entries":[{"path":"/etc/x/policies/managed/rpchat-alice.json","action":"skipped","reason":"Read-only file system (os error 30)"}],"complete":false}),
         );
     }
 

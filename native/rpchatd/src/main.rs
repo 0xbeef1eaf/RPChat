@@ -61,6 +61,7 @@ mod logging {
     macro_rules! log_debug { ($($arg:tt)*) => { $crate::logging::log($crate::logging::Level::Debug, format!($($arg)*)) }; }
 }
 
+mod browser_policy;
 mod chain;
 mod crypto_keys;
 mod devices;
@@ -90,6 +91,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use browser_policy::{BrowserPolicyWriter, PolicyUser};
 use chain::ChainError;
 use crypto_keys::CryptoKeyStore;
 use guard::{AttemptLimiter, GuardAttempt, GuardHooks, GuardInfo, GuardPaths, ParserOp};
@@ -409,6 +411,8 @@ pub struct Daemon {
     drop_in_dir: PathBuf,
     /// Per-uid encryption key histories for `sdk.crypto` (`crypto_keys.rs`).
     crypto_keys: Mutex<CryptoKeyStore>,
+    /// Per-user Chromium managed policy for the app's extension (`browser_policy.rs`).
+    browser_policy: BrowserPolicyWriter,
 }
 
 /// A connection receiving pushed `{ "ev": … }` lines.
@@ -460,6 +464,7 @@ impl Daemon {
             remote_state: Mutex::new(RemoteState::default()),
             drop_in_dir: default_drop_in_dir(&scratch),
             crypto_keys: Mutex::new(CryptoKeyStore::new(default_crypto_keys_dir(&scratch))),
+            browser_policy: default_browser_policy(&scratch),
         }
     }
 
@@ -1146,6 +1151,34 @@ impl Daemon {
                     active_key_id,
                 })
             }
+            Request::BrowserPolicyInstall {
+                extension_id,
+                update_url,
+                port,
+                extra_policy_dirs,
+            } => {
+                let user = self.policy_user(ctx.peer.uid);
+                let managed = self.is_managed();
+                let result = self.browser_policy.install(
+                    &user,
+                    &extension_id,
+                    &update_url,
+                    port,
+                    &extra_policy_dirs,
+                    managed,
+                );
+                log_browser_policy("install", peer, &result);
+                Ok(OkPayload::BrowserPolicyInstall { report: result? })
+            }
+            Request::BrowserPolicyRemove { extra_policy_dirs } => {
+                let user = self.policy_user(ctx.peer.uid);
+                let managed = self.is_managed();
+                let result = self
+                    .browser_policy
+                    .remove(&user, &extra_policy_dirs, managed);
+                log_browser_policy("remove", peer, &result);
+                Ok(OkPayload::BrowserPolicyRemove { report: result? })
+            }
             Request::CryptoRotateKey => {
                 let (keys, active_key_id) = self.crypto_keys().rotate(ctx.peer.uid)?;
                 log_info!("crypto key rotated for {peer}");
@@ -1432,6 +1465,27 @@ impl Daemon {
     /// The policy this machine enforces and where it came from. A sealed machine enforces the
     /// sealed copy — the file on disk is a cache of it, not the source of truth — so an edit
     /// there changes nothing until the daemon is given a code.
+    /// Whether a policy is in force: a sealed one, a readable file, or a file that is there but
+    /// broken (failing closed, like the lock limits do).
+    fn is_managed(&self) -> bool {
+        if self.seal().is_some() {
+            return true;
+        }
+        !matches!(self.policy().load(), Ok(None))
+    }
+
+    /// The peer as `browser_policy` needs it: name and primary group from passwd.
+    fn policy_user(&self, uid: u32) -> PolicyUser {
+        PolicyUser {
+            uid,
+            name: (self.hooks.user_name)(uid),
+            gid: nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid))
+                .ok()
+                .flatten()
+                .map(|u| u.gid.as_raw()),
+        }
+    }
+
     fn effective_policy(&self) -> (Option<Value>, &'static str) {
         if let Some(seal) = self.seal() {
             return (Some(seal.policy), "seal");
@@ -2413,6 +2467,47 @@ fn default_drop_in_dir(scratch: &Path) -> PathBuf {
         scratch.join("dropin")
     } else {
         PathBuf::from(DEFAULT_DROP_IN_DIR)
+    }
+}
+
+/// One journal line per browser-policy request, with every file it touched.
+fn log_browser_policy(
+    what: &str,
+    peer: &str,
+    result: &DaemonResult<browser_policy::BrowserPolicyReport>,
+) {
+    match result {
+        Ok(report) => {
+            let summary: Vec<String> = report
+                .entries
+                .iter()
+                .filter(|e| e.action != browser_policy::EntryAction::Absent)
+                .map(|e| match &e.reason {
+                    Some(r) => format!("{} {:?} ({r})", e.path, e.action),
+                    None => format!("{} {:?}", e.path, e.action),
+                })
+                .collect();
+            log_info!(
+                "browser policy {what} for {peer}: {}{}",
+                if summary.is_empty() {
+                    "nothing to do".to_string()
+                } else {
+                    summary.join(", ")
+                },
+                if report.complete { "" } else { " (incomplete)" }
+            );
+        }
+        Err(e) => log_warn!("browser policy {what} from {peer} refused: {e}"),
+    }
+}
+
+fn default_browser_policy(scratch: &Path) -> BrowserPolicyWriter {
+    if cfg!(test) {
+        let root = scratch.join("browser");
+        let _ = fs::create_dir_all(&root);
+        BrowserPolicyWriter::new(root, Box::new(|_, _| Ok(())))
+    } else {
+        BrowserPolicyWriter::real()
     }
 }
 
@@ -5879,6 +5974,60 @@ mod tests {
             server.daemon.handle(Request::Subscribe { events: vec!["guard-attempt".into()] }, &mut ctx),
             Response::Err(e) if e.code == ErrorCode::Invalid
         ));
+    }
+
+    #[test]
+    fn browser_policy_is_written_for_the_peer_and_kept_on_a_managed_machine() {
+        let url = "http://127.0.0.1:47821/extension/update.xml";
+        let install = |id: &str| Request::BrowserPolicyInstall {
+            extension_id: id.into(),
+            update_url: url.into(),
+            port: 47821,
+            extra_policy_dirs: Vec::new(),
+        };
+        let id = "abcdefghijklmnopabcdefghijklmnop";
+        let server = TestServer::start(fake_devices(), FakeInjector::default(), None);
+        let mut alice = ConnCtx::test(4242, 1);
+        let res = server.daemon.handle(install(id), &mut alice);
+        let Response::Ok(protocol::OkResponse {
+            payload: OkPayload::BrowserPolicyInstall { report },
+            ..
+        }) = res
+        else {
+            panic!("expected browser-policy-install, got {res:?}");
+        };
+        assert!(report.complete, "{report:?}");
+        // Named after the peer's uid (4242 has no passwd entry here), never a field.
+        assert_eq!(report.file, "rpchat-uid-4242.json");
+        assert_eq!(report.entries.len(), 2);
+        let removed = server.daemon.handle(
+            Request::BrowserPolicyRemove {
+                extra_policy_dirs: Vec::new(),
+            },
+            &mut alice,
+        );
+        assert!(matches!(removed, Response::Ok(_)), "{removed:?}");
+
+        // With a policy file in place, removal is refused.
+        let managed = TestServer::start(
+            fake_devices(),
+            FakeInjector::default(),
+            Some(r#"{"version":1}"#),
+        );
+        assert!(matches!(
+            managed.daemon.handle(install(id), &mut alice),
+            Response::Ok(_)
+        ));
+        let refused = managed.daemon.handle(
+            Request::BrowserPolicyRemove {
+                extra_policy_dirs: Vec::new(),
+            },
+            &mut alice,
+        );
+        assert!(
+            matches!(&refused, Response::Err(e) if e.code == ErrorCode::Policy),
+            "{refused:?}"
+        );
     }
 
     #[test]

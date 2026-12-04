@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { AppSettings, DaemonEvent, DaemonStatus, DevRules, GuardAttempt, GuardAttemptRecord, GuardStatus, PolicyFile, RemoteInfo, RuntimeInfo, SealInfo, SealMode, SystemInstallStatus, SystemIntegrationStatus, TamperRecord } from '@rp/shared';
+import type { AppSettings, BrowserPolicyReport, DaemonEvent, DaemonStatus, DevRules, GuardAttempt, GuardAttemptRecord, GuardStatus, PolicyFile, RemoteInfo, RuntimeInfo, SealInfo, SealMode, SystemInstallStatus, SystemIntegrationStatus, TamperRecord } from '@rp/shared';
 import { DEFAULT_APP_RESTRICTIONS, DEFAULT_DEV_RULES, DEFAULT_SEAL_INFO, RpError, SYSTEM_GROUP, SYSTEM_INSTALL_DIR } from '@rp/shared';
 import type { DaemonClient } from './daemon-client.js';
 import type { PolicyWatcher } from './policy.js';
@@ -260,6 +260,36 @@ export function parseExtraPolicyDirs(dirs: string[] | undefined): string[] {
     if (!out.includes(dir)) out.push(dir);
   }
   return out;
+}
+
+/** The daemon's report in the installer's own `[ok]`/`[skip]`/`[warn]` style, for the same output pane. */
+export function browserPolicyReportText(what: 'install' | 'remove', report: BrowserPolicyReport): string {
+  const lines = [`rpchat browser policy: ${what} (rpchatd)`];
+  for (const entry of report.entries) {
+    switch (entry.action) {
+      case 'written':
+        lines.push(`[ok]   wrote ${entry.path}`);
+        break;
+      case 'unchanged':
+        lines.push(`[skip] ${entry.path} is up to date`);
+        break;
+      case 'removed':
+        lines.push(`[ok]   removed ${entry.path}`);
+        break;
+      case 'absent':
+        lines.push(`[skip] ${entry.path} absent`);
+        break;
+      case 'skipped':
+        lines.push(`[warn] ${entry.path}: ${entry.reason ?? 'not handled'}`);
+        break;
+    }
+  }
+  for (const note of report.notes ?? []) lines.push(`[warn] ${note}`);
+  if (report.complete) {
+    lines.push(`[ok]   browser policy ${what === 'install' ? 'installed' : 'removed'}`);
+    if (what === 'install') lines.push('       Chromium-based browsers pick the policy up within minutes or at their next start (chrome://policy → Reload policies).');
+  }
+  return `${lines.join('\n')}\n`;
 }
 
 function extraPolicyDirArgs(dirs: string[] | undefined): string[] {
@@ -613,31 +643,90 @@ export class SystemIntegration {
 
   /**
    * Write the Chromium managed policy that force-installs the bundled extension from the app's
-   * loopback update URL (`install.sh --browser-only --browser-extension … --browser-update-url …
-   * --browser-port …`, through pkexec; Linux only). The id is per user, so this never runs from
-   * the package's post-install, and the installer writes one file for `--user` alone.
+   * loopback update URL (Linux only). The id is per user, so this never runs from the package's
+   * post-install, and the file is this user's alone.
+   *
+   * `rpchatd` writes it when it can (`browser-policy-install`: no password prompt). The installer
+   * through pkexec (`install.sh --browser-only --browser-extension … --browser-update-url …
+   * --browser-port …`) is the fallback: no daemon, a daemon older than the op, a refusal (a
+   * managed machine, a directory it will not touch), or a report with skipped directories — a
+   * browser policy directory the daemon's unit keeps read-only. Its output follows the daemon's.
    */
   async installBrowserPolicy(input: { extensionId: string; updateUrl: string; port: number; extraPolicyDirs?: string[] }, onOutput?: (chunk: string) => void): Promise<{ ok: boolean; output: string }> {
     if (!/^[a-p]{32}$/.test(input.extensionId)) throw new RpError('INVALID_ARGUMENT', 'extensionId must be 32 letters a–p');
     if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/extension\/update\.xml$/.test(input.updateUrl)) throw new RpError('INVALID_ARGUMENT', 'updateUrl must be the app\'s loopback update URL');
     if (!Number.isInteger(input.port) || input.port < 1 || input.port > 65535) throw new RpError('INVALID_ARGUMENT', 'port must be 1..65535');
+    const extraPolicyDirs = parseExtraPolicyDirs(input.extraPolicyDirs);
+    this.requireLinux('browser policy');
+    const viaDaemon = await this.browserPolicyViaDaemon('install', () => this.deps.daemon.browserPolicyInstall({ extensionId: input.extensionId, updateUrl: input.updateUrl, port: input.port, extraPolicyDirs }), onOutput);
+    if ('done' in viaDaemon) return viaDaemon.done;
     return this.runInstaller(
       [
         '--browser-only', '--browser-extension', input.extensionId, '--browser-update-url', input.updateUrl, '--browser-port', String(input.port),
-        ...extraPolicyDirArgs(input.extraPolicyDirs),
+        ...extraPolicyDirArgs(extraPolicyDirs),
       ],
       'browser policy',
       onOutput,
+      viaDaemon.preface,
     );
   }
 
-  /** Remove this user's policy files (pkexec; Linux only), including those in `extraPolicyDirs`. Other users' are left alone. */
+  /**
+   * Remove this user's policy files (Linux only), including those in `extraPolicyDirs`. Other
+   * users' are left alone. Through `rpchatd` when it can, the installer (pkexec) otherwise — see
+   * `installBrowserPolicy`; a managed machine's daemon refuses, so there it is always the installer.
+   */
   async removeBrowserPolicy(extraPolicyDirs?: string[], onOutput?: (chunk: string) => void): Promise<{ ok: boolean; output: string }> {
-    return this.runInstaller(['--remove-browser-policy', ...extraPolicyDirArgs(extraPolicyDirs)], 'browser policy removal', onOutput);
+    const dirs = parseExtraPolicyDirs(extraPolicyDirs);
+    this.requireLinux('browser policy removal');
+    const viaDaemon = await this.browserPolicyViaDaemon('remove', () => this.deps.daemon.browserPolicyRemove(dirs), onOutput);
+    if ('done' in viaDaemon) return viaDaemon.done;
+    return this.runInstaller(['--remove-browser-policy', ...extraPolicyDirArgs(dirs)], 'browser policy removal', onOutput, viaDaemon.preface);
   }
 
-  private async runInstaller(extraArgs: string[], what: string, onOutput?: (chunk: string) => void): Promise<{ ok: boolean; output: string }> {
+  private requireLinux(what: string): void {
     if (this.deps.platform !== 'linux') throw new RpError('CAPABILITY_FAILED', `${what[0]!.toUpperCase()}${what.slice(1)} is only available on Linux`);
+  }
+
+  /**
+   * Ask the daemon first. `done` when it handled every directory; otherwise `preface` — what it
+   * did and why the installer has to run — goes in front of the installer's output.
+   */
+  private async browserPolicyViaDaemon(
+    what: 'install' | 'remove',
+    call: () => Promise<BrowserPolicyReport>,
+    onOutput?: (chunk: string) => void,
+  ): Promise<{ done: { ok: boolean; output: string } } | { preface: string }> {
+    if (!(await this.deps.daemon.isAvailable())) {
+      this.deps.logger.info(`[system] browser policy ${what}: rpchatd is not reachable, using the installer`);
+      return { preface: '' };
+    }
+    let report: BrowserPolicyReport;
+    try {
+      report = await call();
+    } catch (err) {
+      const message = (err as Error).message;
+      this.deps.logger.info(`[system] browser policy ${what} through rpchatd failed (${message}); using the installer`);
+      const outdated = err instanceof RpError && (err.details as { op?: string } | undefined)?.op !== undefined;
+      const preface = outdated
+        ? `[skip] rpchatd is older than this app and cannot write the browser policy; the installer does it (update the system integration under Settings → System to skip this prompt)\n`
+        : `[warn] rpchatd: ${message}\n       Falling back to the installer (administrator password).\n`;
+      onOutput?.(preface);
+      return { preface };
+    }
+    const output = browserPolicyReportText(what, report);
+    for (const line of output.split('\n')) if (line.trim()) this.deps.logger.info(`[system:browser-policy] ${line.trimEnd()}`);
+    if (report.complete) {
+      onOutput?.(output);
+      return { done: { ok: true, output } };
+    }
+    const preface = `${output}[warn] rpchatd could not reach every policy directory; the installer finishes the job (administrator password).\n`;
+    onOutput?.(preface);
+    return { preface };
+  }
+
+  private async runInstaller(extraArgs: string[], what: string, onOutput?: (chunk: string) => void, preface = ''): Promise<{ ok: boolean; output: string }> {
+    this.requireLinux(what);
     const installer = await this.stageInstaller();
     const args = [installer, ...extraArgs, '--user', this.userName()];
     this.deps.logger.info(`[system] pkexec ${args.join(' ')}`);
@@ -650,9 +739,10 @@ export class SystemIntegration {
     try {
       const result = await this.run('pkexec', args, collect);
       if (result.code !== 0 && output.trim().length === 0) output = result.stderr || `pkexec exited with ${result.code}`;
-      return { ok: result.code === 0, output };
+      return { ok: result.code === 0, output: preface + output };
     } catch (err) {
-      throw new RpError('CAPABILITY_FAILED', `Cannot run pkexec: ${(err as Error).message} (install polkit, or run "sudo ${installer} ${extraArgs.join(' ')}" yourself)`);
+      const before = preface.trim() ? `${preface.trim()}\n` : '';
+      throw new RpError('CAPABILITY_FAILED', `${before}Cannot run pkexec: ${(err as Error).message} (install polkit, or run "sudo ${installer} ${extraArgs.join(' ')}" yourself)`);
     }
   }
 
