@@ -39,7 +39,6 @@ pub enum KeyboardMode {
     None = 0,
     #[allow(dead_code)]
     Exclusive = 1,
-    #[allow(dead_code)]
     OnDemand = 2,
 }
 

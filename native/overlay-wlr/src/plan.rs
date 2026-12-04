@@ -37,6 +37,8 @@ pub struct OverlaySettings {
     pub content_padding: f64,
     pub opacity: f64,
     pub click_through: bool,
+    /// The page wants keyboard focus when clicked (see `ShowParams::keyboard`).
+    pub keyboard: bool,
     pub namespace: String,
     /// Last `{ type: "content-size", width, height }` reported by the page.
     pub content_size: Option<(f64, f64)>,
@@ -59,6 +61,7 @@ impl OverlaySettings {
             content_padding: finite_non_negative(show.content_padding),
             opacity: show.opacity,
             click_through: show.click_through,
+            keyboard: show.keyboard,
             namespace: show
                 .namespace
                 .clone()
@@ -106,9 +109,7 @@ impl OverlaySettings {
             // the old content height until the page re-renders, and the surface goes out of shape.
             if w > 0.0 && self.width > 0.0 && w != self.width {
                 let scale = w / self.width;
-                self.content_size = self
-                    .content_size
-                    .map(|(cw, ch)| (cw * scale, ch * scale));
+                self.content_size = self.content_size.map(|(cw, ch)| (cw * scale, ch * scale));
             }
             self.width = w;
         }
@@ -162,6 +163,8 @@ pub struct OverlayPlan {
     pub monitor_index: Option<usize>,
     pub opacity: f64,
     pub click_through: bool,
+    /// Keyboard focus on click: the page asked for it and the surface takes pointer input.
+    pub keyboard: bool,
     pub namespace: String,
 }
 
@@ -325,6 +328,7 @@ pub fn plan(settings: &OverlaySettings, monitors: &[MonitorInfo]) -> OverlayPlan
         monitor_index,
         opacity,
         click_through: settings.click_through,
+        keyboard: settings.keyboard && !settings.click_through,
         namespace: settings.namespace.clone(),
     }
 }
@@ -756,6 +760,23 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_only_when_asked_and_not_click_through() {
+        let m = fixture_monitors();
+        assert!(!plan(&show(r#"{"id":"a","url":"u"}"#), &m).keyboard);
+        let mut s = show(r#"{"id":"a","url":"u","keyboard":true}"#);
+        assert!(plan(&s, &m).keyboard);
+        s.apply(&patch(r#"{"clickThrough":true}"#));
+        assert!(
+            !plan(&s, &m).keyboard,
+            "a click-through surface can never be clicked into"
+        );
+        s.apply(&patch(r#"{"clickThrough":false}"#));
+        assert!(plan(&s, &m).keyboard);
+        let s = show(r#"{"id":"a","url":"u","keyboard":true,"clickThrough":true}"#);
+        assert!(!plan(&s, &m).keyboard);
+    }
+
+    #[test]
     fn update_patch_merges() {
         let m = fixture_monitors();
         let mut s =
@@ -904,6 +925,7 @@ mod random_anchor_tests {
             content_padding: 0.0,
             opacity: 1.0,
             click_through: false,
+            keyboard: false,
             namespace: "rp".into(),
             content_size: None,
         }

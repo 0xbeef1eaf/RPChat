@@ -224,6 +224,8 @@ impl Overlay {
                     .map(|p| p.click_through)
                     .unwrap_or(false);
                 o.apply_input_shape(click_through);
+                let keyboard = o.last_plan.borrow().as_ref().is_some_and(|p| p.keyboard);
+                o.apply_keyboard(keyboard);
             }
         });
 
@@ -444,6 +446,7 @@ impl Overlay {
 
         w.set_opacity(next.opacity);
         self.apply_input_shape(next.click_through);
+        self.apply_keyboard(next.keyboard);
 
         *self.last_plan.borrow_mut() = Some(next);
     }
@@ -456,8 +459,19 @@ impl Overlay {
         } else {
             self.window.input_shape_combine_region(None);
         }
-        // Overlays never take keyboard focus in either mode.
-        self.window.set_keyboard_mode(KeyboardMode::None);
+    }
+
+    /// Media never takes keyboard focus. A page that asked for it (a widget with fields to type
+    /// into) gets it on demand: the compositor focuses the surface when the user clicks into it and
+    /// hands focus back when they click elsewhere, so showing one never steals focus by itself.
+    fn apply_keyboard(&self, keyboard: bool) {
+        self.window.set_accept_focus(keyboard);
+        self.webview.set_can_focus(keyboard);
+        self.window.set_keyboard_mode(if keyboard {
+            KeyboardMode::OnDemand
+        } else {
+            KeyboardMode::None
+        });
     }
 }
 
