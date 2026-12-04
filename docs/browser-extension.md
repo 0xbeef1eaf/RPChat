@@ -235,9 +235,13 @@ The file itself (`apps/desktop/src/main/browser/policy.ts` builds the same JSON)
 {
   "ExtensionInstallForcelist": ["<id>;http://127.0.0.1:47821/extension/update.xml"],
   "ExtensionInstallSources": ["http://127.0.0.1:47821/*"],
+  "LoopbackNetworkAllowedForUrls": ["*"],
+  "LocalNetworkAccessAllowedForUrls": ["*"],
   "3rdparty": { "extensions": { "<id>": { "policy": { "port": 47821 } } } }
 }
 ```
+
+`LoopbackNetworkAllowedForUrls` allows Chromium's Loopback Network permission (`settings/content/loopbackNetwork`) so pages can load pack assets from `127.0.0.1` without local-network prompts; `LocalNetworkAccessAllowedForUrls` is included alongside it as the broader fallback for older Chromium builds before the permission split.
 
 The `3rdparty` block lands in the extension's `chrome.storage.managed` as written (Chromium
 passes the JSON through and checks it against the extension's `schema.json`); the nested

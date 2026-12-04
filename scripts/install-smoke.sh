@@ -230,6 +230,8 @@ check "another user's policy is left alone" test -f "$BP/rpchat-nobody.json"
 check "root owns it" test "$(stat -c %U "$POLICY_FILE")" = root
 check "no access for anyone else" test "$(stat -c %a "$POLICY_FILE" | sed 's/.*\(.\)$/\1/')" = 0
 check "it force-installs the extension from the app" grep -q "$EXT_ID;$EXT_URL" "$POLICY_FILE"
+check "it allows loopback network access" grep -q '"LoopbackNetworkAllowedForUrls": \["\*"\]' "$POLICY_FILE"
+check "it allows local network access fallback" grep -q '"LocalNetworkAccessAllowedForUrls": \["\*"\]' "$POLICY_FILE"
 check "it carries no home page (a character's to set)" bash -c "! grep -q Homepage '$POLICY_FILE'"
 if [ "$POLICY_USER" != root ] && command -v runuser >/dev/null 2>&1; then
   check "$POLICY_USER can read their own policy" runuser -u "$POLICY_USER" -- test -r "$POLICY_FILE"
