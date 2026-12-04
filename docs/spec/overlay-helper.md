@@ -33,7 +33,7 @@ stdin → helper (requests). Every request may carry `"seq": n`; responses echo 
 |---|---|---|
 | `hello` | `version: 1` | `{ ev: "ready", version, features: { layers: [...4], opacity, clickThrough, exactPosition: true, video: true } }` |
 | `monitors` | – | `{ ev: "monitors", monitors: [MonitorInfo] }` — GDK monitors: `id` = `"<index>"`, `name` = model or connector when available, geometry = **work area** in logical px, `scale`, `primary` (index 0 or GDK primary), `hasCursor` from the pointer device position |
-| `show` | `id, url, layer, anchor, marginPx, x?, y?, monitor?, width, height?, maxHeight?, contentPadding? (default 24, added to a page-reported content height), opacity, clickThrough, namespace?` | `{ ev: "shown", id }` after the window is mapped; the page size is fixed to `width`×`height` (height default `maxHeight`, else 320, until the page reports `content-size`, see below) |
+| `show` | `id, url, layer, anchor, marginPx, x?, y?, monitor?, width, height?, maxHeight?, contentPadding? (default 24, added to a page-reported content height), opacity, clickThrough, keyboard? (default false), namespace?` | `{ ev: "shown", id }` after the window is mapped; the page size is fixed to `width`×`height` (height default `maxHeight`, else 320, until the page reports `content-size`, see below) |
 | `update` | `id, patch: { layer?, anchor?, marginPx?, x?, y?, monitor?, width?, height?, maxHeight?, opacity?, clickThrough? }` | `{ ev: "updated", id }` |
 | `js` | `id, script` | `{ ev: "js-done", id }` — runs the script in that overlay's web view (used to forward `MediaCommand`s to the page) |
 | `close` | `id` | `{ ev: "closed", id }` |
@@ -55,8 +55,11 @@ Field semantics
   GDK monitor matching index, else name, else the one whose geometry contains `(x, y)`, else default.
 - `opacity`: `gtk_widget_set_opacity` on the window.
 - `clickThrough`: empty input shape on the window (`gtk_widget_input_shape_combine_region` with an empty
-  `cairo::Region`) and `gtk_layer_set_keyboard_mode(None)`; false restores the full shape. Keyboard mode is
-  always `None` (overlays never take keyboard focus).
+  `cairo::Region`); false restores the full shape.
+- `keyboard`: the page takes typed input. The app sets it for widgets only. While the overlay is not
+  click-through its keyboard mode is `OnDemand`: the compositor focuses it when the user clicks into it
+  and takes focus back when they click elsewhere, so showing one never steals focus. Every other overlay
+  (and a click-through widget) stays `None`: media never takes keyboard focus.
 - `namespace` (default `rp-overlay`) → `gtk_layer_set_namespace`, so users can target it with Hyprland
   `layerrule`s. Exclusive zone is always 0.
 - Window: `set_app_paintable(true)`, RGBA visual when available, decorated false, web view background
