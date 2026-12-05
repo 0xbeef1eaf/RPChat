@@ -1,13 +1,9 @@
 name: CI
 
-# Pull requests get one run, not two: a branch push and its PR used to fire this
-# workflow separately for the same commit. `main` runs it as well so the caches
-# below are written on the default branch — GitHub only lets a branch restore
-# caches from itself or from the default branch, so without this every PR
-# started cold and recompiled the Rust helper from scratch.
+# Pull requests only. A push to `main` is covered by the Release workflow, which builds, tests and
+# packages the commit before publishing it (and is also what writes the shared Rust and Electron
+# caches on the default branch that pull requests restore from).
 on:
-  push:
-    branches: [main]
   pull_request:
 
 # Only ever reads the repository: nothing here needs a writable token, and saying so
