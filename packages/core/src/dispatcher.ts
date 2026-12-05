@@ -12,7 +12,7 @@ import type {
   LoadedPack,
   SerializedError,
 } from '@rp/shared';
-import { HOME_ASSET_PREFIX, REMOTE_ASSET_PREFIX, RpError, characterRef, homeAsset, serializeError, redactCallArgs } from '@rp/shared';
+import { HOME_ASSET_PREFIX, REMOTE_ASSET_PREFIX, RpError, characterRef, homeAsset, parseAssetSource, serializeError, redactCallArgs } from '@rp/shared';
 import { coerceAssetArg } from './assets.js';
 import type { RemoteAssetLookup } from './services/media-sources.js';
 import type { AuditService } from './services/audit.js';
@@ -41,12 +41,15 @@ export interface DispatcherOptions {
  * items from the download cache the same way; `sdk.wallpaper` hands a path to the user's wallpaper
  * command and takes pack assets only.
  */
-const ASSET_ARG_METHODS: Record<string, { kinds: readonly AssetKind[]; home: boolean; remote: boolean }> = {
+const ASSET_ARG_METHODS: Record<string, { kinds: readonly AssetKind[]; home: boolean; remote: boolean; homeFallback?: boolean }> = {
   'media.showImage': { kinds: ['image'], home: true, remote: true },
   'media.playVideo': { kinds: ['video'], home: true, remote: true },
   'media.playAudio': { kinds: ['audio'], home: true, remote: true },
   'media.overlay': { kinds: ['image', 'video'], home: true, remote: true },
   'wallpaper.set': { kinds: ['image'], home: false, remote: false },
+  // A plain path that is not in the pack is looked for in the character home (a photo the user dropped there).
+  'vision.look': { kinds: ['image', 'video'], home: true, remote: true, homeFallback: true },
+  'vision.meta': { kinds: ['image'], home: true, remote: true, homeFallback: true },
 };
 
 /** "an image", "an image or video" — for the message naming what a method accepts. */
@@ -274,7 +277,15 @@ export class CapabilityDispatcher implements CapabilityInvoker {
     if (wanted) {
       const pack = this.packs?.tryGetLoaded(context.packId);
       if (!pack) throw new RpError('NOT_FOUND', `Pack "${context.packId}" is not installed`, { packId: context.packId });
-      const ref = coerceAssetArg(pack, args[0], { home: wanted.home, ...(wanted.remote && this.remote ? { remote: this.remote } : {}), call: `sdk.${key}` });
+      const coerce = (arg: unknown) => coerceAssetArg(pack, arg, { home: wanted.home, ...(wanted.remote && this.remote ? { remote: this.remote } : {}), call: `sdk.${key}` });
+      let ref: ReturnType<typeof coerceAssetArg>;
+      try {
+        ref = coerce(args[0]);
+      } catch (err) {
+        const plain = typeof args[0] === 'string' && parseAssetSource(args[0]).source === 'pack';
+        if (!wanted.homeFallback || !plain || !(err instanceof RpError) || err.code !== 'NOT_FOUND') throw err;
+        ref = coerce(homeAsset(args[0] as string));
+      }
       if (!wanted.kinds.includes(ref.kind)) {
         throw new RpError('INVALID_ARGUMENT', `sdk.${key} needs ${kindPhrase(wanted.kinds)} asset; "${ref.path}" is ${ref.kind}`, {
           path: ref.path,

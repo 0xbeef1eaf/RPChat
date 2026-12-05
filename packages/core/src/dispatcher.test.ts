@@ -166,6 +166,27 @@ describe('CapabilityDispatcher', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it('lets sdk.vision take pack, home and plain home paths, images and videos only', async () => {
+    const luna = await loadPack(LUNA_DIR);
+    const packs = { tryGetLoaded: (id: string) => (id === LUNA_ID ? luna : undefined) };
+    const calls: Json[][] = [];
+    const { dispatcher } = setup('allow', { moduleId: 'vision', invoke: async (_m, args) => { calls.push(args); return null; } }, packs);
+    const ctx = { ...context, packId: LUNA_ID, packRoot: luna.root };
+    const clip = { source: 'home', path: 'webcam/clip.mp4', kind: 'video', mime: 'video/mp4', bytes: 10 };
+
+    expect(await dispatcher.invoke({ callId: '1', module: 'vision', method: 'look', args: ['images/luna-wave.png', { question: 'q' }], context: ctx })).toMatchObject({ ok: true });
+    expect(await dispatcher.invoke({ callId: '2', module: 'vision', method: 'look', args: [clip as unknown as Json], context: ctx })).toMatchObject({ ok: true });
+    // A plain path the pack does not have is a file the user dropped into the character home.
+    expect(await dispatcher.invoke({ callId: '3', module: 'vision', method: 'look', args: ['public-proof/IMG_1.jpg'], context: ctx })).toMatchObject({ ok: true });
+    expect(await dispatcher.invoke({ callId: '4', module: 'vision', method: 'meta', args: ['public-proof/IMG_1.jpg'], context: ctx })).toMatchObject({ ok: true });
+    expect(calls).toEqual([['media/images/luna-wave.png', { question: 'q' }], ['home:webcam/clip.mp4'], ['home:public-proof/IMG_1.jpg'], ['home:public-proof/IMG_1.jpg']]);
+    // meta reads images only; neither takes audio, and the fallback never escapes the home.
+    expect(await dispatcher.invoke({ callId: '5', module: 'vision', method: 'meta', args: [clip as unknown as Json], context: ctx })).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } });
+    expect(await dispatcher.invoke({ callId: '6', module: 'vision', method: 'look', args: ['audio/chime.wav'], context: ctx })).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } });
+    expect(await dispatcher.invoke({ callId: '7', module: 'vision', method: 'look', args: ['../../etc/x.png'], context: ctx })).toMatchObject({ ok: false, error: { code: 'PATH_ESCAPE' } });
+    expect(calls).toHaveLength(4);
+  });
+
   it('refuses a character-home ref for sdk.wallpaper.set, which takes pack assets only', async () => {
     const luna = await loadPack(LUNA_DIR);
     const packs = { tryGetLoaded: (id: string) => (id === LUNA_ID ? luna : undefined) };

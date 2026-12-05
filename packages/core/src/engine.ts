@@ -24,6 +24,8 @@ import { CapabilityDispatcher } from './dispatcher.js';
 import { TypedEmitter } from './emitter.js';
 import { ChatHandler } from './handlers/chat.js';
 import { LlmHandler } from './handlers/llm.js';
+import type { VisionImage } from './handlers/llm.js';
+import type { VisionRequest, VisionResult, VisionSubject } from './vision.js';
 import { EventsHandler, MoodHandler, RoutineHandler } from './handlers/living.js';
 import { HelpHandler } from './handlers/help.js';
 import { MediaSourcesHandler } from './handlers/media-sources.js';
@@ -116,8 +118,11 @@ export class Engine {
   readonly hostEvents: { emit(event: HostEvent): void };
   /** Live event subscriptions (`IpcApi.events`). */
   readonly subscriptions: { list(sessionId?: string): Promise<EventSubscription[]>; remove(id: string): Promise<boolean> };
-  /** Vision helper for host handlers (`screen.look`). */
-  readonly llm: { describeImage(sessionId: string, pngBase64: string, question?: string): Promise<string> };
+  /** Vision helpers for host handlers (`screen.look`, `vision.look`). */
+  readonly llm: {
+    describeImage(sessionId: string, pngBase64: string, question?: string): Promise<string>;
+    look(sessionId: string, images: VisionImage[], request: VisionRequest, subject: VisionSubject): Promise<VisionResult>;
+  };
   readonly dispatcher: CapabilityDispatcher;
   readonly behaviours: BehaviourRunner;
   readonly actionLoop: ActionLoop;
@@ -339,7 +344,10 @@ export class Engine {
     this.packs.onPacksChanged(() => this.eventService.updateInterest());
     this.packs.onPacksChanged(() => this.library.invalidate());
     const llmHandler = this.dispatcher.handlerFor('llm') as LlmHandler;
-    this.llm = { describeImage: (sessionId, png, question) => llmHandler.describeImage(sessionId, png, question) };
+    this.llm = {
+      describeImage: (sessionId, png, question) => llmHandler.describeImage(sessionId, png, question),
+      look: (sessionId, images, request, subject) => llmHandler.look(sessionId, images, request, subject),
+    };
 
     this.capabilities = {
       list: () =>

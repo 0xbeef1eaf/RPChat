@@ -23,6 +23,7 @@ import { SystemSection } from '../components/settings/SystemSection';
 import { UpdatesSection } from '../components/settings/UpdatesSection';
 import { SensesSection } from '../components/settings/SensesSection';
 import { ProviderEditor } from '../components/settings/ProviderEditor';
+import { VisionFields } from '../components/settings/VisionFields';
 import { ConfirmDialog } from '../components/common/Modal';
 import { newId } from '../lib/ids';
 import { maskSecret } from '../lib/format';
@@ -424,6 +425,7 @@ export function SettingsView() {
             </select>
           </div>
         ) : null}
+        {settings.providers.length > 0 ? <VisionFields settings={settings} patch={patchSettings} /> : null}
       </section>
 
       <section className="section" hidden={tab !== 'general'}>

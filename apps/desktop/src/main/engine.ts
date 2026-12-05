@@ -10,7 +10,7 @@ import { MEDIA_SOURCES_MODULE_ID, createStandardRegistry } from '@rp/sdk';
 import { QuickJsRunner } from '@rp/sandbox';
 import { createProvider } from '@rp/llm';
 import type { AppSettings, DevRules, LoadedPack, PermissionDecision, PermissionRequest, Storage, UiPromptAnswer, UiPromptRequest } from '@rp/shared';
-import { SYSTEM_INSTALL_DIR } from '@rp/shared';
+import { SYSTEM_INSTALL_DIR, clampVisionMaxImagePx } from '@rp/shared';
 import { IPC_EVENT_CHANNELS, RpError, assetUrl, parseCharacterRef } from '@rp/shared';
 import { defaultSettings, mergeSettings } from '@rp/core';
 import { hasExecutable, spawnCapture } from './commands.js';
@@ -44,6 +44,8 @@ import { electronCapturer } from './capture.js';
 import { ProjectRegistry, keyFromAssetHost } from './editor/registry.js';
 import { EditorService } from './editor/service.js';
 import { electronImageReader } from './editor/images.js';
+import { VisionHandler } from './capabilities/vision.js';
+import { electronVisionImageReader } from './capabilities/vision-image.js';
 import { MediaTagger } from './editor/tagger.js';
 import { PluginRegistry } from './plugins/registry.js';
 import { PluginService } from './plugins/service.js';
@@ -394,6 +396,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     commands,
     capturer: electronCapturer(),
     preferTemplate: () => windowSystem === 'wayland',
+    maxPx: async () => clampVisionMaxImagePx((await settingsOf()).vision?.maxImagePx),
     tmpDir: path.join(opts.userData, 'tmp'),
     describeImage: (sessionId, png, question) => {
       const llm = phase2(engine).llm;
@@ -467,6 +470,20 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   const desktop = new DesktopHandler({ commands, ...(hypr ? { hypr } : {}), launchAllowlist: async () => (await settingsOf()).desktop.launchAllowlist, logger });
   const files = new FilesHandler({ userData: opts.userData, openPath: (p) => shell.openPath(p) });
   const webcam = new WebcamHandler({ commands, userData: opts.userData });
+  const vision = new VisionHandler({
+    packs,
+    homes,
+    remote,
+    settings: settingsOf,
+    readImage: electronVisionImageReader(),
+    look: (sessionId, images, request, subject) => {
+      const llm = phase2(engine).llm;
+      if (!llm?.look) throw unavailable('engine.llm.look');
+      return llm.look(sessionId, images, request, subject);
+    },
+    tmpDir: path.join(opts.userData, 'tmp'),
+    logger,
+  });
   const messaging = new MessagingHandler({ channels: async () => (await settingsOf()).messaging.channels, runCommand: (tpl, vars, label) => commands.runTemplate(tpl, vars, label) });
   // Credentials packs store with sdk.secrets / sdk.oauth: encrypted with the OS keyring, never handed back to pack code.
   const secretStore = new SecretStore({ file: path.join(opts.userData, 'secrets.json'), safeStorage, logger });
@@ -567,6 +584,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       files,
       messaging,
       webcam,
+      vision,
     ],
     permissionPrompter,
     appVersion: opts.appVersion,

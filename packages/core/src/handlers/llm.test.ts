@@ -6,6 +6,7 @@ import type { LlmHandlerOptions } from './llm.js';
 
 function handler(config: ProviderConfig | Error, onChat?: () => void): LlmHandler {
   const settings = {
+    get: async () => ({ vision: { localOnly: false, maxImagePx: 1024 }, debug: { showModelTraffic: false } }),
     resolveProvider: async () => {
       if (config instanceof Error) throw config;
       return config;

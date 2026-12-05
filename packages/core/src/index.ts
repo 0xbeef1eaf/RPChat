@@ -83,8 +83,21 @@ export { ChatHandler } from './handlers/chat.js';
 export { PackHandler } from './handlers/pack.js';
 export { StateHandler, STATE_MAX_KEYS, STATE_MAX_VALUE_BYTES, characterScope, sessionScope } from './handlers/state.js';
 export { TimersHandler, timerInfo, TIMER_MAX_DELAY_MS, TIMER_MIN_DELAY_MS } from './handlers/timers.js';
-export { LlmHandler, ASK_DEFAULT_MAX_TOKENS, ASK_MAX_TOKENS, ASK_TIMEOUT_MS, ASK_DEFAULT_SYSTEM } from './handlers/llm.js';
-export type { LlmHandlerOptions } from './handlers/llm.js';
+export { LlmHandler, ASK_DEFAULT_MAX_TOKENS, ASK_MAX_TOKENS, ASK_TIMEOUT_MS, ASK_DEFAULT_SYSTEM, VISION_TIMEOUT_MS, VISION_MAX_TOKENS } from './handlers/llm.js';
+export type { LlmHandlerOptions, VisionImage } from './handlers/llm.js';
+export {
+  buildVisionPrompt,
+  coerceAnswer,
+  coerceAnswerValue,
+  looksLikeRefusal,
+  parseVisionResponse,
+  validateAnswerSpec,
+  validateQuestion,
+  visionSchema,
+  VISION_ANSWER_MAX_KEYS,
+  VISION_QUESTION_MAX_CHARS,
+} from './vision.js';
+export type { VisionAnswerSpec, VisionAnswerType, VisionRequest, VisionResult, VisionSubject } from './vision.js';
 export { normalizeTimer, validateDelay, minDelayOf, TIMER_CODE_MAX_BYTES, TIMER_PROMPT_MAX, TIMER_LABEL_MAX } from './services/timers.js';
 export type { RunLaterOptions, TimerLimits } from './services/timers.js';
 export { SELF_WAKE_PREFIX, sensesLine } from './prompt.js';

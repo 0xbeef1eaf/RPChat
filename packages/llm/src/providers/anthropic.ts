@@ -136,6 +136,8 @@ export function fromAnthropicStopReason(reason: AnthropicStopReason | null | und
     case 'max_tokens':
     case 'model_context_window_exceeded':
       return 'max_tokens';
+    case 'refusal':
+      return 'refusal';
     default:
       return 'end';
   }

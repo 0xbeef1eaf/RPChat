@@ -32,6 +32,11 @@ export class SettingsService {
     if (next.defaultProviderId !== undefined && !next.providers.some((p) => p.id === next.defaultProviderId)) {
       delete next.defaultProviderId;
     }
+    if (next.vision.providerId !== undefined && !next.providers.some((p) => p.id === next.vision.providerId)) {
+      next.vision = { ...next.vision };
+      delete next.vision.providerId;
+      delete next.vision.model;
+    }
     if (!Number.isFinite(next.maxActionRounds) || next.maxActionRounds < 0) next.maxActionRounds = current.maxActionRounds;
     if (!Number.isFinite(next.maxActionRepairs) || next.maxActionRepairs < UNLIMITED) next.maxActionRepairs = current.maxActionRepairs;
     if (!Number.isFinite(next.contextTokenBudget) || next.contextTokenBudget < 1000) {

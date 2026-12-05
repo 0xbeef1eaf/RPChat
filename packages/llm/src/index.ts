@@ -36,6 +36,8 @@ export {
 } from './providers/openai-compatible.js';
 export {
   IMAGE_OMITTED_TEXT,
+  extractJsonObject,
+  isLocalProvider,
   parseToolInput,
   resolveSupportsVision,
   stringifyToolInput,

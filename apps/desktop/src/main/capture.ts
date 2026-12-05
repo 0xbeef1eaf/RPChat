@@ -13,8 +13,8 @@ export function fitWithin(width: number, height: number, maxPx: number): { width
 
 export function electronCapturer(): Capturer {
   return {
-    async capture(monitor: MonitorInfo) {
-      const size = fitWithin(Math.round(monitor.width * monitor.scale), Math.round(monitor.height * monitor.scale), SCREENSHOT_MAX_PX);
+    async capture(monitor: MonitorInfo, maxPx: number = SCREENSHOT_MAX_PX) {
+      const size = fitWithin(Math.round(monitor.width * monitor.scale), Math.round(monitor.height * monitor.scale), maxPx);
       const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size });
       if (sources.length === 0) return undefined;
       const source = sources.find((s) => s.display_id === monitor.id) ?? sources[monitor.index] ?? sources[0];
