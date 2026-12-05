@@ -1,21 +1,18 @@
 name: Release
 
-# Every push to main whose CI passed becomes a tagged release: v<major>.<minor>.<N> where
+# Every push to main becomes a tagged release: v<major>.<minor>.<N> where
 # major.minor come from the root package.json and N is the number of commits on main, so versions
 # are monotonic and need no version-bump commits. Linux installers (AppImage and deb, with the native layer-shell helper)
 # are attached with generated release notes straight from the build job (no Actions artifacts, so
 # the artifact storage quota cannot block a release). Windows and macOS builds are intentionally
 # not produced for now; re-add matrix entries here when they are wanted.
 
-# Gated on CI rather than on the push itself: a red main must not ship. `workflow_run` fires when
-# the CI run for a commit finishes, and runs the copy of this file on the default branch, so the
-# gate cannot be edited away from a pull request. The commit to release is
-# `workflow_run.head_sha` — the one CI actually tested — because a `workflow_run` checkout
-# otherwise defaults to whatever the default branch points at now, which may have moved on.
+# This is the only workflow that runs on a push to main (CI covers pull requests). The build job
+# typechecks and tests the commit before packaging, so a red main does not ship: the release step
+# only runs if every step before it passed.
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -29,13 +26,6 @@ jobs:
   version:
     name: Compute version
     runs-on: ubuntu-24.04
-    # A manual dispatch releases the default branch as it stands; a CI run only ever releases a
-    # successful push to main (pull-request runs and red runs are ignored).
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.head_branch == 'main' &&
-       github.event.workflow_run.conclusion == 'success')
     outputs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
@@ -45,7 +35,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.sha }}
       - id: v
         run: |
           base="$(node -p "require('./package.json').version")"
@@ -120,6 +110,7 @@ jobs:
         run: pnpm build
         env:
           RP_REQUIRE_NATIVE: '1'
+      - run: pnpm typecheck
       - run: pnpm test
       - name: Package
         run: pnpm --filter @rp/desktop exec electron-builder --publish never
