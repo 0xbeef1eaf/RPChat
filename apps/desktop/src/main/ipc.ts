@@ -29,7 +29,6 @@ import { IPC_EVENT_CHANNELS, RpError } from '@rp/shared';
 import type { Engine, Logger } from '@rp/core';
 import { resolveAssetUrl } from './asset-protocol.js';
 import { LAUNCHING_TEMPLATES, notConfigured } from './commands.js';
-import { fetchTelegramChats } from './capabilities/messaging.js';
 import type { AppServices } from './engine.js';
 import { phase2, unavailable } from './phase2.js';
 import { UI_SNAPSHOT_MAX_BYTES, parseUiSnapshot } from './session-state.js';
@@ -262,6 +261,7 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         }
         if (patch && patch.senses !== undefined) await services.senses.refresh().catch((err) => logger.warn('[senses] refresh failed', err));
         if (patch && patch.updates !== undefined) services.updates.refreshSchedule();
+        if (patch && patch.messaging !== undefined) await services.telegram.refresh().catch((err) => logger.warn('[telegram] refresh failed', err));
         return next;
       },
       testProvider: (_e, config: ProviderConfig) => engine.settings.testProvider(config),
@@ -308,7 +308,7 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         return services.commands.runTemplate(effective, vars, `test:${name}`);
       },
       defaultCommands: async () => services.commands.defaults(),
-      telegramChats: (_e, token: string) => fetchTelegramChats(requireString(token, 'token')),
+      telegramChats: (_e, token: string) => services.telegramChats(requireString(token, 'token')),
     },
     audit: {
       list: (_e, options) => engine.audit.list(options ?? {}),

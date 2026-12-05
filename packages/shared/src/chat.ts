@@ -27,6 +27,12 @@ export interface ChatMessage {
    * it and should survive.
    */
   turnId?: string;
+  /**
+   * For a user message that did not come from the chat box: the messaging channel it arrived on
+   * (a reply from the user's phone in a character's own Telegram thread). The reply to it goes
+   * back there too.
+   */
+  via?: MessageVia;
   /** Provider usage for the turn that produced this message. */
   usage?: { inputTokens: number; outputTokens: number };
   error?: SerializedError;
@@ -99,6 +105,16 @@ export interface QueuedMessage {
   sessionId: SessionId;
   text: string;
   queuedAt: string;
+  /** See `ChatMessage.via`. */
+  via?: MessageVia;
+}
+
+/** Where a user message came in from, when it was not typed into the app (`ChatMessage.via`). */
+export interface MessageVia {
+  /** The messaging channel's kind, e.g. `telegram`. */
+  kind: string;
+  /** The messaging channel's name in Settings → Integrations. */
+  channel: string;
 }
 
 /**
