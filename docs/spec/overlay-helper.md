@@ -33,7 +33,7 @@ stdin → helper (requests). Every request may carry `"seq": n`; responses echo 
 |---|---|---|
 | `hello` | `version: 1` | `{ ev: "ready", version, features: { layers: [...4], opacity, clickThrough, exactPosition: true, video: true } }` |
 | `monitors` | – | `{ ev: "monitors", monitors: [MonitorInfo] }` — GDK monitors: `id` = `"<index>"`, `name` = model or connector when available, geometry = **work area** in logical px, `scale`, `primary` (index 0 or GDK primary), `hasCursor` from the pointer device position |
-| `show` | `id, url, layer, anchor, marginPx, x?, y?, monitor?, width, height?, maxHeight?, contentPadding? (default 24, added to a page-reported content height), opacity, clickThrough, keyboard? (default false), namespace?` | `{ ev: "shown", id }` after the window is mapped; the page size is fixed to `width`×`height` (height default `maxHeight`, else 320, until the page reports `content-size`, see below) |
+| `show` | `id, url, layer, anchor, marginPx, x?, y?, monitor?, width, height?, maxHeight?, contentPadding? (default 24, added to a page-reported content height), opacity, clickThrough, keyboard? (default false), window? (default false), title?, namespace?` | `{ ev: "shown", id }` after the window is mapped; the page size is fixed to `width`×`height` (height default `maxHeight`, else 320, until the page reports `content-size`, see below) |
 | `update` | `id, patch: { layer?, anchor?, marginPx?, x?, y?, monitor?, width?, height?, maxHeight?, opacity?, clickThrough? }` | `{ ev: "updated", id }` |
 | `js` | `id, script` | `{ ev: "js-done", id }` — runs the script in that overlay's web view (used to forward `MediaCommand`s to the page) |
 | `close` | `id` | `{ ev: "closed", id }` |
@@ -56,7 +56,14 @@ Field semantics
 - `opacity`: `gtk_widget_set_opacity` on the window.
 - `clickThrough`: empty input shape on the window (`gtk_widget_input_shape_combine_region` with an empty
   `cairo::Region`); false restores the full shape.
-- `keyboard`: the page takes typed input. The app sets it for widgets only. While the overlay is not
+- `window`: an ordinary application window (xdg toplevel) instead of a layer-shell surface. The app
+  uses it for widgets. The compositor places and sizes it like any other window, so layer, anchor,
+  margins, monitor, opacity, click-through and `content-size` are ignored. It has the `title` given
+  (default "Widget"), no close button, an opaque background, takes focus like any window, and refuses
+  the compositor's close request (`delete-event` is stopped), so the user's close keybind does
+  nothing: only the app's `close` removes it. It gets no synthetic activation click (the page fills
+  the window edge to edge, so (1, 1) would land on the widget).
+- `keyboard`: the page takes typed input on a layer-shell overlay (widgets now use `window` instead). While the overlay is not
   click-through its keyboard mode is `OnDemand`: the compositor focuses it when the user clicks into it
   and takes focus back when they click elsewhere, so showing one never steals focus. Every other overlay
   (and a click-through widget) stays `None`: media never takes keyboard focus.

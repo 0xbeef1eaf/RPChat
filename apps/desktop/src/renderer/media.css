@@ -280,6 +280,20 @@ body {
   border: 0;
   background: #fff;
 }
+/* A widget in a window of its own: the whole window, no frame, no rounded card. */
+.widget-page.windowed {
+  position: fixed;
+  inset: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: #18181c;
+}
+.widget-page.windowed .widget-frame {
+  flex: 1 1 auto;
+  height: 100%;
+  background: #18181c;
+}
 
 /* ---------- draw page ---------- */
 .draw-page {

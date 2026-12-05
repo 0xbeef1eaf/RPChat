@@ -14,6 +14,13 @@ describe('widget page reducer', () => {
     expect(list[0]?.widget.html).toBe('<i>x</i>');
   });
 
+  it('show remembers whether the widget has a window of its own', () => {
+    expect(applyWidgetCommand([], { type: 'widget-show', id: 'w1', widget: spec, options: {} })[0]?.windowed).toBe(false);
+    const list = applyWidgetCommand([], { type: 'widget-show', id: 'w1', widget: spec, options: {}, windowed: true });
+    expect(list[0]?.windowed).toBe(true);
+    expect(applyWidgetCommand(list, { type: 'widget-update', id: 'w1', title: 'Timer' })[0]?.windowed).toBe(true);
+  });
+
   it('update merges html/title, reloads only when html changes, queues postMessage', () => {
     let list = applyWidgetCommand([], { type: 'widget-show', id: 'w1', widget: spec, options: {} });
     list = applyWidgetCommand(list, { type: 'widget-update', id: 'w1', title: 'Timer' });
