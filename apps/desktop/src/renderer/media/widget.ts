@@ -7,6 +7,8 @@ export interface WidgetEntry {
   id: MediaItemId;
   widget: WidgetSpec;
   options: OverlayOptions;
+  /** Shown in a window of its own: fills it, no close button, Escape does not dismiss it. */
+  windowed: boolean;
   /** Bumped when `html` changes so the iframe reloads. */
   revision: number;
   /** Messages queued for the iframe (delivered by the view, then acknowledged via `drainWidgetOutbox`). */
@@ -29,6 +31,7 @@ export function applyWidgetCommand(list: WidgetEntry[], command: WidgetCommand):
         id: command.id,
         widget: command.widget,
         options: command.options ?? {},
+        windowed: command.windowed === true,
         revision: existing ? existing.revision + 1 : 0,
         outbox: [],
         nextSeq: existing ? existing.nextSeq : 1,
