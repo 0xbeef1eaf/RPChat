@@ -86,7 +86,8 @@ export type LlmReasoningEffort = 'none' | 'low' | 'medium' | 'high' | 'max';
 /** Every level, weakest first — what the settings and auto-tag dialogs offer. */
 export const REASONING_EFFORTS: ReadonlyArray<LlmReasoningEffort> = ['none', 'low', 'medium', 'high', 'max'];
 
-export type StopReason = 'end' | 'tool_use' | 'max_tokens' | 'aborted';
+/** `refusal`: the provider says the model declined (Anthropic `refusal`, OpenAI `content_filter`). */
+export type StopReason = 'end' | 'tool_use' | 'max_tokens' | 'aborted' | 'refusal';
 
 export interface LlmUsage {
   inputTokens: number;
@@ -179,4 +180,36 @@ export interface ModelExchange {
   response?: { message: LlmMessage; stopReason: StopReason; usage: LlmUsage; model: string };
   /** Present when the call threw (aborts included). */
   error?: SerializedError;
+}
+
+/**
+ * Whether a provider runs on this machine or the local network: the mock provider, or an
+ * OpenAI-compatible endpoint whose host is loopback (`localhost`, `127.x`, `::1`), a private range
+ * (`10.x`, `172.16–31.x`, `192.168.x`, link-local, `fc00::/7`, `fe80::/10`) or an mDNS `.local`
+ * name. Anthropic and any other public host are cloud. A name that DNS might point anywhere (an
+ * internal hostname without a dot, say) counts as not local: the check never resolves anything.
+ */
+export function isLocalProvider(config: { kind: string; baseUrl?: string }): boolean {
+  if (config.kind === 'mock') return true;
+  if (config.kind !== 'openai-compatible' || !config.baseUrl) return false;
+  let host: string;
+  try {
+    host = new URL(config.baseUrl).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
+  }
+  if (host.includes(':')) {
+    if (host === '::1') return true;
+    const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(host);
+    if (mapped) return isLocalProvider({ kind: 'openai-compatible', baseUrl: `http://${mapped[1]}/` });
+    return /^f[cd][0-9a-f]{0,2}:/.test(host) || /^fe[89ab][0-9a-f]?:/.test(host);
+  }
+  return false;
 }

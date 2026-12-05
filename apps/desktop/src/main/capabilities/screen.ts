@@ -14,10 +14,10 @@ export const DRAW_MAX_SHAPES = 64;
 export const DRAW_DEFAULT_DURATION_MS = 15_000;
 const SHAPES: ReadonlySet<string> = new Set(['arrow', 'circle', 'rect', 'text', 'line']);
 
-/** A PNG capture of a monitor, already downscaled to ≤ 1280 px on the long edge. */
+/** A PNG capture of a monitor, already downscaled to ≤ `maxPx` (Settings → Providers → Vision) on the long edge. */
 export interface Capturer {
   /** Native capture (desktopCapturer); undefined when the platform cannot (Wayland). */
-  capture?(monitor: MonitorInfo): Promise<{ png: Buffer; width: number; height: number } | undefined>;
+  capture?(monitor: MonitorInfo, maxPx: number): Promise<{ png: Buffer; width: number; height: number } | undefined>;
   /** Downscale a PNG buffer (Electron nativeImage). */
   downscale(png: Buffer, maxPx: number): Promise<{ png: Buffer; width: number; height: number }>;
 }
@@ -28,6 +28,8 @@ export interface ScreenHandlerDeps {
   capturer: Capturer;
   /** Wayland needs the screenshot template instead of desktopCapturer. */
   preferTemplate(): boolean;
+  /** Longest side of the screenshot sent to the model (the vision "max image size"); default `SCREENSHOT_MAX_PX`. */
+  maxPx?(): Promise<number>;
   tmpDir: string;
   describeImage(sessionId: string, pngBase64: string, question: string | undefined): Promise<string>;
   logger: Pick<Console, 'warn' | 'debug'>;
@@ -95,8 +97,9 @@ export class ScreenHandler implements CapabilityHandler {
   }
 
   private async capture(monitor: MonitorInfo): Promise<{ png: Buffer; width: number; height: number }> {
+    const maxPx = (await this.deps.maxPx?.()) ?? SCREENSHOT_MAX_PX;
     if (!this.deps.preferTemplate() && this.deps.capturer.capture) {
-      const native = await this.deps.capturer.capture(monitor).catch((err) => {
+      const native = await this.deps.capturer.capture(monitor, maxPx).catch((err) => {
         this.deps.logger.debug('[screen] native capture failed', err);
         return undefined;
       });
@@ -110,7 +113,7 @@ export class ScreenHandler implements CapabilityHandler {
       const png = await fs.readFile(file).catch(() => {
         throw new RpError('CAPABILITY_FAILED', `The screenshot command exited 0 but did not write ${file}; it must save a PNG to {file} — check it in ${templateLocation('screenshot')}`, { file });
       });
-      return this.deps.capturer.downscale(png, SCREENSHOT_MAX_PX);
+      return this.deps.capturer.downscale(png, maxPx);
     } finally {
       await fs.rm(file, { force: true }).catch(() => undefined);
     }

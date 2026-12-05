@@ -1,6 +1,8 @@
-import type { ActionContext, CapabilityHandler, Json, LlmChatRequest, LlmChatResponse, LlmProvider } from '@rp/shared';
+import type { ActionContext, CapabilityHandler, ContentPart, Json, LlmChatRequest, LlmChatResponse, LlmProvider, ProviderConfig } from '@rp/shared';
 import { RpError } from '@rp/shared';
-import { resolveSupportsVision } from '@rp/llm';
+import { isLocalProvider, resolveSupportsVision } from '@rp/llm';
+import { buildVisionPrompt, parseVisionResponse, refusedError } from '../vision.js';
+import type { VisionRequest, VisionResult, VisionSubject } from '../vision.js';
 import type { ChatService } from '../services/chat.js';
 import { providerLabel, recordExchange } from '../services/exchanges.js';
 import type { Clock, EngineEmitter } from '../types.js';
@@ -14,6 +16,20 @@ export const ASK_MAX_TOKENS = 2048;
 export const ASK_TIMEOUT_MS = 60_000;
 export const ASK_DEFAULT_SYSTEM = 'You are a helpful assistant. Answer concisely.';
 export const ASK_PROMPT_MAX_CHARS = 32_000;
+/** Local vision models are slow, and a video sends several frames. */
+export const VISION_TIMEOUT_MS = 180_000;
+/** A cap, not a target: reasoning models think before the JSON. */
+export const VISION_MAX_TOKENS = 3_000;
+
+/** One picture for `look`: base64 without a `data:` prefix. */
+export type VisionImage = Pick<Extract<ContentPart, { type: 'image' }>, 'mime' | 'data'>;
+
+function textOf(response: LlmChatResponse): string {
+  return response.message.content
+    .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+    .map((p) => p.text)
+    .join('');
+}
 
 export interface LlmHandlerOptions {
   settings: SettingsService;
@@ -47,54 +63,113 @@ export class LlmHandler implements CapabilityHandler {
   }
 
   /**
-   * Tool-less vision call: describes a PNG (base64, no data: prefix) with the session's provider.
-   * Used by the host's `screen.look` handler. Providers without vision get a text placeholder from `@rp/llm`.
+   * Tool-less vision call: describes a PNG (base64, no data: prefix) with the vision model
+   * (Settings → Providers → Vision, else the session's provider). Used by the host's `screen.look` handler.
    */
   async describeImage(sessionId: string, pngBase64: string, question?: string): Promise<string> {
     if (typeof pngBase64 !== 'string' || pngBase64.length === 0) throw new RpError('INVALID_ARGUMENT', 'pngBase64 must be a non-empty string');
-    const session = await this.o.sessions.get(sessionId);
-    let config;
+    const { config, model } = await this.visionProvider(sessionId, 'the screenshot');
+    const request: LlmChatRequest = {
+      model,
+      system: 'You describe screenshots precisely and concisely for a companion character. Mention what the user is doing, visible apps, text that matters, and anything notable. Never invent details.',
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'image', mime: 'image/png', data: pngBase64 },
+            { type: 'text', text: question && question.trim().length > 0 ? question.trim() : 'Describe what is on the screen.' },
+          ],
+        },
+      ],
+      maxTokens: ASK_MAX_TOKENS,
+    };
     try {
-      config = await this.o.settings.resolveProvider(session?.providerId);
+      const response = await this.visionChat(sessionId, config, request, ASK_TIMEOUT_MS);
+      return textOf(response);
     } catch (err) {
-      throw new RpError('CAPABILITY_FAILED', `Cannot describe the screenshot: ${(err as Error).message} (Settings → Providers)`, undefined, { cause: err });
+      const rp = RpError.from(err, 'LLM_PROVIDER');
+      throw new RpError('CAPABILITY_FAILED', `describeImage failed: ${rp.message}`, { code: rp.code }, { cause: err });
     }
+  }
+
+  /**
+   * `sdk.vision.look`: one image or several frames of a video, a question, and optionally a
+   * structured answer held to the asked-for types. A refusal (the provider's own refusal stop, a
+   * `refused: true` answer, or prose that reads like one) throws `CAPABILITY_FAILED` with
+   * `details.reason: "refused"` rather than coming back as a description.
+   */
+  async look(sessionId: string, images: VisionImage[], request: VisionRequest, subject: VisionSubject): Promise<VisionResult> {
+    if (!Array.isArray(images) || images.length === 0) throw new RpError('INVALID_ARGUMENT', 'images must be a non-empty array');
+    const { config, model } = await this.visionProvider(sessionId, subject.kind === 'video' ? 'the video' : 'the image');
+    const prompt = buildVisionPrompt(request, subject);
+    const chatRequest: LlmChatRequest = {
+      model,
+      system: prompt.system,
+      messages: [{ role: 'user', content: [...images.map((i) => ({ type: 'image' as const, mime: i.mime, data: i.data })), { type: 'text', text: prompt.text }] }],
+      maxTokens: VISION_MAX_TOKENS,
+      temperature: 0,
+    };
+    if (prompt.schema) chatRequest.responseFormat = { type: 'json_schema', name: 'vision_answer', schema: prompt.schema };
+    let response: LlmChatResponse;
+    try {
+      response = await this.visionChat(sessionId, config, chatRequest, VISION_TIMEOUT_MS);
+    } catch (err) {
+      const rp = RpError.from(err, 'LLM_PROVIDER');
+      throw new RpError('CAPABILITY_FAILED', `sdk.vision.look failed: ${rp.message}`, { reason: 'provider', code: rp.code, model }, { cause: err });
+    }
+    const text = textOf(response);
+    if (response.stopReason === 'refusal') throw refusedError(model, text.trim() || undefined);
+    return parseVisionResponse(text, request, model);
+  }
+
+  /**
+   * The provider and model that look at images: Settings → Providers → Vision when set, else the
+   * session's. Not configured, not vision-capable, or (with "local only") not local →
+   * `CAPABILITY_FAILED` with `details.reason` `not-configured` / `not-local`.
+   */
+  async visionProvider(sessionId: string, what: string): Promise<{ config: ProviderConfig; model: string }> {
+    const vision = (await this.o.settings.get()).vision ?? { localOnly: false };
+    const dedicated = typeof vision.providerId === 'string' && vision.providerId.length > 0;
+    let config: ProviderConfig;
+    let model: string;
+    try {
+      if (dedicated) {
+        config = await this.o.settings.resolveProvider(vision.providerId);
+        model = vision.model?.trim() || config.model;
+      } else {
+        const session = await this.o.sessions.get(sessionId);
+        config = await this.o.settings.resolveProvider(session?.providerId);
+        model = session?.model ?? config.model;
+      }
+    } catch (err) {
+      throw new RpError('CAPABILITY_FAILED', `Cannot describe ${what}: ${(err as Error).message} (Settings → Providers)`, { reason: 'not-configured' }, { cause: err });
+    }
+    const name = `${dedicated ? 'The vision provider' : "The session's LLM provider"} "${config.label || config.id}" (${model})`;
     // The mock provider (dev/smoke mode) answers anything; real providers must be marked vision-capable.
     if (config.kind !== 'mock' && !resolveSupportsVision(config)) {
       throw new RpError(
         'CAPABILITY_FAILED',
-        `The session's LLM provider "${config.label || config.id}" (${config.model}) is configured without vision support, so the screenshot cannot be described; the user can enable "supports vision" for it or pick a vision-capable model under Settings → Providers`,
-        { providerId: config.id, model: session?.model ?? config.model },
+        `${name} is configured without vision support, so ${what} cannot be described; the user can enable "supports vision" for it or pick a vision-capable model under Settings → Providers`,
+        { reason: 'not-configured', providerId: config.id, model },
       );
     }
+    if (vision.localOnly && !isLocalProvider(config)) {
+      throw new RpError(
+        'CAPABILITY_FAILED',
+        `${name} is not on this machine or the local network, and Settings → Providers → Vision allows local models only, so ${what} was not sent anywhere`,
+        { reason: 'not-local', providerId: config.id, model },
+      );
+    }
+    return { config, model };
+  }
+
+  private async visionChat(sessionId: string, config: ProviderConfig, request: LlmChatRequest, timeoutMs: number): Promise<LlmChatResponse> {
     const provider = this.o.providerFactory(config);
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), ASK_TIMEOUT_MS);
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
     timeout.unref?.();
     try {
-      const request: LlmChatRequest = {
-        model: session?.model ?? config.model,
-        system: 'You describe screenshots precisely and concisely for a companion character. Mention what the user is doing, visible apps, text that matters, and anything notable. Never invent details.',
-        messages: [
-          {
-            role: 'user',
-            content: [
-              { type: 'image', mime: 'image/png', data: pngBase64 },
-              { type: 'text', text: question && question.trim().length > 0 ? question.trim() : 'Describe what is on the screen.' },
-            ],
-          },
-        ],
-        maxTokens: ASK_MAX_TOKENS,
-        signal: controller.signal,
-      };
-      const response = await this.chat(sessionId, provider, providerLabel(config), request);
-      return response.message.content
-        .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
-        .map((p) => p.text)
-        .join('');
-    } catch (err) {
-      const rp = RpError.from(err, 'LLM_PROVIDER');
-      throw new RpError('CAPABILITY_FAILED', `describeImage failed: ${rp.message}`, { code: rp.code }, { cause: err });
+      return await this.chat(sessionId, provider, providerLabel(config), { ...request, signal: controller.signal });
     } finally {
       clearTimeout(timeout);
     }
