@@ -328,7 +328,10 @@ interface CalendarEvent {
  * edit the wallpaper config or kill/trace rpchat; blocked only in enforce mode; filter { kind?, target?, command?, blocked? });
  * 'vt-changed' { vt, previous, ourVt, ours } (the user pressed ctrl+alt+F<n> and the machine switched virtual
  * terminal — ours says whether the console rpchat is on is the one in front now, so { ours: false } is "they left
- * for a text console" and { ours: true } is "they came back"; Linux, filter { ours?, vt? }).
+ * for a text console" and { ours: true } is "they came back"; Linux, filter { ours?, vt? });
+ * 'message-received' { characterRef, channel, kind, text } (the user wrote to you in your own messaging thread —
+ * a reply from their phone in your Telegram chat; it also reaches your chat as an ordinary user message and your
+ * answer to it is sent back to that thread automatically, so do not notify() in reply; filter { channel? }).
  */
 type HostEventName =
   | 'user-idle'
@@ -354,7 +357,8 @@ type HostEventName =
   | 'media-started'
   | 'media-closed'
   | 'guard-attempt'
-  | 'vt-changed';
+  | 'vt-changed'
+  | 'message-received';
 
 /** A host event or one of your own custom events ('custom:<name>', raised with sdk.events.emit()). */
 type EventName = HostEventName | \`custom:\${string}\`;

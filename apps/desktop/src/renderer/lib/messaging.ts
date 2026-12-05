@@ -30,6 +30,7 @@ export function channelForEditing(channel: MessagingChannel): MessagingChannel {
 export function channelForSaving(draft: MessagingChannel): MessagingChannel {
   const clean: MessagingChannel = { name: draft.name.trim(), kind: draft.kind };
   if (draft.character) clean.character = draft.character;
+  if (draft.kind === 'telegram' && draft.character && draft.receive === false) clean.receive = false;
   if (draft.kind === 'command') {
     clean.command = { command: draft.command?.command ?? '', shell: draft.command?.shell || undefined };
   } else if (draft.kind === 'telegram') {

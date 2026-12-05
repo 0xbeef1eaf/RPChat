@@ -269,6 +269,20 @@ function TelegramFields({ channel, onChange }: { channel: MessagingChannel; onCh
           )
         ) : null}
       </div>
+      {channel.character ? (
+        <div className="field" style={{ gridColumn: '1 / -1' }}>
+          <label className="check">
+            <input type="checkbox" checked={channel.receive !== false} onChange={(e) => onChange({ ...channel, receive: e.target.checked ? undefined : false })} />
+            Let me reply from Telegram
+          </label>
+          <span className="field-hint">
+            What you write in this chat reaches the character&apos;s chat here, and its answer comes back to the thread. Only this chat is
+            listened to; anyone else who messages the bot is ignored. The app has to be running — messages sent while it is closed arrive
+            when it starts (Telegram keeps them for a day). In a group, the bot only sees ordinary messages with <em>Group Privacy</em> turned
+            off in <code>@BotFather</code> (or when it is a group admin).
+          </span>
+        </div>
+      ) : null}
     </>
   );
 }

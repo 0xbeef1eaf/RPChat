@@ -72,6 +72,7 @@ export type HostEventName =
   | 'media-started'      // data: { mediaId, asset, packId, kind }          a queued media item reached the front of its queue and started
   | 'media-closed'       // data: { mediaId, asset, packId, kind, reason }  a media item went away (reason: MediaCloseReason)
   | 'guard-attempt'      // data: GuardAttempt { kind, target, command, pid, blocked, … }  the session guard logged/blocked an attempt (Linux, rpchatd)
+  | 'message-received'   // data: { characterRef, channel, kind, text }  the user wrote in this character's own messaging thread (a Telegram reply); it also arrives in the chat as a user message and the reply goes back to the thread
   | 'vt-changed';        // data: { vt, previous, ourVt, ours }  the user switched virtual terminal (ctrl+alt+F<n>); `ours` is whether rpchat's VT is the one in front now (Linux)
 
 /** Subscribable event names: host events plus character-raised `custom:<name>` events. */
@@ -155,6 +156,12 @@ export interface MessagingChannel {
    * shared by every character.
    */
   character?: string;
+  /**
+   * For a telegram channel tied to a character: `false` stops the app reading the bot, so the
+   * user's replies in the thread go nowhere. Unset (the default) means replies reach the
+   * character's chat and its answer is sent back to the thread.
+   */
+  receive?: boolean;
 }
 
 /** One chat a Telegram bot has heard from, for picking a `chatId` in Settings. */

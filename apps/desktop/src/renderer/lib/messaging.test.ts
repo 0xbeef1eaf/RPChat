@@ -69,3 +69,11 @@ describe('channels tied to a character', () => {
     expect(channelOwner({ name: 'c', kind: 'discord' }, characters)).toBe('');
   });
 });
+
+describe('replies from Telegram', () => {
+  it('stores receive: false only for a telegram channel tied to a character', () => {
+    expect(channelForSaving({ name: 'a', kind: 'telegram', token: '1:a', chatId: '5', character: 'com.x.p/luna', receive: false })).toMatchObject({ receive: false });
+    expect(channelForSaving({ name: 'a', kind: 'telegram', token: '1:a', chatId: '5', character: 'com.x.p/luna', receive: true })).not.toHaveProperty('receive');
+    expect(channelForSaving({ name: 'a', kind: 'telegram', token: '1:a', chatId: '5', receive: false })).not.toHaveProperty('receive');
+  });
+});

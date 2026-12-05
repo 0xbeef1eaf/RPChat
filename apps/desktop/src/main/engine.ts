@@ -9,7 +9,7 @@ import type { Logger, ProviderFactory } from '@rp/core';
 import { MEDIA_SOURCES_MODULE_ID, createStandardRegistry } from '@rp/sdk';
 import { QuickJsRunner } from '@rp/sandbox';
 import { createProvider } from '@rp/llm';
-import type { AppSettings, DevRules, LoadedPack, PermissionDecision, PermissionRequest, Storage, UiPromptAnswer, UiPromptRequest } from '@rp/shared';
+import type { AppSettings, DevRules, LoadedPack, PermissionDecision, PermissionRequest, Storage, TelegramChat, UiPromptAnswer, UiPromptRequest } from '@rp/shared';
 import { SYSTEM_INSTALL_DIR, clampVisionMaxImagePx } from '@rp/shared';
 import { IPC_EVENT_CHANNELS, RpError, assetUrl, parseCharacterRef } from '@rp/shared';
 import { defaultSettings, mergeSettings } from '@rp/core';
@@ -22,7 +22,8 @@ import { DesktopHandler } from './capabilities/desktop.js';
 import { FilesHandler, HomeAssetRoots } from './capabilities/files.js';
 import { CryptoHandler, CryptoService } from './capabilities/crypto.js';
 import { WebcamHandler } from './capabilities/webcam.js';
-import { MessagingHandler } from './capabilities/messaging.js';
+import { MessagingHandler, fetchTelegramChats } from './capabilities/messaging.js';
+import { TelegramInbox, telegramChatsWithInbox } from './capabilities/telegram-inbox.js';
 import { PresenceHandler } from './capabilities/presence.js';
 import { ScreenHandler } from './capabilities/screen.js';
 import { SYNTH_TIMEOUT_MS, TTS_PACK_ID, VOICES_DIRNAME, VoiceHandler, readVoiceModels } from './capabilities/voice.js';
@@ -113,6 +114,10 @@ export interface AppServices {
   uiPrompts: PendingPrompts<UiPromptAnswer>;
   /** `sdk.secrets` / `sdk.oauth` values; cleared per character on a reset and per pack on uninstall. */
   secrets: SecretStore;
+  /** Replies from the user's phone in each character's own Telegram thread (telegram-inbox.ts). */
+  telegram: TelegramInbox;
+  /** Settings picker: the chats a bot has heard from, including the ones the inbox already read. */
+  telegramChats(token: string): Promise<TelegramChat[]>;
   backend(): DisplayBackend;
   /**
    * Prepare the compositor for a window about to open with this title: under Hyprland the prompt
@@ -769,6 +774,21 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   });
 
   await engine.start();
+  const telegram = new TelegramInbox({
+    channels: async () => (await settingsOf()).messaging.channels,
+    stateFile: path.join(dataDir, 'telegram-inbox.json'),
+    logger,
+    target: {
+      sessionFor: async (characterRef) => ((await engine.sessions.forCharacter(characterRef)) ?? (await engine.sessions.create({ characterRef }))).id,
+      send: (sessionId, text, via) => engine.chat.send(sessionId, text, { via }),
+      onMessage: (sessionId, listener) =>
+        engine.events.on('chat', (event) => {
+          if (event.type === 'message-added' && event.sessionId === sessionId) listener(event.message);
+        }),
+      emit: (event) => engine.hostEvents.emit(event),
+    },
+  });
+  await telegram.refresh().catch((err: unknown) => logger.warn('[telegram] starting the inbox failed', err));
   // `mediaSources` is the app's own module even while no source registers it (see @rp/core's Engine).
   const builtinIds = new Set([...createStandardRegistry().list().map((m) => m.id), MEDIA_SOURCES_MODULE_ID]);
   const plugins = new PluginService({
@@ -828,6 +848,8 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     permissionPrompts,
     uiPrompts,
     secrets: secretStore,
+    telegram,
+    telegramChats: (token) => telegramChatsWithInbox(token, telegram, fetchTelegramChats),
     loopback,
     browser,
     extension,
@@ -878,6 +900,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       policy.stop();
       permissionPrompts.rejectAll();
       uiPrompts.rejectAll();
+      telegram.stop();
       await senses.dispose().catch((err: unknown) => logger.warn('[senses] dispose failed', err));
       await plugins.dispose().catch((err: unknown) => logger.warn('[plugins] dispose failed', err));
       // An ordinary stop is an intended exit: unregister so the daemon does not relaunch us.

@@ -1,6 +1,6 @@
 import type { CapabilityRegistry } from '@rp/sdk';
 import { randomUUID } from 'node:crypto';
-import type { ChatMessage, LlmProvider, ProviderConfig, QueuedMessage, ScheduledTimer, Session, Storage } from '@rp/shared';
+import type { ChatMessage, LlmProvider, MessageVia, ProviderConfig, QueuedMessage, ScheduledTimer, Session, Storage } from '@rp/shared';
 import { RpError, capOf, parseCharacterRef, serializeError } from '@rp/shared';
 import type { ActionLoop } from '../action-loop.js';
 import type { MemoryService } from './memory.js';
@@ -130,9 +130,10 @@ export class ChatService {
    * Take a message from the user: queue it, then persist it, run `onUserMessage` and an LLM turn.
    * On an idle session that happens straight away; while a reply is in flight the message waits
    * for it and is delivered by the next turn, together with anything else queued behind it.
-   * Resolves when the turn that delivered it has finished.
+   * Resolves when the turn that delivered it has finished. `opts.via` marks a message that came in
+   * from a messaging channel rather than the chat box (`ChatMessage.via`).
    */
-  async send(sessionId: string, text: string): Promise<void> {
+  async send(sessionId: string, text: string, opts: { via?: MessageVia } = {}): Promise<void> {
     if (typeof text !== 'string' || text.trim().length === 0) {
       throw new RpError('INVALID_ARGUMENT', 'Message text must be a non-empty string');
     }
@@ -140,7 +141,9 @@ export class ChatService {
     this.requireCharacter(session); // fail fast (NOT_FOUND) before queueing
     return new Promise<void>((resolve, reject) => {
       const pending = this.pending.get(sessionId) ?? [];
-      pending.push({ id: randomUUID(), sessionId, text, queuedAt: this.o.now().toISOString(), settle: { resolve, reject } });
+      const queued: PendingMessage = { id: randomUUID(), sessionId, text, queuedAt: this.o.now().toISOString(), settle: { resolve, reject } };
+      if (opts.via) queued.via = { kind: opts.via.kind, channel: opts.via.channel };
+      pending.push(queued);
       this.pending.set(sessionId, pending);
       this.emitQueue(sessionId);
       // One drain per batch. While it is still waiting its turn it collects the messages that
@@ -165,9 +168,9 @@ export class ChatService {
     try {
       let skip = true;
       for (const message of batch) {
-        await this.o.sessions.addMessage({ sessionId, role: 'user', content: message.text });
+        await this.o.sessions.addMessage({ sessionId, role: 'user', content: message.text, ...(message.via ? { via: message.via } : {}) });
         await this.o.storage.state.set(`session:${sessionId}`, AUTONOMY_CONSECUTIVE_KEY, 0); // a user message resets the consecutive limit
-        const hook = await this.runBehaviour(await this.o.sessions.require(sessionId), 'onUserMessage', { text: message.text });
+        const hook = await this.runBehaviour(await this.o.sessions.require(sessionId), 'onUserMessage', message.via ? { text: message.text, via: { ...message.via } } : { text: message.text });
         if (!(hook?.ok === true && isSkipLlm(hook.returnValue))) skip = false;
       }
       if (!skip) {
@@ -192,7 +195,7 @@ export class ChatService {
 
   /** What the user has queued for this session and no turn has taken yet, oldest first. */
   queued(sessionId: string): QueuedMessage[] {
-    return (this.pending.get(sessionId) ?? []).map(({ id, sessionId: session, text, queuedAt }) => ({ id, sessionId: session, text, queuedAt }));
+    return (this.pending.get(sessionId) ?? []).map(({ id, sessionId: session, text, queuedAt, via }) => ({ id, sessionId: session, text, queuedAt, ...(via ? { via } : {}) }));
   }
 
   /**
