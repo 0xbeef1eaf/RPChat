@@ -779,7 +779,8 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     stateFile: path.join(dataDir, 'telegram-inbox.json'),
     logger,
     target: {
-      sessionFor: async (characterRef) => ((await engine.sessions.forCharacter(characterRef)) ?? (await engine.sessions.create({ characterRef }))).id,
+      sessionFor: async (characterRef) => (await engine.sessions.forCharacter(characterRef))?.id,
+      characterName: (characterRef) => characterNameOf(engine, characterRef),
       send: (sessionId, text, via) => engine.chat.send(sessionId, text, { via }),
       onMessage: (sessionId, listener) =>
         engine.events.on('chat', (event) => {
