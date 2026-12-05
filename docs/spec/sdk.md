@@ -135,7 +135,7 @@ system (pack; was `prompt` before per-call prompts were dropped) — every metho
 - `writeFile(path: string, text: string): Promise<void>`
 - `clipboardWrite(text: string): Promise<void>`
 
-widgets (pack; docs/spec/living.md §1) — `show`, `update`, `close`, `closeAll`, `list`. Widget HTML may embed pack images as `{{asset:<pack-relative path>}}` placeholders (img src, CSS url); the host substitutes the loadable URL and rejects a path that is not a pack asset with INVALID_ARGUMENT (docs/spec/overlay.md §5).
+widgets (pack; docs/spec/living.md §1) — `show`, `ask`, `update`, `close`, `closeAll`, `list`. `show({ window: false })` makes a bare transparent overlay instead of a window (`fullscreen: true` or width/height `"fill"` covers the monitor); `ask(spec)` shows a form widget and resolves with its first `{ kind: "submit" }` message or null (docs/spec/overlay.md §6). Widget HTML may embed pack images as `{{asset:<pack-relative path>}}` placeholders (img src, CSS url); the host substitutes the loadable URL and rejects a path that is not a pack asset with INVALID_ARGUMENT (docs/spec/overlay.md §5).
 
 ## Docs for the LLM
 
