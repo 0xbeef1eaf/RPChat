@@ -356,6 +356,15 @@ export async function resetSessionState(sessionId: SessionId): Promise<void> {
   }
 }
 
+export async function resetCharacterState(characterRef: string, name: string): Promise<void> {
+  try {
+    await api().characters.resetState(characterRef);
+    toast('success', `${name} was reset`);
+  } catch (err) {
+    reportError(`Could not reset ${name}`, err);
+  }
+}
+
 export async function clearHistory(sessionId: SessionId): Promise<void> {
   try {
     await api().sessions.clearMessages(sessionId);

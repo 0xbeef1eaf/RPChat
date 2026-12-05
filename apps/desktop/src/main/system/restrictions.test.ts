@@ -122,6 +122,16 @@ describe('app restrictions — which channels they close', () => {
     expect(rulesFor('packs:uninstall').map((r) => r.key)).toEqual(['allowPackRemove']);
     expect(rulesFor('packs:list')).toEqual([]);
   });
+
+  it('refuses a character reset when any of the things it wipes is forbidden', () => {
+    expect(rulesFor('characters:resetState').map((r) => r.key)).toEqual(['allowResetState', 'allowDeleteMemories', 'allowRemoveEvents']);
+    for (const key of ['allowResetState', 'allowDeleteMemories', 'allowRemoveEvents'] as const) {
+      expect(refusalFor('characters:resetState', withOff(key)), key).toMatch(/disabled by the system policy/);
+    }
+    expect(refusalFor('characters:resetState', DEFAULT_APP_RESTRICTIONS)).toBeNull();
+    // Status stays readable.
+    expect(refusalFor('characters:status', withOff('allowResetState'))).toBeNull();
+  });
 });
 
 describe('activeRestrictions', () => {
@@ -146,7 +156,7 @@ describe('the restriction table matches the real IPC surface', () => {
   });
 
   it('guards every channel the guards name', () => {
-    const mustBeGuarded = ['packs:uninstall', 'packs:install', 'chat:abort', 'sessions:remove', 'sessions:clearMessages', 'sessions:removeMessage', 'sessions:resetState', 'memories:remove', 'events:remove', 'media:closeAll', 'sandbox:run', 'sandbox:cancel', 'editor:installToApp'];
+    const mustBeGuarded = ['packs:uninstall', 'packs:install', 'chat:abort', 'sessions:remove', 'sessions:clearMessages', 'sessions:removeMessage', 'sessions:resetState', 'characters:resetState', 'memories:remove', 'events:remove', 'media:closeAll', 'sandbox:run', 'sandbox:cancel', 'editor:installToApp'];
     for (const c of mustBeGuarded) expect(isRestrictable(c), c).toBe(true);
   });
 

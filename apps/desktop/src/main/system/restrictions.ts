@@ -2,7 +2,7 @@
  * The app-enforced half of the policy's `app` block (docs/spec/system.md "Restrictions"):
  * operations a household admin can take away from this machine — the pack editor, removing or
  * rewriting packs, stopping a reply mid-generation, deleting sessions/history/memories, resetting
- * a session's runtime state, unsubscribing event handlers, closing a character's media, the
+ * a session's or a character's runtime state, unsubscribing event handlers, closing a character's media, the
  * sandbox, the action log — plus `requireCharacterSession`, which keeps the app inside a conversation.
  *
  * The `guard` block confines the session *around* the app with AppArmor; this confines the app
@@ -25,9 +25,10 @@ export interface ChannelRule {
  * Channel → the restriction that forbids it. `"<ns>:*"` covers a whole namespace; a channel may
  * match both a wildcard and an exact rule and is refused when *either* forbids it (the pack
  * editor may be open while the pack store is still frozen, so `editor:installToApp` carries its
- * own `allowPackInstall` rule on top of the namespace's `allowPackEditor`).
+ * own `allowPackInstall` rule on top of the namespace's `allowPackEditor`). An exact entry may be
+ * a list when one action does the work of several guarded ones (`characters:resetState`).
  */
-export const RESTRICTED_CHANNELS: Readonly<Record<string, ChannelRule>> = {
+export const RESTRICTED_CHANNELS: Readonly<Record<string, ChannelRule | readonly ChannelRule[]>> = {
   // 1. The pack editor, whole namespace.
   'editor:*': { key: 'allowPackEditor', what: 'The pack editor' },
   // 2. Removing packs.
@@ -44,6 +45,13 @@ export const RESTRICTED_CHANNELS: Readonly<Record<string, ChannelRule>> = {
   'sessions:removeMessage': { key: 'allowDeleteHistory', what: 'Deleting a message' },
   'sessions:resetState': { key: 'allowResetState', what: 'Resetting the session state' },
   'memories:remove': { key: 'allowDeleteMemories', what: 'Deleting a memory' },
+  //    Reset character state wipes the character's long-term state, its memories, timers and each
+  //    session's runtime state (event subscriptions included) in one go, so it needs all of those allowed.
+  'characters:resetState': [
+    { key: 'allowResetState', what: 'Resetting a character’s state' },
+    { key: 'allowDeleteMemories', what: 'Deleting a character’s memories' },
+    { key: 'allowRemoveEvents', what: 'Removing an event handler' },
+  ],
   // 6. Event handlers.
   'events:remove': { key: 'allowRemoveEvents', what: 'Removing an event handler' },
   // 7. Sweeping a character's media off the screen by hand.
@@ -60,10 +68,10 @@ export function rulesFor(channel: string): ChannelRule[] {
   const colon = channel.indexOf(':');
   if (colon < 0) return [];
   const out: ChannelRule[] = [];
-  const wildcard = RESTRICTED_CHANNELS[`${channel.slice(0, colon)}:*`];
-  if (wildcard) out.push(wildcard);
-  const exact = RESTRICTED_CHANNELS[channel];
-  if (exact) out.push(exact);
+  for (const key of [`${channel.slice(0, colon)}:*`, channel]) {
+    const entry = RESTRICTED_CHANNELS[key];
+    if (entry) out.push(...(Array.isArray(entry) ? (entry as readonly ChannelRule[]) : [entry as ChannelRule]));
+  }
   return out;
 }
 

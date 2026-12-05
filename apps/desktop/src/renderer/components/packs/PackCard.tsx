@@ -8,11 +8,13 @@ import { MediaSummary } from './MediaSummary';
 
 interface PackCardProps {
   pack: InstalledPackView;
+  /** Omitted while the policy forbids resetting state or deleting memories — the button is then not rendered. */
+  onResetCharacter?: ((character: { ref: string; name: string }) => void) | undefined;
   /** Omitted while the policy forbids removing packs — the button is then not rendered. */
   onUninstall?: (() => void) | undefined;
 }
 
-export function PackCard({ pack, onUninstall }: PackCardProps) {
+export function PackCard({ pack, onUninstall, onResetCharacter }: PackCardProps) {
   const [readmeOpen, setReadmeOpen] = useState(false);
   const m = pack.manifest;
 
@@ -62,6 +64,11 @@ export function PackCard({ pack, onUninstall }: PackCardProps) {
                 <button type="button" className="btn btn-sm" onClick={() => openMemories({ characterRef: c.ref })}>
                   Memories
                 </button>
+                {onResetCharacter ? (
+                  <button type="button" className="btn btn-sm btn-danger" onClick={() => onResetCharacter({ ref: c.ref, name: c.name })}>
+                    Reset
+                  </button>
+                ) : null}
                 <button type="button" className="btn btn-sm btn-primary" onClick={() => createSession(c.ref)}>
                   Start chat
                 </button>

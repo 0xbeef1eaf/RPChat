@@ -4,13 +4,16 @@ import { EmptyState } from '../components/common/EmptyState';
 import { ConfirmDialog } from '../components/common/Modal';
 import { InspectModal } from '../components/packs/InspectModal';
 import { PackCard } from '../components/packs/PackCard';
-import { installPackFromPath, pickAndInspectPack, uninstallPack } from '../store/actions';
+import { installPackFromPath, pickAndInspectPack, resetCharacterState, uninstallPack } from '../store/actions';
 import { useAppState } from '../store/store';
 
 export function PacksView() {
   const packs = useAppState((s) => s.packs);
   const canInstall = useAppState((s) => s.restrictions.allowPackInstall);
   const canRemove = useAppState((s) => s.restrictions.allowPackRemove);
+  // Resetting a character wipes its state, memories and event subscriptions; main refuses it unless all three are allowed.
+  const canReset = useAppState((s) => s.restrictions.allowResetState && s.restrictions.allowDeleteMemories && s.restrictions.allowRemoveEvents);
+  const [pendingReset, setPendingReset] = useState<{ ref: string; name: string } | null>(null);
   const [pendingUninstall, setPendingUninstall] = useState<string | null>(null);
   const [installing, setInstalling] = useState(false);
   const [pending, setPending] = useState<{ sourcePath: string; inspection: PackInspection } | null>(null);
@@ -62,7 +65,12 @@ export function PacksView() {
       ) : (
         <div className="pack-grid">
           {packs.map((p) => (
-            <PackCard key={p.packId} pack={p} onUninstall={canRemove ? () => setPendingUninstall(p.packId) : undefined} />
+            <PackCard
+              key={p.packId}
+              pack={p}
+              onUninstall={canRemove ? () => setPendingUninstall(p.packId) : undefined}
+              onResetCharacter={canReset ? setPendingReset : undefined}
+            />
           ))}
         </div>
       )}
@@ -72,6 +80,20 @@ export function PacksView() {
           inspection={pending.inspection}
           onConfirm={confirmInstall}
           onCancel={() => setPending(null)}
+        />
+      ) : null}
+      {pendingReset ? (
+        <ConfirmDialog
+          title={`Reset ${pendingReset.name}?`}
+          message="Starts the character over: everything it remembers (long-term memories and the state its scripts keep, including mood and routine), its pending timers and event handlers are erased. The chat messages and the pack stay. This cannot be undone."
+          confirmLabel="Reset"
+          danger
+          onCancel={() => setPendingReset(null)}
+          onConfirm={() => {
+            const character = pendingReset;
+            setPendingReset(null);
+            void resetCharacterState(character.ref, character.name);
+          }}
         />
       ) : null}
       {target ? (

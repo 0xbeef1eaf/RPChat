@@ -20,7 +20,7 @@ export const INVOKE_METHODS: { [K in Namespaces]: ReadonlyArray<keyof IpcApi[K] 
   app: ['version', 'windowKind', 'openPath', 'setVisibleSession', 'activity', 'restrictions', 'readAsset', 'uiState', 'saveUiState'],
   packs: ['list', 'pickInstallSource', 'inspect', 'install', 'uninstall', 'exportPack'],
   capabilities: ['list', 'typings'],
-  characters: ['list', 'status'],
+  characters: ['list', 'status', 'resetState'],
   events: ['list', 'remove'],
   senses: ['snapshot'],
   sessions: ['list', 'create', 'get', 'update', 'remove', 'messages', 'removeMessage', 'clearMessages', 'resetState'],

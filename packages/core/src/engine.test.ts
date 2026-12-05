@@ -891,6 +891,29 @@ describe('history editing', () => {
   });
 });
 
+describe('Engine.resetCharacter', () => {
+  it('wipes the character\'s state, memories, timers and session scratch, but keeps the messages', async () => {
+    t = await createTestEngine({ respond: () => ({ text: 'ok' }) });
+    await t.engine.packs.install(LUNA_DIR);
+    const first = await t.engine.sessions.create({ characterRef: LUNA_REF });
+    const charScope = `char:${LUNA_ID}/luna`;
+    await t.engine.storage.state.set(charScope, 'remembered', 'her name for me');
+    await t.engine.storage.state.set(`session:${first.id}`, 'scratch', 42);
+    await t.engine.memories.add(LUNA_REF, 'we met on a Tuesday');
+    await t.engine.timers.schedule({ id: 'tm-char', sessionId: first.id, characterRef: LUNA_REF, kind: 'wake', fireAt: '2030-01-01T00:00:00.000Z', payload: null, createdAt: t.clock.now().toISOString() });
+    const before = (await t.engine.sessions.messages(first.id)).length;
+
+    await t.engine.resetCharacter(LUNA_REF);
+
+    expect(await t.engine.storage.state.get(charScope, 'remembered')).toBeUndefined();
+    expect(await t.engine.storage.state.get(`session:${first.id}`, 'scratch')).toBeUndefined();
+    expect(await t.engine.memories.list(LUNA_REF)).toHaveLength(0);
+    expect(await t.engine.timers.list({ characterRef: LUNA_REF })).toHaveLength(0);
+    expect((await t.engine.sessions.messages(first.id)).length).toBe(before);
+    await expect(t.engine.resetCharacter('nope/nobody')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+});
+
 describe('ChatService.retry', () => {
   it('drops the last reply and answers the same message again', async () => {
     t = await createTestEngine({ script: [{ text: 'First answer.' }, { text: 'Second answer.' }] });
