@@ -198,10 +198,46 @@ export interface VoiceSettings {
   autoDownload: boolean;
 }
 
+/**
+ * The model that looks at images for `sdk.vision.look` and `sdk.screen.look`. With no provider set,
+ * the session's own provider and model are used (they must be marked "supports vision").
+ */
+export interface VisionSettings {
+  /** Provider used for every image description; unset = the session's provider. */
+  providerId?: string;
+  /** Model on that provider; unset = the provider's default model (or the session's model when `providerId` is unset). */
+  model?: string;
+  /**
+   * Only ever send images to a model on this machine or the local network (a loopback, private or
+   * `.local` address; the mock provider). A cloud provider is then refused with
+   * `CAPABILITY_FAILED` (`details.reason: "not-local"`) instead of being sent the picture. Default false.
+   */
+  localOnly: boolean;
+  /**
+   * Longest side, in pixels, of every picture sent to the vision model (stills, video frames,
+   * screenshots); larger ones are scaled down, smaller ones are never scaled up. Lower is faster
+   * and lighter on a local GPU; higher reads small text better. Clamped to
+   * [`VISION_MAX_IMAGE_PX_MIN`, `VISION_MAX_IMAGE_PX_MAX`]. Default 1024.
+   */
+  maxImagePx: number;
+}
+
+export const VISION_MAX_IMAGE_PX_MIN = 512;
+export const VISION_MAX_IMAGE_PX_MAX = 2048;
+export const DEFAULT_VISION_SETTINGS: VisionSettings = { localOnly: false, maxImagePx: 1024 };
+
+/** `maxImagePx` as used: a whole number in range, the default for anything else. */
+export function clampVisionMaxImagePx(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_VISION_SETTINGS.maxImagePx;
+  return Math.min(VISION_MAX_IMAGE_PX_MAX, Math.max(VISION_MAX_IMAGE_PX_MIN, Math.round(value)));
+}
+
 export interface AppSettings {
   providers: ProviderConfig[];
   /** Id of the provider used when a session has no override. */
   defaultProviderId?: string;
+  /** Which model describes images (`sdk.vision`, `sdk.screen.look`), and whether it must be local. */
+  vision: VisionSettings;
   /** Max LLM ⇄ action rounds per user message. Default 4. */
   maxActionRounds: number;
   /**
@@ -362,6 +398,7 @@ export interface AppSettings {
 
 export const DEFAULT_SETTINGS: Omit<AppSettings, 'runLimits'> & { runLimits?: RunLimits } = {
   providers: [],
+  vision: DEFAULT_VISION_SETTINGS,
   maxActionRounds: 4,
   maxActionRepairs: 2,
   contextTokenBudget: 64_000,

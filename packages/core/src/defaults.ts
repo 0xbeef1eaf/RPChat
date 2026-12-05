@@ -1,4 +1,4 @@
-import { DEFAULT_RUN_LIMITS, DEFAULT_SETTINGS, clampChatZoom, mergeLegacyModuleAllow } from '@rp/shared';
+import { DEFAULT_RUN_LIMITS, DEFAULT_SETTINGS, clampChatZoom, clampVisionMaxImagePx, mergeLegacyModuleAllow } from '@rp/shared';
 import type { AppSettings, CommandTemplates, RunLimits } from '@rp/shared';
 
 /** A fresh, fully populated `AppSettings` (deep copies of the defaults). */
@@ -7,6 +7,7 @@ export function defaultSettings(): AppSettings {
   return {
     ...rest,
     providers: [],
+    vision: { ...rest.vision },
     runLimits: { ...(runLimits ?? DEFAULT_RUN_LIMITS) },
     media: { maxConcurrent: { ...media.maxConcurrent }, maxQueued: { ...media.maxQueued } },
   };
@@ -68,6 +69,9 @@ export function mergeSettings(stored: Partial<AppSettings> | undefined, base: Ap
   if (stored.messaging && typeof stored.messaging === 'object') merged.messaging = { ...base.messaging, ...stored.messaging };
   if (stored.updates && typeof stored.updates === 'object') merged.updates = { ...base.updates, ...stored.updates };
   if (stored.debug && typeof stored.debug === 'object') merged.debug = { ...base.debug, ...stored.debug };
+  if (stored.vision && typeof stored.vision === 'object') merged.vision = { ...base.vision, ...stored.vision };
+  else if (!merged.vision || typeof merged.vision !== 'object') merged.vision = { ...base.vision };
+  merged.vision = { ...merged.vision, maxImagePx: clampVisionMaxImagePx(merged.vision.maxImagePx) };
   if (stored.permissions && typeof stored.permissions === 'object') {
     // `functionAllow` is replaced, not merged: the map only holds decisions that differ from "on",
     // so switching a function back on has to be able to take its key out again.

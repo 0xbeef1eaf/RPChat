@@ -220,6 +220,7 @@ export function toOpenAiTools(tools: ToolDefinition[]): ChatTool[] {
 /** OpenAI `finish_reason` → `StopReason`. `hasToolCalls` wins over a plain `stop`. */
 export function fromOpenAiFinishReason(reason: FinishReason | undefined, hasToolCalls = false): StopReason {
   if (reason === 'length') return 'max_tokens';
+  if (reason === 'content_filter') return 'refusal';
   if (hasToolCalls || reason === 'tool_calls' || reason === 'function_call') return 'tool_use';
   return 'end';
 }

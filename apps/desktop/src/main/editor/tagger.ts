@@ -19,7 +19,7 @@ import type {
 } from '@rp/shared';
 import { RpError } from '@rp/shared';
 import { MAX_DESCRIPTION_LENGTH, MAX_TAGS_PER_ASSET, normalizeTag } from '@rp/pack';
-import { resolveSupportsVision } from '@rp/llm';
+import { extractJsonObject, resolveSupportsVision } from '@rp/llm';
 
 /** Longest edge an image is downscaled to before it is sent to the model. */
 export const TAG_IMAGE_MAX_PX = 768;
@@ -199,34 +199,8 @@ interface RawAnswer {
   meanings?: unknown;
 }
 
-/**
- * First balanced JSON object in the text. Code fences, chatter and the `<think>…</think>` block
- * local models like to put in front of their answer are ignored.
- */
-export function extractJsonObject(raw: string): string | undefined {
-  const text = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^[\s\S]*<\/think>/i, '').replace(/```(?:json)?/gi, '');
-  const start = text.indexOf('{');
-  if (start < 0) return undefined;
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let i = start; i < text.length; i += 1) {
-    const c = text[i];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (c === '\\') escaped = true;
-      else if (c === '"') inString = false;
-      continue;
-    }
-    if (c === '"') inString = true;
-    else if (c === '{') depth += 1;
-    else if (c === '}') {
-      depth -= 1;
-      if (depth === 0) return text.slice(start, i + 1);
-    }
-  }
-  return undefined;
-}
+/** First balanced JSON object in the text (shared with `sdk.vision`; lives in `@rp/llm`). */
+export { extractJsonObject };
 
 function toStringList(value: unknown): string[] {
   if (Array.isArray(value)) return value.filter((v): v is string => typeof v === 'string');

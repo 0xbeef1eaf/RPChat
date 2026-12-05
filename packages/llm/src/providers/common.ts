@@ -81,3 +81,35 @@ export function stripImages(messages: LlmMessage[], supportsVision: boolean): Ll
     content: m.content.map((p): ContentPart => (p.type === 'image' ? { type: 'text', text: IMAGE_OMITTED_TEXT } : p)),
   }));
 }
+
+/** Lives in `@rp/shared` so the renderer can use it without the provider SDKs. */
+export { isLocalProvider } from '@rp/shared';
+
+/**
+ * First balanced JSON object in the text. Code fences, chatter and the `<think>…</think>` block
+ * local models like to put in front of their answer are ignored.
+ */
+export function extractJsonObject(raw: string): string | undefined {
+  const text = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^[\s\S]*<\/think>/i, '').replace(/```(?:json)?/gi, '');
+  const start = text.indexOf('{');
+  if (start < 0) return undefined;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const c = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (c === '\\') escaped = true;
+      else if (c === '"') inString = false;
+      continue;
+    }
+    if (c === '"') inString = true;
+    else if (c === '{') depth += 1;
+    else if (c === '}') {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  return undefined;
+}
