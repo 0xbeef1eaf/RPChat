@@ -77,6 +77,11 @@ export const MessageItem = memo(function MessageItem({ message, characterName, a
         <div className="msg-meta">
           <span>{isUser ? userName : isSystem ? 'System' : characterName}</span>
           {origin ? <span className="badge">{origin}</span> : null}
+          {message.via ? (
+            <span className="badge" title={`Sent from the "${message.via.channel}" channel; the reply went back there too`}>
+              via {message.via.kind === 'telegram' ? 'Telegram' : message.via.kind}
+            </span>
+          ) : null}
           <span>{formatTime(message.createdAt)}</span>
           {message.usage ? (
             <span title="input / output tokens">

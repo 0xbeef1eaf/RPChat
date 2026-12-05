@@ -176,3 +176,20 @@ describe('queued messages', () => {
     expect(await t.engine.sessions.get(session.id)).toBeUndefined();
   });
 });
+
+describe('messages from a messaging channel (via)', () => {
+  it('keeps where the message came from on the stored message and leaves typed ones unmarked', async () => {
+    t = await createTestEngine({ script: [{ text: 'Hi from the app.' }, { text: 'Hi, phone.' }] });
+    await t.engine.packs.install(MINIMAL_DIR);
+    const session = await t.engine.sessions.create({ characterRef: ECHO_REF });
+    await t.engine.chat.send(session.id, 'typed here');
+    await t.engine.chat.send(session.id, 'from my phone', { via: { kind: 'telegram', channel: 'luna' } });
+    const users = (await t.engine.sessions.messages(session.id)).filter((m) => m.role === 'user');
+    expect(users.map((m) => [m.content, m.via])).toEqual([
+      ['typed here', undefined],
+      ['from my phone', { kind: 'telegram', channel: 'luna' }],
+    ]);
+    const replies = (await t.engine.sessions.messages(session.id)).filter((m) => m.role === 'assistant' && m.turnId);
+    expect(replies.at(-1)?.content).toBe('Hi, phone.');
+  });
+});

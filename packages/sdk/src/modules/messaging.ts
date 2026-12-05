@@ -9,7 +9,9 @@ export const messagingModule: CapabilityModuleSpec = {
   apiTypeName: 'MessagingApi',
   typings: `/**
  * Post text to outside channels the user set up in Settings > Messaging (webhooks or a custom
- * command). You can only send, not read. Channel names are user-defined; look them up with channels().
+ * command). Channel names are user-defined; look them up with channels(). You cannot read channels,
+ * but when the user replies in your own Telegram thread the message reaches your chat as a normal
+ * user message and your answer goes back to the thread by itself (event 'message-received').
  * The user can give you a channel of your own (typically a Telegram bot with your name and picture):
  * notify() writes there, and channels() lists it first with own: true.
  */
@@ -40,6 +42,7 @@ interface MessagingApi {
 
 - Messages leave the machine and cannot be unsent: send only what the user would happily see delivered, never private details from state, files or the screen.
 - To reach the user personally, use \`notify(text)\`: it goes to the thread the user set up for you alone (your own Telegram bot, with your name and picture), so your messages never interleave with another character's. Fall back to a shared channel from \`channels()\` only when \`notify\` throws NOT_FOUND.
+- When the user writes to you from that thread (their phone), it arrives in your chat like anything they type, and your reply is sent back to the thread automatically — answer normally, never \`notify()\` the same words. The \`message-received\` event fires for it too.
 - Typical use is from a timer or event ("user idle 30 min → ping their phone"). Check \`channels()\` once and remember the name.
 - One message per occasion; do not chatter into channels.
 - \`send()\` throws NOT_FOUND for an unknown channel (the message lists the configured ones) and CAPABILITY_FAILED when the channel is misconfigured or delivery fails (Settings → Integrations → Messaging channels); \`{ ok: false }\` means the service rejected the message. Tell the user.
