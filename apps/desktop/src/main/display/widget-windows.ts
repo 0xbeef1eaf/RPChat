@@ -167,17 +167,31 @@ export class WidgetWindowControl {
    */
   async ensureRules(): Promise<void> {
     try {
-      if (this.parser !== 'lua') {
-        const res = await this.transport.request(batch(legacyWidgetRuleCommands(await this.keyword())));
-        if (!isLuaParserResponse(res)) {
-          this.parser = 'legacy';
-          if (!isOkResponse(res)) this.log.warn?.(`[display:widgets] widget window rules answered: ${res.trim()}`);
+      // Lua first: a Lua config takes `eval` and refuses `keyword`, but over the socket that refusal
+      // is a bare "unknown request" (only the hyprctl CLI words it as "non-legacy parser"), which
+      // reads the same as a typo. A Hyprland older than the Lua configs does not know `eval` at all,
+      // so an `eval` that is not accepted is what sends us to the legacy keywords.
+      if (this.parser !== 'legacy') {
+        const res = await this.transport.request(luaWidgetRulesCommand());
+        if (isOkResponse(res)) {
+          this.parser = 'lua';
           this.rulesSent = true;
           return;
         }
-        this.parser = 'lua';
+        if (this.parser === 'lua') {
+          this.log.warn?.(`[display:widgets] widget window rules answered: ${res.trim()}`);
+          return;
+        }
+        this.log.debug?.(`[display:widgets] eval answered "${res.trim()}"; using legacy window rules`);
       }
-      const res = await this.transport.request(luaWidgetRulesCommand());
+      const res = await this.transport.request(batch(legacyWidgetRuleCommands(await this.keyword())));
+      if (isLuaParserResponse(res)) {
+        // A CLI transport relays the hyprctl wording; Lua it is after all.
+        this.parser = 'lua';
+        this.log.warn?.(`[display:widgets] widget window rules: Hyprland wants Lua but refused the Lua rule`);
+        return;
+      }
+      this.parser = 'legacy';
       if (!isOkResponse(res)) this.log.warn?.(`[display:widgets] widget window rules answered: ${res.trim()}`);
       this.rulesSent = true;
     } catch (err) {

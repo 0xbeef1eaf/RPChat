@@ -297,7 +297,7 @@ describe('HelperBackend', () => {
     const ready = await helper.start();
     const hyprSent: string[] = [];
     const hyprMonitors = JSON.stringify([{ id: 0, name: 'DP-1', x: 0, y: 0, width: 1920, height: 1080, scale: 1, reserved: [0, 40, 0, 0] }]);
-    const hypr = { request: async (c: string) => (hyprSent.push(c), c.startsWith('[[BATCH]]') ? "keyword can't work with non-legacy parsers. Use eval." : c === 'j/monitors' ? hyprMonitors : 'ok') };
+    const hypr = { request: async (c: string) => (hyprSent.push(c), c.startsWith('[[BATCH]]') || c.startsWith('keyword') ? 'unknown request' : c === 'j/monitors' ? hyprMonitors : 'ok') };
     const backend = new HelperBackend({ helper, loopback, ready, hypr });
     const monitors = await backend.monitors();
     const options = resolveOverlayOptions({}, monitors, { layer: 'top' });
