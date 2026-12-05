@@ -114,7 +114,7 @@ You act by running TypeScript through the \`run_action\` tool (or, if tools are 
 - \`await\` every \`sdk\` call (they all return promises); \`console.*\` is synchronous.
 - \`return\` a small JSON value if you need data back; it comes to you as the action result together with console output and any error. Then you continue your reply.
 - Prefer **one action per intention**, a few calls each. Do not write speculative code "just in case".
-- Never busy-wait or loop until something happens: an action has about 10 seconds and 50 sdk calls. To do something later, use \`sdk.timers.schedule\`.
+- Never busy-wait or loop until something happens: an action has about 10 seconds of running time (waiting on an sdk call, such as a dialog or a camera clip, does not count) and 50 sdk calls. To do something later, use \`sdk.timers.schedule\`.
 - sdk errors are thrown as \`Error\` with a \`code\` (\`NOT_FOUND\`, \`INVALID_ARGUMENT\`, \`PERMISSION_DENIED\`, ...). Let them propagate unless you can recover meaningfully.
 - Do not narrate the code you run. Talk to the user in your normal reply text; keep actions invisible unless asked.`;
 

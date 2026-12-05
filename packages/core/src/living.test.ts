@@ -188,6 +188,25 @@ describe('event matching', () => {
     await t.engine.eventService.idle();
     expect(runs.map((r) => r.subscriptionId)).toEqual([widget.value.id, widget.value.id]);
     expect((await t.engine.subscriptions.list(session.id)).find((s) => s.id === widget.value.id)?.fired).toBe(2);
+
+    // browser messages from injected page code: filtered by message.kind, never debounced
+    runs.length = 0;
+    const solved = (await invoke(ctx, 'events', 'on', 'browser-message', 'return "b";', { filter: { kind: 'solved' } })) as { ok: true; value: { id: string } };
+    senses.push('browser-message', { tabId: 1, url: 'https://a.test/', message: { kind: 'solved', mistakes: 0 } });
+    senses.push('browser-message', { tabId: 1, url: 'https://a.test/', message: { kind: 'solved', mistakes: 1 } });
+    senses.push('browser-message', { tabId: 1, url: 'https://a.test/', message: { kind: 'other' } });
+    await t.engine.eventService.idle();
+    expect(runs.map((r) => r.subscriptionId)).toEqual([solved.value.id, solved.value.id]);
+  });
+
+  it('matches browser-message filters on message.kind (exact) and url (substring)', () => {
+    const data = { tabId: 2, url: 'https://Shop.test/pay', message: { kind: 'captcha-solved', mistakes: 3 } };
+    expect(matchesFilter('browser-message', data, { kind: 'captcha-solved' })).toBe(true);
+    expect(matchesFilter('browser-message', data, { kind: 'captcha' })).toBe(false);
+    expect(matchesFilter('browser-message', data, { url: 'shop.test' })).toBe(true);
+    expect(matchesFilter('browser-message', data, { url: 'other.test' })).toBe(false);
+    expect(matchesFilter('browser-message', { tabId: 2, url: '', message: 'plain' }, { kind: 'x' })).toBe(false);
+    expect(matchesFilter('browser-message', { tabId: 2, url: '', message: null }, { kind: 'x' })).toBe(false);
   });
 
   it('lets a handler raise a custom event of its own without waiting for a run queued behind itself', async () => {

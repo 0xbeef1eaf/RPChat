@@ -22,7 +22,7 @@ export type BridgeResponse =
   | { id: string; ok: false; error: { code: string; message: string } };
 
 export interface BridgeEvent {
-  event: 'tab-updated' | 'tab-activated' | 'tab-removed';
+  event: 'tab-updated' | 'tab-activated' | 'tab-removed' | 'page-message';
   data: Record<string, unknown>;
 }
 

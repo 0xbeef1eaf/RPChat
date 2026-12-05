@@ -229,5 +229,22 @@ describe('PromptBuilder <library>', () => {
     expect(built.system.indexOf(SECTION)).toBeGreaterThan(built.stablePrefixLength);
     expect(built.system.indexOf(SECTION)).toBeGreaterThan(built.system.indexOf('</sdk_reference>'));
     expect(built.system.slice(0, built.stablePrefixLength)).not.toContain(SECTION);
+
+    // promptLibrary lists only the named functions and says that more exist; internal ones stay out.
+    const character = { ...base.character, definition: { ...base.character.definition, promptLibrary: ['tick', 'pick'] } };
+    const narrowed = new PromptBuilder().build({
+      ...base,
+      character,
+      library: [
+        { name: 'cheer', file: 'lib/cheer.ts', params: 'mood: string', description: 'show a picture for a mood' },
+        { name: 'tick', file: 'lib/tick.ts', params: '' },
+        { name: 'pick', file: 'lib/pick.ts', params: 'mood: string', internal: true },
+      ],
+    });
+    expect(narrowed.system).toContain(`${SECTION}\n- lib.tick()\n(lib has 1 more function(s) your pack uses internally; stick to the ones listed here.)\n</library>`);
+    expect(narrowed.system).not.toContain('lib.cheer');
+    // an empty promptLibrary lists nothing: no section at all
+    const none = new PromptBuilder().build({ ...base, character: { ...base.character, definition: { ...base.character.definition, promptLibrary: [] } }, library: [{ name: 'tick', file: 'lib/tick.ts', params: '' }] });
+    expect(none.system).not.toContain(SECTION);
   });
 });

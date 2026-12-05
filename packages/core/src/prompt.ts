@@ -19,6 +19,7 @@ import type {
   ScheduledTimer,
   Session,
 } from '@rp/shared';
+import { listedLibraryFunctions } from '@rp/pack';
 import { ACTION_FENCE_TAG, RUN_ACTION_TOOL_NAME, SELF_WAKE_PREFIX } from '@rp/shared';
 import { errorForModel, resultPayload } from './action-loop.js';
 import { tagsOf } from './assets.js';
@@ -181,13 +182,11 @@ export function libraryLine(f: Pick<LibFunction, 'name' | 'params' | 'descriptio
   return f.description && f.description.trim().length > 0 ? `${line} — ${f.description.trim()}` : line;
 }
 
-/** The functions the character may call itself: the author's internal helpers are not listed and not callable. */
-function visibleLibrary(functions: LibFunction[]): LibFunction[] {
-  return functions.filter((f) => f.internal !== true);
-}
-
-function library(functions: LibFunction[]): string {
-  return ['Your own functions (call them as lib.<name>(...) or sdk.lib.<name>(...), the same object):', ...functions.map(libraryLine)].join('\n');
+function library(functions: LibFunction[], unlisted: number): string {
+  const lines = ['Your own functions (call them as lib.<name>(...) or sdk.lib.<name>(...), the same object):', ...functions.map(libraryLine)];
+  // `promptLibrary` left some out: they still exist, the character just is not told about them.
+  if (unlisted > 0) lines.push(`(lib has ${unlisted} more function(s) your pack uses internally; stick to the ones listed here.)`);
+  return lines.join('\n');
 }
 
 function memory(input: PromptInput): string {
@@ -359,9 +358,11 @@ export class PromptBuilder {
     const usableSummary = summary && throughIdx >= 0 ? summary : undefined;
     const transcript = usableSummary ? input.transcript.slice(throughIdx + 1) : input.transcript;
 
-    const listedLibrary = input.library ? visibleLibrary(input.library) : [];
+    // The author's internal helpers are never listed; `promptLibrary` narrows the rest.
+    const visible = input.library ? listedLibraryFunctions(input.library) : [];
+    const listedLibrary = listedLibraryFunctions(visible, input.character.definition.promptLibrary);
     const dynamic = [
-      ...(listedLibrary.length > 0 ? [section('library', library(listedLibrary))] : []),
+      ...(listedLibrary.length > 0 ? [section('library', library(listedLibrary, visible.length - listedLibrary.length))] : []),
       ...(usableSummary
         ? [
             section(

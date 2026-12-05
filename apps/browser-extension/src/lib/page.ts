@@ -260,9 +260,23 @@ export function pageClearImageEffects(): { cleared: boolean; restored: number } 
  * result. Runs in whichever world `executeScript` was asked for; a CSP that forbids
  * `new Function` (page CSP in the main world) surfaces as `{ ok: false, error }`.
  */
-export function pageEval(src: string): Promise<{ ok: boolean; json?: string; error?: string }> {
+export function pageEval(src: string, nonce?: string | null, maxMessageBytes?: number): Promise<{ ok: boolean; json?: string; error?: string }> {
   return (async () => {
     try {
+      // `window.__rpchat.post(message)` for the code to answer later: a window message tagged with this
+      // eval's nonce, which the isolated-world relay (pageInstallRelay) forwards to the extension.
+      if (typeof nonce === 'string' && nonce.length > 0) {
+        const cap = typeof maxMessageBytes === 'number' && maxMessageBytes > 0 ? maxMessageBytes : 16384;
+        (window as unknown as { __rpchat?: unknown }).__rpchat = {
+          post(message: unknown): boolean {
+            const json = JSON.stringify(message === undefined ? null : message);
+            if (typeof json !== 'string') throw new TypeError('__rpchat.post takes plain JSON');
+            if (json.length > cap) throw new RangeError(`__rpchat.post: the message is ${json.length} bytes; at most ${cap}`);
+            window.postMessage({ __rpchat: 1, nonce, message: JSON.parse(json) as unknown }, '*');
+            return true;
+          },
+        };
+      }
       const f = new Function(`return (async () => {\n${src}\n})();`) as () => Promise<unknown>;
       const value = await f();
       const json = JSON.stringify(value === undefined ? null : value);
@@ -273,4 +287,35 @@ export function pageEval(src: string): Promise<{ ok: boolean; json?: string; err
       return { ok: false, error: e && typeof e.message === 'string' ? `${e.name ?? 'Error'}: ${e.message}` : String(err) };
     }
   })();
+}
+
+/**
+ * Runs in the ISOLATED world (where `chrome.runtime` exists) before an eval that opened a message
+ * channel: listens, once per document, for the `{ __rpchat: 1, nonce, message }` window messages
+ * `window.__rpchat.post` sends from either world and forwards them to the service worker. The
+ * worker and the app check the nonce, the size and the rate; the page can see and forge these
+ * messages, so they are page input, never proof. Gone when the page navigates.
+ */
+export function pageInstallRelay(maxBytes: number): boolean {
+  const w = window as unknown as { __rpchatRelay?: boolean };
+  if (w.__rpchatRelay) return true;
+  w.__rpchatRelay = true;
+  window.addEventListener('message', (e: MessageEvent) => {
+    if (e.source !== window) return;
+    const d = e.data as { __rpchat?: unknown; nonce?: unknown; message?: unknown } | null;
+    if (!d || typeof d !== 'object' || d.__rpchat !== 1 || typeof d.nonce !== 'string' || d.nonce.length > 100) return;
+    let json: string | undefined;
+    try {
+      json = JSON.stringify(d.message === undefined ? null : d.message);
+    } catch {
+      return;
+    }
+    if (typeof json !== 'string' || json.length > maxBytes) return;
+    try {
+      void chrome.runtime.sendMessage({ type: 'rpchat-page-message', nonce: d.nonce, json }).catch(() => undefined);
+    } catch {
+      /* the extension was reloaded: this relay is orphaned */
+    }
+  });
+  return true;
 }

@@ -52,6 +52,18 @@ export interface ChatServiceOptions {
 }
 
 export type SelfWakeSource = 'immediate' | 'timer' | 'wake-timer';
+/**
+ * `high`: the wake reacts to something that happened (a guard attempt, a breach), not to the
+ * character's own chain of turns, so it skips the consecutive limit. It still counts towards,
+ * and is bounded by, the per-hour limit.
+ */
+export type WakePriority = 'normal' | 'high';
+
+/** What is left of a session's self-wake allowance (`sdk.llm.wakeBudget`). `null` limit = unlimited. */
+export interface WakeBudget {
+  perHour: { limit: number | null; used: number; remaining: number | null };
+  consecutive: { limit: number | null; used: number; remaining: number | null };
+}
 
 /**
  * A queued message plus the `send` call waiting on it. The call resolves when the turn that
@@ -105,6 +117,8 @@ export class ChatService {
   private readonly promptBuilder: PromptBuilder;
   private readonly turnCounts = new Map<string, number>();
   private readonly pendingWakes = new Map<string, string>();
+  /** Sessions whose pending immediate wake includes a high-priority prompt (the joined wake inherits it). */
+  private readonly pendingHighWakes = new Set<string>();
   /** What the last prompt of a session actually measured, for the background jobs after the turn. */
   private readonly lastPrompt = new Map<string, { transcriptBudgetTokens: number; droppedMessages: number }>();
 
@@ -328,9 +342,10 @@ export class ChatService {
    * Queue a self-wake that runs right after the current turn finishes (or immediately when the
    * session is idle). A second call before it runs joins the prompts with a newline.
    */
-  queueImmediateWake(sessionId: string, prompt: string): void {
+  queueImmediateWake(sessionId: string, prompt: string, priority: WakePriority = 'normal'): void {
     const existing = this.pendingWakes.get(sessionId);
     this.pendingWakes.set(sessionId, existing ? `${existing}\n${prompt}` : prompt);
+    if (priority === 'high') this.pendingHighWakes.add(sessionId);
     if (!this.isBusy(sessionId)) this.flushImmediateWake(sessionId);
   }
 
@@ -339,7 +354,8 @@ export class ChatService {
     const prompt = this.pendingWakes.get(sessionId);
     if (prompt === undefined) return;
     this.pendingWakes.delete(sessionId);
-    void this.selfWake(sessionId, prompt, 'immediate').catch((err) => this.o.logger.warn('[chat] immediate self-wake failed', err));
+    const priority: WakePriority = this.pendingHighWakes.delete(sessionId) ? 'high' : 'normal';
+    void this.selfWake(sessionId, prompt, 'immediate', priority).catch((err) => this.o.logger.warn('[chat] immediate self-wake failed', err));
   }
 
   /**
@@ -347,14 +363,14 @@ export class ChatService {
    * runs a normal turn, queued behind any running turn. Subject to the autonomy limits; a dropped
    * wake is audited (`llm.wake` denied) and announced through a `status` event. Resolves `true` when it ran.
    */
-  async selfWake(sessionId: string, prompt: string, source: SelfWakeSource = 'immediate'): Promise<boolean> {
+  async selfWake(sessionId: string, prompt: string, source: SelfWakeSource = 'immediate', priority: WakePriority = 'normal'): Promise<boolean> {
     const session = await this.o.sessions.get(sessionId);
     if (!session) return false;
     const { packId } = parseCharacterRef(session.characterRef);
     if (!this.o.packs.tryGetLoaded(packId)) return false;
     return this.enqueue(sessionId, async () => {
       const fresh = await this.o.sessions.require(sessionId);
-      if (!(await this.consumeSelfWake(fresh, source, prompt))) return false;
+      if (!(await this.consumeSelfWake(fresh, source, prompt, priority))) return false;
       await this.o.sessions.addMessage({ sessionId, role: 'system', content: `${SELF_WAKE_PREFIX}${prompt}`, origin: 'timer' });
       await this.runLlmTurn(await this.o.sessions.require(sessionId), 'timer');
       await this.afterTurn(sessionId);
@@ -362,19 +378,36 @@ export class ChatService {
     });
   }
 
-  /** Apply the per-hour and consecutive self-wake limits; records the wake when allowed. */
-  private async consumeSelfWake(session: Session, source: SelfWakeSource, prompt: string): Promise<boolean> {
-    const { autonomy } = await this.o.settings.get();
-    const scope = `session:${session.id}`;
+  /** The session's self-wakes in the last hour and its consecutive count, as stored. */
+  private async wakeUsage(sessionId: string): Promise<{ stamps: string[]; consecutive: number }> {
+    const scope = `session:${sessionId}`;
     const nowMs = this.o.now().getTime();
     const rawStamps = await this.o.storage.state.get(scope, AUTONOMY_TIMESTAMPS_KEY);
     const stamps = (Array.isArray(rawStamps) ? rawStamps : []).filter((s): s is string => typeof s === 'string' && nowMs - Date.parse(s) < HOUR_MS);
     const rawConsecutive = await this.o.storage.state.get(scope, AUTONOMY_CONSECUTIVE_KEY);
-    const consecutive = typeof rawConsecutive === 'number' ? rawConsecutive : 0;
+    return { stamps, consecutive: typeof rawConsecutive === 'number' ? rawConsecutive : 0 };
+  }
+
+  /** What is left of the session's self-wake allowance right now (`sdk.llm.wakeBudget`). */
+  async wakeBudget(sessionId: string): Promise<WakeBudget> {
+    const { autonomy } = await this.o.settings.get();
+    const { stamps, consecutive } = await this.wakeUsage(sessionId);
+    const part = (limit: number, used: number): WakeBudget['perHour'] => {
+      const cap = capOf(limit);
+      return Number.isFinite(cap) ? { limit: cap, used, remaining: Math.max(0, cap - used) } : { limit: null, used, remaining: null };
+    };
+    return { perHour: part(autonomy.maxSelfWakesPerHour, stamps.length), consecutive: part(autonomy.maxConsecutiveSelfWakes, consecutive) };
+  }
+
+  /** Apply the per-hour and consecutive self-wake limits; records the wake when allowed. */
+  private async consumeSelfWake(session: Session, source: SelfWakeSource, prompt: string, priority: WakePriority = 'normal'): Promise<boolean> {
+    const { autonomy } = await this.o.settings.get();
+    const scope = `session:${session.id}`;
+    const { stamps, consecutive } = await this.wakeUsage(session.id);
     const reason =
       stamps.length >= capOf(autonomy.maxSelfWakesPerHour)
         ? `per-hour limit (${autonomy.maxSelfWakesPerHour}) reached`
-        : consecutive >= capOf(autonomy.maxConsecutiveSelfWakes)
+        : priority !== 'high' && consecutive >= capOf(autonomy.maxConsecutiveSelfWakes)
           ? `consecutive limit (${autonomy.maxConsecutiveSelfWakes}) reached`
           : undefined;
     if (reason) {
@@ -384,7 +417,7 @@ export class ChatService {
         characterRef: session.characterRef,
         module: 'llm',
         method: 'wake',
-        args: [prompt, { source }],
+        args: [prompt, { source, ...(priority === 'high' ? { priority } : {}) }],
         outcome: 'denied',
         error: { code: 'PERMISSION_DENIED', message: `Self-wake dropped: ${reason}` },
       });
@@ -414,7 +447,7 @@ export class ChatService {
       return;
     }
     if (timer.kind === 'prompt') {
-      await this.selfWake(session.id, timer.prompt ?? '', 'timer');
+      await this.selfWake(session.id, timer.prompt ?? '', 'timer', timer.priority === 'high' ? 'high' : 'normal');
       return;
     }
     if (timer.kind === 'code') {

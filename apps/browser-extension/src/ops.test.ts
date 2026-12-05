@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BookmarkNodeLike } from './lib/bookmarks.js';
-import { BridgeOps } from './lib/ops.js';
+import { BridgeOps, PAGE_MESSAGE_MAX_BYTES, PAGE_MESSAGE_RATE } from './lib/ops.js';
 import type { ChromeLike, TabLike, TabsUpdatedListener } from './lib/ops.js';
 import { dispatch } from './lib/protocol.js';
 import { RULES_ALARM, RULES_STORAGE_KEY } from './lib/rules.js';
@@ -448,6 +448,48 @@ describe('BridgeOps: blocking, effects, eval, home, bookmarks, history', () => {
     expect(await dispatch({ id: '4', op: 'page.eval', args: { tabId: 1, code: 'slow', timeoutMs: 50 } }, h)).toMatchObject({ ok: false, error: { code: 'TIMEOUT' } });
     expect(await dispatch({ id: '5', op: 'page.eval', args: { tabId: 1, code: 'big' } }, h)).toMatchObject({ ok: false, error: { code: 'RESULT_TOO_LARGE' } });
     expect(await dispatch({ id: '6', op: 'page.eval', args: { tabId: 1 } }, h)).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } });
+  });
+
+  it('with a nonce, installs the isolated-world relay before the eval and hands the nonce to the page', async () => {
+    const seen: unknown[][] = [];
+    const f = fakeChrome({
+      pageInstallRelay: () => true,
+      pageEval: async (...args: unknown[]) => {
+        seen.push(args);
+        return { ok: true, json: '1' };
+      },
+    });
+    f.add({ id: 1, windowId: 1, url: 'https://a.test/', status: 'complete' });
+    const ops = new BridgeOps(f.chrome);
+    await ops.eval(1, { code: 'return 1', world: 'main', nonce: 'abc' });
+    expect(f.calls.slice(-2)).toEqual(['inject 1 pageInstallRelay ISOLATED', 'inject 1 pageEval MAIN']);
+    expect(seen[0]).toEqual(['return 1', 'abc', PAGE_MESSAGE_MAX_BYTES]);
+    // Without a nonce (an older app) nothing extra is injected.
+    await ops.eval(1, { code: 'return 2' });
+    expect(f.calls.at(-2)).not.toBe('inject 1 pageInstallRelay ISOLATED');
+    expect(seen[1]).toEqual(['return 2']);
+    // A relay that cannot be installed does not fail the eval.
+    const g = fakeChrome({ pageEval: async () => ({ ok: true, json: '3' }) });
+    g.add({ id: 1, windowId: 1, url: 'https://a.test/', status: 'complete' });
+    expect(await new BridgeOps(g.chrome).eval(1, { code: 'return 3', nonce: 'n' })).toMatchObject({ value: 3 });
+  });
+
+  it('turns relayed page messages into page-message events, capped in size and rate per tab', () => {
+    let now = 5_000;
+    const ops = new BridgeOps(fakeChrome().chrome, { now: () => now });
+    expect(ops.pageMessage(4, 'https://a.test/', 'n', JSON.stringify({ kind: 'solved' }))).toEqual({ event: 'page-message', data: { tabId: 4, url: 'https://a.test/', nonce: 'n', message: { kind: 'solved' } } });
+    expect(ops.pageMessage(4, '', 'n', '{bad')).toBeNull();
+    expect(ops.pageMessage(4, '', '', '1')).toBeNull();
+    expect(ops.pageMessage(4, '', 'n', 42)).toBeNull();
+    expect(ops.pageMessage(4, '', 'n', JSON.stringify('x'.repeat(PAGE_MESSAGE_MAX_BYTES)))).toBeNull();
+    let passed = 0;
+    for (let i = 0; i < 30; i++) if (ops.pageMessage(4, '', 'n', String(i))) passed++;
+    expect(passed).toBe(PAGE_MESSAGE_RATE.count - 1);
+    // Another tab has its own budget; the window slides.
+    expect(ops.pageMessage(5, '', 'n', '1')).not.toBeNull();
+    now += PAGE_MESSAGE_RATE.windowMs + 1;
+    expect(ops.pageMessage(4, '', 'n', '1')).not.toBeNull();
+    ops.forgetTab(5);
   });
 
   it('falls back to the main world when the isolated world refuses eval (extension CSP), and remembers it', async () => {

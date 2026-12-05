@@ -17,6 +17,10 @@ export const WIDGET_HTML_MAX = 256 * 1024;
 export const WIDGET_DEFAULT_WIDTH = 320;
 export const WIDGET_DEFAULT_HEIGHT = 240;
 export const WIDGETS_PER_CHARACTER = 8;
+/** `widgets.ask`: how long the form waits for its answer by default, and at most (host calls end at 10 min). */
+export const WIDGET_ASK_DEFAULT_TIMEOUT_MS = 5 * 60 * 1000;
+export const WIDGET_ASK_MAX_TIMEOUT_MS = 9 * 60 * 1000;
+export const WIDGET_ASK_MIN_TIMEOUT_MS = 1000;
 
 interface Live {
   owner: string;
@@ -40,7 +44,10 @@ export interface WidgetRecord {
   title?: string;
   width: number;
   height: number;
-  /** The overlay options the widget was shown with (`monitor`, `position`, `x`, `y`, `layer`…). */
+  /**
+   * The overlay options the widget was shown with (`monitor`, `position`, `x`, `y`, `layer`…), plus
+   * `window: false` and `fullscreen: true` for a bare overlay widget.
+   */
   overlay: Record<string, unknown>;
 }
 
@@ -97,6 +104,14 @@ export function substituteAssetPlaceholders(html: string, resolve: (path: string
   });
 }
 
+/** `width`/`height` value that asks for the whole monitor (`window: false` widgets). */
+const FILL = 'fill';
+
+/** `{ kind: "submit", ... }`: the message that answers a `widgets.ask` form. */
+export function isSubmitMessage(message: unknown): message is Record<string, Json> {
+  return Boolean(message) && typeof message === 'object' && !Array.isArray(message) && (message as Record<string, unknown>).kind === 'submit';
+}
+
 function clampDim(v: unknown, fallback: number): number {
   if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return fallback;
   return Math.max(64, Math.min(4096, Math.round(v)));
@@ -105,6 +120,8 @@ function clampDim(v: unknown, fallback: number): number {
 export class WidgetsHandler implements CapabilityHandler {
   readonly moduleId = 'widgets';
   private readonly live = new Map<string, Live>();
+  /** Open `widgets.ask` forms by widget id: settling one answers its caller. */
+  private readonly asks = new Map<string, { owner: string; settle: (value: Json) => void }>();
 
   constructor(private readonly deps: WidgetsHandlerDeps) {}
 
@@ -134,6 +151,8 @@ export class WidgetsHandler implements CapabilityHandler {
     switch (method) {
       case 'show':
         return (await this.show(owner, context.packId, args[0])) as unknown as Json;
+      case 'ask':
+        return this.ask(owner, context.packId, args[0]);
       case 'update':
         await this.update(owner, context.packId, args[0], args[1]);
         return;
@@ -152,7 +171,8 @@ export class WidgetsHandler implements CapabilityHandler {
 
   /** The widgets on screen, as records a later launch can show again (`restore`). */
   snapshot(): WidgetRecord[] {
-    return [...this.live.values()].map((w) => ({ ...w.record, overlay: { ...w.record.overlay } }));
+    // An open `widgets.ask` form belongs to a call that does not survive a restart: leave it out.
+    return [...this.live.values()].filter((w) => !this.asks.has(w.spec.id)).map((w) => ({ ...w.record, overlay: { ...w.record.overlay } }));
   }
 
   /**
@@ -179,11 +199,24 @@ export class WidgetsHandler implements CapabilityHandler {
     if (typeof s.html !== 'string' || s.html.length === 0) throw new RpError('INVALID_ARGUMENT', 'html must be a non-empty string');
     if (s.html.length > WIDGET_HTML_MAX) throw new RpError('INVALID_ARGUMENT', `html exceeds ${WIDGET_HTML_MAX} characters`);
     const id = typeof s.id === 'string' && /^[a-zA-Z0-9_.-]{1,64}$/.test(s.id) ? s.id : randomUUID();
+    if (s.window !== undefined && typeof s.window !== 'boolean') throw new RpError('INVALID_ARGUMENT', 'window must be a boolean');
+    const windowed = s.window !== false;
+    const wantsFill = s.fullscreen === true || s.width === FILL || s.height === FILL;
+    if (windowed && wantsFill) {
+      throw new RpError('INVALID_ARGUMENT', 'fullscreen (or width/height "fill") needs window: false: only an overlay widget can cover the monitor');
+    }
+    const fullscreen = !windowed && wantsFill;
     const existing = this.live.get(id);
     if (existing) {
       if (existing.owner !== owner) throw new RpError('PERMISSION_DENIED', `Widget "${id}" belongs to another character`);
-      await this.update(owner, packId, id, { html: s.html, ...(typeof s.title === 'string' ? { title: s.title } : {}) });
-      return { id, ...(existing.spec.title !== undefined ? { title: existing.spec.title } : {}) };
+      // Same kind of surface: swap the content in place. A window that becomes an overlay (or the
+      // other way round) needs a different surface, so the old one goes first.
+      if ((existing.spec.window !== false) === windowed && (existing.spec.fullscreen === true) === fullscreen) {
+        await this.update(owner, packId, id, { html: s.html, ...(typeof s.title === 'string' ? { title: s.title } : {}) });
+        return { id, ...(existing.spec.title !== undefined ? { title: existing.spec.title } : {}) };
+      }
+      this.renderHtml(s.html, packId); // a bad placeholder fails before the old surface goes, not after
+      await this.close(owner, id);
     }
     const html = this.renderHtml(s.html, packId);
     if ([...this.live.values()].filter((w) => w.owner === owner).length >= WIDGETS_PER_CHARACTER) {
@@ -195,24 +228,94 @@ export class WidgetsHandler implements CapabilityHandler {
       width: clampDim(s.width, WIDGET_DEFAULT_WIDTH),
       height: clampDim(s.height, WIDGET_DEFAULT_HEIGHT),
       ...(typeof s.title === 'string' ? { title: s.title.slice(0, 120) } : {}),
+      ...(windowed ? {} : { window: false }),
+      ...(fullscreen ? { fullscreen: true } : {}),
     };
     const backend = this.deps.backend();
     const monitors = await backend.monitors();
-    const { html: _html, id: _id, title: _title, ...overlayOpts } = s;
-    const options = resolveOverlayOptions({ monitor: 'primary', position: 'top-right', ...(overlayOpts as OverlayOptions), width: widget.width, height: widget.height }, monitors, { layer: await this.deps.defaultLayer() });
+    const { html: _html, id: _id, title: _title, window: _window, fullscreen: _fullscreen, ...overlayOpts } = s;
+    let options = resolveOverlayOptions({ monitor: 'primary', position: 'top-right', ...(overlayOpts as OverlayOptions), width: widget.width, height: widget.height }, monitors, { layer: await this.deps.defaultLayer() });
+    if (fullscreen) {
+      // The whole monitor, edge to edge: its size, its top-left corner, no margin.
+      const { x: _x, y: _y, randomSeed: _seed, maxHeight: _max, ...rest } = options;
+      options = { ...rest, anchor: 'top-left', marginPx: 0, width: options.monitor.width, height: options.monitor.height };
+      widget.width = options.monitor.width;
+      widget.height = options.monitor.height;
+    }
     const spec: OverlaySpec = { id: `widget-${id}`, kind: 'widget', file: '', assetUrl: '', packId, asset: '', options, page: {}, widget };
     const handle = await backend.createOverlay(spec);
+    // The `widgets.ask` form this surface was opened for, if any (registered before `show`).
+    const form = this.asks.get(id);
     const offs = [
-      handle.on('widget-message', (message) => this.deps.emit({ name: 'widget-message', data: { widgetId: id, message: (message ?? null) as Json, characterRef: owner }, at: new Date().toISOString() })),
+      handle.on('widget-message', (message) => {
+        // A form's answer goes to the `widgets.ask` caller, not to the event subscriptions; a
+        // second submit from a form that is already answered (and closing) goes nowhere.
+        if (form && form.owner === owner && isSubmitMessage(message)) {
+          form.settle(message as Json);
+          return;
+        }
+        this.deps.emit({ name: 'widget-message', data: { widgetId: id, message: (message ?? null) as Json, characterRef: owner }, at: new Date().toISOString() });
+      }),
       handle.on('closed', () => {
-        if (this.live.get(id)?.handle === handle) this.live.delete(id);
+        if (this.live.get(id)?.handle === handle) {
+          this.live.delete(id);
+          this.asks.get(id)?.settle(null);
+        }
       }),
     ];
     const { characterId } = parseCharacterRef(owner);
     const { width: _width, height: _height, ...placement } = overlayOpts as Record<string, unknown>;
+    if (!windowed) placement.window = false;
+    if (fullscreen) placement.fullscreen = true;
     const record: WidgetRecord = { id, packId, characterId, html: s.html, ...(widget.title !== undefined ? { title: widget.title } : {}), width: widget.width, height: widget.height, overlay: placement };
     this.live.set(id, { owner, spec: widget, handle, off: () => offs.forEach((o) => o()), record });
     return { id, ...(widget.title !== undefined ? { title: widget.title } : {}) };
+  }
+
+  /**
+   * `widgets.ask`: show a widget and wait for its first `{ kind: "submit", ... }` message, which is
+   * the answer. Null when it times out or the widget is closed first (by the character, the app or
+   * a replacement). The widget is closed either way. Independent of event routing, so it works from
+   * any action — `onInstall` included, where no session exists yet.
+   */
+  private async ask(owner: string, packId: string, specArg: unknown): Promise<Json> {
+    const s = specArg && typeof specArg === 'object' && !Array.isArray(specArg) ? (specArg as Record<string, unknown>) : {};
+    const wanted = s.timeoutMs;
+    if (wanted !== undefined && (typeof wanted !== 'number' || !Number.isFinite(wanted) || wanted <= 0)) throw new RpError('INVALID_ARGUMENT', 'timeoutMs must be a positive number');
+    const timeoutMs = wanted === undefined ? WIDGET_ASK_DEFAULT_TIMEOUT_MS : Math.min(WIDGET_ASK_MAX_TIMEOUT_MS, Math.max(WIDGET_ASK_MIN_TIMEOUT_MS, Math.round(wanted)));
+    const id = typeof s.id === 'string' && /^[a-zA-Z0-9_.-]{1,64}$/.test(s.id) ? s.id : `ask-${randomUUID().slice(0, 8)}`;
+    const { timeoutMs: _timeout, ...spec } = s;
+    // A form already up under this id is replaced: its caller gets null.
+    if (this.live.has(id)) {
+      this.requireOwn(owner, id);
+      await this.close(owner, id);
+    }
+    let resolveAnswer!: (value: Json) => void;
+    const answer = new Promise<Json>((resolve) => {
+      resolveAnswer = resolve;
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const entry = {
+      owner,
+      settle: (value: Json) => {
+        if (this.asks.get(id) !== entry) return;
+        this.asks.delete(id);
+        if (timer !== undefined) clearTimeout(timer);
+        resolveAnswer(value);
+      },
+    };
+    this.asks.set(id, entry);
+    try {
+      await this.show(owner, packId, { ...spec, id });
+    } catch (err) {
+      entry.settle(null);
+      throw err;
+    }
+    if (this.asks.get(id) === entry) timer = setTimeout(() => entry.settle(null), timeoutMs);
+    const value = await answer;
+    // Answered or timed out: the form goes. (Closed by someone else: it is gone already.)
+    if (this.live.get(id)?.owner === owner) await this.close(owner, id).catch(() => undefined);
+    return value;
   }
 
   private requireOwn(owner: string, idArg: unknown): Live {
@@ -260,6 +363,7 @@ export class WidgetsHandler implements CapabilityHandler {
     const live = this.requireOwn(owner, idArg);
     this.live.delete(idArg);
     live.off();
+    this.asks.get(idArg)?.settle(null);
     await live.handle.close();
   }
 
@@ -267,6 +371,7 @@ export class WidgetsHandler implements CapabilityHandler {
     for (const [id, w] of [...this.live]) {
       this.live.delete(id);
       w.off();
+      this.asks.get(id)?.settle(null);
       await w.handle.close().catch(() => undefined);
     }
   }

@@ -37,7 +37,7 @@ export function MediaApp({ transport }: MediaAppProps) {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       for (const item of stateRef.current.items) onEvent({ type: 'dismiss', id: item.id });
-      for (const w of stateRef.current.widgets) if (!w.windowed) onEvent({ type: 'dismiss', id: w.id });
+      for (const w of stateRef.current.widgets) if (!w.windowed && !w.bare) onEvent({ type: 'dismiss', id: w.id });
       for (const f of stateRef.current.fullscreens) onEvent({ type: 'dismiss', id: f.id });
     };
     window.addEventListener('keydown', onKey);

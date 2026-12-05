@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const inputModule: CapabilityModuleSpec = {
   id: 'input',
-  version: '1.2.1',
+  version: '1.3.0',
   title: 'Input control',
   summary: "Lock the user's keyboard/mouse for a set duration, or type, press keys, click and move the mouse for them (through the system integration daemon).",
   permission: 'pack',
@@ -29,6 +29,13 @@ interface InputApi {
   lock(durationMs: number, options?: { reason?: string; devices?: 'keyboard' | 'mouse' | 'both' }): Promise<{ until: string; durationMs: number; devices: 'keyboard' | 'mouse' | 'both' }>;
   /** Release an active lock early. No error when nothing is locked. */
   unlock(): Promise<void>;
+  /**
+   * The longest lock the user allows (Settings → System, default 5 minutes) and the shortest one.
+   * maxLockMs is null when the user set no cap. Works without the daemon. The machine policy can
+   * clamp further; lock() returns the real duration.
+   * @example const { maxLockMs } = await sdk.input.limits(); await sdk.input.lock(maxLockMs === null ? wanted : Math.min(wanted, maxLockMs));
+   */
+  limits(): Promise<{ minLockMs: number; maxLockMs: number | null }>;
   /** Whether a lock is active, when it ends and which devices it covers. */
   status(): Promise<{ locked: boolean; until?: string; devices?: 'keyboard' | 'mouse' | 'both' }>;
   /**
@@ -73,6 +80,7 @@ return { until };
     lock: { description: 'Lock keyboard and mouse for a bounded duration (through the system daemon).', dangerous: true },
     unlock: { description: 'Release the input lock early.', dangerous: true },
     status: { description: 'Whether input is currently locked.' },
+    limits: { description: 'The shortest and longest input lock the user allows.' },
     type: { description: 'Type text into the focused window.', dangerous: true },
     key: { description: 'Press a key combination.', dangerous: true },
     click: { description: 'Click the mouse at a screen position.', dangerous: true },

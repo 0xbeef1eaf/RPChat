@@ -123,6 +123,13 @@ export interface CharacterDefinition {
    * always in the prompt.
    */
   promptFunctions?: string[];
+  /**
+   * Which of the character's own `lib` functions the prompt lists under `<library>`, by name; omit
+   * the key to list every export not marked `@internal`. Like `promptFunctions` it trims the prompt
+   * only: an unlisted function is still `lib.<name>(...)` in every run, model-written actions
+   * included (unlike `@internal`, which also keeps the model's own code from calling it).
+   */
+  promptLibrary?: string[];
   /** Baselines for the mood model (`sdk.mood`). */
   mood?: { baseline?: number; energyBaseline?: number };
   /** How the character sounds in `sdk.voice.speak()`. Paths are relative to the character directory. */

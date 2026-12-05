@@ -86,6 +86,11 @@ export interface ReadLibraryOptions {
    * which keeps a rescan cheap.
    */
   previous?: CharacterLibrary;
+  /**
+   * The character's `promptLibrary` (character.json): which functions the prompt lists. The
+   * function-count warning then counts only those, and names that are not exported are reported.
+   */
+  promptLibrary?: readonly string[];
 }
 
 /**
@@ -162,7 +167,7 @@ export async function buildCharacterLibrary(
 
   const previous = options.previous;
   if (previous !== undefined && readProblems.length === 0 && sameFiles(previous.files, files)) {
-    return { library: previous, warnings: [...warnings, ...countWarnings(libRel, previous.functions)] };
+    return { library: previous, warnings: [...warnings, ...countWarnings(libRel, previous.functions, options.promptLibrary)] };
   }
   if (paths.length === 0) return { library: { ...emptyLibrary(), problems: readProblems }, warnings };
 
@@ -248,7 +253,7 @@ export async function buildCharacterLibrary(
     return failed(buildErrors(err));
   }
 
-  return { library: { files, functions: sorted, code, problems }, warnings: [...warnings, ...countWarnings(libRel, sorted)] };
+  return { library: { files, functions: sorted, code, problems }, warnings: [...warnings, ...countWarnings(libRel, sorted, options.promptLibrary)] };
 }
 
 const BUILD_OPTIONS = {
@@ -318,9 +323,35 @@ function sizeWarnings(libRel: string, files: Record<string, string>): string[] {
   return total > LIB_MAX_TOTAL_BYTES ? [`${libRel}: ${total} bytes in total (over the advisory ${LIB_MAX_TOTAL_BYTES} bytes); the whole library is evaluated on every run`] : [];
 }
 
-function countWarnings(libRel: string, functions: Record<string, LibFunction>): string[] {
-  const listed = Object.values(functions).filter((f) => f.internal !== true).length;
-  return listed > LIB_MAX_FUNCTIONS ? [`${libRel}: ${listed} public functions (over the advisory ${LIB_MAX_FUNCTIONS}); each one adds a <library> line to every prompt`] : [];
+/**
+ * The functions `<library>` lists: every non-`@internal` export, narrowed to `promptLibrary` when
+ * the character has one. Unlisted functions stay callable by name; they only cost no prompt line.
+ */
+export function listedLibraryFunctions<F extends Pick<LibFunction, 'name' | 'internal'>>(functions: readonly F[], promptLibrary?: readonly string[]): F[] {
+  const visible = functions.filter((f) => f.internal !== true);
+  if (!promptLibrary) return visible;
+  const wanted = new Set(promptLibrary);
+  return visible.filter((f) => wanted.has(f.name));
+}
+
+function countWarnings(libRel: string, functions: Record<string, LibFunction>, promptLibrary?: readonly string[]): string[] {
+  const all = Object.values(functions);
+  const listed = listedLibraryFunctions(all, promptLibrary).length;
+  const out: string[] = [];
+  if (listed > LIB_MAX_FUNCTIONS) {
+    out.push(
+      `${libRel}: ${listed} ${promptLibrary ? 'functions listed by promptLibrary' : 'public functions'} (over the advisory ${LIB_MAX_FUNCTIONS}); each one adds a <library> line to every prompt${promptLibrary ? '' : ' — list only the ones the character should know about with "promptLibrary" in character.json'}`,
+    );
+  }
+  if (promptLibrary && all.length > 0) {
+    const byName = new Map(all.map((f) => [f.name, f]));
+    for (const name of promptLibrary) {
+      const fn = byName.get(name);
+      if (!fn) out.push(`${libRel}: promptLibrary names "${name}", which the library does not export`);
+      else if (fn.internal === true) out.push(`${libRel}: promptLibrary names "${name}", which is @internal and is never listed`);
+    }
+  }
+  return out;
 }
 
 function emptyLibrary(): CharacterLibrary {

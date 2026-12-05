@@ -199,15 +199,17 @@ describe('BrowserBridge', () => {
     const socket = await connect();
     socket.receive({ event: 'tab-updated', data: { tabId: 3, url: 'https://a.test/', title: 'A', status: 'complete' } });
     socket.receive({ event: 'tab-removed', data: { tabId: 3 } });
+    socket.receive({ event: 'page-message', data: { tabId: 3, url: 'https://a.test/', nonce: 'n', message: { kind: 'k' } } });
     socket.receive({ event: 'bogus', data: { tabId: 3 } });
     socket.receive({ event: 'tab-activated', data: 'not an object' });
     expect(events).toEqual([
       { event: 'tab-updated', data: { tabId: 3, url: 'https://a.test/', title: 'A', status: 'complete' } },
       { event: 'tab-removed', data: { tabId: 3 } },
+      { event: 'page-message', data: { tabId: 3, url: 'https://a.test/', nonce: 'n', message: { kind: 'k' } } },
     ]);
     off();
     socket.receive({ event: 'tab-activated', data: { tabId: 3 } });
-    expect(events).toHaveLength(2);
+    expect(events).toHaveLength(3);
   });
 
   it('waitForConnection resolves on the next connection, true right away when one is live, false on timeout', async () => {

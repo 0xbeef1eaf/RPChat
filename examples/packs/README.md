@@ -218,6 +218,12 @@ still call everything the user allows, so you can keep `sdk.wallpaper` out of
 the character's reference and still set the wallpaper from a `lib` function. It
 cannot widen anything: the user's permissions always have the last word.
 
+`promptFunctions` is about the SDK only; your own library has `promptLibrary`:
+an array of `lib` function names to list under `<library>` (omit it to list every
+export not marked `@internal`). Unlisted functions still work from every action,
+the model's own included — unlike `@internal`, which also keeps model-written
+code from calling them — so a large library can show the model a short menu.
+
 ## 7. Behaviour hooks
 
 A character may bind TypeScript (or JavaScript) files to hooks. They run in the

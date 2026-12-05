@@ -28,13 +28,15 @@ import { routineModule } from './routine.js';
 import { messagingModule } from './messaging.js';
 import { webcamModule } from './webcam.js';
 import { cryptoModule } from './crypto.js';
+import { secretsModule } from './secrets.js';
+import { oauthModule } from './oauth.js';
 
 export {
   chatModule, helpModule, stateModule, packModule, timersModule, llmModule, memoryModule, displayModule,
   mediaModule, uiModule, wallpaperModule, browserModule, inputModule,
   presenceModule, screenModule, calendarModule, webModule, eventsModule, avatarModule, widgetsModule,
   voiceModule, desktopModule, filesModule, moodModule, routineModule, messagingModule, webcamModule,
-  cryptoModule,
+  cryptoModule, secretsModule, oauthModule,
   systemModule,
 };
 
@@ -57,6 +59,8 @@ export const standardModules: readonly CapabilityModuleSpec[] = [
   screenModule,
   calendarModule,
   webModule,
+  secretsModule,
+  oauthModule,
   eventsModule,
   avatarModule,
   widgetsModule,

@@ -207,6 +207,10 @@ const promptFunctionsSchema = z
   .array(z.string().regex(PROMPT_FUNCTION_PATTERN, 'promptFunctions entries are "module" or "module.function"'))
   .check(uniqueCheck('promptFunctions entry'));
 
+const promptLibrarySchema = z
+  .array(z.string().regex(/^[A-Za-z_$][\w$]*$/, 'promptLibrary entries are lib function names'))
+  .check(uniqueCheck('promptLibrary entry'));
+
 const characterDefinitionObject = z.object({
   id: z.string().regex(CHARACTER_ID_PATTERN, 'character id must match /^[a-z0-9][a-z0-9-_]*$/'),
   name: z.string().min(1),
@@ -218,6 +222,7 @@ const characterDefinitionObject = z.object({
   behaviours: z.partialRecord(z.enum(BEHAVIOUR_HOOKS), behaviourPathSchema).optional(),
   avatarSet: avatarSetSchema.optional(),
   promptFunctions: promptFunctionsSchema.optional(),
+  promptLibrary: promptLibrarySchema.optional(),
   mood: moodSchema.optional(),
   voice: voiceSchema.optional(),
   [IGNORED_CAPABILITIES_KEY]: ignoredCapabilitiesSchema,

@@ -10,7 +10,7 @@ import type { ActionContext, AppSettings } from '@rp/shared';
 import { defaultSettings } from '@rp/core';
 import { CommandRunner } from './commands-runner.js';
 import { characterHomeDir } from './files.js';
-import { WEBCAM_VIDEO_MAX_SECONDS, WebcamHandler, captureName, validateSeconds } from './webcam.js';
+import { WEBCAM_VIDEO_MAX_SECONDS, WebcamHandler, captureName, matchTranscript, normaliseWords, validateSeconds } from './webcam.js';
 
 const ctx: ActionContext = { packId: 'com.x.p', characterId: 'luna', sessionId: 's', packRoot: '/nowhere', trigger: { kind: 'llm', actionId: 'a', messageId: 'm' } };
 const logger = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
@@ -164,5 +164,72 @@ describe('WebcamHandler', () => {
 
   it('rejects an unknown method', async () => {
     await expect(handlerWith(configured).invoke('stream', [], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_UNKNOWN' });
+  });
+});
+
+describe('matchTranscript', () => {
+  it('accepts the phrase with noise around it and small STT slips', () => {
+    expect(matchTranscript('Um, I agree to every term. Okay?', 'I agree to every term').matched).toBe(true);
+    expect(matchTranscript('i agre to evry term', 'I agree to every term').matched).toBe(true);
+    expect(matchTranscript("I'm agreeing to every single term", "I'm agreeing to every term").matched).toBe(true);
+  });
+
+  it('refuses different words, silence and a garbled order', () => {
+    expect(matchTranscript('I do not agree', 'I agree to every term').matched).toBe(false);
+    expect(matchTranscript('', 'I agree to every term')).toEqual({ matched: false, score: 0 });
+    expect(matchTranscript('term every to agree I', 'I agree to every term').matched).toBe(false);
+  });
+
+  it('normalises case, punctuation and accents', () => {
+    expect(normaliseWords('Café, NOW!  ok')).toEqual(['cafe', 'now', 'ok']);
+  });
+});
+
+describe('takeVideo with transcribe', () => {
+  function transcribing(stdout: string | Error, withSttFile = true): WebcamHandler {
+    const settings = async (): Promise<AppSettings> => ({
+      ...defaultSettings(),
+      commandTemplates: { ...defaultSettings().commandTemplates, ...configured, ...(withSttFile ? { sttFile: { command: 'whisper {file}' } } : {}) },
+    });
+    const commands = new CommandRunner({
+      settings,
+      logger,
+      platform: 'linux',
+      env: { PATH: '' },
+      run: async (tpl, vars) => {
+        if (tpl.command.startsWith('whisper')) {
+          if (stdout instanceof Error) return { code: 1, stdout: '', stderr: stdout.message };
+          return { code: 0, stdout: `${stdout}\n`, stderr: '' };
+        }
+        writeBytes('clip')(vars);
+        return { code: 0, stdout: '', stderr: '' };
+      },
+    });
+    return new WebcamHandler({ commands, userData });
+  }
+
+  it('adds the transcript and a match against expect', async () => {
+    const r = (await transcribing('I agree to every term').invoke('takeVideo', [3, { expect: 'I agree to every term' }], ctx)) as Record<string, unknown>;
+    expect(r).toMatchObject({ source: 'home', transcript: 'I agree to every term', matched: true, matchScore: 1 });
+  });
+
+  it('transcribes without a match when only transcribe is set', async () => {
+    const r = (await transcribing('hello').invoke('takeVideo', [3, { transcribe: true }], ctx)) as Record<string, unknown>;
+    expect(r.transcript).toBe('hello');
+    expect(r.matched).toBeUndefined();
+  });
+
+  it('keeps the clip and explains when no transcriber is configured or it fails', async () => {
+    const none = (await transcribing('x', false).invoke('takeVideo', [3, { expect: 'hi' }], ctx)) as Record<string, unknown>;
+    expect(none.matched).toBeUndefined();
+    expect(String(none.transcribeError)).toContain('Transcribe file');
+    expect(fs.existsSync(path.join(home(), String(none.path)))).toBe(true);
+    const failed = (await transcribing(new Error('model missing')).invoke('takeVideo', [3, { transcribe: true }], ctx)) as Record<string, unknown>;
+    expect(String(failed.transcribeError)).toContain('Transcription failed');
+  });
+
+  it('leaves a plain clip unchanged', async () => {
+    const r = (await transcribing('x').invoke('takeVideo', [3], ctx)) as Record<string, unknown>;
+    expect('transcript' in r || 'transcribeError' in r).toBe(false);
   });
 });

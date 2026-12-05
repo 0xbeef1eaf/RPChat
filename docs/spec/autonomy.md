@@ -5,7 +5,10 @@ Characters can act without the user typing. Contracts: `ScheduledTimer.kind` (`w
 
 ## TimerService
 
-- `schedule(ctx, delayMs, payload, opts)` → kind `wake` (unchanged behaviour).
+- `schedule(ctx, delayMs, payload, { label, repeatEveryMs, maxRuns })` → kind `wake`; `repeatEveryMs`/`maxRuns`
+  validate and repeat exactly as for `runLater` (`validateRepeat`). `sdk.timers.every(intervalMs, handler,
+  { input, label, maxRuns })` (timers v1.3) is `runLater(intervalMs, handler, { repeatEveryMs: intervalMs, … })`.
+  Timers are persisted (`timers.json`), so every kind, repeating ones included, survives a restart.
 - `runLater(ctx, delayMs, handler, { input, label, repeatEveryMs, maxRuns })` → kind `code`; the
   handler reaches the host as code either way (a function argument is serialised to an action body in
   the isolate, see `docs/spec/sandbox.md` §4); validate
@@ -15,7 +18,8 @@ Characters can act without the user typing. Contracts: `ScheduledTimer.kind` (`w
   `{ kind: 'timer', timerId }`, character-scoped surface and permissions), audit the run, emit nothing to the
   transcript unless the code speaks. Repeat: after a run, if `repeat` and (`remaining` undefined or > 0),
   reschedule `fireAt += everyMs`, decrement `remaining`, `runs++`; else delete.
-- `schedulePrompt(ctx, delayMs, prompt, label)` → kind `prompt`. On fire: `ChatService.selfWake(sessionId, prompt)`.
+- `schedulePrompt(ctx, delayMs, prompt, label, priority)` → kind `prompt` (`priority: 'high'` stored on the
+  timer). On fire: `ChatService.selfWake(sessionId, prompt, 'timer', priority)`.
 - `list` includes `kind` and `repeat`; `cancel` works for all kinds.
 
 ## ChatService.selfWake(sessionId, prompt, source)
@@ -28,6 +32,10 @@ Characters can act without the user typing. Contracts: `ScheduledTimer.kind` (`w
   message arrives). When exceeded: drop the wake, write an audit entry `llm.wake` outcome `denied`, emit
   `status` "paused: autonomy limit reached" for the session, and log. Timer-kind `wake` (payload) turns also
   count toward the limits; `code` timers do not (they make no LLM call) but they may call `sdk.llm.wake`.
+- `priority: 'high'` (from `sdk.llm.wake`) skips the consecutive limit only; it still counts toward, and is
+  dropped at, the hourly one. A joined immediate wake is high when any of its prompts was.
+- `wakeBudget(sessionId)` → `{ perHour, consecutive }`, each `{ limit, used, remaining }` (`null` limit and
+  remaining for an unlimited `-1`); `sdk.llm.wakeBudget()` returns it for the calling session.
 
 ## `llm` handler (core, trusted)
 
@@ -35,7 +43,7 @@ Characters can act without the user typing. Contracts: `ScheduledTimer.kind` (`w
   (or default), tool-less `chat()` with `system` (default "You are a helpful assistant. Answer concisely.")
   and one user message; returns text; 60 s abort; errors → CAPABILITY_FAILED with the provider message.
   Not written to the transcript; audited.
-- `wake(prompt, { delayMs = 0, label })`: prompt trimmed, ≤ 2000 chars. `delayMs === 0` → register a
+- `wake(prompt, { delayMs = 0, label, priority = 'normal' })`: prompt trimmed, ≤ 2000 chars. `delayMs === 0` → register a
   pending wake on the session's action loop; when the current turn finishes (`turn-finished`), the engine
   runs `selfWake` (at most one immediate wake per turn; later calls replace the earlier prompt, joined with a
   newline). `delayMs ≥ 1000` → `TimerService.schedulePrompt`. Returns `{ queued, timer }`.

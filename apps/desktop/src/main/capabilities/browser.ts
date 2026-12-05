@@ -15,9 +15,10 @@
  */
 import { randomUUID } from 'node:crypto';
 import { shell } from 'electron';
-import type { ActionContext, AppSettings, BrowserBridgeEvent, BrowserTabInfo, CapabilityHandler, Json, LoadedPack } from '@rp/shared';
-import { RpError } from '@rp/shared';
+import type { ActionContext, AppSettings, BrowserBridgeEvent, BrowserTabInfo, CapabilityHandler, HostEvent, Json, LoadedPack } from '@rp/shared';
+import { RpError, characterRef } from '@rp/shared';
 import { resolveAssetPath } from '@rp/pack';
+import { resolvePackAsset } from '@rp/core';
 import type { CommandRunner } from './commands-runner.js';
 import { commandFailed, isConfigured } from '../commands.js';
 import { isAllowlisted } from './allowlist.js';
@@ -53,6 +54,9 @@ export interface BrowserHandlerDeps {
   assetUrl?: (packId: string, asset: string) => string;
   /** The loopback page a browser started by auto-launch opens (`/extension/start`); without it the handler never auto-launches. */
   startUrl?: () => string;
+  /** Raise a host event (`browser-message`, from `window.__rpchat.post` in code `eval` injected). */
+  emit?: (event: HostEvent) => void;
+  now?: () => number;
 }
 
 export const NOT_CONNECTED_MESSAGE = 'The browser extension is not connected (Settings → Browser: install the extension policy or load it unpacked)';
@@ -69,6 +73,14 @@ export const MAX_BLOCK_PATTERNS = 50;
 export const EVAL_TIMEOUT_MAX_MS = 60_000;
 export const EVAL_TIMEOUT_DEFAULT_MS = 10_000;
 export const HISTORY_LIMIT_MAX = 500;
+/** Most assets one `assetUrls` call resolves. */
+export const ASSET_URLS_MAX = 100;
+/** Largest page message (its JSON text) that becomes a `browser-message` event; the extension caps it too. */
+export const PAGE_MESSAGE_MAX_BYTES = 16 * 1024;
+/** Page messages per tab per window that reach the characters; the rest are dropped (the extension limits too). */
+export const PAGE_MESSAGE_RATE = { count: 20, windowMs: 10_000 };
+/** How many eval channels (one per `eval` call) the handler remembers; the oldest is forgotten first. */
+export const PAGE_CHANNELS_MAX = 500;
 export const DEFAULT_BROWSER_SETTINGS: BrowserSettingsSlice = { allowBlocking: true, allowEval: true, allowHistory: true, autoLaunch: true, homePage: '' };
 
 function record(v: Json | undefined): Record<string, Json> {
@@ -83,6 +95,18 @@ function tabIdArg(v: Json | undefined, what = 'tabId'): number {
 function stringArg(v: Json | undefined, what: string): string {
   if (typeof v !== 'string' || v.trim().length === 0) throw new RpError('INVALID_ARGUMENT', `${what} must be a non-empty string`);
   return v;
+}
+
+/** A pack asset named by its path or by an AssetRef (`{ path }`, as `sdk.pack` returns). */
+function assetPathArg(v: Json | undefined, what: string): string {
+  if (v && typeof v === 'object' && !Array.isArray(v)) {
+    const source = (v as Record<string, Json>)['source'];
+    if (source === 'home' || source === 'remote') throw new RpError('INVALID_ARGUMENT', `${what}: only pack assets can be served to the browser (got a ${source} file)`);
+  }
+  const path = v && typeof v === 'object' && !Array.isArray(v) && typeof (v as Record<string, Json>)['path'] === 'string' ? ((v as Record<string, Json>)['path'] as string) : v;
+  if (typeof path !== 'string' || path.trim().length === 0) throw new RpError('INVALID_ARGUMENT', `${what} must be a pack asset path or an AssetRef`);
+  if (/^[a-z][a-z0-9+.-]*:/i.test(path)) throw new RpError('INVALID_ARGUMENT', `${what} must be a pack asset (got ${path.slice(0, 80)}); a URL needs no conversion`);
+  return path;
 }
 
 function optionalNumber(v: Json | undefined): number | undefined {
@@ -149,7 +173,58 @@ export class BrowserHandler implements CapabilityHandler {
   private launching: Promise<boolean> | undefined;
   private lastLaunchFailedAt = 0;
 
-  constructor(private readonly deps: BrowserHandlerDeps) {}
+  /**
+   * One entry per `eval` call: the nonce handed to the page's `window.__rpchat`, which character
+   * injected it and into which tab. A page message is only delivered when its nonce is one of these
+   * and it came from that tab, and then only to that character (`data.characterRef` scopes it).
+   */
+  private readonly channels = new Map<string, { characterRef: string; tabId: number }>();
+  private readonly pageMessageTimes = new Map<number, number[]>();
+
+  constructor(private readonly deps: BrowserHandlerDeps) {
+    if (deps.emit && deps.bridge?.onEvent) deps.bridge.onEvent((ev) => this.handleBridgeEvent(ev));
+  }
+
+  /**
+   * A `page-message` bridge frame: turn it into a `browser-message` host event for the character
+   * whose `eval` opened the channel. Unknown nonces, a different tab, oversized or too frequent
+   * messages are dropped. Returns whether it was delivered.
+   */
+  handleBridgeEvent(ev: BrowserBridgeEvent): boolean {
+    if (ev.event !== 'page-message' || !this.deps.emit) return false;
+    const { tabId, url, nonce, message } = ev.data;
+    if (typeof tabId !== 'number' || typeof nonce !== 'string') return false;
+    const channel = this.channels.get(nonce);
+    if (!channel || channel.tabId !== tabId) return false;
+    const json = JSON.stringify(message ?? null);
+    if (typeof json !== 'string' || Buffer.byteLength(json, 'utf8') > PAGE_MESSAGE_MAX_BYTES) return false;
+    const now = this.deps.now?.() ?? Date.now();
+    const times = (this.pageMessageTimes.get(tabId) ?? []).filter((t) => now - t < PAGE_MESSAGE_RATE.windowMs);
+    if (times.length >= PAGE_MESSAGE_RATE.count) {
+      this.pageMessageTimes.set(tabId, times);
+      return false;
+    }
+    times.push(now);
+    this.pageMessageTimes.set(tabId, times);
+    this.deps.emit({
+      name: 'browser-message',
+      data: { tabId, url: typeof url === 'string' ? url : '', message: JSON.parse(json) as Json, characterRef: channel.characterRef },
+      at: new Date(now).toISOString(),
+    });
+    return true;
+  }
+
+  /** A fresh channel nonce for an `eval` by this character into this tab. */
+  private openChannel(context: ActionContext, tabId: number): string {
+    const nonce = randomUUID();
+    this.channels.set(nonce, { characterRef: characterRef(context.packId, context.characterId), tabId });
+    while (this.channels.size > PAGE_CHANNELS_MAX) {
+      const oldest = this.channels.keys().next().value;
+      if (oldest === undefined) break;
+      this.channels.delete(oldest);
+    }
+    return nonce;
+  }
 
   async invoke(method: string, args: Json[], context: ActionContext): Promise<Json | void> {
     switch (method) {
@@ -252,7 +327,16 @@ export class BrowserHandler implements CapabilityHandler {
       }
       // ---- eval ----
       case 'eval':
-        return this.eval(tabIdArg(args[0]), args[1], record(args[2]));
+        return this.eval(tabIdArg(args[0]), args[1], record(args[2]), context);
+      // ---- pack assets for pages ----
+      case 'assetUrl':
+        return this.pageAssetUrl(context.packId, assetPathArg(args[0], 'asset'));
+      case 'assetUrls': {
+        const list = args[0];
+        if (!Array.isArray(list)) throw new RpError('INVALID_ARGUMENT', 'assets must be an array of pack asset paths or AssetRefs');
+        if (list.length > ASSET_URLS_MAX) throw new RpError('INVALID_ARGUMENT', `at most ${ASSET_URLS_MAX} assets per call`);
+        return list.map((a, i) => this.pageAssetUrl(context.packId, assetPathArg(a, `assets[${i}]`)));
+      }
       // ---- history ----
       case 'history':
         return this.history(record(args[0]));
@@ -321,6 +405,16 @@ export class BrowserHandler implements CapabilityHandler {
     return this.deps.assetUrl(packId, asset);
   }
 
+  /**
+   * `assetUrl` / `assetUrls`: the loopback URL of an existing pack asset (resolved like every other
+   * asset argument, `media/` prefix optional), for `<img src>` or CSS `url()` in injected pages.
+   */
+  private pageAssetUrl(packId: string, asset: string): string {
+    if (!this.deps.packs || !this.deps.assetUrl) throw new RpError('CAPABILITY_FAILED', 'Pack assets are not served to the browser in this build');
+    const ref = resolvePackAsset(this.deps.packs.getLoaded(packId), asset);
+    return this.deps.assetUrl(packId, ref.path);
+  }
+
   // ---- home page ---------------------------------------------------------------------------
 
   private async setHomePage(raw: Json | undefined): Promise<Json> {
@@ -333,14 +427,17 @@ export class BrowserHandler implements CapabilityHandler {
 
   // ---- eval --------------------------------------------------------------------------------
 
-  private async eval(tabId: number, code: Json | undefined, options: Record<string, Json>): Promise<Json> {
+  private async eval(tabId: number, code: Json | undefined, options: Record<string, Json>, context: ActionContext): Promise<Json> {
     if (!(await this.settings()).allowEval) throw new RpError('CAPABILITY_FAILED', EVAL_DISABLED_MESSAGE);
     const src = stringArg(code, 'code');
     const world = options['world'] === 'main' ? 'main' : options['world'] === undefined || options['world'] === 'isolated' ? 'isolated' : undefined;
     if (!world) throw new RpError('INVALID_ARGUMENT', 'world must be "isolated" (default) or "main"');
     const wanted = optionalNumber(options['timeoutMs']);
     const timeoutMs = wanted !== undefined && wanted > 0 ? Math.min(EVAL_TIMEOUT_MAX_MS, Math.round(wanted)) : EVAL_TIMEOUT_DEFAULT_MS;
-    return (await this.liveBridge()).request('page.eval', { tabId, code: src, world, timeoutMs }, { timeoutMs: timeoutMs + 5_000 });
+    const bridge = await this.liveBridge();
+    // The page gets `window.__rpchat.post(msg)`, tagged with this nonce, for answering later (`browser-message`).
+    const nonce = this.openChannel(context, tabId);
+    return bridge.request('page.eval', { tabId, code: src, world, timeoutMs, nonce }, { timeoutMs: timeoutMs + 5_000 });
   }
 
   // ---- history -----------------------------------------------------------------------------

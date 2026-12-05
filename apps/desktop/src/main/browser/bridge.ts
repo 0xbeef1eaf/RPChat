@@ -187,7 +187,7 @@ export class BrowserBridge {
     }
     if (typeof frame['event'] === 'string' && frame['data'] && typeof frame['data'] === 'object') {
       const event = frame['event'];
-      if (event !== 'tab-updated' && event !== 'tab-activated' && event !== 'tab-removed') return;
+      if (event !== 'tab-updated' && event !== 'tab-activated' && event !== 'tab-removed' && event !== 'page-message') return;
       const ev: BrowserBridgeEvent = { event, data: frame['data'] as BrowserBridgeEvent['data'] };
       for (const l of [...this.eventListeners]) {
         try {

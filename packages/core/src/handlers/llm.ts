@@ -21,7 +21,7 @@ export interface LlmHandlerOptions {
   timers: TimerService;
   sessions: { get(sessionId: string): Promise<{ providerId?: string; model?: string } | undefined> };
   /** Resolved lazily: the chat service is constructed after the handlers. */
-  chat: () => Pick<ChatService, 'queueImmediateWake'>;
+  chat: () => Pick<ChatService, 'queueImmediateWake' | 'wakeBudget'>;
   /** When set, calls are recorded as `model-exchange` events while `settings.debug.showModelTraffic` is on. */
   emitter?: EngineEmitter;
   now?: Clock;
@@ -39,6 +39,8 @@ export class LlmHandler implements CapabilityHandler {
         return this.ask(args[0], args[1], context);
       case 'wake':
         return this.wake(args[0], args[1], context);
+      case 'wakeBudget':
+        return (await this.o.chat().wakeBudget(context.sessionId)) as unknown as Json;
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.llm.${method}`);
     }
@@ -158,11 +160,15 @@ export class LlmHandler implements CapabilityHandler {
     const delay = opts.delayMs === undefined || opts.delayMs === null ? 0 : opts.delayMs;
     if (typeof delay !== 'number' || !Number.isFinite(delay) || delay < 0) throw new RpError('INVALID_ARGUMENT', 'opts.delayMs must be a non-negative number');
     if (opts.label !== undefined && opts.label !== null && typeof opts.label !== 'string') throw new RpError('INVALID_ARGUMENT', 'opts.label must be a string');
+    if (opts.priority !== undefined && opts.priority !== null && opts.priority !== 'normal' && opts.priority !== 'high') {
+      throw new RpError('INVALID_ARGUMENT', 'opts.priority must be "normal" or "high"');
+    }
+    const priority = opts.priority === 'high' ? 'high' : 'normal';
     if (delay === 0) {
-      this.o.chat().queueImmediateWake(context.sessionId, prompt);
+      this.o.chat().queueImmediateWake(context.sessionId, prompt, priority);
       return { queued: true };
     }
-    const timer = await this.o.timers.schedulePrompt(context, delay, prompt, typeof opts.label === 'string' ? opts.label : undefined);
+    const timer = await this.o.timers.schedulePrompt(context, delay, prompt, typeof opts.label === 'string' ? opts.label : undefined, priority);
     return { queued: false, timer: timerInfo(timer) };
   }
 

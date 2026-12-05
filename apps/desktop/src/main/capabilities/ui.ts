@@ -122,7 +122,16 @@ export class UiHandler implements CapabilityHandler {
     new Notification({ title, body, ...notificationOptions(urgency) }).show();
   }
 
-  private ask(partial: Pick<UiPromptRequest, 'kind' | 'question' | 'options' | 'placeholder' | 'defaultValue' | 'multiline'>, context: ActionContext): Promise<UiPromptAnswer> {
+  /**
+   * Ask for a secret in a masked field (`sdk.secrets.request`). The answer goes back to the host
+   * caller only — never to the character's code. `null` when dismissed or left empty.
+   */
+  async askSecret(question: string, placeholder: string | undefined, context: ActionContext): Promise<string | null> {
+    const answer = await this.ask({ kind: 'text', question, secret: true, ...(placeholder ? { placeholder } : {}) }, context);
+    return typeof answer === 'string' && answer.trim().length > 0 ? answer.trim() : null;
+  }
+
+  private ask(partial: Pick<UiPromptRequest, 'kind' | 'question' | 'options' | 'placeholder' | 'defaultValue' | 'multiline' | 'secret'>, context: ActionContext): Promise<UiPromptAnswer> {
     const request: UiPromptRequest = {
       promptId: randomUUID(),
       sessionId: context.sessionId,

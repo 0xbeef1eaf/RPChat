@@ -316,9 +316,27 @@ describe('validatePack / loadPack problems', () => {
     const manyResult = await validatePack(tooMany);
     expect(manyResult.ok).toBe(true);
     expect(manyResult.warnings).toEqual([
-      `warning: characters/a/lib: ${LIB_MAX_FUNCTIONS + 1} public functions (over the advisory ${LIB_MAX_FUNCTIONS}); each one adds a <library> line to every prompt`,
+      `warning: characters/a/lib: ${LIB_MAX_FUNCTIONS + 1} public functions (over the advisory ${LIB_MAX_FUNCTIONS}); each one adds a <library> line to every prompt — list only the ones the character should know about with "promptLibrary" in character.json`,
     ]);
     expect(Object.keys((await loadPack(tooMany)).character.library.functions)).toHaveLength(LIB_MAX_FUNCTIONS + 2);
+
+    // promptLibrary: only the listed functions count; unknown and internal names are reported.
+    const listed = await packWith({
+      ...minimalPackFiles(),
+      ...many,
+      'characters/a/character.json': JSON.stringify({ id: 'a', name: 'A', persona: 'persona.md', promptLibrary: ['f0', 'f1', 'nope', 'plumbing'] }),
+    });
+    const listedResult = await validatePack(listed);
+    expect(listedResult.ok).toBe(true);
+    expect(listedResult.warnings).toEqual([
+      'warning: characters/a/lib: promptLibrary names "nope", which the library does not export',
+      'warning: characters/a/lib: promptLibrary names "plumbing", which is @internal and is never listed',
+    ]);
+    const loaded = await loadPack(listed);
+    expect(loaded.character.definition.promptLibrary).toEqual(['f0', 'f1', 'nope', 'plumbing']);
+    expect(Object.keys(loaded.character.library.functions)).toHaveLength(LIB_MAX_FUNCTIONS + 2);
+    const badName = await packWith({ ...minimalPackFiles(), 'characters/a/character.json': JSON.stringify({ id: 'a', name: 'A', persona: 'persona.md', promptLibrary: ['lib.x'] }) });
+    expect((await validatePack(badName)).ok).toBe(false);
 
     const chunk = `export const PAD = "${'c'.repeat(16 * 1024)}";`;
     const files: Record<string, string> = {};

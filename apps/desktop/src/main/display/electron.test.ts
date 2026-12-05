@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { OverlaySpec } from './backend.js';
 import { resolveOverlayOptions } from './backend.js';
-import { ElectronBackend, monitorsFromScreen, projectContentSize } from './electron.js';
+import { ElectronBackend, monitorsFromScreen, projectContentSize, showCommand } from './electron.js';
 import { FakeOverlayWindow, fakeScreen } from './test-fakes.js';
 
 function spec(id: string, options: OverlaySpec['options'], kind: 'image' | 'video' = 'image'): OverlaySpec {
@@ -130,6 +130,15 @@ describe('ElectronBackend', () => {
     expect(events).toEqual(['ended', 'closed']);
     expect(win.destroyed).toBe(true);
     await backend.closeAll();
+  });
+});
+
+describe('showCommand for widgets', () => {
+  const options = resolveOverlayOptions({ width: 300, height: 200 }, monitorsFromScreen(fakeScreen()), { layer: 'top' });
+  const base = { id: 'widget-w', kind: 'widget' as const, file: '', assetUrl: '', packId: 'com.x.p', asset: '', options, page: {} };
+  it('marks a window: false widget bare, and leaves the default card alone', () => {
+    expect(showCommand({ ...base, widget: { id: 'w', html: '<i>', width: 300, height: 200, window: false } }, '')).toMatchObject({ type: 'widget-show', bare: true });
+    expect(showCommand({ ...base, widget: { id: 'w', html: '<i>', width: 300, height: 200 } }, '')).not.toHaveProperty('bare');
   });
 });
 

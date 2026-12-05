@@ -304,7 +304,9 @@ interface CalendarEvent {
  * 'app-idle' { appIdleMs } (the user stopped using rpchat — they may still be busy in another window;
  * fires once when it crosses filter.appIdleMs, then repeats with the grown number) and
  * 'app-back' { appIdleMs } (their first interaction with rpchat after that);
- * 'window-changed' { title, app, class? };
+ * 'window-changed' { title, app, class?, workspace?, own, kind, widgetId?, packId?, characterId? } — own is true for
+ * rpchat's own windows, kind says which: 'chat' (the main window), 'dialog' (a question it opened),
+ * 'widget' (a widget window, with widgetId and its owner) or 'other'; overlays never take focus;
  * 'app-launched' { app }; 'file-added' { path, dir, name } (watched directories);
  * 'battery-low' { percent } (crosses below filter.percent, default 20); 'screen-locked' {};
  * 'screen-unlocked' {}; 'song-changed' NowPlaying; 'time' { hour, minute, weekday, iso }
@@ -314,6 +316,8 @@ interface CalendarEvent {
  * had been away or up, and is missing for the first one after a start);
  * 'routine-changed' { from, to, label? }; 'browser-navigated' { tabId, url, title }
  * (a browser tab finished loading; filter { url?, title? } substrings; needs the browser extension);
+ * 'browser-message' { tabId, url, message } (code you injected with the browser eval() called
+ * window.__rpchat.post(message); filter { kind? } matches message.kind exactly, { url? } is a substring);
  * 'media-clicked' { mediaId, asset, packId, kind } (the user clicked an image/video you showed;
  * filter { mediaId? } or { asset? }); 'media-started' { mediaId, asset, packId, kind } (a call that had to
  * wait its turn reached the front of its queue and opened; filter { mediaId?, asset? });
@@ -345,6 +349,7 @@ type HostEventName =
   | 'chat-hidden'
   | 'routine-changed'
   | 'browser-navigated'
+  | 'browser-message'
   | 'media-clicked'
   | 'media-started'
   | 'media-closed'

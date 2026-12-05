@@ -88,6 +88,11 @@ export function mergeMonitorNames(helperMonitors: MonitorInfo[], hyprMonitors: M
   });
 }
 
+/** A widget that opens as a window of its own (the default); `window: false` widgets are overlays. */
+export function isWindowedWidget(spec: Pick<OverlaySpec, 'kind' | 'widget'>): boolean {
+  return spec.kind === 'widget' && spec.widget?.window !== false;
+}
+
 class HelperOverlay implements OverlayHandle {
   readonly id: string;
   readonly events = new OverlayEvents();
@@ -109,7 +114,7 @@ class HelperOverlay implements OverlayHandle {
 
   /** A widget: an ordinary window (see `createOverlay`), sized by the compositor, not a layer surface. */
   get windowed(): boolean {
-    return this.spec.kind === 'widget';
+    return isWindowedWidget(this.spec);
   }
 
   async update(patch: OverlayUpdate): Promise<void> {
@@ -288,8 +293,9 @@ export class HelperBackend implements DisplayBackend {
     this.overlays.set(spec.id, overlay);
     // A widget is not an overlay: it opens as an ordinary window the compositor places like any
     // other, takes focus and typing like any other, and the user cannot close (only the character
-    // or the app can). Every other kind stays a layer-shell overlay.
-    const windowed = spec.kind === 'widget';
+    // or the app can) — unless the character asked for `window: false`, which makes it a bare
+    // layer-shell overlay like media. Every other kind stays a layer-shell overlay.
+    const windowed = isWindowedWidget(spec);
     const shown = showCommand(spec, this.loopback.rewriteAssetUrl(spec.assetUrl));
     const command = windowed && shown.type === 'widget-show' ? { ...shown, windowed: true } : shown;
     const url = this.loopback.mediaPageUrl(command);

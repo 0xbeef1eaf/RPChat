@@ -213,6 +213,7 @@ export function defaultTemplates(
     screenshot,
     tts,
     stt: empty,
+    sttFile: empty,
     launch: empty,
     volumeSet,
     volumeGet,

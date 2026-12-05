@@ -186,7 +186,7 @@ async function loadCharacter(
 
   // function library: lib/**/*.ts (optional). What is wrong in it is a warning — the pack still loads,
   // with whatever of the library builds — and so are the advisory caps.
-  const scan = await readCharacterLibrary(rootAbs, dir);
+  const scan = await readCharacterLibrary(rootAbs, dir, definition.promptLibrary ? { promptLibrary: definition.promptLibrary } : {});
   for (const p of scan.library.problems) warnings.push(`warning: ${p.file}${p.line !== undefined ? `:${p.line}:${p.column ?? 1}` : ''}: ${p.message}`);
   for (const over of scan.warnings) warnings.push(`warning: ${over}`);
 

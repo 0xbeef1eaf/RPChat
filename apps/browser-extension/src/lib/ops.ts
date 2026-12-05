@@ -6,9 +6,9 @@
 import { flattenBookmarks, otherBookmarksFolder, pathIndex, resolveFolder, BOOKMARK_LIST_CAP } from './bookmarks.js';
 import type { BookmarkNodeLike, FlatBookmark } from './bookmarks.js';
 import { MAX_EFFECT_DURATION_MS, buildEffect, effectSelector, effectStylesheet } from './effects.js';
-import { pageClearImageEffects, pageClick, pageEval, pageFind, pageImageEffect, pageQuery, pageRead, pageScroll, pageType } from './page.js';
+import { pageClearImageEffects, pageClick, pageEval, pageFind, pageImageEffect, pageInstallRelay, pageQuery, pageRead, pageScroll, pageType } from './page.js';
 import { BridgeError, DEFAULT_MAX_CHARS, describeTab, isNavigableUrl, isWebUrl, normaliseText, positiveInt } from './protocol.js';
-import type { OpHandler, TabInfo } from './protocol.js';
+import type { BridgeEvent, OpHandler, TabInfo } from './protocol.js';
 import { RULES_ALARM, RULES_STORAGE_KEY, describeRule, dnrRulesFor, expiredRules, nextExpiry, normalisePatterns, readTable, ruleBlocks } from './rules.js';
 import type { BlockMode, BlockRule, DnrRuleLike, RuleTable } from './rules.js';
 
@@ -23,6 +23,10 @@ export const EVAL_TIMEOUT_MAX_MS = 60_000;
 /** Largest JSON result `page.eval` hands back. */
 export const EVAL_RESULT_MAX_BYTES = 64 * 1024;
 export const EVAL_CODE_MAX_CHARS = 64 * 1024;
+/** Largest `window.__rpchat.post` message (its JSON text) forwarded to the app. */
+export const PAGE_MESSAGE_MAX_BYTES = 16 * 1024;
+/** Page messages forwarded per tab per window; the rest are dropped. */
+export const PAGE_MESSAGE_RATE = { count: 20, windowMs: 10_000 };
 export const HISTORY_DEFAULT_RESULTS = 100;
 export const HISTORY_MAX_RESULTS = 500;
 export const HISTORY_DEFAULT_RANGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -124,8 +128,39 @@ function urlArg(args: Record<string, unknown>): string {
 export class BridgeOps {
   constructor(
     private readonly chrome: ChromeLike,
-    private readonly opts: { loadWaitMs?: number } = {},
+    private readonly opts: { loadWaitMs?: number; now?: () => number } = {},
   ) {}
+
+  private readonly pageMessageTimes = new Map<number, number[]>();
+
+  /**
+   * A relay in a page forwarded a `window.__rpchat.post` message: the `page-message` event for the app,
+   * or null when it is malformed, too big or over the per-tab rate. The app checks the nonce.
+   */
+  pageMessage(tabId: number, url: string, nonce: unknown, json: unknown): BridgeEvent | null {
+    if (!Number.isInteger(tabId) || tabId < 0 || typeof nonce !== 'string' || nonce.length === 0 || nonce.length > 100) return null;
+    if (typeof json !== 'string' || json.length > PAGE_MESSAGE_MAX_BYTES) return null;
+    let message: unknown;
+    try {
+      message = JSON.parse(json);
+    } catch {
+      return null;
+    }
+    const now = this.opts.now?.() ?? Date.now();
+    const times = (this.pageMessageTimes.get(tabId) ?? []).filter((t) => now - t < PAGE_MESSAGE_RATE.windowMs);
+    if (times.length >= PAGE_MESSAGE_RATE.count) {
+      this.pageMessageTimes.set(tabId, times);
+      return null;
+    }
+    times.push(now);
+    this.pageMessageTimes.set(tabId, times);
+    return { event: 'page-message', data: { tabId, url, nonce, message } };
+  }
+
+  /** A tab closed: forget its message rate. */
+  forgetTab(tabId: number): void {
+    this.pageMessageTimes.delete(tabId);
+  }
 
   /** `op` → handler, for `dispatch()`. */
   handlers(): Record<string, OpHandler> {
@@ -291,13 +326,17 @@ export class BridgeOps {
     const wanted: 'isolated' | 'main' = args['world'] === 'main' ? 'main' : 'isolated';
     const timeoutMs = positiveInt(args['timeoutMs'], EVAL_TIMEOUT_DEFAULT_MS, EVAL_TIMEOUT_MAX_MS);
     const deadline = Date.now() + timeoutMs;
+    const nonce = typeof args['nonce'] === 'string' && args['nonce'].length > 0 && args['nonce'].length <= 100 ? args['nonce'] : null;
+    // The app opened a message channel: put the relay in place first (best effort — without it
+    // `__rpchat.post` simply goes nowhere).
+    if (nonce) await this.inject(tabId, pageInstallRelay, [PAGE_MESSAGE_MAX_BYTES], 'ISOLATED').catch(() => undefined);
     const run = async (world: 'isolated' | 'main'): Promise<{ ok: boolean; json?: string; error?: string }> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new BridgeError('TIMEOUT', `The code did not finish within ${Math.round(timeoutMs / 1000)} s`)), Math.max(1, deadline - Date.now()));
       });
       try {
-        return await Promise.race([this.inject(tabId, pageEval, [code], world === 'main' ? 'MAIN' : 'ISOLATED'), timeout]);
+        return await Promise.race([this.inject(tabId, pageEval, nonce ? [code, nonce, PAGE_MESSAGE_MAX_BYTES] : [code], world === 'main' ? 'MAIN' : 'ISOLATED'), timeout]);
       } finally {
         if (timer) clearTimeout(timer);
       }

@@ -56,6 +56,29 @@ export function validateLabel(label: unknown): string | undefined {
 }
 
 /** Stored timers written before `kind` existed are plain wake timers. */
+/** `repeatEveryMs` / `maxRuns` → the stored `repeat`, or undefined for a one-shot timer. */
+function validateRepeat(opts: { repeatEveryMs?: number; maxRuns?: number }, minRepeatIntervalMs: number): ScheduledTimer['repeat'] | undefined {
+  if (opts.repeatEveryMs === undefined || opts.repeatEveryMs === null) {
+    if (opts.maxRuns !== undefined && opts.maxRuns !== null) throw new RpError('INVALID_ARGUMENT', 'maxRuns requires repeatEveryMs');
+    return undefined;
+  }
+  const every = opts.repeatEveryMs;
+  if (typeof every !== 'number' || !Number.isFinite(every) || every < minRepeatIntervalMs || every > TIMER_MAX_DELAY_MS) {
+    throw new RpError('INVALID_ARGUMENT', `repeatEveryMs must be between ${minRepeatIntervalMs} and ${TIMER_MAX_DELAY_MS}`, {
+      min: minRepeatIntervalMs,
+      max: TIMER_MAX_DELAY_MS,
+    });
+  }
+  const repeat: NonNullable<ScheduledTimer['repeat']> = { everyMs: Math.floor(every) };
+  if (opts.maxRuns !== undefined && opts.maxRuns !== null) {
+    if (typeof opts.maxRuns !== 'number' || !Number.isFinite(opts.maxRuns) || opts.maxRuns < 1) {
+      throw new RpError('INVALID_ARGUMENT', 'maxRuns must be a positive number');
+    }
+    repeat.remaining = Math.floor(opts.maxRuns) - 1;
+  }
+  return repeat;
+}
+
 export function normalizeTimer(timer: ScheduledTimer): ScheduledTimer {
   const kind: TimerKind = timer.kind === 'code' || timer.kind === 'prompt' ? timer.kind : 'wake';
   return timer.kind === kind ? timer : { ...timer, kind };
@@ -115,12 +138,18 @@ export class TimerService {
   }
 
   /** `wake` timer: the character is woken with `payload` (onTimer behaviour or an LLM turn). */
-  async scheduleWake(ctx: ActionContext, delayMs: number, payload: Json, opts: { label?: string } = {}): Promise<ScheduledTimer> {
-    const delay = validateDelay(delayMs, minDelayOf(await this.limits()));
+  async scheduleWake(ctx: ActionContext, delayMs: number, payload: Json, opts: { label?: string; repeatEveryMs?: number; maxRuns?: number } = {}): Promise<ScheduledTimer> {
+    const limits = await this.limits();
+    const delay = validateDelay(delayMs, minDelayOf(limits));
     const label = validateLabel(opts.label);
-    await this.assertCapacity(ctx.sessionId);
+    const repeat = validateRepeat(opts, limits.minRepeatIntervalMs);
+    await this.assertCapacity(ctx.sessionId, limits);
     const timer = this.base(ctx, delay, 'wake', payload ?? null);
     if (label) timer.label = label;
+    if (repeat) {
+      timer.repeat = repeat;
+      timer.runs = 0;
+    }
     return this.schedule(timer);
   }
 
@@ -133,25 +162,7 @@ export class TimerService {
     }
     const label = validateLabel(opts.label);
     const limits = await this.limits();
-    let repeat: ScheduledTimer['repeat'] | undefined;
-    if (opts.repeatEveryMs !== undefined && opts.repeatEveryMs !== null) {
-      const every = opts.repeatEveryMs;
-      if (typeof every !== 'number' || !Number.isFinite(every) || every < limits.minRepeatIntervalMs || every > TIMER_MAX_DELAY_MS) {
-        throw new RpError('INVALID_ARGUMENT', `repeatEveryMs must be between ${limits.minRepeatIntervalMs} and ${TIMER_MAX_DELAY_MS}`, {
-          min: limits.minRepeatIntervalMs,
-          max: TIMER_MAX_DELAY_MS,
-        });
-      }
-      repeat = { everyMs: Math.floor(every) };
-      if (opts.maxRuns !== undefined && opts.maxRuns !== null) {
-        if (typeof opts.maxRuns !== 'number' || !Number.isFinite(opts.maxRuns) || opts.maxRuns < 1) {
-          throw new RpError('INVALID_ARGUMENT', 'maxRuns must be a positive number');
-        }
-        repeat.remaining = Math.floor(opts.maxRuns) - 1;
-      }
-    } else if (opts.maxRuns !== undefined && opts.maxRuns !== null) {
-      throw new RpError('INVALID_ARGUMENT', 'maxRuns requires repeatEveryMs');
-    }
+    const repeat = validateRepeat(opts, limits.minRepeatIntervalMs);
     await this.assertCapacity(ctx.sessionId, limits);
     const timer = this.base(ctx, delay, 'code', null);
     timer.code = code;
@@ -163,7 +174,7 @@ export class TimerService {
   }
 
   /** `prompt` timer: the character wakes itself with `prompt` (subject to the autonomy limits). */
-  async schedulePrompt(ctx: ActionContext, delayMs: number, prompt: string, label?: string): Promise<ScheduledTimer> {
+  async schedulePrompt(ctx: ActionContext, delayMs: number, prompt: string, label?: string, priority?: 'normal' | 'high'): Promise<ScheduledTimer> {
     const delay = validateDelay(delayMs, minDelayOf(await this.limits()));
     const text = typeof prompt === 'string' ? prompt.trim() : '';
     if (text.length === 0) throw new RpError('INVALID_ARGUMENT', 'prompt must be a non-empty string');
@@ -173,6 +184,7 @@ export class TimerService {
     const timer = this.base(ctx, delay, 'prompt', null);
     timer.prompt = text;
     if (lbl) timer.label = lbl;
+    if (priority === 'high') timer.priority = 'high';
     return this.schedule(timer);
   }
 

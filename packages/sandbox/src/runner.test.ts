@@ -93,6 +93,15 @@ describe('QuickJsRunner', () => {
     expect(result.durationMs).toBeGreaterThanOrEqual(0);
   });
 
+  it('keeps a secret value out of the recorded call while the host still receives it', async () => {
+    const invoker = makeInvoker();
+    const secretSurface: SdkSurface = { modules: [...surface.modules, { id: 'secrets', methods: ['set'] }] };
+    const result = await runner.run(req(`await sdk.secrets.set("tok", "very-secret-value");`, { surface: secretSurface, invoker }));
+    expect(result.ok).toBe(true);
+    expect(invoker.calls[0]!.args).toEqual(['tok', 'very-secret-value']);
+    expect(result.calls[0]!.args).toEqual(['tok', '[redacted]']);
+  });
+
   it('maps undefined return to null and supports no return at all', async () => {
     const a = await runner.run(req(`await sdk.state.set("k", 1);`));
     expect(a.ok).toBe(true);

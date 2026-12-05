@@ -9,7 +9,7 @@ interface WidgetViewProps {
 
 /** `widget` page: title bar + sandboxed iframe (`allow-scripts` only) with parent↔iframe postMessage. */
 export function WidgetView({ entry, onEvent }: WidgetViewProps) {
-  const { id, widget, options, revision, outbox, windowed } = entry;
+  const { id, widget, options, revision, outbox, windowed, bare } = entry;
   const frameRef = useRef<HTMLIFrameElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const clickThrough = Boolean(options.clickThrough);
@@ -48,6 +48,20 @@ export function WidgetView({ entry, onEvent }: WidgetViewProps) {
   if (windowed) {
     return (
       <div ref={boxRef} className="widget-page windowed">
+        <iframe key={revision} ref={frameRef} className="widget-frame" title={widget.title ?? 'Widget'} sandbox="allow-scripts" srcDoc={widget.html} />
+      </div>
+    );
+  }
+
+  // A bare overlay: the character's HTML is the whole surface, transparent where the page is.
+  // Only the character closes it, so there is nothing to click but the page itself.
+  if (bare) {
+    const bareStyle: CSSProperties = {
+      opacity: effectiveOpacity(options.opacity),
+      pointerEvents: clickThrough ? 'none' : undefined,
+    };
+    return (
+      <div ref={boxRef} className={`widget-page bare${clickThrough ? ' click-through' : ''}`} style={bareStyle}>
         <iframe key={revision} ref={frameRef} className="widget-frame" title={widget.title ?? 'Widget'} sandbox="allow-scripts" srcDoc={widget.html} />
       </div>
     );

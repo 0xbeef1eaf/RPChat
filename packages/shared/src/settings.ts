@@ -124,6 +124,8 @@ export interface CommandTemplates {
   tts: CommandTemplate;
   /** Speech to text: record for `{seconds}` and print the transcript on stdout. */
   stt: CommandTemplate;
+  /** Speech to text from a recording: transcribe the audio of `{file}` (wav, mp3, mp4…) and print the transcript on stdout. */
+  sttFile: CommandTemplate;
   /** Launch an application: `{app}` `{args}`. Default: direct spawn. */
   launch: CommandTemplate;
   /** Set output volume 0..100: `{level}`. */
@@ -161,6 +163,7 @@ export const COMMAND_TEMPLATE_INFO: Record<keyof CommandTemplates, CommandTempla
   screenshot: { label: 'Screenshot', usedBy: 'sdk.screen.look', defaults: 'grim on Hyprland/Wayland, grim/scrot/import on other Linux desktops, screencapture on macOS; not needed where Electron can capture the screen' },
   tts: { label: 'Speak', usedBy: 'sdk.voice.speak', defaults: 'espeak-ng, espeak or spd-say on Linux, say on macOS, PowerShell speech on Windows; otherwise the built-in speech synthesis' },
   stt: { label: 'Listen', usedBy: 'sdk.voice.listen', defaults: 'none (no platform default; a recorder/transcriber command is required)' },
+  sttFile: { label: 'Transcribe file', usedBy: 'sdk.webcam.takeVideo with transcribe', defaults: 'none (no platform default; a transcriber that reads {file} is required, e.g. whisper-cli)' },
   launch: { label: 'Launch app', usedBy: 'sdk.desktop.launch', defaults: 'none needed: the app is spawned directly when empty' },
   volumeSet: { label: 'Set volume', usedBy: 'sdk.desktop.setVolume', defaults: 'wpctl or pactl on Linux, osascript on macOS' },
   volumeGet: { label: 'Get volume', usedBy: 'sdk.desktop.getVolume', defaults: 'wpctl or pactl on Linux, osascript on macOS' },
@@ -379,6 +382,7 @@ export const DEFAULT_SETTINGS: Omit<AppSettings, 'runLimits'> & { runLimits?: Ru
     screenshot: { command: '' },
     tts: { command: '' },
     stt: { command: '' },
+    sttFile: { command: '' },
     launch: { command: '' },
     volumeSet: { command: '' },
     volumeGet: { command: '' },

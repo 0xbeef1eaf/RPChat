@@ -327,6 +327,30 @@ describe('HelperBackend', () => {
     await backend.dispose();
   });
 
+  it('opens a window: false widget as a bare layer-shell overlay, resized through the helper', async () => {
+    const { helper, children } = makeHelper();
+    const ready = await helper.start();
+    const hyprSent: string[] = [];
+    const hypr = { request: async (c: string) => (hyprSent.push(c), c === 'j/monitors' ? '[]' : 'ok') };
+    const backend = new HelperBackend({ helper, loopback, ready, hypr });
+    const monitors = await backend.monitors();
+    const options = resolveOverlayOptions({ layer: 'overlay', clickThrough: true, opacity: 0.4, width: 200, height: 200, x: 300, y: 400 }, monitors, { layer: 'top' });
+    const base = { file: '', assetUrl: '', packId: 'com.x.p', asset: '', options, page: {} };
+    const handle = await backend.createOverlay({ ...base, id: 'sp', kind: 'widget', widget: { id: 'sp', html: '<i>', width: 200, height: 200, window: false } });
+    const show = children[0]!.received.find((r) => r.op === 'show' && r.id === 'sp');
+    expect(show).not.toHaveProperty('window');
+    expect(show).toMatchObject({ layer: 'overlay', clickThrough: true, opacity: 0.4, width: 200, height: 200, x: 300, y: 400 });
+    const url = String(show?.url);
+    const cmd = decodeCommandHash(url.slice(url.indexOf('#')));
+    expect(cmd).toMatchObject({ type: 'widget-show', bare: true });
+    expect(cmd).not.toHaveProperty('windowed');
+    // no window rules for an overlay
+    expect(hyprSent.some((c) => c.includes('rp-widget'))).toBe(false);
+    await handle.update({ width: 500, height: 400 });
+    expect(children[0]!.received.filter((r) => r.op === 'update').at(-1)).toMatchObject({ op: 'update', id: 'sp', patch: { width: 500, height: 400 } });
+    await backend.dispose();
+  });
+
   it('rewrites the expression frame of a later avatar-set, not just the first image', async () => {
     const { helper, children } = makeHelper();
     const ready = await helper.start();

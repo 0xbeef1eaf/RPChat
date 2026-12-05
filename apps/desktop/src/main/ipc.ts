@@ -87,7 +87,7 @@ export interface RegisterIpcOptions {
 }
 
 const COMMAND_NAMES: ReadonlySet<string> = new Set<keyof CommandTemplates>([
-  'wallpaper', 'browser', 'activeWindow', 'nowPlaying', 'screenshot', 'tts', 'stt', 'launch', 'volumeSet', 'volumeGet', 'brightness', 'webcamImage', 'webcamVideo',
+  'wallpaper', 'browser', 'activeWindow', 'nowPlaying', 'screenshot', 'tts', 'stt', 'sttFile', 'launch', 'volumeSet', 'volumeGet', 'brightness', 'webcamImage', 'webcamVideo',
 ]);
 
 function requireString(v: unknown, what: string): string {
@@ -189,6 +189,8 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
           if (refusal) throw new RpError('PERMISSION_DENIED', refusal);
         }
         await engine.resetCharacter(ref);
+        // A reset starts the character over: the credentials it stored go with its state.
+        await services.secrets.clearOwner(ref);
       },
     },
     events: {
@@ -530,8 +532,13 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
   // A pack installed, updated or removed: the UI re-reads its lists, so a character the update
   // renamed or renewed is in the sidebar and in its open chat without a restart — and so a pack
   // the policy pulled in by itself shows up at all.
-  const offPacks = engine.packs.onPacksChanged((packId) => {
+  const offPacks = engine.packs.onPacksChanged(async (packId) => {
     windows.sendToMain(IPC_EVENT_CHANNELS.packsChanged, packId);
+    // Uninstalled (not updated): its characters' secrets and OAuth tokens go too.
+    if (!engine.packs.tryGetLoaded(packId)) {
+      const removed = await services.secrets.clearPack(packId).catch(() => 0);
+      if (removed > 0) logger.info(`[secrets] removed ${removed} secret(s) of uninstalled pack ${packId}`);
+    }
   });
   const offUpdates = services.updates.subscribe((status) => {
     windows.sendToMain(IPC_EVENT_CHANNELS.updateStatus, status);

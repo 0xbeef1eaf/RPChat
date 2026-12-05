@@ -44,7 +44,8 @@ Vivaldi, Opera. Firefox is not supported (different extension platform).
   (`chrome.storage.local`), else the default.
 - Protocol: the app sends `{ id, op, args }`, the extension answers `{ id, ok: true, value }` or
   `{ id, ok: false, error: { code, message } }`, and pushes `{ event: 'tab-updated' |
-  'tab-activated' | 'tab-removed', data }`. The first frame after connecting is
+  'tab-activated' | 'tab-removed' | 'page-message', data }` (`page-message` since extension 0.3.0,
+  see "Messages back from the page" below). The first frame after connecting is
   `{ hello: { version, browser, extensionId } }`. Requests time out after 15 s (`page.eval` gets its own timeout plus 5 s).
 - Ops: `tabs.list/open/activate/close/navigate/back/forward/reload`,
   `page.read/query/click/type/scroll/screenshot/find`, and (2.1) `page.imageEffect`,
@@ -58,6 +59,13 @@ Vivaldi, Opera. Firefox is not supported (different extension platform).
   routes to the bridge. `tab-updated` with `status: 'complete'` becomes the
   **`browser-navigated`** host event (`{ tabId, url, title }`, filter `{ url?, title? }`
   substrings) for `sdk.events.on`.
+- Pack assets for pages (`sdk.browser` 2.4): `assetUrl(asset)` / `assetUrls(assets)` (at most 100)
+  return the loopback URL of an existing pack asset (`http://127.0.0.1:<port>/t/<token>/asset/<pack>/<path>`,
+  the same route `imageEffect`'s `replaceWith` uses) for `<img src>` / CSS `url()` in injected pages.
+  They need no extension and no tab: the URL works in any tab while the app runs. Paths resolve like
+  every other asset argument (`media/` prefix optional, must exist; `NOT_FOUND` / `PATH_ESCAPE`
+  otherwise); home and remote files are refused. A strict `img-src` CSP refuses them, as it does
+  `replaceWith`. (No `maxWidth` resizing: the original file is served.)
 
 ## What else a character can do (`sdk.browser` 2.1+)
 
@@ -172,6 +180,36 @@ ran in the main world"`. `world: "main"` runs as the page itself (`world: 'MAIN'
 page globals — but a page CSP without `unsafe-eval` refuses it, and the error then says "the
 page's Content Security Policy forbids eval in the main world". In practice: expect `eval` to
 run in the main world; on strict-CSP sites use the fixed helpers (`read`, `query`, `click`, …).
+
+#### Messages back from the page
+
+Code `eval` injects (and anything it leaves behind — an `onclick`, a timer) can answer later with
+`window.__rpchat.post(message)`, which raises the **`browser-message`** host event
+`{ tabId, url, message }` for the character that ran the `eval`, and only for it (filters:
+`{ kind }` matches `message.kind` exactly, `{ url }` is a substring; never debounced). The path:
+
+1. The app opens a channel per `eval` call: a random nonce, remembered with the tab and the
+   character (the last 500 are kept), sent as `page.eval`'s `nonce` argument.
+2. With a nonce the extension first injects a relay into the tab's **isolated** world
+   (`pageInstallRelay`, a plain `func` — the extension CSP only refuses `new Function`, not
+   injected functions), once per document: a `message` listener that forwards
+   `{ __rpchat: 1, nonce, message }` window messages from the same window to the service worker
+   with `chrome.runtime.sendMessage`. Then `pageEval` defines `window.__rpchat` in whichever world
+   the code runs in; `post` JSON-round-trips the message (non-JSON throws, over 16 KiB throws)
+   and `window.postMessage`s it, which every world's listeners see.
+3. The worker (`BridgeOps.pageMessage`) checks the sender is its own content script in a tab,
+   the size (16 KiB) and the rate (20 per tab per 10 s), and pushes
+   `{ event: 'page-message', data: { tabId, url, nonce, message } }`.
+4. The app (`BrowserHandler.handleBridgeEvent`) drops unknown nonces, a nonce from a different
+   tab, oversized messages and anything over the same per-tab rate, and emits `browser-message`
+   with `data.characterRef`, which scopes its dispatch to that character.
+
+The channel ends when the page navigates (the relay and `window.__rpchat` go with the document);
+a later `eval` in the same tab opens a new one. Trust: in the main world the page sees
+`window.__rpchat` and the window messages, so it can post or forge messages of its own. A message
+is something the page claims — fine for "the user finished the quiz", not for anything that
+must not be spoofed. An older extension ignores `nonce` (no `window.__rpchat`); an older app sends
+none (the extension defines nothing extra).
 
 ### History
 
