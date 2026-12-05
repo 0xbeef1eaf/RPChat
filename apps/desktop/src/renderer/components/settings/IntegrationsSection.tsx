@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import type { AppSettings, MessagingChannel, TelegramChat } from '@rp/shared';
 import { api, errorMessage } from '../../api';
-import { channelForEditing, channelForSaving, channelSummary } from '../../lib/messaging';
+import { channelForEditing, channelForSaving, channelOwner, channelSummary } from '../../lib/messaging';
+import { useAppState } from '../../store/store';
 import { StringListEditor } from '../common/StringListEditor';
 import { ManagedBadge, useManaged } from './Managed';
 
@@ -60,7 +61,9 @@ export function IntegrationsSection({ settings, onPatch, NumberField }: Integrat
         <h3>Messaging channels</h3>
         <p className="field-hint" style={{ marginBottom: 8 }}>
           Where <code>sdk.messaging.send(channel, text)</code> can deliver. Sending is marked dangerous and audited; without channels the
-          character gets a NOT_FOUND error pointing here.
+          character gets a NOT_FOUND error pointing here. Pick a <em>character</em> for a channel to make it that character&apos;s own
+          thread: only it can use the channel, and <code>sdk.messaging.notify(text)</code> sends there. With one Telegram bot per character
+          (each with its own name and picture, set in <code>@BotFather</code>), every character gets a chat of its own.
         </p>
         <ChannelsEditor channels={channels} onChange={(list) => onPatch({ messaging: { ...settings.messaging, channels: list } })} />
       </section>
@@ -71,6 +74,7 @@ export function IntegrationsSection({ settings, onPatch, NumberField }: Integrat
 function ChannelsEditor({ channels, onChange }: { channels: MessagingChannel[]; onChange: (c: MessagingChannel[]) => Promise<boolean> }) {
   const [editing, setEditing] = useState<MessagingChannel | null>(null);
   const [isNew, setIsNew] = useState(false);
+  const characters = useAppState((s) => s.characters);
 
   const save = async () => {
     if (!editing) return;
@@ -86,7 +90,10 @@ function ChannelsEditor({ channels, onChange }: { channels: MessagingChannel[]; 
       {channels.map((c) => (
         <div key={c.name} className="provider-row">
           <div className="item-text">
-            <span className="item-title">{c.name}</span>
+            <span className="item-title">
+              {c.name}
+              {c.character ? <span className="muted small"> · {channelOwner(c, characters)}&apos;s own</span> : null}
+            </span>
             <span className="item-sub">{channelSummary(c)}</span>
           </div>
           <button type="button" className="btn btn-sm" onClick={() => (setEditing(channelForEditing(c)), setIsNew(false))} disabled={editing !== null}>
@@ -114,6 +121,25 @@ function ChannelsEditor({ channels, onChange }: { channels: MessagingChannel[]; 
                 ))}
               </select>
               <span className="field-hint">{KINDS.find((k) => k.value === editing.kind)?.hint}</span>
+            </div>
+            <div className="field">
+              <label htmlFor="ch-character">Character</label>
+              <select id="ch-character" value={editing.character ?? ''} onChange={(e) => setEditing({ ...editing, character: e.target.value || undefined })}>
+                <option value="">Shared by every character</option>
+                {characters.map((c) => (
+                  <option key={c.ref} value={c.ref}>
+                    {c.name} ({c.packName})
+                  </option>
+                ))}
+                {editing.character && !characters.some((c) => c.ref === editing.character) ? (
+                  <option value={editing.character}>{editing.character} (not installed)</option>
+                ) : null}
+              </select>
+              <span className="field-hint">
+                {editing.character
+                  ? 'Only this character sees and sends to this channel — its own thread.'
+                  : 'Every character can send here, so their messages share one thread.'}
+              </span>
             </div>
             {editing.kind === 'command' ? (
               <div className="field" style={{ gridColumn: '1 / -1' }}>
