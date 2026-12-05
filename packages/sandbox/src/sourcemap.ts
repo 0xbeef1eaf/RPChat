@@ -76,6 +76,13 @@ function decodeVlq(field: string): number[] {
 /**
  * Maps positions in the transpiled code back to the model's source. Line and
  * column offsets account for the wrappers `transpile` puts around the code.
+ *
+ * The prelude (`CodeRunRequest.prelude`) can reach the evaluated code two ways:
+ * through esbuild, in which case the map covers it and `preludeLines` says how
+ * many of its original lines are the library's; or spliced into esbuild's output
+ * untouched (`preludeAt`), in which case the map knows nothing of it. Then its
+ * lines are the library's own, column for column, and every line below it is
+ * shifted down by its length.
  */
 export class SourceMapper {
   private readonly lines: Segment[][];
@@ -84,10 +91,12 @@ export class SourceMapper {
     mappingsOrMap: string,
     /** Lines added before the transpiled code in what the isolate evaluated. */
     private readonly generatedLineOffset = 0,
-    /** Lines the transpile wrapper adds before the model's own first line (prelude lines included). */
+    /** Lines the transpile wrapper adds before the model's own first line (prelude lines included when esbuild saw it). */
     private readonly originalLineOffset = 0,
-    /** Of those, the lines that belong to the prelude (`CodeRunRequest.prelude`). */
+    /** Lines that belong to the prelude. */
     private readonly preludeLines = 0,
+    /** 0-based line of the transpiled code the spliced prelude starts on; undefined when esbuild saw the prelude. */
+    private readonly preludeAt?: number,
   ) {
     this.lines = decodeMappings(mappingsFrom(mappingsOrMap));
   }
@@ -99,7 +108,12 @@ export class SourceMapper {
    * relative to the prelude.
    */
   originalPositionFor(generatedLine: number, generatedColumn: number): Position | undefined {
-    const lineIndex = generatedLine - 1 - this.generatedLineOffset;
+    let lineIndex = generatedLine - 1 - this.generatedLineOffset;
+    if (this.preludeAt !== undefined && lineIndex >= this.preludeAt) {
+      const inPrelude = lineIndex - this.preludeAt;
+      if (inPrelude < this.preludeLines) return { line: inPrelude + 1, column: Math.max(1, generatedColumn), library: true };
+      lineIndex -= this.preludeLines;
+    }
     const segments = this.lines[lineIndex];
     if (!segments || segments.length === 0) return undefined;
     const wanted = Math.max(0, generatedColumn - 1);
@@ -112,6 +126,7 @@ export class SourceMapper {
     const line = best.originalLine + 1 - this.originalLineOffset;
     const column = best.originalColumn + 1;
     if (line < 1) {
+      if (this.preludeAt !== undefined) return undefined;
       const inPrelude = line + this.preludeLines;
       if (inPrelude < 1) return undefined;
       return { line: inPrelude, column, library: true };
