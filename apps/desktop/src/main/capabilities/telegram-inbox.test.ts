@@ -54,7 +54,9 @@ class FakeTarget {
   events: HostEvent[] = [];
   private listeners = new Set<{ sessionId: string; fn: (m: ChatMessage) => void }>();
 
-  sessionFor = async (ref: string): Promise<string> => `session-of-${ref}`;
+  started = new Set([LUNA, NOVA]);
+  sessionFor = async (ref: string): Promise<string | undefined> => (this.started.has(ref) ? `session-of-${ref}` : undefined);
+  characterName = (ref: string): string => (ref === LUNA ? 'Luna' : ref);
   send = async (sessionId: string, text: string, via: MessageVia): Promise<void> => {
     this.delivered.push({ sessionId, text, via });
     const reply: ChatMessage = { id: 'r', sessionId, role: 'assistant', content: `re: ${text}`, createdAt: '', turnId: 't1' };
@@ -163,6 +165,19 @@ describe('TelegramInbox', () => {
     start([lunaBot], tg, target);
     await until(() => tg.messages().length === 1);
     expect(tg.messages()[0]!.text).toBe('Something went wrong answering that — the app has the details.');
+  });
+
+  it('never starts a character the user has not started a chat with', async () => {
+    fs.writeFileSync(path.join(dir, 'inbox.json'), JSON.stringify({ '111': 1 }));
+    const tg = new FakeTelegram();
+    const target = new FakeTarget();
+    target.started.delete(LUNA);
+    tg.push(update(1, ME, 'hello?'));
+    start([lunaBot], tg, target);
+    await until(() => tg.messages().length === 1);
+    expect(tg.messages()[0]!.text).toBe("Luna hasn't been started yet. Start a chat with them in the app first, then you can reply here.");
+    expect(target.delivered).toEqual([]);
+    expect(target.events).toEqual([]);
   });
 
   it('stops reading a bot whose token is refused, and a channel switched off is never read', async () => {

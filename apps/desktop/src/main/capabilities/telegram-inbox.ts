@@ -4,7 +4,8 @@
  * For every telegram channel tied to a character (and not switched off with `receive: false`) the
  * app long-polls the bot's `getUpdates` — no server, no open port. A message from the channel's own
  * chat goes into the character's chat as a user message (`via` the channel), the character answers
- * as usual, and the answer is sent back to the thread. Anything else that reaches the bot — a
+ * as usual, and the answer is sent back to the thread. A character the user has not started a chat
+ * with yet is never started from here: the thread is told to start one in the app first. Anything else that reaches the bot — a
  * stranger who found it, another group — is dropped, so the bot stays usable by the user alone.
  *
  * Several channels may share one bot (one group per character): there is one poller per token, and
@@ -35,8 +36,10 @@ export interface InboxLogger {
 
 /** What the inbox needs from the engine to hand a message to a character and hear its answer. */
 export interface InboundTarget {
-  /** The character's chat, created when it has none yet. */
-  sessionFor(characterRef: string): Promise<string>;
+  /** The character's chat, or undefined when the user has not started one (it is never created here). */
+  sessionFor(characterRef: string): Promise<string | undefined>;
+  /** The character's display name, for the note sent when it has no chat yet. */
+  characterName(characterRef: string): string;
   /** Deliver a user message; resolves when the turn that answered it has finished. */
   send(sessionId: string, text: string, via: MessageVia): Promise<void>;
   /** Watch the messages added to one session; returns the unsubscribe. */
@@ -218,10 +221,13 @@ export class TelegramInbox {
       await this.sendText(channel, 'Only text reaches me from here for now.');
       return;
     }
+    const sessionId = await this.deps.target.sessionFor(characterRef);
+    if (!sessionId) {
+      await this.sendText(channel, `${this.deps.target.characterName(characterRef)} hasn't been started yet. Start a chat with them in the app first, then you can reply here.`);
+      return;
+    }
     const via: MessageVia = { kind: 'telegram', channel: channel.name };
     this.deps.target.emit({ name: 'message-received', data: { characterRef, channel: channel.name, kind: 'telegram', text }, at: new Date().toISOString() });
-
-    const sessionId = await this.deps.target.sessionFor(characterRef);
     const replies: string[] = [];
     const unsubscribe = this.deps.target.onMessage(sessionId, (m) => {
       // The turn's own answer: background text (timers, events) has no turn id and stays in the app.
