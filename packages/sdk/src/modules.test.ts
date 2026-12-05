@@ -42,7 +42,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   files: { permission: 'pack', methods: ['write', 'append', 'read', 'list', 'delete', 'open', 'homePath'] },
   mood: { permission: 'trusted', methods: ['get', 'nudge', 'set'] },
   routine: { permission: 'trusted', methods: ['set', 'get', 'now', 'override'] },
-  messaging: { permission: 'pack', methods: ['send', 'channels'] },
+  messaging: { permission: 'pack', methods: ['send', 'notify', 'channels'] },
   webcam: { permission: 'pack', methods: ['takeImage', 'takeVideo'] },
   crypto: { permission: 'pack', methods: ['encrypt', 'decrypt'] },
   system: {
@@ -61,7 +61,7 @@ const OVERRIDES: Record<string, { prompt?: string[]; dangerous?: string[] }> = {
   voice: { dangerous: ['listen'] },
   desktop: { dangerous: ['launch', 'closeWindow'] },
   files: { dangerous: ['open'] },
-  messaging: { dangerous: ['send'] },
+  messaging: { dangerous: ['send', 'notify'] },
   input: { dangerous: ['lock', 'unlock', 'type', 'key', 'click', 'moveMouse'] },
   webcam: { dangerous: ['takeImage', 'takeVideo'] },
   crypto: { dangerous: ['encrypt', 'decrypt'] },
