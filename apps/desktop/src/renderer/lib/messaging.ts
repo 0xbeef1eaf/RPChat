@@ -29,6 +29,7 @@ export function channelForEditing(channel: MessagingChannel): MessagingChannel {
 /** What to store for a channel the user just edited: only the fields its kind uses. */
 export function channelForSaving(draft: MessagingChannel): MessagingChannel {
   const clean: MessagingChannel = { name: draft.name.trim(), kind: draft.kind };
+  if (draft.character) clean.character = draft.character;
   if (draft.kind === 'command') {
     clean.command = { command: draft.command?.command ?? '', shell: draft.command?.shell || undefined };
   } else if (draft.kind === 'telegram') {
@@ -40,6 +41,15 @@ export function channelForSaving(draft: MessagingChannel): MessagingChannel {
     clean.url = draft.url.trim();
   }
   return clean;
+}
+
+/**
+ * Who a channel belongs to, for the list: the character's name, `<ref> (not installed)` when its
+ * pack is gone, or nothing for a channel every character shares.
+ */
+export function channelOwner(channel: MessagingChannel, characters: ReadonlyArray<{ ref: string; name: string }>): string {
+  if (!channel.character) return '';
+  return characters.find((c) => c.ref === channel.character)?.name ?? `${channel.character} (not installed)`;
 }
 
 /** How a channel is described in the list, with any bot token left out. */

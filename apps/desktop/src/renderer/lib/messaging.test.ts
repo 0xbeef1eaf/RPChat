@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { channelForEditing, channelForSaving, channelSummary, splitTelegramUrl } from './messaging';
+import { channelForEditing, channelForSaving, channelOwner, channelSummary, splitTelegramUrl } from './messaging';
 
 describe('splitTelegramUrl', () => {
   it('recovers the token and chat id from a full sendMessage endpoint', () => {
@@ -47,5 +47,25 @@ describe('channelSummary', () => {
     expect(channelSummary({ name: 't', kind: 'telegram', token: '123456:SECRET', chatId: '-1001' })).toBe('telegram · bot 123456 → -1001');
     expect(channelSummary({ name: 't', kind: 'telegram', url: 'https://api.telegram.org/botSECRET/sendMessage' })).toBe('telegram · https://api.telegram.org/bot…/sendMessage');
     expect(channelSummary({ name: 'c', kind: 'command', command: { command: 'notify-send {text}' } })).toBe('command · notify-send {text}');
+  });
+});
+
+describe('channels tied to a character', () => {
+  it('keeps the character when saving', () => {
+    expect(channelForSaving({ name: ' luna ', kind: 'telegram', token: '1:a', chatId: '5', character: 'com.x.p/luna' })).toEqual({
+      name: 'luna',
+      kind: 'telegram',
+      token: '1:a',
+      chatId: '5',
+      character: 'com.x.p/luna',
+    });
+    expect(channelForSaving({ name: 'shared', kind: 'discord', url: 'https://d/x', character: undefined })).not.toHaveProperty('character');
+  });
+
+  it("names the owner, or says when the owner's pack is gone", () => {
+    const characters = [{ ref: 'com.x.p/luna', name: 'Luna' }];
+    expect(channelOwner({ name: 'a', kind: 'telegram', character: 'com.x.p/luna' }, characters)).toBe('Luna');
+    expect(channelOwner({ name: 'b', kind: 'telegram', character: 'com.x.p/gone' }, characters)).toBe('com.x.p/gone (not installed)');
+    expect(channelOwner({ name: 'c', kind: 'discord' }, characters)).toBe('');
   });
 });

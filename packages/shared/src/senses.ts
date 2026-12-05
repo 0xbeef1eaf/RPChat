@@ -147,6 +147,14 @@ export interface MessagingChannel {
   chatId?: string;
   /** For `command`: template with `{text}` and `{channel}` placeholders. */
   command?: { command: string; shell?: boolean; timeoutMs?: number };
+  /**
+   * The one character this channel belongs to, as a `CharacterRef` (`<packId>/<characterId>`).
+   * Set, the channel is that character's own thread: only it sees the channel in `channels()` and
+   * may send to it, so with one Telegram bot per character every character keeps its own chat,
+   * name and profile picture and nobody's messages land in someone else's. Unset, the channel is
+   * shared by every character.
+   */
+  character?: string;
 }
 
 /** One chat a Telegram bot has heard from, for picking a `chatId` in Settings. */
