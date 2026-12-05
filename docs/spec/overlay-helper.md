@@ -60,8 +60,11 @@ Field semantics
   uses it for widgets. Every such window has the app id (Hyprland `class`) `rp-widget` and is mapped
   under the title `rp-widget:<id>`, which Hyprland keeps as its `initial_title`; the `title` given
   (default "Widget") replaces it 500 ms after mapping, and `update` with `patch.title` changes it. The
-  app floats and pins these windows with a Hyprland window rule on the class and resizes them with a
-  Hyprland dispatcher found by the initial title (display/widget-windows.ts): Hyprland ignores a
+  app floats and pins these windows with a Hyprland window rule on the class, places each one where
+  the widget's placement options put it (resolved against Hyprland's work area) with a per-widget rule
+  on its initial title (`monitor` + monitor-local `move`, applied as it maps), and resizes them with a
+  Hyprland dispatcher found by the initial title — re-anchoring a window the user has not moved, so a
+  corner-anchored widget keeps its corner (display/widget-windows.ts): Hyprland ignores a
   floating window's own resize, so `update` width/height do nothing here. Layer, anchor, margins,
   monitor, opacity, click-through and `content-size` are ignored. It opens at `width`×`height`, has no
   close button, an opaque background, takes focus like any window, and refuses

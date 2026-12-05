@@ -13,6 +13,8 @@ import type { HyprClientJson, HyprMonitorJson, HyprTransport } from './hyprland.
 import { parseMonitors } from './hyprland.js';
 import { isOverlayLayer } from './layers.js';
 import { WidgetWindowControl } from './widget-windows.js';
+import type { Bounds } from './placement.js';
+import { placeOverlay } from './placement.js';
 import type { LoopbackServerLike } from '../loopback.js';
 
 export interface HelperBackendOptions {
@@ -100,6 +102,11 @@ class HelperOverlay implements OverlayHandle {
     this.options = spec.options;
   }
 
+  /** Where a widget window was last put (to tell whether the user has moved it since). */
+  placed: Bounds | undefined;
+  /** A widget's options with its monitor narrowed to Hyprland's work area (what `placed` comes from). */
+  placement: ResolvedOverlayOptions | undefined;
+
   /** A widget: an ordinary window (see `createOverlay`), sized by the compositor, not a layer surface. */
   get windowed(): boolean {
     return this.spec.kind === 'widget';
@@ -113,7 +120,9 @@ class HelperOverlay implements OverlayHandle {
       const width = patch.width ?? this.options.width;
       const height = patch.height ?? this.options.height ?? this.spec.widget?.height ?? this.options.width;
       this.options = { ...this.options, width, height };
-      await this.backend.resizeWindow(this.id, width, height);
+      // Re-anchored at the new size (a top-right widget that grows stays top-right) unless the user moved it.
+      const next = placeOverlay(this.placement ?? this.options, { width, height });
+      if (await this.backend.resizeWindow(this.id, width, height, this.placed, next)) this.placed = next;
       return;
     }
     const monitors = await this.backend.monitors();
@@ -154,6 +163,7 @@ class HelperOverlay implements OverlayHandle {
     if (this.closed) return;
     this.closed = true;
     this.backend.forget(this);
+    if (this.windowed) void this.backend.forgetWindow(this.id);
     const detail: OverlayClosedDetail = { reason };
     this.events.emit('closed', detail);
     this.events.clear();
@@ -283,8 +293,16 @@ export class HelperBackend implements DisplayBackend {
     const shown = showCommand(spec, this.loopback.rewriteAssetUrl(spec.assetUrl));
     const command = windowed && shown.type === 'widget-show' ? { ...shown, windowed: true } : shown;
     const url = this.loopback.mediaPageUrl(command);
-    // The rule has to be in place before the window maps, or it opens tiled on one workspace.
-    if (windowed) await this.widgetWindows?.ensureRules();
+    // The rules have to be in place before the window maps, or it opens tiled on one workspace,
+    // wherever Hyprland puts it: float/pin for every widget, and this widget's position.
+    if (windowed && this.widgetWindows) {
+      // Resolved against the monitor's work area, so a top-right widget sits below the bar.
+      const frame = await this.widgetWindows.frame(spec.options.monitor.name);
+      overlay.placement = frame ? { ...spec.options, monitor: frame.work } : spec.options;
+      overlay.placed = placeOverlay(overlay.placement, { width: spec.options.width, height: spec.options.height ?? spec.widget?.height ?? spec.options.width });
+      await this.widgetWindows.ensureRules();
+      if (frame) await this.widgetWindows.placeOnMap(spec.id, { monitor: frame.work.name, x: overlay.placed.x - frame.origin.x, y: overlay.placed.y - frame.origin.y });
+    }
     try {
       const title = spec.widget?.title?.trim();
       await this.helper.request('show', { id: spec.id, url, ...helperPlacement(spec.options), ...(windowed ? { window: true, ...(title ? { title } : {}) } : {}) });
@@ -317,9 +335,13 @@ export class HelperBackend implements DisplayBackend {
     for (const overlay of [...this.overlays.values()]) overlay.finish();
   }
 
-  /** Size a widget window (logical px). */
-  async resizeWindow(id: string, width: number, height: number): Promise<void> {
-    await this.widgetWindows?.resize(id, width, height);
+  /** Size a widget window (logical px); true when it was also moved to `reanchor`. */
+  async resizeWindow(id: string, width: number, height: number, placed?: Bounds, reanchor?: Bounds): Promise<boolean> {
+    return (await this.widgetWindows?.resize(id, width, height, placed, reanchor)) ?? false;
+  }
+
+  async forgetWindow(id: string): Promise<void> {
+    await this.widgetWindows?.forget(id);
   }
 
   async dispose(): Promise<void> {
