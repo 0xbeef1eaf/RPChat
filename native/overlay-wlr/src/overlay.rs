@@ -31,6 +31,9 @@ const HELPER_MARKER_SCRIPT: &str = "window.__rpHelper = true;";
 /// Where the synthetic click below lands: the page's own margin, clear of the media stage.
 const ACTIVATION_POINT: f64 = 1.0;
 
+/// App id of the `window`-mode overlays (set process-wide before GTK starts; see main.rs).
+pub const WINDOW_APP_ID: &str = "rp-widget";
+
 /// Smallest default size of a `window`-mode overlay (logical px).
 const MIN_WINDOW_SIZE: i32 = 64;
 
@@ -82,6 +85,35 @@ fn grant_user_activation(view: &WebView, id: &str) {
     log_debug!("[{}] playback activation delivered", id);
 }
 
+/// How long after mapping a window swaps its initial title for the widget's.
+const TITLE_SWAP_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// `initial_title` of a window-mode overlay: what the app's Hyprland lookups match.
+pub fn window_initial_title(id: &str) -> String {
+    format!("{WINDOW_APP_ID}:{id}")
+}
+
+/// The title a window shows: the widget's, or "Widget".
+fn display_title(title: Option<&str>) -> String {
+    title
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or("Widget")
+        .to_owned()
+}
+
+/// Size of a `window`-mode overlay: the app's width and height (no content-driven sizing).
+fn window_size(settings: &OverlaySettings) -> (i32, i32) {
+    let height = settings
+        .height
+        .or(settings.max_height)
+        .unwrap_or(DEFAULT_HEIGHT);
+    (
+        (settings.width.round() as i32).max(MIN_WINDOW_SIZE),
+        (height.round() as i32).max(MIN_WINDOW_SIZE),
+    )
+}
+
 fn shell_layer(layer: Layer) -> layer_shell::Layer {
     match layer {
         Layer::Background => layer_shell::Layer::Background,
@@ -95,6 +127,8 @@ pub struct Overlay {
     id: String,
     /// An ordinary application window (`ShowParams::window`), not a layer-shell overlay.
     is_window: bool,
+    /// The title a window shows once mapped (the widget's title).
+    window_title: RefCell<String>,
     window: gtk::Window,
     webview: WebView,
     settings: RefCell<OverlaySettings>,
@@ -127,22 +161,13 @@ impl Overlay {
             // An ordinary window: the compositor decides where it goes, it takes focus when the user
             // clicks it, and it shows the widget's title. No close button, and a close request from
             // the compositor (or the user's close keybind) is refused below: only the app closes it.
-            let title = show
-                .title
-                .as_deref()
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-                .unwrap_or("Widget");
-            window.set_title(title);
+            // Mapped under `rp-widget:<id>`, which Hyprland keeps as the window's `initial_title`:
+            // that is how the app finds this window to resize it. The widget's own title replaces it
+            // once the window is up (`on_mapped`).
+            window.set_title(&window_initial_title(&show.id));
             window.set_deletable(false);
-            window.set_default_size(
-                (show.width.round() as i32).max(MIN_WINDOW_SIZE),
-                (show
-                    .height
-                    .unwrap_or(show.max_height.unwrap_or(DEFAULT_HEIGHT))
-                    .round() as i32)
-                    .max(MIN_WINDOW_SIZE),
-            );
+            let (width, height) = window_size(&settings);
+            window.set_default_size(width, height);
             window.connect_delete_event(|_, _| glib::Propagation::Stop);
         } else {
             window.set_title(&format!("rp-overlay:{}", show.id));
@@ -198,6 +223,7 @@ impl Overlay {
         let overlay = Rc::new(Overlay {
             id: show.id.clone(),
             is_window: show.window,
+            window_title: RefCell::new(display_title(show.title.as_deref())),
             window,
             webview,
             settings: RefCell::new(settings),
@@ -328,11 +354,21 @@ impl Overlay {
         });
     }
 
-    fn on_mapped(&self) {
+    fn on_mapped(self: &Rc<Self>) {
         if self.shown_sent.replace(true) {
             return;
         }
         log_debug!("[{}] mapped", self.id);
+        if self.is_window {
+            // Give the compositor time to see the first commit (and record the initial title)
+            // before the widget's real title replaces it.
+            let weak = Rc::downgrade(self);
+            glib::timeout_add_local_once(TITLE_SWAP_DELAY, move || {
+                if let Some(o) = weak.upgrade().filter(|o| o.alive.get()) {
+                    o.window.set_title(&o.window_title.borrow());
+                }
+            });
+        }
         self.sink.emit(
             Event::Shown {
                 id: self.id.clone(),
@@ -384,7 +420,19 @@ impl Overlay {
     /// Merge an `update` patch and re-apply. Emits `updated`.
     pub fn update(&self, patch: &UpdatePatch, seq: Option<u64>) {
         self.settings.borrow_mut().apply(patch);
-        self.apply_plan();
+        if self.is_window {
+            // The compositor owns a window's size (the app resizes it over Hyprland IPC, found by
+            // its initial title); only the title is the helper's to change.
+            if let Some(title) = patch.title.as_deref() {
+                let title = display_title(Some(title));
+                if self.shown_sent.get() {
+                    self.window.set_title(&title);
+                }
+                *self.window_title.borrow_mut() = title;
+            }
+        } else {
+            self.apply_plan();
+        }
         self.sink.emit(
             Event::Updated {
                 id: self.id.clone(),
