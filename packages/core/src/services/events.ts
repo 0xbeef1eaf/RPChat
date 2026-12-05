@@ -9,7 +9,7 @@ import { KeyedQueue } from '../keyed-queue.js';
 export const HOST_EVENT_NAMES: readonly HostEventName[] = [
   'user-idle', 'user-back', 'app-idle', 'app-back', 'window-changed', 'app-launched', 'file-added', 'battery-low', 'screen-locked',
   'screen-unlocked', 'song-changed', 'time', 'widget-message', 'avatar-clicked', 'chat-shown', 'chat-hidden',
-  'routine-changed', 'browser-navigated', 'media-clicked', 'media-closed', 'guard-attempt', 'vt-changed',
+  'routine-changed', 'browser-navigated', 'browser-message', 'media-clicked', 'media-closed', 'guard-attempt', 'vt-changed',
 ];
 /**
  * Discrete user interactions: every one of them is meaningful (a second click, the next widget
@@ -17,7 +17,7 @@ export const HOST_EVENT_NAMES: readonly HostEventName[] = [
  * sensor events, which hosts tend to repeat.
  */
 export const INTERACTION_EVENTS: ReadonlySet<string> = new Set([
-  'widget-message', 'avatar-clicked', 'media-clicked', 'media-started', 'media-closed', 'chat-shown', 'chat-hidden',
+  'widget-message', 'avatar-clicked', 'media-clicked', 'media-started', 'media-closed', 'chat-shown', 'chat-hidden', 'browser-message',
 ]);
 export const SUBSCRIPTIONS_PER_SESSION = 30;
 export const SUBSCRIPTION_CODE_MAX_BYTES = 16 * 1024;
@@ -106,7 +106,11 @@ export function matchesFilter(event: string, data: Json, filter: Record<string, 
         if (!includesCi(field(data, 'title'), wanted)) return false;
         break;
       case 'browser-navigated:url':
+      case 'browser-message:url':
         if (!includesCi(field(data, 'url'), wanted)) return false;
+        break;
+      case 'browser-message:kind':
+        if (field(field(data, 'message') ?? null, 'kind') !== wanted) return false;
         break;
       case 'file-added:dir':
         if (!includesCi(field(data, 'dir'), wanted) && !includesCi(field(data, 'path'), wanted)) return false;

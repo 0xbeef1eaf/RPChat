@@ -9,6 +9,11 @@ export interface WidgetEntry {
   options: OverlayOptions;
   /** Shown in a window of its own: fills it, no close button, Escape does not dismiss it. */
   windowed: boolean;
+  /**
+   * A bare overlay (`window: false`): the HTML fills the surface with no title bar, no close button
+   * and no backing colour, so a transparent page stays transparent. Escape does not dismiss it.
+   */
+  bare: boolean;
   /** Bumped when `html` changes so the iframe reloads. */
   revision: number;
   /** Messages queued for the iframe (delivered by the view, then acknowledged via `drainWidgetOutbox`). */
@@ -32,6 +37,7 @@ export function applyWidgetCommand(list: WidgetEntry[], command: WidgetCommand):
         widget: command.widget,
         options: command.options ?? {},
         windowed: command.windowed === true,
+        bare: command.bare === true,
         revision: existing ? existing.revision + 1 : 0,
         outbox: [],
         nextSeq: existing ? existing.nextSeq : 1,

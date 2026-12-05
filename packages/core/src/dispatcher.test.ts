@@ -97,6 +97,15 @@ describe('CapabilityDispatcher', () => {
     expect((audit[0]!.args[1] as string).length).toBeLessThan(1100);
   });
 
+  it('never audits the value of secrets.set, though the handler gets it', async () => {
+    const seen: unknown[][] = [];
+    const { dispatcher, audit } = setup('allow', { moduleId: 'secrets', invoke: async (_m, args) => { seen.push(args); return null; } });
+    await dispatcher.invoke({ callId: '1', module: 'secrets', method: 'set', args: ['tok', 'very-secret-value'], context });
+    expect(seen[0]).toEqual(['tok', 'very-secret-value']);
+    expect(audit[0]!.args).toEqual(['tok', '[redacted]']);
+    expect(JSON.stringify(audit)).not.toContain('very-secret-value');
+  });
+
   it('normalises wallpaper.set assets like media.showImage', async () => {
     const luna = await loadPack(LUNA_DIR);
     const packs = { tryGetLoaded: (id: string) => (id === LUNA_ID ? luna : undefined) };

@@ -306,7 +306,7 @@ describe('BrowserHandler: blocking, effects, home page, bookmarks, eval, history
     };
     const h = new BrowserHandler({ commands, bridge, allowlist: async () => [], browserSettings: settingsOf() });
     expect(await h.invoke('eval', [1, 'return document.title'], ctxNamed)).toEqual({ value: 'T', world: 'isolated' });
-    expect(calls[0]).toEqual({ op: 'page.eval', args: { tabId: 1, code: 'return document.title', world: 'isolated', timeoutMs: 10_000 } });
+    expect(calls[0]).toEqual({ op: 'page.eval', args: { tabId: 1, code: 'return document.title', world: 'isolated', timeoutMs: 10_000, nonce: expect.any(String) } });
     expect(opts[0]).toEqual({ timeoutMs: 15_000 });
     await h.invoke('eval', [1, 'return location.href', { world: 'main', timeoutMs: 120_000 }], ctxNamed);
     expect(calls[1]!.args).toMatchObject({ world: 'main', timeoutMs: 60_000 });
@@ -449,5 +449,75 @@ describe('BrowserHandler with no browser running', () => {
     await expect(noStartPage.invoke('tabs', [], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_FAILED', message: NOT_CONNECTED_MESSAGE });
     expect(runs).toEqual([]);
     expect(waits()).toBe(0);
+  });
+});
+
+describe('BrowserHandler: pack asset URLs and page messages', () => {
+  const ctxNamed = { ...ctx, packId: 'com.x.p', characterId: 'mira' };
+  const settings = async () => ({ allowBlocking: true, allowEval: true, allowHistory: true, autoLaunch: true, homePage: '' });
+
+  it('assetUrl / assetUrls resolve existing pack assets (paths or AssetRefs, media/ optional) to loopback URLs', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-browser-assets-'));
+    fs.mkdirSync(path.join(root, 'media', 'images'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'media', 'images', 'a.png'), 'x');
+    fs.writeFileSync(path.join(root, 'media', 'images', 'b.png'), 'x');
+    const packs = { getLoaded: () => ({ root, manifest: { id: 'com.x.p' }, assets: [] }) as never };
+    const { commands } = fakeCommands();
+    // No bridge at all: asset URLs need none.
+    const h = new BrowserHandler({ commands, packs, assetUrl: (packId, asset) => `http://127.0.0.1:4/t/tok/asset/${packId}/${asset}` });
+    expect(await h.invoke('assetUrl', ['media/images/a.png'], ctxNamed)).toBe('http://127.0.0.1:4/t/tok/asset/com.x.p/media/images/a.png');
+    expect(await h.invoke('assetUrl', ['images/a.png'], ctxNamed)).toBe('http://127.0.0.1:4/t/tok/asset/com.x.p/media/images/a.png');
+    expect(await h.invoke('assetUrls', [['media/images/a.png', { path: 'media/images/b.png', kind: 'image' }]], ctxNamed)).toEqual([
+      'http://127.0.0.1:4/t/tok/asset/com.x.p/media/images/a.png',
+      'http://127.0.0.1:4/t/tok/asset/com.x.p/media/images/b.png',
+    ]);
+    await expect(h.invoke('assetUrl', ['media/images/missing.png'], ctxNamed)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(h.invoke('assetUrl', ['../../etc/passwd'], ctxNamed)).rejects.toMatchObject({ code: 'PATH_ESCAPE' });
+    await expect(h.invoke('assetUrl', ['https://a.test/x.png'], ctxNamed)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(h.invoke('assetUrl', [{ path: 'webcam/x.jpg', source: 'home' }], ctxNamed)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(h.invoke('assetUrls', ['media/images/a.png'], ctxNamed)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(h.invoke('assetUrls', [Array.from({ length: 101 }, () => 'media/images/a.png')], ctxNamed)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('turns page-message frames for a known eval nonce into browser-message events for that character only', async () => {
+    const { commands } = fakeCommands();
+    let listener: ((ev: import('@rp/shared').BrowserBridgeEvent) => void) | undefined;
+    const calls: Array<Record<string, Json>> = [];
+    const bridge: BrowserBridgeLike = {
+      connected: true,
+      request: async (_op, args = {}) => {
+        calls.push(args);
+        return { value: null, world: 'main' };
+      },
+      status: async () => ({ connected: true }),
+      onEvent: (l) => {
+        listener = l;
+        return () => undefined;
+      },
+    };
+    const emitted: Array<{ name: string; data: Json }> = [];
+    let now = 1_000_000;
+    const h = new BrowserHandler({ commands, bridge, browserSettings: settings, emit: (e) => emitted.push(e), now: () => now });
+    await h.invoke('eval', [7, 'window.__rpchat.post({ kind: "x" })'], ctxNamed);
+    const nonce = calls[0]!['nonce'] as string;
+    expect(typeof nonce).toBe('string');
+    listener!({ event: 'page-message', data: { tabId: 7, url: 'https://a.test/', nonce, message: { kind: 'captcha-solved', mistakes: 3 } } });
+    expect(emitted).toEqual([{ name: 'browser-message', data: { tabId: 7, url: 'https://a.test/', message: { kind: 'captcha-solved', mistakes: 3 }, characterRef: 'com.x.p/mira' }, at: expect.any(String) }]);
+    // Unknown nonce, another tab, oversized: dropped.
+    expect(h.handleBridgeEvent({ event: 'page-message', data: { tabId: 7, url: '', nonce: 'forged', message: 1 } })).toBe(false);
+    expect(h.handleBridgeEvent({ event: 'page-message', data: { tabId: 8, url: '', nonce, message: 1 } })).toBe(false);
+    expect(h.handleBridgeEvent({ event: 'page-message', data: { tabId: 7, url: '', nonce, message: 'x'.repeat(17_000) } })).toBe(false);
+    // Tab events are not page messages.
+    expect(h.handleBridgeEvent({ event: 'tab-updated', data: { tabId: 7, url: 'https://a.test/', status: 'complete' } })).toBe(false);
+    // Rate: 20 per tab per 10 s (one already used).
+    let delivered = 0;
+    for (let i = 0; i < 25; i++) if (h.handleBridgeEvent({ event: 'page-message', data: { tabId: 7, url: '', nonce, message: i } })) delivered++;
+    expect(delivered).toBe(19);
+    now += 10_001;
+    expect(h.handleBridgeEvent({ event: 'page-message', data: { tabId: 7, url: '', nonce, message: 'later' } })).toBe(true);
   });
 });

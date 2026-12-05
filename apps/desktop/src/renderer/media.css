@@ -294,6 +294,27 @@ body {
   height: 100%;
   background: #18181c;
 }
+/* A bare overlay widget (`window: false`): the HTML is the surface. No card, no title bar, and no
+   backing colour — `color-scheme: normal` keeps Chromium from painting an opaque canvas behind a
+   transparent page. */
+.widget-page.bare {
+  position: fixed;
+  inset: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.widget-page.bare .widget-frame {
+  flex: 1 1 auto;
+  height: 100%;
+  background: transparent;
+  color-scheme: normal;
+}
+.widget-page.bare.click-through,
+.widget-page.bare.click-through * {
+  pointer-events: none;
+}
 
 /* ---------- draw page ---------- */
 .draw-page {

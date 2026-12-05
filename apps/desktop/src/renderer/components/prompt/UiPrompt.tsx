@@ -12,11 +12,14 @@ function TextPrompt({ prompt, onRespond }: UiPromptProps) {
   useEffect(() => setValue(prompt.defaultValue ?? ''), [prompt.promptId, prompt.defaultValue]);
   return (
     <>
-      {prompt.multiline ? (
+      {prompt.secret ? <p className="muted">Kept in this computer's keyring and only used for {prompt.characterName}'s requests: neither the character nor the model ever sees it.</p> : null}
+      {prompt.multiline && !prompt.secret ? (
         <textarea rows={5} autoFocus style={{ width: '100%' }} placeholder={prompt.placeholder ?? ''} value={value} onChange={(e) => setValue(e.target.value)} />
       ) : (
         <input
-          type="text"
+          type={prompt.secret ? 'password' : 'text'}
+          autoComplete={prompt.secret ? 'off' : undefined}
+          spellCheck={prompt.secret ? false : undefined}
           autoFocus
           placeholder={prompt.placeholder ?? ''}
           value={value}

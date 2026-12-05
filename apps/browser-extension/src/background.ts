@@ -194,7 +194,15 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 // ---- popup ---------------------------------------------------------------------------------
 
-chrome.runtime.onMessage.addListener((message: { type?: string }, _sender, reply: (value: unknown) => void) => {
+chrome.runtime.onMessage.addListener((message: { type?: string; nonce?: unknown; json?: unknown }, sender, reply: (value: unknown) => void) => {
+  // A page relay (pageInstallRelay) forwarding `window.__rpchat.post` from code the app injected.
+  if (message?.type === 'rpchat-page-message') {
+    const tabId = sender.tab?.id;
+    if (sender.id !== chrome.runtime.id || typeof tabId !== 'number') return false;
+    const event = ops.pageMessage(tabId, sender.tab?.url ?? sender.url ?? '', message.nonce, message.json);
+    if (event) pushEvent(event);
+    return false;
+  }
   if (message?.type === 'status') {
     void refreshStoredState().then(() => reply({ ...state }));
     return true;
@@ -220,6 +228,7 @@ chrome.tabs.onActivated.addListener((info) => {
   pushEvent({ event: 'tab-activated', data: { tabId: info.tabId, windowId: info.windowId } });
 });
 chrome.tabs.onRemoved.addListener((tabId, info) => {
+  ops.forgetTab(tabId);
   pushEvent({ event: 'tab-removed', data: { tabId, windowId: info.windowId } });
 });
 

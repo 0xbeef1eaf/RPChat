@@ -36,6 +36,8 @@ import { QwenModelInstaller } from './capabilities/qwen-install.js';
 import { EmbedModelInstaller } from './memory/embed-model.js';
 import { LocalEmbedder } from './memory/local-embedder.js';
 import { WebHandler } from './capabilities/web.js';
+import { SecretStore, SecretsHandler } from './capabilities/secrets.js';
+import { OAuthHandler } from './capabilities/oauth.js';
 import { WidgetsHandler } from './capabilities/widgets.js';
 import type { WidgetRecord } from './capabilities/widgets.js';
 import { electronCapturer } from './capture.js';
@@ -63,6 +65,7 @@ import { HyprFloater } from './display/hypr-float.js';
 import { detectWindowSystem, isHyprland } from './display/layers.js';
 import { phase2, unavailable } from './phase2.js';
 import { createSenses } from './senses/index.js';
+import { classifyWindow } from './senses/window-owner.js';
 import type { Senses } from './senses/index.js';
 import { CommandRunner } from './capabilities/commands-runner.js';
 import { DisplayHandler } from './capabilities/display.js';
@@ -106,6 +109,8 @@ export interface AppServices {
   commands: CommandRunner;
   permissionPrompts: PendingPrompts<PermissionDecision>;
   uiPrompts: PendingPrompts<UiPromptAnswer>;
+  /** `sdk.secrets` / `sdk.oauth` values; cleared per character on a reset and per pack on uninstall. */
+  secrets: SecretStore;
   backend(): DisplayBackend;
   /**
    * Prepare the compositor for a window about to open with this title: under Hyprland the prompt
@@ -376,6 +381,14 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   });
   const avatar = new AvatarHandler({ backend: () => backend, packs, emit, logger, store: new AvatarFileStore(path.join(dataDir, AVATAR_STATE_FILENAME)) });
   const widgets = new WidgetsHandler({ backend: () => backend, emit, packs, logger, defaultLayer: async () => ((await settingsOf()).mediaAlwaysOnTop ? 'top' : 'bottom') });
+  // `window-changed` says whether the focused window is ours (chat, a question dialog, a widget).
+  senses.provider.setWindowClassifier((window) =>
+    classifyWindow(window, {
+      pid: process.pid,
+      windows: () => windows.ownWindows(),
+      widgets: () => widgets.snapshot().map((w) => ({ id: w.id, packId: w.packId, characterId: w.characterId, ...(w.title !== undefined ? { title: w.title } : {}) })),
+    }),
+  );
   const screenHandler = new ScreenHandler({
     backend: () => backend,
     commands,
@@ -455,7 +468,16 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   const files = new FilesHandler({ userData: opts.userData, openPath: (p) => shell.openPath(p) });
   const webcam = new WebcamHandler({ commands, userData: opts.userData });
   const messaging = new MessagingHandler({ channels: async () => (await settingsOf()).messaging.channels, runCommand: (tpl, vars, label) => commands.runTemplate(tpl, vars, label) });
-  const web = new WebHandler({ settings: async () => (await settingsOf()).web });
+  // Credentials packs store with sdk.secrets / sdk.oauth: encrypted with the OS keyring, never handed back to pack code.
+  const secretStore = new SecretStore({ file: path.join(opts.userData, 'secrets.json'), safeStorage, logger });
+  const secrets = new SecretsHandler({ store: secretStore, askSecret: (question, placeholder, context) => ui.askSecret(question, placeholder, context) });
+  let oauth: OAuthHandler | undefined;
+  const web = new WebHandler({
+    settings: async () => (await settingsOf()).web,
+    secrets: secretStore,
+    oauth: { authorization: (owner, id) => oauth!.authorization(owner, id) },
+  });
+  oauth = new OAuthHandler({ store: secretStore, openExternal: (url) => shell.openExternal(url), assertAllowed: (url) => web.assertAllowed(url), logger });
   const calendar = new CalendarHandler({ sources: async () => (await settingsOf()).senses.calendarSources, logger });
 
   const mock = isMockLlm(env);
@@ -529,12 +551,15 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
         packs,
         assetUrl: (packId, asset) => loopback.rewriteAssetUrl(assetUrl(packId, asset)),
         startUrl: () => startUrlFor(loopback.listeningPort),
+        emit,
       }),
       input,
       new PresenceHandler(senses.provider),
       screenHandler,
       calendar,
       web,
+      secrets,
+      oauth,
       avatar,
       widgets,
       voice,
@@ -784,6 +809,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     commands,
     permissionPrompts,
     uiPrompts,
+    secrets: secretStore,
     loopback,
     browser,
     extension,

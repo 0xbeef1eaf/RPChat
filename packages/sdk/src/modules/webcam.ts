@@ -21,13 +21,20 @@ interface WebcamApi {
    */
   takeImage(): Promise<AssetRef>;
   /**
-   * Record a short clip.
-   * @param seconds How long to record, 1..60. The call blocks for at least that long, so keep it
-   *   short — an action has about 10 seconds of its own.
-   * @returns The saved file: home-relative path, mime and size.
+   * Record a short clip, optionally with a transcript of what was said in it.
+   * @param seconds How long to record, 1..60. The call returns once the clip is saved; the wait
+   *   does not count against your action's time budget (only your own code's running time does).
+   * @param opts transcribe: also transcribe the clip's audio (needs the user's "Transcribe file"
+   *   command, Settings → Commands); expect: a phrase the user should have said — implies transcribe
+   *   and adds matched, a forgiving compare (word order kept, small STT mistakes and extra words
+   *   around it tolerated; matchScore 0..1 is the share of expected words heard).
+   * @returns The saved file: home-relative path, mime and size; with transcribe/expect also transcript
+   *   and matched/matchScore — or transcribeError (and neither) when transcription is unavailable or failed.
    * @example const clip = await sdk.webcam.takeVideo(5); await sdk.files.open(clip.path);
+   * @example const said = await sdk.webcam.takeVideo(8, { expect: "I agree to every term" });
+   *   const ok = said.matched ?? (await sdk.ui.ask("Type it instead: I agree to every term")) === "I agree to every term";
    */
-  takeVideo(seconds: number): Promise<AssetRef>;
+  takeVideo(seconds: number, opts?: { transcribe?: boolean; expect?: string }): Promise<AssetRef & { transcript?: string; matched?: boolean; matchScore?: number; transcribeError?: string }>;
 }`,
   docs: `Look through the user's camera. Requires the \`webcam\` capability (Settings → Permissions).
 

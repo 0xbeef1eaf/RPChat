@@ -2,13 +2,14 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const timersModule: CapabilityModuleSpec = {
   id: 'timers',
-  version: '1.2.0',
+  version: '1.3.0',
   title: 'Timers',
   summary: 'Schedule future wake-ups or a handler to run later (setTimeout-style), once or repeating.',
   permission: 'trusted',
   apiTypeName: 'TimersApi',
   typings: `/**
- * Do things later. Timers persist across app restarts and fire even when the user is away.
+ * Do things later. Timers are stored, so they survive app restarts (one that came due while the app
+ * was closed fires right after the next start), and they fire even when the user is away.
  * Three kinds: schedule() wakes you (onTimer behaviour or an LLM turn with your payload);
  * runLater() executes a handler you write now, later, without an LLM turn (like setTimeout);
  * sdk.llm.wake() (see the llm module) wakes you with a prompt you wrote for your future self.
@@ -21,11 +22,13 @@ interface TimersApi {
    *   so plan in minutes; maximum 604800000 (7 days). The returned fireAt is authoritative.
    * @param payload Json you want to receive when it fires, e.g. { reason: "ask about the walk" }.
    *   Make it self-explanatory: it is all you will get.
-   * @param opts label: short text shown to the user in the timers list.
-   * @returns The created timer (id, fireAt, payload, label).
+   * @param opts label: short text shown to the user in the timers list; repeatEveryMs (>= 60000) and maxRuns to
+   *   wake you again at that interval after the first firing, until maxRuns or cancel(id) — no re-arming needed.
+   * @returns The created timer (id, fireAt, payload, label, repeat).
    * @example await sdk.timers.schedule(15 * 60 * 1000, { reason: "check if they took a break" }, { label: "break check" });
+   * @example await sdk.timers.schedule(60 * 60_000, { reason: "enforce the contract" }, { label: "contract-enforce", repeatEveryMs: 60 * 60_000 });
    */
-  schedule(delayMs: number, payload: Json, opts?: { label?: string }): Promise<TimerInfo>;
+  schedule(delayMs: number, payload: Json, opts?: { label?: string; repeatEveryMs?: number; maxRuns?: number }): Promise<TimerInfo>;
   /**
    * Run a handler later, like setTimeout, without waking the LLM. It runs with your permissions
    * and the full sdk when the timer fires.
@@ -45,6 +48,19 @@ interface TimersApi {
    */
   runLater(delayMs: number, handler: Handler, opts?: { input?: Json; label?: string; repeatEveryMs?: number; maxRuns?: number }): Promise<TimerInfo>;
   /**
+   * Run a handler every intervalMs, like setInterval, without waking the LLM: runLater(intervalMs,
+   * handler, { ...opts, repeatEveryMs: intervalMs }). The first run is one interval from now. It
+   * keeps going across restarts until maxRuns or cancel(id); check list() by label before adding one.
+   * @param intervalMs At least 60000 (1 min, configurable), at most 604800000 (7 days).
+   * @param handler A function taking input, as for runLater: nothing around it is in scope.
+   * @param opts input, label, maxRuns.
+   * @returns The created timer (its id is what cancel() takes).
+   * @example if (!(await sdk.timers.list()).some(t => t.label === "hourly-check")) {
+   *   await sdk.timers.every(60 * 60_000, async () => { await lib.enforceContract(); }, { label: "hourly-check" });
+   * }
+   */
+  every(intervalMs: number, handler: Handler, opts?: { input?: Json; label?: string; maxRuns?: number }): Promise<TimerInfo>;
+  /**
    * Cancel a pending timer.
    * @param id Timer id from schedule() or list().
    * @returns true if it was pending and is now cancelled, false if unknown or already fired.
@@ -59,7 +75,7 @@ interface TimersApi {
 - Check \`list()\` before scheduling repeated timers so you do not stack duplicates; \`cancel(id)\` to remove one.
 - An action cannot sleep or wait; a timer is the only way to act after a delay.
 - \`runLater(delayMs, handler, { input })\` is your setTimeout: write the handler as a function \`async (input) => { ... }\` so it is checked like the rest of your code; it runs later with the sdk, no LLM turn needed. It runs in a fresh run, so nothing around it is in scope — everything it needs goes in \`opts.input\`. Use \`sdk.llm.wake\` instead when you want to *think* later.
-- Repeating timers (\`repeatEveryMs\`, at least 1 minute) keep going until \`maxRuns\` or \`cancel(id)\`; do not create more than a handful.
+- Repeating timers (\`repeatEveryMs\` on \`schedule\`/\`runLater\`, or \`every(intervalMs, handler)\`; at least 1 minute) keep going until \`maxRuns\` or \`cancel(id)\`, across restarts, with no re-arming from your own handler; do not create more than a handful.
 
 \`\`\`ts
 const pending = await sdk.timers.list();
@@ -70,6 +86,7 @@ if (!pending.some(t => t.label === "water")) {
   methods: {
     schedule: { description: 'Schedule a timer that wakes the character later.' },
     runLater: { description: 'Run stored code later (setTimeout-style), optionally repeating.' },
+    every: { description: 'Run stored code at a fixed interval (setInterval-style).' },
     cancel: { description: 'Cancel a pending timer.' },
     list: { description: 'List pending timers.' },
   },

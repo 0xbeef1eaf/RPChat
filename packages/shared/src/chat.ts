@@ -154,6 +154,8 @@ export interface ScheduledTimer {
   input?: unknown;
   /** `prompt` timers: the self-authored prompt. */
   prompt?: string;
+  /** `prompt` timers: `high` skips the consecutive self-wake limit (`sdk.llm.wake` `priority`). */
+  priority?: 'high';
   /** Repeat after firing. `remaining` counts down; undefined = unlimited. */
   repeat?: { everyMs: number; remaining?: number };
   /** How many times it has fired so far. */

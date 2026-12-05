@@ -21,6 +21,13 @@ describe('widget page reducer', () => {
     expect(applyWidgetCommand(list, { type: 'widget-update', id: 'w1', title: 'Timer' })[0]?.windowed).toBe(true);
   });
 
+  it('show remembers a bare overlay widget (window: false)', () => {
+    expect(applyWidgetCommand([], { type: 'widget-show', id: 'w1', widget: spec, options: {} })[0]?.bare).toBe(false);
+    const list = applyWidgetCommand([], { type: 'widget-show', id: 'w1', widget: { ...spec, window: false }, options: { clickThrough: true }, bare: true });
+    expect(list[0]).toMatchObject({ bare: true, windowed: false });
+    expect(applyWidgetCommand(list, { type: 'widget-update', id: 'w1', postMessage: 1 })[0]?.bare).toBe(true);
+  });
+
   it('update merges html/title, reloads only when html changes, queues postMessage', () => {
     let list = applyWidgetCommand([], { type: 'widget-show', id: 'w1', widget: spec, options: {} });
     list = applyWidgetCommand(list, { type: 'widget-update', id: 'w1', title: 'Timer' });

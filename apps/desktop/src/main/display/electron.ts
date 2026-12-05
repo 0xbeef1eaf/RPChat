@@ -176,7 +176,8 @@ export function showCommand(spec: OverlaySpec, url: string): MediaCommand {
     }
     case 'widget': {
       const widget: WidgetSpec = spec.widget ?? { id: spec.id, html: '', width: spec.options.width, height: spec.options.height ?? 240 };
-      return { type: 'widget-show', id: spec.id, widget, options: { ...overlay } };
+      // `window: false`: no title bar, no close button, no backing colour — the HTML is the overlay.
+      return { type: 'widget-show', id: spec.id, widget, options: { ...overlay }, ...(widget.window === false ? { bare: true } : {}) };
     }
     case 'draw':
       return { type: 'draw-set', id: spec.id, shapes: [] };

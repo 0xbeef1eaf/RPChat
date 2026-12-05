@@ -29,6 +29,11 @@ export interface UiPromptRequest {
   placeholder?: string;
   defaultValue?: string;
   multiline?: boolean;
+  /**
+   * `text` prompts asked for `sdk.secrets.request`: the field is masked, nothing is pre-filled,
+   * and the answer goes to the secret store, never back to the character's code.
+   */
+  secret?: boolean;
 }
 
 export type UiPromptAnswer = boolean | string | null;

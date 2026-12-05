@@ -12,7 +12,7 @@ import type {
   LoadedPack,
   SerializedError,
 } from '@rp/shared';
-import { HOME_ASSET_PREFIX, REMOTE_ASSET_PREFIX, RpError, characterRef, homeAsset, serializeError } from '@rp/shared';
+import { HOME_ASSET_PREFIX, REMOTE_ASSET_PREFIX, RpError, characterRef, homeAsset, serializeError, redactCallArgs } from '@rp/shared';
 import { coerceAssetArg } from './assets.js';
 import type { RemoteAssetLookup } from './services/media-sources.js';
 import type { AuditService } from './services/audit.js';
@@ -150,7 +150,7 @@ export class CapabilityDispatcher implements CapabilityInvoker {
         characterRef: context ? characterRef(context.packId, context.characterId) : '',
         module,
         method,
-        args: auditArgs(finalArgs),
+        args: auditArgs(redactCallArgs(module, method, finalArgs)),
         outcome,
         durationMs: this.now().getTime() - started,
       };

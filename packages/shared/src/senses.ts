@@ -53,7 +53,7 @@ export type HostEventName =
   | 'user-back'          // data: { idleMs }        first input after user-idle
   | 'app-idle'           // data: { appIdleMs }     the user stopped using rpchat (they may well still be at the machine)
   | 'app-back'           // data: { appIdleMs }     first interaction with rpchat after app-idle
-  | 'window-changed'     // data: { title, app, class? }
+  | 'window-changed'     // data: { title, app, class?, workspace?, own, kind: 'chat'|'dialog'|'widget'|'other', widgetId?, packId?, characterId? }
   | 'app-launched'       // data: { app }           app seen for the first time since the last window-changed sequence
   | 'file-added'         // data: { path, dir, name } in a watched directory
   | 'battery-low'        // data: { percent }       crosses below filter.percent (default 20)
@@ -67,6 +67,7 @@ export type HostEventName =
   | 'chat-hidden'        // data: { shownMs? }   the rpchat window went away (tray, close to tray, closed)
   | 'routine-changed'    // data: { from, to, label? }
   | 'browser-navigated'  // data: { tabId, url, title }   a browser tab finished loading a page (needs the browser extension)
+  | 'browser-message'    // data: { tabId, url, message }  code you injected with sdk.browser.eval called window.__rpchat.post(message)
   | 'media-clicked'      // data: { mediaId, asset, packId, kind }          the user clicked a shown image/video overlay
   | 'media-started'      // data: { mediaId, asset, packId, kind }          a queued media item reached the front of its queue and started
   | 'media-closed'       // data: { mediaId, asset, packId, kind, reason }  a media item went away (reason: MediaCloseReason)

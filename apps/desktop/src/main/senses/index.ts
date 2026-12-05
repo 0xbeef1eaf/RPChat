@@ -6,7 +6,7 @@ import type { CommandRunner } from '../capabilities/commands-runner.js';
 import type { HyprTransport } from '../display/hyprland.js';
 import { AppActivity } from './app-activity.js';
 import { PresenceProvider } from './presence.js';
-import { CompositeSampler, activeWindowSource, nowPlayingSource, parseHyprActiveWindowEvent, readLinuxBatteryPercent } from './samplers.js';
+import { CompositeSampler, activeWindowSource, nowPlayingSource, parseHyprActiveWindow, parseHyprActiveWindowEvent, readLinuxBatteryPercent } from './samplers.js';
 import { WaylandIdleMonitor, waylandSocketPath } from './wayland-idle.js';
 import { VtMonitor } from './vt.js';
 import { DirWatcher } from './watch.js';
@@ -88,8 +88,24 @@ export function createSenses(deps: SensesDeps): Senses {
   let offHypr: (() => void) | undefined;
   if (deps.hypr?.subscribe) {
     try {
-      offHypr = deps.hypr.subscribe((event, data) => {
-        if (event === 'activewindow') provider.pushActiveWindow(parseHyprActiveWindowEvent(data));
+      // The event says only class and title; `j/activewindow` adds the pid, initial title and
+      // workspace that `window-changed` reports ownership from. A newer event wins over a slow answer.
+      const hypr = deps.hypr;
+      let seq = 0;
+      offHypr = hypr.subscribe!((event, data) => {
+        if (event !== 'activewindow') return;
+        const mine = ++seq;
+        const fallback = parseHyprActiveWindowEvent(data);
+        void hypr
+          .request('j/activewindow')
+          .then((json) => parseHyprActiveWindow(json))
+          .catch(() => null)
+          .then((full) => {
+            if (mine !== seq) return;
+            // Only trust the full answer when it is about the window the event named.
+            const same = full && fallback && full.title === fallback.title && full.class === fallback.class;
+            provider.pushActiveWindow(same ? full : fallback);
+          });
       });
     } catch (err) {
       deps.logger.debug('[senses] Hyprland event socket unavailable', err);

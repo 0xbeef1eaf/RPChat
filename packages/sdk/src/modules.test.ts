@@ -9,8 +9,8 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
     methods: ['get', 'set', 'delete', 'keys', 'all', 'session.get', 'session.set', 'session.delete', 'session.keys', 'session.all'],
   },
   pack: { permission: 'trusted', methods: ['asset', 'listAssets', 'findAssets', 'tags', 'readText', 'info'] },
-  timers: { permission: 'trusted', methods: ['schedule', 'runLater', 'cancel', 'list'] },
-  llm: { permission: 'trusted', methods: ['ask', 'wake'] },
+  timers: { permission: 'trusted', methods: ['schedule', 'runLater', 'every', 'cancel', 'list'] },
+  llm: { permission: 'trusted', methods: ['ask', 'wake', 'wakeBudget'] },
   memory: { permission: 'trusted', methods: ['remember', 'recall', 'recent', 'update', 'forget'] },
   display: { permission: 'trusted', methods: ['monitors', 'backend'] },
   media: { permission: 'pack', methods: ['showImage', 'playVideo', 'playAudio', 'overlay', 'update', 'close', 'closeAll', 'list'] },
@@ -21,17 +21,19 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
     methods: [
       'open', 'status', 'tabs', 'openTab', 'activate', 'close', 'navigate', 'back', 'forward', 'reload', 'read', 'query', 'click', 'type', 'scroll', 'screenshot', 'find',
       'block', 'unblock', 'blocks', 'clearBlocks', 'imageEffect', 'clearImageEffects', 'setHomePage', 'homePage', 'bookmarks', 'searchBookmarks', 'addBookmark', 'removeBookmark',
-      'eval', 'history', 'historyVisits', 'recentHistory',
+      'eval', 'assetUrl', 'assetUrls', 'history', 'historyVisits', 'recentHistory',
     ],
   },
-  input: { permission: 'pack', methods: ['lock', 'unlock', 'status', 'type', 'key', 'click', 'moveMouse'] },
+  input: { permission: 'pack', methods: ['lock', 'unlock', 'status', 'limits', 'type', 'key', 'click', 'moveMouse'] },
   presence: { permission: 'pack', methods: ['status', 'nowPlaying', 'activeWindow', 'idleMs', 'appIdleMs'] },
   screen: { permission: 'pack', methods: ['look', 'draw', 'clear'] },
   calendar: { permission: 'pack', methods: ['upcoming', 'today'] },
   web: { permission: 'pack', methods: ['fetch', 'rss', 'weather'] },
+  secrets: { permission: 'pack', methods: ['request', 'set', 'has', 'delete', 'list'] },
+  oauth: { permission: 'pack', methods: ['connect', 'status', 'disconnect', 'redirectUri'] },
   events: { permission: 'trusted', methods: ['on', 'off', 'list', 'emit'] },
   avatar: { permission: 'pack', methods: ['show', 'set', 'say', 'animate', 'moveTo', 'hide', 'state', 'expressions'] },
-  widgets: { permission: 'pack', methods: ['show', 'update', 'close', 'closeAll', 'list'] },
+  widgets: { permission: 'pack', methods: ['show', 'ask', 'update', 'close', 'closeAll', 'list'] },
   voice: { permission: 'pack', methods: ['speak', 'stop', 'listen'] },
   desktop: {
     permission: 'pack',
@@ -55,6 +57,7 @@ const OVERRIDES: Record<string, { prompt?: string[]; dangerous?: string[] }> = {
   browser: { dangerous: ['open', 'openTab', 'close', 'navigate', 'click', 'type', 'screenshot', 'block', 'imageEffect', 'setHomePage', 'addBookmark', 'removeBookmark', 'eval'] },
   screen: { dangerous: ['look'] },
   web: { dangerous: ['fetch'] },
+  oauth: { dangerous: ['connect'] },
   voice: { dangerous: ['listen'] },
   desktop: { dangerous: ['launch', 'closeWindow'] },
   files: { dangerous: ['open'] },
@@ -88,7 +91,7 @@ describe('standard modules', () => {
     expect(modules.mediaModule.id).toBe('media');
     expect(modules.uiModule.id).toBe('ui');
     expect(modules.systemModule.id).toBe('system');
-    for (const id of ['presence', 'screen', 'calendar', 'web', 'events', 'avatar', 'widgets', 'voice', 'desktop', 'files', 'mood', 'routine', 'messaging', 'webcam', 'crypto']) {
+    for (const id of ['presence', 'screen', 'calendar', 'web', 'secrets', 'oauth', 'events', 'avatar', 'widgets', 'voice', 'desktop', 'files', 'mood', 'routine', 'messaging', 'webcam', 'crypto']) {
       const exported = (modules as Record<string, unknown>)[`${id}Module`] as { id: string } | undefined;
       expect(exported?.id, id).toBe(id);
     }
@@ -96,7 +99,7 @@ describe('standard modules', () => {
     const ids = r.list().map((m) => m.id);
     expect(ids.at(-1)).toBe('system');
     expect(ids.indexOf('presence')).toBe(ids.indexOf('input') + 1);
-    expect(ids.slice(ids.indexOf('presence'), -1)).toEqual(['presence', 'screen', 'calendar', 'web', 'events', 'avatar', 'widgets', 'voice', 'desktop', 'files', 'mood', 'routine', 'messaging', 'webcam', 'crypto']);
+    expect(ids.slice(ids.indexOf('presence'), -1)).toEqual(['presence', 'screen', 'calendar', 'web', 'secrets', 'oauth', 'events', 'avatar', 'widgets', 'voice', 'desktop', 'files', 'mood', 'routine', 'messaging', 'webcam', 'crypto']);
   });
 
   it('expose exactly the methods and permissions from the spec', () => {
@@ -121,7 +124,7 @@ describe('standard modules', () => {
       expect(dangerous, `${spec.id} dangerous`).toEqual(exp.dangerous ?? []);
       for (const name of exp.prompt ?? []) expect(r.permissionFor(spec.id, name)).toBe('prompt');
     }
-    expect(modules.inputModule.version).toBe('1.2.1');
+    expect(modules.inputModule.version).toBe('1.3.0');
     expect(modules.systemModule.version).toBe('1.3.0');
   });
 

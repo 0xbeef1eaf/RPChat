@@ -201,6 +201,13 @@ export interface WidgetSpec {
   html: string;
   width: number;
   height: number;
+  /**
+   * `false`: a frameless, transparent overlay surface (layer-shell where the backend has it) with no
+   * title bar and no backing colour, instead of the default window of its own. Default `true`.
+   */
+  window?: boolean;
+  /** Overlay widget (`window: false`) sized to cover its whole monitor. */
+  fullscreen?: boolean;
 }
 
 /**
@@ -244,7 +251,7 @@ export type MediaCommand =
   | { type: 'avatar-hide'; id: MediaItemId }
   // widget page
   /** `windowed`: the page is an ordinary window of its own — the widget fills it and cannot be closed from the page. */
-  | { type: 'widget-show'; id: MediaItemId; widget: WidgetSpec; options: OverlayOptions; windowed?: boolean }
+  | { type: 'widget-show'; id: MediaItemId; widget: WidgetSpec; options: OverlayOptions; windowed?: boolean; bare?: boolean }
   | { type: 'widget-update'; id: MediaItemId; html?: string; title?: string; postMessage?: Json }
   // draw page (one full-monitor click-through surface per monitor)
   | { type: 'draw-set'; id: MediaItemId; shapes: Array<DrawShape & { shapeId: string }> }
