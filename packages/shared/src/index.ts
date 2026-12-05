@@ -22,3 +22,4 @@ export * from './crypto.js';
 export * from './updates.js';
 export * from './ipc.js';
 export * from './browser.js';
+export * from './secrets.js';

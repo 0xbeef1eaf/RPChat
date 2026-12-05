@@ -171,7 +171,8 @@ export class WidgetsHandler implements CapabilityHandler {
 
   /** The widgets on screen, as records a later launch can show again (`restore`). */
   snapshot(): WidgetRecord[] {
-    return [...this.live.values()].map((w) => ({ ...w.record, overlay: { ...w.record.overlay } }));
+    // An open `widgets.ask` form belongs to a call that does not survive a restart: leave it out.
+    return [...this.live.values()].filter((w) => !this.asks.has(w.spec.id)).map((w) => ({ ...w.record, overlay: { ...w.record.overlay } }));
   }
 
   /**

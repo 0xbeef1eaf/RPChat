@@ -7,7 +7,7 @@ import type {
   QuickJSDeferredPromise,
   QuickJSHandle,
 } from 'quickjs-emscripten';
-import { DEFAULT_RUN_LIMITS, RpError, serializeError } from '@rp/shared';
+import { DEFAULT_RUN_LIMITS, RpError, redactCallArgs, serializeError } from '@rp/shared';
 import type {
   CallRecord,
   CapabilityResult,
@@ -603,7 +603,8 @@ class RunSession implements TerminationState {
       callId,
       module,
       method,
-      args,
+      // A secret's value never reaches the call log the action trace and the model are built from.
+      args: redactCallArgs(module, method, args),
       ok: result.ok,
       durationMs: elapsed(startedAt),
     };

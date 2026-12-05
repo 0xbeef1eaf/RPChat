@@ -1,17 +1,35 @@
 /** `sdk.web`: allowlisted http(s) fetch, RSS/Atom, and open-meteo weather. */
 import type { ActionContext, CapabilityHandler, Json } from '@rp/shared';
-import { RpError } from '@rp/shared';
+import { RpError, characterRef, hasSecretPlaceholder, scrubSecrets } from '@rp/shared';
 import { isAllowlisted } from './allowlist.js';
 import { parseFeed } from './rss.js';
+import { resolveSecretPlaceholders } from './secrets.js';
+import type { SecretStore } from './secrets.js';
 
 export const WEB_TIMEOUT_MS = 20_000;
 export const WEB_DEFAULT_MAX_BYTES = 512 * 1024;
 export const WEB_HARD_MAX_BYTES = 4 * 1024 * 1024;
 
+/** Methods `sdk.web.fetch` sends. Only these carry a body. */
+export const WEB_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
+export type WebMethod = (typeof WEB_METHODS)[number];
+const BODY_METHODS: ReadonlySet<WebMethod> = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+/** Headers a character may never set, placeholder or not. */
+const FORBIDDEN_HEADERS: ReadonlySet<string> = new Set(['host', 'cookie', 'content-length', 'connection', 'transfer-encoding']);
+
 export interface WebHandlerDeps {
   settings(): Promise<{ allowlist: string[]; maxBytes: number }>;
   fetchImpl?: typeof fetch;
   userAgent?: string;
+  /** Fills `{{secret:NAME}}` placeholders in request headers. Without it placeholders are an error. */
+  secrets?: Pick<SecretStore, 'get'>;
+  /** `opts.auth`: the Authorization header of an `sdk.oauth` connection. */
+  oauth?: { authorization(owner: string, id: unknown): Promise<{ header: string; token: string }> };
+}
+
+/** Who a request is made for: secrets and OAuth connections are looked up under this character. */
+export interface FetchContext {
+  owner: string;
 }
 
 export interface FetchResult {
@@ -74,18 +92,18 @@ export class WebHandler implements CapabilityHandler {
   constructor(private readonly deps: WebHandlerDeps) {}
 
   /** When the user configured an allowlist, only those hosts may be fetched; empty = any http(s) host. */
-  private async assertAllowed(url: string): Promise<void> {
+  async assertAllowed(url: string): Promise<void> {
     const { allowlist } = await this.deps.settings();
     if (allowlist.length > 0 && !isAllowlisted(url, allowlist)) {
       throw new RpError('PERMISSION_DENIED', `The host of ${url} is not on the user's web allowlist; they can add it under Settings → Integrations → Web access`, { url, allowlist });
     }
   }
 
-  async invoke(method: string, args: Json[], _context: ActionContext): Promise<Json | void> {
+  async invoke(method: string, args: Json[], context: ActionContext): Promise<Json | void> {
     if ((method === 'fetch' || method === 'rss') && typeof args[0] === 'string') await this.assertAllowed(args[0]);
     switch (method) {
       case 'fetch':
-        return (await this.fetch(httpUrl(args[0]), args[1])) as unknown as Json;
+        return (await this.fetch(httpUrl(args[0]), args[1], { owner: characterRef(context.packId, context.characterId) })) as unknown as Json;
       case 'rss': {
         const limit = typeof args[1] === 'number' && args[1] > 0 ? Math.min(50, Math.round(args[1])) : 10;
         const res = await this.fetch(httpUrl(args[0]), { headers: { accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' } });
@@ -99,33 +117,70 @@ export class WebHandler implements CapabilityHandler {
     }
   }
 
-  async fetch(url: string, optionsArg: unknown): Promise<FetchResult> {
-    const o = optionsArg && typeof optionsArg === 'object' ? (optionsArg as { method?: unknown; headers?: unknown; body?: unknown; maxBytes?: unknown }) : {};
-    const method = o.method === 'POST' ? 'POST' : 'GET';
+  /**
+   * One request. `context` names the character it is made for; without it (the host's own calls,
+   * like weather) secret placeholders and `auth` are refused.
+   *
+   * Secrets: a header value may contain `{{secret:NAME}}` placeholders, filled here from the
+   * character's secret store; `auth` adds the Authorization header of an OAuth connection. Every
+   * value used is scrubbed out of the response headers, body and error messages, so an endpoint
+   * that echoes the request cannot hand it back. `Authorization` itself may only be set through a
+   * placeholder or `auth` — a literal token in a header is exactly what the secret store is for.
+   */
+  async fetch(url: string, optionsArg: unknown, context?: FetchContext): Promise<FetchResult> {
+    const o = optionsArg && typeof optionsArg === 'object' ? (optionsArg as { method?: unknown; headers?: unknown; body?: unknown; maxBytes?: unknown; auth?: unknown }) : {};
+    const method = methodArg(o.method);
     const settings = await this.deps.settings();
     const cap = Math.min(WEB_HARD_MAX_BYTES, settings.maxBytes > 0 ? settings.maxBytes : WEB_DEFAULT_MAX_BYTES);
     const maxBytes = typeof o.maxBytes === 'number' && o.maxBytes > 0 ? Math.min(cap, Math.round(o.maxBytes)) : cap;
     const headers: Record<string, string> = { 'user-agent': this.deps.userAgent ?? 'rpchat/0.1 (+https://github.com/rpchat)' };
+    const templated: string[] = [];
     if (o.headers && typeof o.headers === 'object') {
       for (const [k, v] of Object.entries(o.headers as Record<string, unknown>)) {
-        if (typeof v === 'string' && /^[a-z0-9-]+$/i.test(k) && !['host', 'cookie', 'authorization'].includes(k.toLowerCase())) headers[k] = v;
+        if (typeof v !== 'string' || !/^[a-z0-9-]+$/i.test(k) || FORBIDDEN_HEADERS.has(k.toLowerCase())) continue;
+        const secret = hasSecretPlaceholder(v);
+        if (k.toLowerCase() === 'authorization' && !secret) {
+          throw new RpError('INVALID_ARGUMENT', 'Set Authorization through a secret: headers: { Authorization: "Bearer {{secret:NAME}}" } (store it with sdk.secrets.request) or opts.auth for an sdk.oauth connection');
+        }
+        headers[k] = v;
+        if (secret) templated.push(k);
       }
     }
+    let used: Record<string, string> = {};
+    if (templated.length > 0) {
+      if (!context || !this.deps.secrets) throw new RpError('INVALID_ARGUMENT', '{{secret:…}} placeholders are not available here');
+      const resolved = await resolveSecretPlaceholders(this.deps.secrets, context.owner, templated.map((k) => headers[k]!));
+      templated.forEach((k, i) => {
+        headers[k] = resolved.texts[i]!;
+      });
+      used = resolved.used;
+    }
+    if (o.auth !== undefined && o.auth !== null) {
+      if (!context || !this.deps.oauth) throw new RpError('INVALID_ARGUMENT', 'opts.auth is not available here');
+      const auth = await this.deps.oauth.authorization(context.owner, o.auth);
+      for (const k of Object.keys(headers)) if (k.toLowerCase() === 'authorization') delete headers[k];
+      headers['authorization'] = auth.header;
+      used = { ...used, [`oauth:${String(o.auth)}`]: auth.token };
+    }
+    if (o.body !== undefined && o.body !== null && !BODY_METHODS.has(method)) throw new RpError('INVALID_ARGUMENT', `A ${method} request cannot have a body`);
+    if (o.body !== undefined && o.body !== null && typeof o.body !== 'string') throw new RpError('INVALID_ARGUMENT', 'body must be a string (JSON.stringify objects first)');
+    const scrub = (text: string): string => (Object.keys(used).length > 0 ? scrubSecrets(text, used) : text);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), WEB_TIMEOUT_MS);
     try {
       const init: RequestInit = { method, headers, signal: controller.signal, redirect: 'follow' };
-      if (method === 'POST' && typeof o.body === 'string') init.body = o.body;
+      if (typeof o.body === 'string' && BODY_METHODS.has(method)) init.body = o.body;
       const res = await (this.deps.fetchImpl ?? fetch)(url, init);
-      const text = await readCapped(res, maxBytes);
+      const text = method === 'HEAD' ? '' : await readCapped(res, maxBytes);
       const outHeaders: Record<string, string> = {};
       res.headers.forEach((v, k) => {
-        outHeaders[k] = v;
+        outHeaders[k] = scrub(v);
       });
-      return { status: res.status, headers: outHeaders, text };
+      return { status: res.status, headers: outHeaders, text: scrub(text) };
     } catch (err) {
       if ((err as Error).name === 'AbortError') throw new RpError('CAPABILITY_FAILED', `Request to ${url} timed out after ${WEB_TIMEOUT_MS} ms`);
-      throw new RpError('CAPABILITY_FAILED', `Request to ${url} failed: ${(err as Error).message}`, undefined, { cause: err });
+      // Not chained as the cause: undici quotes an invalid header value in its message, secret or not.
+      throw new RpError('CAPABILITY_FAILED', `Request to ${url} failed: ${scrub((err as Error).message)}`);
     } finally {
       clearTimeout(timer);
     }
@@ -173,6 +228,13 @@ export class WebHandler implements CapabilityHandler {
       throw new RpError('CAPABILITY_FAILED', 'Weather service returned invalid JSON');
     }
   }
+}
+
+function methodArg(v: unknown): WebMethod {
+  if (v === undefined || v === null) return 'GET';
+  const m = typeof v === 'string' ? v.toUpperCase() : '';
+  if (!(WEB_METHODS as readonly string[]).includes(m)) throw new RpError('INVALID_ARGUMENT', `method must be one of ${WEB_METHODS.join(', ')}`);
+  return m as WebMethod;
 }
 
 async function readCapped(res: Response, maxBytes: number): Promise<string> {

@@ -29,6 +29,8 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   screen: { permission: 'pack', methods: ['look', 'draw', 'clear'] },
   calendar: { permission: 'pack', methods: ['upcoming', 'today'] },
   web: { permission: 'pack', methods: ['fetch', 'rss', 'weather'] },
+  secrets: { permission: 'pack', methods: ['request', 'set', 'has', 'delete', 'list'] },
+  oauth: { permission: 'pack', methods: ['connect', 'status', 'disconnect', 'redirectUri'] },
   events: { permission: 'trusted', methods: ['on', 'off', 'list', 'emit'] },
   avatar: { permission: 'pack', methods: ['show', 'set', 'say', 'animate', 'moveTo', 'hide', 'state', 'expressions'] },
   widgets: { permission: 'pack', methods: ['show', 'ask', 'update', 'close', 'closeAll', 'list'] },
@@ -55,6 +57,7 @@ const OVERRIDES: Record<string, { prompt?: string[]; dangerous?: string[] }> = {
   browser: { dangerous: ['open', 'openTab', 'close', 'navigate', 'click', 'type', 'screenshot', 'block', 'imageEffect', 'setHomePage', 'addBookmark', 'removeBookmark', 'eval'] },
   screen: { dangerous: ['look'] },
   web: { dangerous: ['fetch'] },
+  oauth: { dangerous: ['connect'] },
   voice: { dangerous: ['listen'] },
   desktop: { dangerous: ['launch', 'closeWindow'] },
   files: { dangerous: ['open'] },
@@ -88,7 +91,7 @@ describe('standard modules', () => {
     expect(modules.mediaModule.id).toBe('media');
     expect(modules.uiModule.id).toBe('ui');
     expect(modules.systemModule.id).toBe('system');
-    for (const id of ['presence', 'screen', 'calendar', 'web', 'events', 'avatar', 'widgets', 'voice', 'desktop', 'files', 'mood', 'routine', 'messaging', 'webcam', 'crypto']) {
+    for (const id of ['presence', 'screen', 'calendar', 'web', 'secrets', 'oauth', 'events', 'avatar', 'widgets', 'voice', 'desktop', 'files', 'mood', 'routine', 'messaging', 'webcam', 'crypto']) {
       const exported = (modules as Record<string, unknown>)[`${id}Module`] as { id: string } | undefined;
       expect(exported?.id, id).toBe(id);
     }
@@ -96,7 +99,7 @@ describe('standard modules', () => {
     const ids = r.list().map((m) => m.id);
     expect(ids.at(-1)).toBe('system');
     expect(ids.indexOf('presence')).toBe(ids.indexOf('input') + 1);
-    expect(ids.slice(ids.indexOf('presence'), -1)).toEqual(['presence', 'screen', 'calendar', 'web', 'events', 'avatar', 'widgets', 'voice', 'desktop', 'files', 'mood', 'routine', 'messaging', 'webcam', 'crypto']);
+    expect(ids.slice(ids.indexOf('presence'), -1)).toEqual(['presence', 'screen', 'calendar', 'web', 'secrets', 'oauth', 'events', 'avatar', 'widgets', 'voice', 'desktop', 'files', 'mood', 'routine', 'messaging', 'webcam', 'crypto']);
   });
 
   it('expose exactly the methods and permissions from the spec', () => {

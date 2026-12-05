@@ -219,6 +219,7 @@ describe('WidgetsHandler.ask', () => {
     await vi.waitFor(() => expect(backend.handles).toHaveLength(1));
     expect(backend.specs[0]?.widget).toMatchObject({ id: 'intake', title: 'Intake', width: 400, height: 300 });
     expect(backend.specs[0]?.widget?.window).toBeUndefined();
+    expect(handler.snapshot()).toEqual([]); // an open form is not restored after a restart
     backend.handles[0]!.fire('widget-message', { kind: 'progress', step: 1 });
     backend.handles[0]!.fire('widget-message', { kind: 'submit', name: 'B', tea: true });
     backend.handles[0]!.fire('widget-message', { kind: 'submit', name: 'late' });
