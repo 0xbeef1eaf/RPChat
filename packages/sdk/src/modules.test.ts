@@ -21,7 +21,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
     methods: [
       'open', 'status', 'tabs', 'openTab', 'activate', 'close', 'navigate', 'back', 'forward', 'reload', 'read', 'query', 'click', 'type', 'scroll', 'screenshot', 'find',
       'block', 'unblock', 'blocks', 'clearBlocks', 'imageEffect', 'clearImageEffects', 'setHomePage', 'homePage', 'bookmarks', 'searchBookmarks', 'addBookmark', 'removeBookmark',
-      'eval', 'history', 'historyVisits', 'recentHistory',
+      'eval', 'assetUrl', 'assetUrls', 'history', 'historyVisits', 'recentHistory',
     ],
   },
   input: { permission: 'pack', methods: ['lock', 'unlock', 'status', 'type', 'key', 'click', 'moveMouse'] },

@@ -529,6 +529,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
         packs,
         assetUrl: (packId, asset) => loopback.rewriteAssetUrl(assetUrl(packId, asset)),
         startUrl: () => startUrlFor(loopback.listeningPort),
+        emit,
       }),
       input,
       new PresenceHandler(senses.provider),

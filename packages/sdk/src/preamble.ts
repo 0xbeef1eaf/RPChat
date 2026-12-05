@@ -314,6 +314,8 @@ interface CalendarEvent {
  * had been away or up, and is missing for the first one after a start);
  * 'routine-changed' { from, to, label? }; 'browser-navigated' { tabId, url, title }
  * (a browser tab finished loading; filter { url?, title? } substrings; needs the browser extension);
+ * 'browser-message' { tabId, url, message } (code you injected with the browser eval() called
+ * window.__rpchat.post(message); filter { kind? } matches message.kind exactly, { url? } is a substring);
  * 'media-clicked' { mediaId, asset, packId, kind } (the user clicked an image/video you showed;
  * filter { mediaId? } or { asset? }); 'media-started' { mediaId, asset, packId, kind } (a call that had to
  * wait its turn reached the front of its queue and opened; filter { mediaId?, asset? });
@@ -345,6 +347,7 @@ type HostEventName =
   | 'chat-hidden'
   | 'routine-changed'
   | 'browser-navigated'
+  | 'browser-message'
   | 'media-clicked'
   | 'media-started'
   | 'media-closed'
