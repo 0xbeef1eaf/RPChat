@@ -71,6 +71,7 @@ export {
   buildCharacterLibrary,
   libraryFilePath,
   libraryNameProblem,
+  listedLibraryFunctions,
   normalizeLibraryPath,
   readCharacterLibrary,
   removeLibraryFile,

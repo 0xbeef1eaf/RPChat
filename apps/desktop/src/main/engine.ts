@@ -63,6 +63,7 @@ import { HyprFloater } from './display/hypr-float.js';
 import { detectWindowSystem, isHyprland } from './display/layers.js';
 import { phase2, unavailable } from './phase2.js';
 import { createSenses } from './senses/index.js';
+import { classifyWindow } from './senses/window-owner.js';
 import type { Senses } from './senses/index.js';
 import { CommandRunner } from './capabilities/commands-runner.js';
 import { DisplayHandler } from './capabilities/display.js';
@@ -376,6 +377,14 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   });
   const avatar = new AvatarHandler({ backend: () => backend, packs, emit, logger, store: new AvatarFileStore(path.join(dataDir, AVATAR_STATE_FILENAME)) });
   const widgets = new WidgetsHandler({ backend: () => backend, emit, packs, logger, defaultLayer: async () => ((await settingsOf()).mediaAlwaysOnTop ? 'top' : 'bottom') });
+  // `window-changed` says whether the focused window is ours (chat, a question dialog, a widget).
+  senses.provider.setWindowClassifier((window) =>
+    classifyWindow(window, {
+      pid: process.pid,
+      windows: () => windows.ownWindows(),
+      widgets: () => widgets.snapshot().map((w) => ({ id: w.id, packId: w.packId, characterId: w.characterId, ...(w.title !== undefined ? { title: w.title } : {}) })),
+    }),
+  );
   const screenHandler = new ScreenHandler({
     backend: () => backend,
     commands,

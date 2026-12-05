@@ -98,6 +98,9 @@ describe('InputHandler without the daemon', () => {
       expect(err).toMatchObject(failure);
     }
     await handler.dispose(); // never locked: no daemon round trip, no throw
+    // limits() needs no daemon: it is the app's own cap.
+    expect(await handler.invoke('limits', [], ctx)).toEqual({ minLockMs: 1000, maxLockMs: 20_000 });
+    expect(await new InputHandler({ maxLockMs: async () => -1, logger }).invoke('limits', [], ctx)).toEqual({ minLockMs: 1000, maxLockMs: null });
   });
 
   it('rejects with the same error while the daemon socket is unreachable, after argument validation', async () => {

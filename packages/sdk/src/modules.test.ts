@@ -9,8 +9,8 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
     methods: ['get', 'set', 'delete', 'keys', 'all', 'session.get', 'session.set', 'session.delete', 'session.keys', 'session.all'],
   },
   pack: { permission: 'trusted', methods: ['asset', 'listAssets', 'findAssets', 'tags', 'readText', 'info'] },
-  timers: { permission: 'trusted', methods: ['schedule', 'runLater', 'cancel', 'list'] },
-  llm: { permission: 'trusted', methods: ['ask', 'wake'] },
+  timers: { permission: 'trusted', methods: ['schedule', 'runLater', 'every', 'cancel', 'list'] },
+  llm: { permission: 'trusted', methods: ['ask', 'wake', 'wakeBudget'] },
   memory: { permission: 'trusted', methods: ['remember', 'recall', 'recent', 'update', 'forget'] },
   display: { permission: 'trusted', methods: ['monitors', 'backend'] },
   media: { permission: 'pack', methods: ['showImage', 'playVideo', 'playAudio', 'overlay', 'update', 'close', 'closeAll', 'list'] },
@@ -24,7 +24,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
       'eval', 'assetUrl', 'assetUrls', 'history', 'historyVisits', 'recentHistory',
     ],
   },
-  input: { permission: 'pack', methods: ['lock', 'unlock', 'status', 'type', 'key', 'click', 'moveMouse'] },
+  input: { permission: 'pack', methods: ['lock', 'unlock', 'status', 'limits', 'type', 'key', 'click', 'moveMouse'] },
   presence: { permission: 'pack', methods: ['status', 'nowPlaying', 'activeWindow', 'idleMs', 'appIdleMs'] },
   screen: { permission: 'pack', methods: ['look', 'draw', 'clear'] },
   calendar: { permission: 'pack', methods: ['upcoming', 'today'] },
@@ -121,7 +121,7 @@ describe('standard modules', () => {
       expect(dangerous, `${spec.id} dangerous`).toEqual(exp.dangerous ?? []);
       for (const name of exp.prompt ?? []) expect(r.permissionFor(spec.id, name)).toBe('prompt');
     }
-    expect(modules.inputModule.version).toBe('1.2.1');
+    expect(modules.inputModule.version).toBe('1.3.0');
     expect(modules.systemModule.version).toBe('1.3.0');
   });
 

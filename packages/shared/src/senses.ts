@@ -53,7 +53,7 @@ export type HostEventName =
   | 'user-back'          // data: { idleMs }        first input after user-idle
   | 'app-idle'           // data: { appIdleMs }     the user stopped using rpchat (they may well still be at the machine)
   | 'app-back'           // data: { appIdleMs }     first interaction with rpchat after app-idle
-  | 'window-changed'     // data: { title, app, class? }
+  | 'window-changed'     // data: { title, app, class?, workspace?, own, kind: 'chat'|'dialog'|'widget'|'other', widgetId?, packId?, characterId? }
   | 'app-launched'       // data: { app }           app seen for the first time since the last window-changed sequence
   | 'file-added'         // data: { path, dir, name } in a watched directory
   | 'battery-low'        // data: { percent }       crosses below filter.percent (default 20)

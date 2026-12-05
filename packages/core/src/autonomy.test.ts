@@ -328,3 +328,78 @@ describe('validateDelay', () => {
     expect(minDelayOf({})).toBe(30_000);
   });
 });
+
+describe('wake priority and budget', () => {
+  it('reports the budget, lets a high-priority wake past the in-a-row limit but never past the hourly one', async () => {
+    t = await createTestEngine({ respond: () => ({ text: 'ok' }) });
+    await t.engine.settings.update({ autonomy: { maxSelfWakesPerHour: 3, maxConsecutiveSelfWakes: 1, maxTimersPerSession: 20, minRepeatIntervalMs: 60_000 } });
+    await t.engine.packs.install(MINIMAL_DIR);
+    const session = await t.engine.sessions.create({ characterRef: ECHO_REF });
+    const budget = async () => ((await invoke(ctxFor(session.id), 'llm', 'wakeBudget')) as { ok: true; value: unknown }).value;
+
+    expect(await budget()).toEqual({ perHour: { limit: 3, used: 0, remaining: 3 }, consecutive: { limit: 1, used: 0, remaining: 1 } });
+    expect(await t.engine.chat.selfWake(session.id, 'one')).toBe(true);
+    expect(await t.engine.chat.selfWake(session.id, 'routine')).toBe(false);
+    expect(await t.engine.chat.selfWake(session.id, 'guard!', 'immediate', 'high')).toBe(true);
+    expect(await budget()).toEqual({ perHour: { limit: 3, used: 2, remaining: 1 }, consecutive: { limit: 1, used: 2, remaining: 0 } });
+    expect(await t.engine.chat.selfWake(session.id, 'breach!', 'immediate', 'high')).toBe(true);
+    expect(await t.engine.chat.selfWake(session.id, 'again!', 'immediate', 'high')).toBe(false);
+    const denied = (await t.engine.audit.list({ sessionId: session.id })).filter((a) => a.method === 'wake' && a.outcome === 'denied');
+    expect(denied.at(-1)!.error?.message).toContain('per-hour limit');
+    expect(denied.at(-1)!.args[1]).toMatchObject({ priority: 'high' });
+
+    await t.engine.settings.update({ autonomy: { maxSelfWakesPerHour: -1, maxConsecutiveSelfWakes: -1, maxTimersPerSession: 20, minRepeatIntervalMs: 60_000 } });
+    expect(await budget()).toMatchObject({ perHour: { limit: null, remaining: null }, consecutive: { limit: null, remaining: null } });
+    await t.engine.chat.idle();
+  });
+
+  it('carries priority through sdk.llm.wake, immediate and delayed', async () => {
+    t = await createTestEngine({ respond: () => ({ text: 'ok' }) });
+    await t.engine.settings.update({ autonomy: { maxSelfWakesPerHour: 10, maxConsecutiveSelfWakes: 0, maxTimersPerSession: 20, minRepeatIntervalMs: 60_000, minDelayMs: 5000 } });
+    await t.engine.packs.install(MINIMAL_DIR);
+    const session = await t.engine.sessions.create({ characterRef: ECHO_REF });
+    expect(await invoke(ctxFor(session.id), 'llm', 'wake', 'x', { priority: 'urgent' })).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } });
+
+    // consecutive limit 0: a normal wake is dropped, a high one runs.
+    await invoke(ctxFor(session.id), 'llm', 'wake', 'normal now');
+    await t.engine.chat.idle();
+    await invoke(ctxFor(session.id), 'llm', 'wake', 'high now', { priority: 'high' });
+    await t.engine.chat.idle();
+    const delayed = (await invoke(ctxFor(session.id), 'llm', 'wake', 'high later', { delayMs: 5000, priority: 'high' })) as { ok: true; value: { timer: { id: string } } };
+    expect((await t.engine.timers.get(delayed.value.timer.id))?.priority).toBe('high');
+    t.clock.advance(5000);
+    await t.engine.timers.fireDue();
+    await t.engine.chat.idle();
+    const wakes = (await t.engine.sessions.messages(session.id)).filter((m) => m.role === 'system').map((m) => m.content);
+    expect(wakes).toEqual(['[self-wake] high now', '[self-wake] high later']);
+  });
+});
+
+describe('repeating schedule() and every()', () => {
+  it('repeats a wake timer and runs every() as a repeating code timer', async () => {
+    t = await createTestEngine();
+    await t.engine.packs.install(MINIMAL_DIR);
+    const session = await t.engine.sessions.create({ characterRef: ECHO_REF });
+    const ctx = ctxFor(session.id);
+    const sched = (await invoke(ctx, 'timers', 'schedule', 60_000, { reason: 'enforce' }, { label: 'enforce', repeatEveryMs: 60_000, maxRuns: 3 })) as {
+      ok: true;
+      value: { id: string; kind: string; repeat: { everyMs: number; remaining: number } };
+    };
+    expect(sched.value).toMatchObject({ kind: 'wake', repeat: { everyMs: 60_000, remaining: 2 } });
+    t.clock.advance(60_000);
+    await t.engine.timers.fireDue();
+    await t.engine.chat.idle();
+    expect((await t.engine.timers.get(sched.value.id))?.repeat).toEqual({ everyMs: 60_000, remaining: 1 });
+    expect(await invoke(ctx, 'timers', 'schedule', 60_000, null, { repeatEveryMs: 1000 })).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } });
+    expect(await invoke(ctx, 'timers', 'schedule', 60_000, null, { maxRuns: 2 })).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } });
+
+    const every = (await invoke(ctx, 'timers', 'every', 120_000, 'return 1;', { label: 'tick', input: { a: 1 } })) as {
+      ok: true;
+      value: { id: string; kind: string; label: string; fireAt: string; repeat: { everyMs: number } };
+    };
+    expect(every.value).toMatchObject({ kind: 'code', label: 'tick', fireAt: '2026-01-01T12:03:00.000Z', repeat: { everyMs: 120_000 } });
+    expect((await t.engine.timers.get(every.value.id))?.input).toEqual({ a: 1 });
+    expect(await invoke(ctx, 'timers', 'every', 1000, 'return 1;')).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } });
+    expect(await invoke(ctx, 'timers', 'every', 120_000, 'return 1;', { repeatEveryMs: 60_000 })).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } });
+  });
+});

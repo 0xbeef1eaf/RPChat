@@ -291,6 +291,17 @@ export class WindowManager {
     return win;
   }
 
+  /** The app's live windows by role (for `window-changed` ownership, senses/window-owner.ts). */
+  ownWindows(): Array<{ title: string; role: 'main' | 'prompt' | 'other'; focused: boolean }> {
+    const out: Array<{ title: string; role: 'main' | 'prompt' | 'other'; focused: boolean }> = [];
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (win.isDestroyed()) continue;
+      const kind = this.kinds.get(win.webContents.id);
+      out.push({ title: win.getTitle(), role: kind === 'main' ? 'main' : kind === 'prompt' ? 'prompt' : 'other', focused: win.isFocused() });
+    }
+    return out;
+  }
+
   getMainWindow(): BrowserWindow | undefined {
     return this.main && !this.main.isDestroyed() ? this.main : undefined;
   }

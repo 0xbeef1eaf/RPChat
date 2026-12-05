@@ -6,6 +6,12 @@ import { toRpError } from '../system/daemon-client.js';
 import type { DaemonClient } from '../system/daemon-client.js';
 
 export const INPUT_LOCK_MIN_MS = 1000;
+
+/** The configured cap as JSON: `null` when unlimited (Infinity does not survive the sandbox boundary). */
+function limitOrNull(limit: number): number | null {
+  const cap = capOf(limit);
+  return Number.isFinite(cap) ? Math.max(INPUT_LOCK_MIN_MS, cap) : null;
+}
 export const INPUT_TEXT_MAX = 2000;
 export const INPUT_DAEMON_REQUIRED_MESSAGE = 'Input control needs the rpchat system integration (Settings → System → Install); the daemon is not connected';
 type LockResponse = Extract<DaemonResponse, { op: 'lock' }>;
@@ -59,6 +65,11 @@ export class InputHandler implements CapabilityHandler {
         return;
       case 'status':
         return this.daemonStatus(await this.requireDaemon());
+      case 'limits':
+        // The app's own cap only (no daemon round trip, works without it); the daemon may clamp
+        // further against the machine policy, which lock()'s durationMs reports.
+        // `null` = the user set no cap here (the daemon's policy still applies).
+        return { minLockMs: INPUT_LOCK_MIN_MS, maxLockMs: limitOrNull(await this.deps.maxLockMs()) };
       case 'type': {
         if (typeof args[0] !== 'string' || args[0].length === 0) throw new RpError('INVALID_ARGUMENT', 'text must be a non-empty string');
         if (args[0].length > INPUT_TEXT_MAX) throw new RpError('INVALID_ARGUMENT', `text is longer than ${INPUT_TEXT_MAX} characters`);

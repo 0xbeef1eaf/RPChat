@@ -16,6 +16,21 @@ export interface ActiveWindow {
   title: string;
   app: string;
   class?: string;
+  /** Hyprland: the title the window first mapped with (widget windows name their widget in it). */
+  initialTitle?: string;
+  /** Hyprland: the client's pid. */
+  pid?: number;
+  /** Hyprland: the name of the workspace the window is on. */
+  workspace?: string;
+}
+
+/** What `window-changed` adds about the window: whether it is rpchat's own, and which. */
+export interface WindowOwnershipInfo {
+  own: boolean;
+  kind: string;
+  widgetId?: string;
+  characterId?: string;
+  packId?: string;
 }
 
 /** One raw host sample (no derived fields). */
@@ -175,7 +190,11 @@ export function detectEdges(state: EdgeState, sample: PresenceSample, opts: Edge
     next.windowKey = wk;
     if (state.primed && sample.activeWindow) {
       const w = sample.activeWindow;
-      events.push({ name: 'window-changed', data: { title: w.title, app: w.app, ...(w.class !== undefined ? { class: w.class } : {}) }, at });
+      events.push({
+        name: 'window-changed',
+        data: { title: w.title, app: w.app, ...(w.class !== undefined ? { class: w.class } : {}), ...(w.workspace !== undefined ? { workspace: w.workspace } : {}) },
+        at,
+      });
     }
   }
   const app = sample.activeWindow?.app;
@@ -260,6 +279,11 @@ export interface PresenceProviderOptions {
    * interacting with rpchat, and only main knows that.
    */
   onPush?(event: HostEvent): void;
+  /**
+   * Says whether a focused window is rpchat's own (`window-changed` `own`/`kind`/`widgetId`).
+   * Without it every window counts as `{ own: false, kind: 'other' }`. Also `setWindowClassifier`.
+   */
+  classifyWindow?(window: ActiveWindow): WindowOwnershipInfo;
   /** Cache window for `snapshot()` so prompt building does not re-run commands every call. Default 1000. */
   snapshotCacheMs?: number;
 }
@@ -274,7 +298,32 @@ export class PresenceProvider {
   private sampling: Promise<PresenceSample> | undefined;
   private disposed = false;
 
-  constructor(private readonly o: PresenceProviderOptions) {}
+  private classify: ((window: ActiveWindow) => WindowOwnershipInfo) | undefined;
+
+  constructor(private readonly o: PresenceProviderOptions) {
+    this.classify = o.classifyWindow?.bind(o);
+  }
+
+  /** Wire the ownership classifier late (the widgets it looks up are created after the senses). */
+  setWindowClassifier(classify: (window: ActiveWindow) => WindowOwnershipInfo): void {
+    this.classify = classify;
+  }
+
+  /** `window-changed` data plus who owns the window. A classifier that throws counts the window as foreign. */
+  private withOwnership(event: HostEvent, window: ActiveWindow | null): HostEvent {
+    if (event.name !== 'window-changed' || !window) return event;
+    let info: WindowOwnershipInfo = { own: false, kind: 'other' };
+    try {
+      if (this.classify) info = this.classify(window);
+    } catch (err) {
+      this.o.logger.warn('[senses] window classifier failed', err);
+    }
+    const data: Record<string, Json> = { ...(event.data as Record<string, Json>), own: info.own, kind: info.kind };
+    if (info.widgetId !== undefined) data.widgetId = info.widgetId;
+    if (info.characterId !== undefined) data.characterId = info.characterId;
+    if (info.packId !== undefined) data.packId = info.packId;
+    return { ...event, data };
+  }
 
   private now(): Date {
     return (this.o.now ?? (() => new Date()))();
@@ -358,7 +407,7 @@ export class PresenceProvider {
       .catch(() => undefined);
     const { state, events } = detectEdges(this.state, sample, thresholds, at);
     this.state = state;
-    const out = opts.onlyWindow ? events.filter((e) => e.name === 'window-changed' || e.name === 'app-launched') : events;
+    const out = (opts.onlyWindow ? events.filter((e) => e.name === 'window-changed' || e.name === 'app-launched') : events).map((e) => this.withOwnership(e, sample.activeWindow));
     for (const e of out) this.push(e);
     return out;
   }

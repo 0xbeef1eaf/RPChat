@@ -304,7 +304,9 @@ interface CalendarEvent {
  * 'app-idle' { appIdleMs } (the user stopped using rpchat — they may still be busy in another window;
  * fires once when it crosses filter.appIdleMs, then repeats with the grown number) and
  * 'app-back' { appIdleMs } (their first interaction with rpchat after that);
- * 'window-changed' { title, app, class? };
+ * 'window-changed' { title, app, class?, workspace?, own, kind, widgetId?, packId?, characterId? } — own is true for
+ * rpchat's own windows, kind says which: 'chat' (the main window), 'dialog' (a question it opened),
+ * 'widget' (a widget window, with widgetId and its owner) or 'other'; overlays never take focus;
  * 'app-launched' { app }; 'file-added' { path, dir, name } (watched directories);
  * 'battery-low' { percent } (crosses below filter.percent, default 20); 'screen-locked' {};
  * 'screen-unlocked' {}; 'song-changed' NowPlaying; 'time' { hour, minute, weekday, iso }

@@ -34,7 +34,15 @@ export function parseHyprActiveWindow(json: string): ActiveWindow | null {
     const j = JSON.parse(json) as Record<string, unknown>;
     if (!j || typeof j !== 'object' || typeof j.title !== 'string') return null;
     const cls = typeof j.class === 'string' ? j.class : typeof j.initialClass === 'string' ? j.initialClass : '';
-    return { title: j.title, app: cls, class: cls };
+    const out: ActiveWindow = { title: j.title, app: cls, class: cls };
+    if (typeof j.initialTitle === 'string' && j.initialTitle.length > 0) out.initialTitle = j.initialTitle;
+    if (typeof j.pid === 'number' && Number.isInteger(j.pid) && j.pid > 0) out.pid = j.pid;
+    const ws = j.workspace as { name?: unknown; id?: unknown } | undefined;
+    if (ws && typeof ws === 'object') {
+      if (typeof ws.name === 'string' && ws.name.length > 0) out.workspace = ws.name;
+      else if (typeof ws.id === 'number') out.workspace = String(ws.id);
+    }
+    return out;
   } catch {
     return null;
   }

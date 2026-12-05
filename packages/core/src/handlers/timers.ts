@@ -45,9 +45,13 @@ export class TimersHandler implements CapabilityHandler {
     switch (method) {
       case 'schedule': {
         const opts = optionsArg(args[2]);
-        const wakeOpts: { label?: string } = {};
+        const wakeOpts: { label?: string; repeatEveryMs?: number; maxRuns?: number } = {};
         const label = optionalString(opts.label, 'opts.label');
         if (label !== undefined) wakeOpts.label = label;
+        const every = optionalNumber(opts.repeatEveryMs, 'opts.repeatEveryMs');
+        if (every !== undefined) wakeOpts.repeatEveryMs = every;
+        const maxRuns = optionalNumber(opts.maxRuns, 'opts.maxRuns');
+        if (maxRuns !== undefined) wakeOpts.maxRuns = maxRuns;
         return timerInfo(await this.timers.scheduleWake(context, args[0] as number, (args.length > 1 ? args[1] : null) as Json, wakeOpts));
       }
       case 'runLater': {
@@ -61,6 +65,20 @@ export class TimersHandler implements CapabilityHandler {
         const maxRuns = optionalNumber(opts.maxRuns, 'opts.maxRuns');
         if (maxRuns !== undefined) runOpts.maxRuns = maxRuns;
         return timerInfo(await this.timers.runLater(context, args[0] as number, args[1] as string, runOpts));
+      }
+      case 'every': {
+        // runLater whose first run is one interval away and that repeats at that interval.
+        const interval = args[0];
+        if (typeof interval !== 'number' || !Number.isFinite(interval)) throw new RpError('INVALID_ARGUMENT', 'intervalMs must be a number');
+        const opts = optionsArg(args[2]);
+        if (opts.repeatEveryMs !== undefined && opts.repeatEveryMs !== null) throw new RpError('INVALID_ARGUMENT', 'every() takes no repeatEveryMs: the interval is its first argument');
+        const runOpts: RunLaterOptions = { repeatEveryMs: interval };
+        if (opts.input !== undefined) runOpts.input = opts.input;
+        const label = optionalString(opts.label, 'opts.label');
+        if (label !== undefined) runOpts.label = label;
+        const maxRuns = optionalNumber(opts.maxRuns, 'opts.maxRuns');
+        if (maxRuns !== undefined) runOpts.maxRuns = maxRuns;
+        return timerInfo(await this.timers.runLater(context, interval, args[1] as string, runOpts));
       }
       case 'cancel': {
         const id = args[0];
