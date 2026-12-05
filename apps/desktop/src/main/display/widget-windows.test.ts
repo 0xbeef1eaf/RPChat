@@ -72,15 +72,15 @@ describe('widget window placement', () => {
 });
 
 describe('WidgetWindowControl', () => {
-  it('learns the Lua dialect from the refused keyword and keeps using it', async () => {
+  it('speaks Lua when eval is accepted, as Hyprland 0.57 with a Lua config answers over the socket', async () => {
     const sent: string[] = [];
     const control = new WidgetWindowControl(
       {
         request: async (cmd: string) => {
           sent.push(cmd);
-          if (cmd === 'j/version') return JSON.stringify({ tag: 'v0.57.2' });
-          if (cmd.startsWith('[[BATCH]]')) return "keyword can't work with non-legacy parsers. Use eval.";
-          return 'ok';
+          // What the raw socket really answers: `keyword` is a bare "unknown request", `eval` is "ok".
+          if (cmd.startsWith('eval ')) return 'ok';
+          return 'unknown request';
         },
       },
       quiet,
@@ -89,16 +89,17 @@ describe('WidgetWindowControl', () => {
     await control.resize('widget-x', 400, 300);
     await control.ensureRules();
     await control.dispose();
-    expect(sent.filter((c) => c.startsWith('[[BATCH]]'))).toHaveLength(1);
+    expect(sent.filter((c) => c.startsWith('[[BATCH]]') || c.startsWith('keyword'))).toHaveLength(0);
     expect(sent.filter((c) => c.includes('hl.window_rule'))).toHaveLength(2);
     expect(sent.some((c) => c.includes('resize({ x = 400, y = 300'))).toBe(true);
     expect(sent.at(-1)).toContain('set_enabled(false)');
   });
 
-  it('stays on legacy commands when the keywords are accepted', async () => {
+  it('falls back to legacy keywords on a Hyprland that does not know eval', async () => {
     const sent: string[] = [];
-    const control = new WidgetWindowControl({ request: async (cmd: string) => (sent.push(cmd), cmd === 'j/version' ? '{}' : 'ok ok ok') }, quiet);
+    const control = new WidgetWindowControl({ request: async (cmd: string) => (sent.push(cmd), cmd === 'j/version' ? '{}' : cmd.startsWith('eval ') ? 'unknown request' : 'ok ok ok') }, quiet);
     await control.ensureRules();
+    expect(sent.filter((c) => c.startsWith('[[BATCH]]'))).toHaveLength(1);
     await control.resize('widget-x', 400, 300);
     await control.dispose();
     expect(sent.at(-1)).toBe('dispatch resizewindowpixel exact 400 300,initialtitle:^(rp-widget:widget-x)$');
@@ -112,6 +113,7 @@ describe('WidgetWindowControl', () => {
         request: async (cmd: string) => {
           sent.push(cmd);
           if (cmd === 'j/version') return '{}';
+          if (cmd.startsWith('eval ')) return 'unknown request';
           if (cmd === 'j/clients') return JSON.stringify([{ address: '0xAB', initialTitle: 'rp-widget:widget-d', at }]);
           return 'ok';
         },
