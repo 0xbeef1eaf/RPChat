@@ -9,7 +9,9 @@ export const widgetsModule: CapabilityModuleSpec = {
   apiTypeName: 'WidgetsApi',
   typings: `/**
  * Small floating windows whose content is HTML you write. On Hyprland a widget is a floating window
- * shown on every workspace that the user can move but not close: only you (close/closeAll) remove it. The HTML runs in a sandboxed iframe
+ * shown on every workspace that the user can move but not close: only you (close/closeAll) remove it.
+ * It opens where the placement options put it (monitor, position, x, y); resizing keeps a widget
+ * anchored to its corner unless the user has moved it. The HTML runs in a sandboxed iframe
  * (scripts allowed; no network, no access to the app). Inside the widget, window.parent.postMessage(msg, "*")
  * raises the 'widget-message' event with data { widgetId, message } so your subscriptions can react;
  * messages you send with update({ postMessage }) arrive as a "message" event in the widget.

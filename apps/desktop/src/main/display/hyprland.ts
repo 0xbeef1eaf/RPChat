@@ -215,6 +215,8 @@ export interface HyprMonitorJson {
 
 export interface HyprClientJson {
   address: string;
+  /** The title the window mapped with (widget windows: `rp-widget:<id>`). */
+  initialTitle?: string;
   mapped?: boolean;
   hidden?: boolean;
   at?: [number, number];

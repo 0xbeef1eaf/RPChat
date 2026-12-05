@@ -296,7 +296,8 @@ describe('HelperBackend', () => {
     const { helper, children } = makeHelper();
     const ready = await helper.start();
     const hyprSent: string[] = [];
-    const hypr = { request: async (c: string) => (hyprSent.push(c), c.startsWith('[[BATCH]]') ? "keyword can't work with non-legacy parsers. Use eval." : c === 'j/monitors' ? '[]' : 'ok') };
+    const hyprMonitors = JSON.stringify([{ id: 0, name: 'DP-1', x: 0, y: 0, width: 1920, height: 1080, scale: 1, reserved: [0, 40, 0, 0] }]);
+    const hypr = { request: async (c: string) => (hyprSent.push(c), c.startsWith('[[BATCH]]') ? "keyword can't work with non-legacy parsers. Use eval." : c === 'j/monitors' ? hyprMonitors : 'ok') };
     const backend = new HelperBackend({ helper, loopback, ready, hypr });
     const monitors = await backend.monitors();
     const options = resolveOverlayOptions({}, monitors, { layer: 'top' });
@@ -311,6 +312,8 @@ describe('HelperBackend', () => {
     expect(shows.find((r) => r.id === 'a')).not.toHaveProperty('window');
     // the float/pin rule went out before the window was shown
     expect(hyprSent.some((c) => c.includes('hl.window_rule') && c.includes('rp-widget'))).toBe(true);
+    // and so did its position
+    expect(hyprSent.some((c) => c.includes('initial_title = "^(rp-widget:w)$" }, monitor = "DP-1", move ='))).toBe(true);
     // a size change resizes the window over Hyprland, not through the helper
     const handle = await backend.createOverlay({ ...base, id: 'w2', kind: 'widget', widget: { id: 'w2', html: '<p>', width: 300, height: 200 } });
     const before = children[0]!.received.length;
