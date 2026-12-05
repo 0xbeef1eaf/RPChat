@@ -225,7 +225,9 @@ export class WidgetsHandler implements CapabilityHandler {
 
   private async update(owner: string, packId: string, idArg: unknown, patchArg: unknown): Promise<void> {
     const live = this.requireOwn(owner, idArg);
-    const p = patchArg && typeof patchArg === 'object' ? (patchArg as { html?: unknown; title?: unknown; postMessage?: unknown }) : {};
+    const p = patchArg && typeof patchArg === 'object' ? (patchArg as { html?: unknown; title?: unknown; postMessage?: unknown; width?: unknown; height?: unknown }) : {};
+    const width = p.width === undefined ? undefined : clampDim(p.width, live.spec.width);
+    const height = p.height === undefined ? undefined : clampDim(p.height, live.spec.height);
     const cmd: Extract<Parameters<OverlayHandle['send']>[0], { type: 'widget-update' }> = { type: 'widget-update', id: live.handle.id };
     if (typeof p.html === 'string') {
       if (p.html.length > WIDGET_HTML_MAX) throw new RpError('INVALID_ARGUMENT', `html exceeds ${WIDGET_HTML_MAX} characters`);
@@ -240,6 +242,16 @@ export class WidgetsHandler implements CapabilityHandler {
       live.record.title = cmd.title;
     }
     if (p.postMessage !== undefined) cmd.postMessage = p.postMessage as Json;
+    // Resize before the content changes (the HTML is already validated above): a character that
+    // grows the widget and swaps in bigger content in one call gets it at the new size.
+    if (width !== undefined || height !== undefined) {
+      live.spec.width = width ?? live.spec.width;
+      live.spec.height = height ?? live.spec.height;
+      live.record.width = live.spec.width;
+      live.record.height = live.spec.height;
+      await live.handle.update({ width: live.spec.width, height: live.spec.height });
+    }
+    if (cmd.html === undefined && cmd.title === undefined && cmd.postMessage === undefined) return;
     await live.handle.send(cmd);
   }
 

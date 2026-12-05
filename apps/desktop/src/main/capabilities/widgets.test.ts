@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ActionContext, LoadedPack, MediaCommand, MonitorInfo } from '@rp/shared';
+import type { ActionContext, LoadedPack, MediaCommand, MonitorInfo, OverlayUpdate } from '@rp/shared';
 import type { DisplayBackend, OverlayHandle, OverlaySpec } from '../display/backend.js';
 import { WidgetsHandler, substituteAssetPlaceholders } from './widgets.js';
 
@@ -7,9 +7,12 @@ const MONITOR: MonitorInfo = { id: 'm0', name: 'Main', index: 0, primary: true, 
 
 class FakeHandle implements OverlayHandle {
   readonly sent: MediaCommand[] = [];
+  readonly updates: OverlayUpdate[] = [];
   closed = false;
   constructor(readonly id: string) {}
-  async update(): Promise<void> {}
+  async update(patch: OverlayUpdate): Promise<void> {
+    this.updates.push(patch);
+  }
   async close(): Promise<void> {
     this.closed = true;
   }
@@ -133,5 +136,20 @@ describe('WidgetsHandler across a restart', () => {
     expect(await second.handler.restore([...records, { ...records[0]!, id: 'other', characterId: 'gone' }], owns)).toBe(1);
     expect(second.backend.specs[0]).toMatchObject({ id: 'widget-game', widget: { id: 'game', title: 'Game', width: 200, height: 100, html: '<img src="rp-asset://com.x.p/media/images/a.png">' } });
     expect(await second.handler.invoke('list', [], ctx)).toEqual([{ id: 'game', title: 'Game' }]);
+  });
+
+  it('resizes a widget on update, keeps the size for a restart, and does not touch the page for a size alone', async () => {
+    const { handler, backend } = make();
+    await handler.invoke('show', [{ id: 'deck', html: '<b>x</b>', width: 300, height: 200 }], ctx);
+    await handler.invoke('update', ['deck', { width: 480, height: 9000 }], ctx);
+    expect(backend.handles[0]?.updates).toEqual([{ width: 480, height: 4096 }]);
+    expect(backend.handles[0]?.sent).toEqual([]);
+    await handler.invoke('update', ['deck', { height: 10, html: '<i>y</i>' }], ctx);
+    expect(backend.handles[0]?.updates.at(-1)).toEqual({ width: 480, height: 64 });
+    expect(backend.handles[0]?.sent.at(-1)).toMatchObject({ type: 'widget-update', html: '<i>y</i>' });
+    expect(handler.snapshot()[0]).toMatchObject({ width: 480, height: 64 });
+    // an invalid html leaves the size alone
+    await expect(handler.invoke('update', ['deck', { width: 100, html: '{{asset:nope.png}}' }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(backend.handles[0]?.updates).toHaveLength(2);
   });
 });
