@@ -5,7 +5,8 @@ import { loadPack } from '@rp/pack';
 import { createStandardRegistry } from '@rp/sdk';
 import { PromptBuilder, libraryLine } from './prompt.js';
 import type { PromptInput } from './prompt.js';
-import { EMPTY_PRELUDE, LIB_STATE_KEY, buildPrelude } from './services/library.js';
+import { EMPTY_PRELUDE, LIB_STATE_KEY, LibraryService, buildPrelude } from './services/library.js';
+import type { LibraryPacks } from './services/library.js';
 import { characterScope } from './handlers/state.js';
 import { ECHO_REF, EXAMPLES_DIR, FakeSenses, LUNA_DIR, LUNA_ID, LUNA_REF, MINIMAL_DIR, MINIMAL_ID, createTestEngine, installLunaWith, runAction } from './test/helpers.js';
 import type { TestEngine } from './test/helpers.js';
@@ -69,6 +70,33 @@ describe('LibraryService helpers', () => {
       pick: { name: 'pick', file: 'lib/u.ts', params: 'mood: string', internal: true },
     };
     expect(buildPrelude({ code: '({ cheer, pick })', functions })).toBe('const lib = __rp_lib(({ cheer, pick }), ["pick"]);');
+  });
+
+  it('works out a character\'s functions and prelude once, until the library is invalidated', async () => {
+    let reads = 0;
+    let code = '({ cheer })';
+    const packs = {
+      getLoaded: () => {
+        reads += 1;
+        const cheer: LibFunction = { name: 'cheer', file: 'lib/c.ts', params: '' };
+        return { characters: [{ definition: { id: 'luna' }, library: { code, functions: { cheer } } }] };
+      },
+    } as unknown as LibraryPacks;
+    const library = new LibraryService(packs);
+    const luna = { packId: 'p', characterId: 'luna' };
+
+    const listed = await library.functions(luna);
+    expect(listed.map((f) => f.name)).toEqual(['cheer']);
+    listed.pop(); // a caller's copy: the cache keeps its own
+    expect((await library.functions(luna)).map((f) => f.name)).toEqual(['cheer']);
+    expect(await library.preludeFor('p', 'luna')).toBe('const lib = __rp_lib(({ cheer }));');
+    expect(reads).toBe(1);
+
+    code = '({ cheer, extra })';
+    expect(await library.preludeFor('p', 'luna')).toBe('const lib = __rp_lib(({ cheer }));');
+    library.invalidate(luna);
+    expect(await library.preludeFor('p', 'luna')).toBe('const lib = __rp_lib(({ cheer, extra }));');
+    expect(reads).toBe(2);
   });
 
   it('renders one prompt line per function', () => {

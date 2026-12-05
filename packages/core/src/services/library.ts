@@ -55,17 +55,18 @@ export function buildPrelude(library: Pick<CharacterLibrary, 'code' | 'functions
  * A character's function library (`lib`, which is also `sdk.lib`): the TypeScript the
  * pack author ships under `characters/<id>/lib/`, read and bundled by the pack loader.
  * Every export is `lib.<name>(...)` in every action, timer handler and event handler.
- * The library is the author's: nothing at run time adds to it or takes from it. The
- * prelude that defines `lib` is cached per character and dropped when a pack changes.
+ * The library is the author's: nothing at run time adds to it or takes from it. Each
+ * character's functions and the prelude that defines `lib` are worked out once and
+ * cached together, until the library changes (a pack change drops them all).
  */
 export class LibraryService {
-  private readonly preludes = new Map<string, string>();
+  private readonly cache = new Map<string, CachedLibrary>();
 
   constructor(private readonly packs: LibraryPacks) {}
 
   /** Every function of the library, internal ones included (the prompt lists the rest). */
   async functions(target: LibraryTarget): Promise<LibFunction[]> {
-    return Object.values(this.read(target).functions);
+    return [...this.entry(target).functions];
   }
 
   /**
@@ -74,18 +75,23 @@ export class LibraryService {
    * in the sandbox from the run's trigger, not by the shape of the prelude.
    */
   async preludeFor(packId: string, characterId: string): Promise<string> {
-    const key = cacheKey({ packId, characterId });
-    const cached = this.preludes.get(key);
-    if (cached !== undefined) return cached;
-    const prelude = buildPrelude(this.read({ packId, characterId }));
-    this.preludes.set(key, prelude);
-    return prelude;
+    return this.entry({ packId, characterId }).prelude;
   }
 
-  /** Drop cached preludes (one character's, or all). */
+  /** Drop cached libraries (one character's, or all). */
   invalidate(target?: LibraryTarget): void {
-    if (target) this.preludes.delete(cacheKey(target));
-    else this.preludes.clear();
+    if (target) this.cache.delete(cacheKey(target));
+    else this.cache.clear();
+  }
+
+  private entry(target: LibraryTarget): CachedLibrary {
+    const key = cacheKey(target);
+    const cached = this.cache.get(key);
+    if (cached) return cached;
+    const library = this.read(target);
+    const entry: CachedLibrary = { functions: Object.freeze(Object.values(library.functions)), prelude: buildPrelude(library) };
+    this.cache.set(key, entry);
+    return entry;
   }
 
   /** The library of an installed character; an uninstalled pack, or a character it lacks, has none. */
@@ -100,6 +106,12 @@ export class LibraryService {
     const character = pack.characters.find((c) => c.definition.id === target.characterId);
     return character ? character.library : { code: '', functions: {} };
   }
+}
+
+/** What a character's library comes to, worked out once per library. */
+interface CachedLibrary {
+  readonly functions: readonly LibFunction[];
+  readonly prelude: string;
 }
 
 function cacheKey(target: LibraryTarget): string {

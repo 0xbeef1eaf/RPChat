@@ -41,8 +41,9 @@ export interface CodeRunRequest {
   code: string;
   language: ActionLanguage;
   /**
-   * Source prepended to `code` (plus a newline) inside the same async wrapper, before transpiling:
-   * the character's function library, which defines the `lib` local (`const lib = Object.freeze({...})`).
+   * Source prepended to `code` (plus a newline) inside the same async wrapper: the character's function
+   * library, which defines the `lib` local (`const lib = __rp_lib(...)`). It must already be ES2020
+   * JavaScript — only `code` is transpiled; the prelude is spliced in as is and checked once per runner.
    * Errors are still reported against `code`'s own line numbers; a failure inside the prelude is
    * reported as `library`. Omitted → no `lib` is defined.
    */

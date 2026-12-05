@@ -1,7 +1,14 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { RpError } from '@rp/shared';
 import type { ActionContext, CapabilityCall, CapabilityInvoker, CapabilityResult, CodeRunRequest, LibCall, SdkSurface } from '@rp/shared';
 import { QuickJsRunner } from './runner.js';
+import { checkPrelude } from './transpile.js';
+
+// The real check, watched: the runner should run it once per distinct prelude, not once per run.
+vi.mock('./transpile.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./transpile.js')>();
+  return { ...actual, checkPrelude: vi.fn(actual.checkPrelude) };
+});
 
 const surface: SdkSurface = {
   modules: [
@@ -370,7 +377,7 @@ describe('QuickJsRunner', () => {
   });
 
   describe('prelude (the character\'s function library)', () => {
-    const prelude = ['const lib = __rp_lib({', '  "double": (async (n: number) => n * 2),', '});'].join('\n');
+    const prelude = ['const lib = __rp_lib({', '  "double": (async (n) => n * 2),', '});'].join('\n');
 
     it('defines lib in front of the user code, inside the same async wrapper', async () => {
       const result = await runner.run(req('const four = await lib.double(2);\nreturn { four, keys: Object.keys(lib), source: String(lib.double) };', { prelude }));
@@ -383,8 +390,8 @@ describe('QuickJsRunner', () => {
     // object holding everything, plus the names the action body may not call.
     const withInternal = [
       'const lib = __rp_lib({',
-      '  "pick": ((n: number) => n + 1),',
-      '  "double": (async (n: number) => lib.pick(n) * 2),',
+      '  "pick": ((n) => n + 1),',
+      '  "double": (async (n) => lib.pick(n) * 2),',
       '  "watch": (async () => { await sdk.events.on("widget-message", async () => { return await lib.pick(1); }); }),',
       '}, ["pick"]);',
     ].join('\n');
@@ -426,12 +433,12 @@ describe('QuickJsRunner', () => {
       'var __rp_library = (() => {',
       '  // lib/greet.ts',
       '  const mark = "!";',
-      '  function shout(text: string) { return text.toUpperCase() + mark; }',
-      '  const greet = (name: string) => shout("hi " + name);',
+      '  function shout(text) { return text.toUpperCase() + mark; }',
+      '  const greet = (name) => shout("hi " + name);',
       '  // lib/farewell.ts',
       '  const mark2 = "?";',
-      '  function shout2(text: string) { return text.toLowerCase() + mark2; }',
-      '  const farewell = (name: string) => shout2("BYE " + name);',
+      '  function shout2(text) { return text.toLowerCase() + mark2; }',
+      '  const farewell = (name) => shout2("BYE " + name);',
       '  return { greet, farewell };',
       '})();',
       'return __rp_library;',
@@ -491,7 +498,7 @@ describe('QuickJsRunner', () => {
     });
 
     it('names the library function when the failure is inside it, and keeps the frame in the user\'s code', async () => {
-      const broken = ['const lib = __rp_lib({', '  "boom": (async (x: any) => {', '    return x.missing.deep;', '  }),', '});'].join('\n');
+      const broken = ['const lib = __rp_lib({', '  "boom": (async (x) => {', '    return x.missing.deep;', '  }),', '});'].join('\n');
       const result = await runner.run(req('const a = 1;\nreturn await lib.boom(a);', { prelude: broken }));
       expect(result.ok).toBe(false);
       expect(result.error?.code).toBe('SANDBOX_RUNTIME');
@@ -520,6 +527,58 @@ describe('QuickJsRunner', () => {
       expect(result.error?.code).toBe('SANDBOX_COMPILE');
       expect(result.error?.details).toMatchObject({ line: 2 });
       expect((result.error?.details as { frame?: string }).frame).toContain('> 2 | const b = ;');
+    });
+
+    it('checks a prelude once per runner and only transpiles the action on later runs', async () => {
+      const own = new QuickJsRunner();
+      try {
+        vi.mocked(checkPrelude).mockClear();
+        for (const n of [1, 2, 3]) {
+          const result = await own.run(req(`const n: number = ${n};\nreturn await lib.double(n);`, { prelude }));
+          expect(result.returnValue).toBe(n * 2);
+        }
+        expect(checkPrelude).toHaveBeenCalledTimes(1);
+
+        // A changed library is a different prelude, checked once in turn.
+        const changed = prelude.replace('n * 2', 'n * 3');
+        expect((await own.run(req('return await lib.double(2);', { prelude: changed }))).returnValue).toBe(6);
+        expect((await own.run(req('return await lib.double(3);', { prelude: changed }))).returnValue).toBe(9);
+        expect(checkPrelude).toHaveBeenCalledTimes(2);
+
+        // A broken library keeps failing the same way without being parsed again.
+        const broken = 'const lib = __rp_lib({\n  "bad": (async ( => 1),\n});';
+        for (let i = 0; i < 2; i++) {
+          const result = await own.run(req('return 1;', { prelude: broken }));
+          expect(result.error?.details).toMatchObject({ library: true, libraryLine: 2 });
+        }
+        expect(checkPrelude).toHaveBeenCalledTimes(3);
+      } finally {
+        await own.dispose();
+      }
+    });
+
+    it('maps lines below the prelude even when esbuild adds helpers above it', async () => {
+      const code = ['class Box { items: number[] = [] }', 'const box = new Box();', 'return (box as any).missing.deep;'].join('\n');
+      const result = await runner.run(req(code, { prelude }));
+      expect(result.ok).toBe(false);
+      expect((result.error?.details as { line?: number }).line).toBe(3);
+      expect(result.error?.stack).toContain('action.ts:3:');
+    });
+
+    it('still names the line of an action that declares its own lib', async () => {
+      const result = await runner.run(req('const a = 1;\nconst lib = 1;\nreturn lib;', { prelude }));
+      expect(result.ok).toBe(false);
+      expect(result.error?.code).toBe('SANDBOX_COMPILE');
+      expect(result.error?.message).toMatch(/"lib" has already been declared/);
+      expect(result.error?.details).toMatchObject({ line: 2 });
+      expect((result.error?.details as { frame?: string }).frame).toContain('> 2 | const lib = 1;');
+    });
+
+    it('leaves a nested lib in the action alone', async () => {
+      const code = 'const f = (lib: number) => lib;\nconst g = () => { const lib = 2; return lib; };\nreturn [f(1), g(), Object.keys(lib)];';
+      const result = await runner.run(req(code, { prelude }));
+      expect(result.error).toBeUndefined();
+      expect(result.returnValue).toEqual([1, 2, ['double']]);
     });
 
     // A library call never reaches the invoker, so without this the action log would show
@@ -564,7 +623,7 @@ describe('QuickJsRunner', () => {
 
       it('names an argument it cannot serialise rather than dropping the call', async () => {
         const invoker = makeInvoker();
-        const echo = ['const lib = __rp_lib({', '  "echo": ((x: any) => typeof x),', '});'].join('\n');
+        const echo = ['const lib = __rp_lib({', '  "echo": ((x) => typeof x),', '});'].join('\n');
         const callback = await runner.run(req('return await lib.echo(() => 1);', { prelude: echo, invoker }));
         expect(callback.returnValue).toBe('function');
         expect(invoker.libCalls[0]!.args).toEqual(['[function]']);
