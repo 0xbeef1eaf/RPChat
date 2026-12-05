@@ -1,6 +1,6 @@
 /** `sdk.messaging`: send text to user-configured channels (webhooks or a command template). */
 import type { ActionContext, CapabilityHandler, CommandTemplate, Json, MessagingChannel, TelegramChat } from '@rp/shared';
-import { RpError } from '@rp/shared';
+import { RpError, characterRef } from '@rp/shared';
 import type { CommandResult } from '../commands.js';
 
 export const MESSAGING_TIMEOUT_MS = 10_000;
@@ -76,6 +76,15 @@ export async function fetchTelegramChats(token: string, fetchImpl: typeof fetch 
   return telegramChatsFromUpdates(payload);
 }
 
+/**
+ * Pure: the channels one character may use, its own first, then the shared ones. A channel tied
+ * to another character is left out entirely, so it cannot be listed, sent to or even named in an
+ * error: each character's thread stays its own.
+ */
+export function channelsForCharacter(all: MessagingChannel[], ref: string): MessagingChannel[] {
+  return [...all.filter((c) => c.character === ref), ...all.filter((c) => !c.character)];
+}
+
 /** Pure: the HTTP request for a webhook channel (undefined for `command` channels). */
 export function buildMessageRequest(channel: MessagingChannel, text: string): MessageRequest | undefined {
   const url = channel.url ?? '';
@@ -125,24 +134,38 @@ export class MessagingHandler implements CapabilityHandler {
 
   constructor(private readonly deps: MessagingHandlerDeps) {}
 
-  async invoke(method: string, args: Json[], _context: ActionContext): Promise<Json | void> {
+  async invoke(method: string, args: Json[], context: ActionContext): Promise<Json | void> {
+    const ref = characterRef(context.packId, context.characterId);
     switch (method) {
       case 'channels':
-        return (await this.deps.channels()).map((c) => ({ name: c.name, kind: c.kind }));
+        return channelsForCharacter(await this.deps.channels(), ref).map((c) => ({ name: c.name, kind: c.kind, own: c.character === ref }));
       case 'send':
-        return { ok: await this.send(args[0], args[1]) };
+        return { ok: await this.send(ref, args[0], args[1]) };
+      case 'notify':
+        return await this.notify(ref, args[0]);
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.messaging.${method}`);
     }
   }
 
-  private async send(nameArg: unknown, textArg: unknown): Promise<boolean> {
+  /** `notify(text)`: deliver to this character's own channel — its own thread — and nowhere else. */
+  private async notify(ref: string, textArg: unknown): Promise<Json> {
+    const own = (await this.deps.channels()).find((c) => c.character === ref);
+    if (!own) {
+      throw new RpError(
+        'NOT_FOUND',
+        'You have no messaging channel of your own yet; the user can add one (for example a Telegram bot just for you) and pick you as its character under Settings → Integrations → Messaging channels',
+      );
+    }
+    return { ok: await this.deliver(own, textArg), channel: own.name };
+  }
+
+  private async send(ref: string, nameArg: unknown, textArg: unknown): Promise<boolean> {
     if (typeof nameArg !== 'string' || nameArg.length === 0) throw new RpError('INVALID_ARGUMENT', 'channel must be a non-empty string');
-    if (typeof textArg !== 'string' || textArg.trim().length === 0) throw new RpError('INVALID_ARGUMENT', 'text must be a non-empty string');
-    const text = textArg.length > MESSAGE_MAX_CHARS ? `${textArg.slice(0, MESSAGE_MAX_CHARS - 1)}…` : textArg;
-    const channel = (await this.deps.channels()).find((c) => c.name === nameArg);
+    const visible = channelsForCharacter(await this.deps.channels(), ref);
+    const channel = visible.find((c) => c.name === nameArg);
     if (!channel) {
-      const names = (await this.deps.channels()).map((c) => c.name);
+      const names = visible.map((c) => c.name);
       throw new RpError(
         'NOT_FOUND',
         names.length === 0
@@ -151,6 +174,12 @@ export class MessagingHandler implements CapabilityHandler {
         { channel: nameArg, configured: names },
       );
     }
+    return this.deliver(channel, textArg);
+  }
+
+  private async deliver(channel: MessagingChannel, textArg: unknown): Promise<boolean> {
+    if (typeof textArg !== 'string' || textArg.trim().length === 0) throw new RpError('INVALID_ARGUMENT', 'text must be a non-empty string');
+    const text = textArg.length > MESSAGE_MAX_CHARS ? `${textArg.slice(0, MESSAGE_MAX_CHARS - 1)}…` : textArg;
     if (channel.kind === 'command') {
       if (!channel.command || channel.command.command.trim().length === 0) {
         throw new RpError('CAPABILITY_FAILED', `Messaging channel "${channel.name}" has no command; edit it under Settings → Integrations → Messaging channels`, { channel: channel.name });

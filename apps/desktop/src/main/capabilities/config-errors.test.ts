@@ -308,6 +308,49 @@ describe('messaging', () => {
       message: 'Messaging channel "hook" (slack) has no valid http(s) webhook URL; edit it under Settings → Integrations → Messaging channels',
     });
   });
+
+  describe('channels tied to one character', () => {
+    const luna = 'com.x.p/luna';
+    const sent: Array<{ url: string; body: string }> = [];
+    const handler = new MessagingHandler({
+      channels: async () => [
+        { name: 'shared', kind: 'generic-json', url: 'https://example.com/shared' },
+        { name: 'nova-bot', kind: 'telegram', token: '222:nova', chatId: '42', character: 'com.x.p/nova' },
+        { name: 'luna-bot', kind: 'telegram', token: '111:luna', chatId: '42', character: luna },
+      ],
+      runCommand: async () => ({ code: 0, stdout: '', stderr: '' }),
+      fetchImpl: (async (url: string, init: RequestInit) => {
+        sent.push({ url, body: String(init.body) });
+        return new Response('{}', { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+
+    it("lists the character's own channel first and hides everyone else's", async () => {
+      expect(await handler.invoke('channels', [], ctx)).toEqual([
+        { name: 'luna-bot', kind: 'telegram', own: true },
+        { name: 'shared', kind: 'generic-json', own: false },
+      ]);
+    });
+
+    it("refuses another character's channel as if it did not exist", async () => {
+      await expect(handler.invoke('send', ['nova-bot', 'hi'], ctx)).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        message: expect.stringContaining('(configured: luna-bot, shared)'),
+      });
+      expect(sent).toEqual([]);
+    });
+
+    it('notify writes to the own channel only', async () => {
+      expect(await handler.invoke('notify', ['the tea is ready'], ctx)).toEqual({ ok: true, channel: 'luna-bot' });
+      expect(sent).toEqual([{ url: 'https://api.telegram.org/bot111:luna/sendMessage', body: '{"text":"the tea is ready","chat_id":"42"}' }]);
+    });
+
+    it('notify without an own channel points the user at Settings, never at a shared channel', async () => {
+      const other = { ...ctx, characterId: 'mira' };
+      await expect(handler.invoke('notify', ['hi'], other)).rejects.toMatchObject({ code: 'NOT_FOUND', message: expect.stringContaining('pick you as its character') });
+      await expect(handler.invoke('notify', ['  '], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    });
+  });
 });
 
 describe('files.open', () => {
