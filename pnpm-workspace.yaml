@@ -4,3 +4,13 @@ packages:
 onlyBuiltDependencies:
   - electron
   - esbuild
+# Security fixes for packages that electron-builder (a dev-only packaging tool)
+# and monaco-editor pin to vulnerable versions. Drop an entry once its parent
+# ships a release that resolves a patched version on its own.
+overrides:
+  tar: ^8.1.3
+  cross-spawn: ^7.1.1
+  dompurify: ^3.5.1
+  minimatch@10: ^11.0.10
+  '@electron/asar': ^4.3.4
+  '@electron/universal': ^3.0.6
