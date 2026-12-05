@@ -2,13 +2,14 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const widgetsModule: CapabilityModuleSpec = {
   id: 'widgets',
-  version: '1.1.0',
+  version: '1.2.0',
   title: 'Widgets',
   summary: 'Put small self-made HTML windows on the desktop (timers, notes, mini games) and talk to them.',
   permission: 'pack',
   apiTypeName: 'WidgetsApi',
   typings: `/**
- * Small floating windows whose content is HTML you write. The HTML runs in a sandboxed iframe
+ * Small floating windows whose content is HTML you write. On Hyprland a widget is a floating window
+ * shown on every workspace that the user can move but not close: only you (close/closeAll) remove it. The HTML runs in a sandboxed iframe
  * (scripts allowed; no network, no access to the app). Inside the widget, window.parent.postMessage(msg, "*")
  * raises the 'widget-message' event with data { widgetId, message } so your subscriptions can react;
  * messages you send with update({ postMessage }) arrive as a "message" event in the widget.
@@ -26,12 +27,13 @@ interface WidgetsApi {
    */
   show(spec: { id?: string; title?: string; html: string; width?: number; height?: number } & OverlayOptions): Promise<WidgetInfo>;
   /**
-   * Change an open widget: replace its HTML, retitle it, or post a message to its script.
+   * Change an open widget: resize it, replace its HTML, retitle it, or post a message to its script.
    * @param id Widget id.
-   * @param patch html: new content (state inside the old page is lost); title; postMessage: Json delivered to the widget's "message" event.
+   * @param patch width/height: new size in px (64–4096); html: new content (state inside the old page is lost); title; postMessage: Json delivered to the widget's "message" event.
    * @example await sdk.widgets.update("timer", { postMessage: { secondsLeft: 90 } });
+   * @example await sdk.widgets.update("deck", { width: 480, height: 720 });
    */
-  update(id: string, patch: { html?: string; title?: string; postMessage?: Json }): Promise<void>;
+  update(id: string, patch: { width?: number; height?: number; html?: string; title?: string; postMessage?: Json }): Promise<void>;
   /** Close one widget. No error if it is already closed. */
   close(id: string): Promise<void>;
   /** Close all widgets of this character. */
@@ -55,7 +57,7 @@ await sdk.events.on("widget-message", async (input) => {
 \`\`\``,
   methods: {
     show: { description: 'Open or replace a widget window.' },
-    update: { description: 'Update a widget (html, title or postMessage).' },
+    update: { description: 'Update a widget (size, html, title or postMessage).' },
     close: { description: 'Close a widget.' },
     closeAll: { description: 'Close all widgets of the character.' },
     list: { description: 'List open widgets.' },

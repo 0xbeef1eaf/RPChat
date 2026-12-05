@@ -12,6 +12,7 @@ import type { HelperEvent, HelperProcess, HelperReady } from './helper-process.j
 import type { HyprClientJson, HyprMonitorJson, HyprTransport } from './hyprland.js';
 import { parseMonitors } from './hyprland.js';
 import { isOverlayLayer } from './layers.js';
+import { WidgetWindowControl } from './widget-windows.js';
 import type { LoopbackServerLike } from '../loopback.js';
 
 export interface HelperBackendOptions {
@@ -99,8 +100,22 @@ class HelperOverlay implements OverlayHandle {
     this.options = spec.options;
   }
 
+  /** A widget: an ordinary window (see `createOverlay`), sized by the compositor, not a layer surface. */
+  get windowed(): boolean {
+    return this.spec.kind === 'widget';
+  }
+
   async update(patch: OverlayUpdate): Promise<void> {
     if (this.closed) return;
+    if (this.windowed) {
+      // Only the size applies to a window; Hyprland resizes it (the helper's own resize is ignored).
+      if (patch.width === undefined && patch.height === undefined) return;
+      const width = patch.width ?? this.options.width;
+      const height = patch.height ?? this.options.height ?? this.spec.widget?.height ?? this.options.width;
+      this.options = { ...this.options, width, height };
+      await this.backend.resizeWindow(this.id, width, height);
+      return;
+    }
     const monitors = await this.backend.monitors();
     this.options = applyOverlayUpdate(this.options, patch, monitors);
     await this.backend.helper.request('update', { id: this.id, patch: helperPlacement(this.options) });
@@ -124,6 +139,14 @@ class HelperOverlay implements OverlayHandle {
 
   async send(command: MediaCommand): Promise<void> {
     if (this.closed) return;
+    // The window's title follows the widget's.
+    if (this.windowed && command.type === 'widget-update' && command.title !== undefined) {
+      try {
+        await this.backend.helper.request('update', { id: this.id, patch: { title: command.title } });
+      } catch (err) {
+        this.backend.log.debug?.(`[display:hyprland] retitle ${this.id} failed`, err);
+      }
+    }
     await this.backend.runScript(this.id, command);
   }
 
@@ -180,6 +203,8 @@ export class HelperBackend implements DisplayBackend {
   private readonly hypr: HyprTransport | undefined;
   private readonly overlays = new Map<string, HelperOverlay>();
   private readonly offs: Array<() => void> = [];
+  /** Floats, pins and sizes widget windows over Hyprland IPC (absent without IPC: they open as plain windows). */
+  private readonly widgetWindows: WidgetWindowControl | undefined;
 
   constructor(opts: HelperBackendOptions) {
     this.helper = opts.helper;
@@ -187,6 +212,7 @@ export class HelperBackend implements DisplayBackend {
     this.ready = opts.ready;
     this.hypr = opts.hypr;
     this.log = opts.logger ?? { info: () => undefined, warn: () => undefined, debug: () => undefined };
+    this.widgetWindows = this.hypr ? new WidgetWindowControl(this.hypr, this.log) : undefined;
     const onMessage = (ev: HelperEvent): void => {
       const overlay = typeof ev.id === 'string' ? this.overlays.get(ev.id) : undefined;
       const payload = ev.payload as MediaWindowEvent | undefined;
@@ -257,6 +283,8 @@ export class HelperBackend implements DisplayBackend {
     const shown = showCommand(spec, this.loopback.rewriteAssetUrl(spec.assetUrl));
     const command = windowed && shown.type === 'widget-show' ? { ...shown, windowed: true } : shown;
     const url = this.loopback.mediaPageUrl(command);
+    // The rule has to be in place before the window maps, or it opens tiled on one workspace.
+    if (windowed) await this.widgetWindows?.ensureRules();
     try {
       const title = spec.widget?.title?.trim();
       await this.helper.request('show', { id: spec.id, url, ...helperPlacement(spec.options), ...(windowed ? { window: true, ...(title ? { title } : {}) } : {}) });
@@ -289,9 +317,15 @@ export class HelperBackend implements DisplayBackend {
     for (const overlay of [...this.overlays.values()]) overlay.finish();
   }
 
+  /** Size a widget window (logical px). */
+  async resizeWindow(id: string, width: number, height: number): Promise<void> {
+    await this.widgetWindows?.resize(id, width, height);
+  }
+
   async dispose(): Promise<void> {
     await this.closeAll();
     for (const off of this.offs.splice(0)) off();
+    await this.widgetWindows?.dispose();
     await this.helper.dispose();
   }
 }

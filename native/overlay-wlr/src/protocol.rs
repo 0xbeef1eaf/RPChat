@@ -217,6 +217,9 @@ pub struct UpdatePatch {
     pub opacity: Option<f64>,
     #[serde(default)]
     pub click_through: Option<bool>,
+    /// Window-mode overlays: the window's new title.
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 /// Parse one stdin line. Blank lines are reported as `Ok(None)`.

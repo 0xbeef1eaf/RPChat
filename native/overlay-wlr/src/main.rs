@@ -389,6 +389,10 @@ mod runtime {
         let sink = EventSink::stdout();
         logging::set_event_sink(sink.clone());
 
+        // The app id (Wayland `xdg_toplevel.app_id`, Hyprland's `class`) of every ordinary window
+        // this process opens — the widget windows. Layer-shell overlays have none. The app's window
+        // rule matches it to float and pin them (`WIDGET_WINDOW_CLASS` in display/hypr-lua.ts).
+        glib::set_prgname(Some(overlay::WINDOW_APP_ID));
         if let Err(err) = gtk::init() {
             let message = format!("GTK initialisation failed: {err} (is WAYLAND_DISPLAY set?)");
             log_error!("{message}");

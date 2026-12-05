@@ -295,7 +295,9 @@ describe('HelperBackend', () => {
   it('opens widgets as ordinary windows and everything else as overlays', async () => {
     const { helper, children } = makeHelper();
     const ready = await helper.start();
-    const backend = new HelperBackend({ helper, loopback, ready });
+    const hyprSent: string[] = [];
+    const hypr = { request: async (c: string) => (hyprSent.push(c), c.startsWith('[[BATCH]]') ? "keyword can't work with non-legacy parsers. Use eval." : c === 'j/monitors' ? '[]' : 'ok') };
+    const backend = new HelperBackend({ helper, loopback, ready, hypr });
     const monitors = await backend.monitors();
     const options = resolveOverlayOptions({}, monitors, { layer: 'top' });
     const base = { file: '', assetUrl: '', packId: 'com.x.p', asset: '', options, page: {} };
@@ -307,6 +309,18 @@ describe('HelperBackend', () => {
     const url = String(widget?.url);
     expect(decodeCommandHash(url.slice(url.indexOf('#')))).toMatchObject({ type: 'widget-show', windowed: true });
     expect(shows.find((r) => r.id === 'a')).not.toHaveProperty('window');
+    // the float/pin rule went out before the window was shown
+    expect(hyprSent.some((c) => c.includes('hl.window_rule') && c.includes('rp-widget'))).toBe(true);
+    // a size change resizes the window over Hyprland, not through the helper
+    const handle = await backend.createOverlay({ ...base, id: 'w2', kind: 'widget', widget: { id: 'w2', html: '<p>', width: 300, height: 200 } });
+    const before = children[0]!.received.length;
+    await handle.update({ width: 500, height: 400 });
+    expect(hyprSent.at(-1)).toContain('x.initial_title == "rp-widget:w2"');
+    expect(hyprSent.at(-1)).toContain('resize({ x = 500, y = 400');
+    expect(children[0]!.received.slice(before).filter((r) => r.op === 'update')).toEqual([]);
+    // a new title retitles the window too
+    await handle.send({ type: 'widget-update', id: 'w2', title: 'Deck' });
+    expect(children[0]!.received.find((r) => r.op === 'update' && r.id === 'w2')).toMatchObject({ patch: { title: 'Deck' } });
     await backend.dispose();
   });
 
