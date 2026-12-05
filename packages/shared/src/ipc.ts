@@ -202,6 +202,12 @@ export interface IpcApi {
     list(): Promise<CharacterSummary[]>;
     /** Live mood and routine state of a character. */
     status(characterRef: string): Promise<{ mood: MoodState; routine: RoutineStatus; routineEntries: RoutineEntry[] }>;
+    /**
+     * Start the character over: its long-term state (`sdk.state`, mood, routine), memories, pending
+     * timers and the runtime state of its sessions are wiped. Messages and the pack stay. Aborts a
+     * running turn first.
+     */
+    resetState(characterRef: string): Promise<void>;
   };
   events: {
     list(sessionId?: string): Promise<EventSubscription[]>;

@@ -603,9 +603,9 @@ when a reply is genuinely being cut short, and retry/reset/delete keep working o
 | `allowStopGeneration` | `true` | *Stop* in the composer is disabled: a reply runs to the end. | `chat:abort`, plus `chat:retry`, `sessions:resetState`, `sessions:removeMessage`, `sessions:clearMessages` **only while a turn is running** (each aborts it first) |
 | `allowDeleteSession` | `true` | No *Delete session* in the session panel. | `sessions:remove` |
 | `allowDeleteHistory` | `true` | No *Clear history*, no per-message delete. | `sessions:clearMessages`, `sessions:removeMessage` |
-| `allowResetState` | `true` | No *Reset session state* in the session panel. Session-scoped only — the character's own `sdk.state.*` and its memories outlive a reset regardless. Also the side door out of `allowRemoveEvents`: a reset drops every subscription at once. | `sessions:resetState` |
-| `allowDeleteMemories` | `true` | No *Forget* in the memories panel; add/edit still work. | `memories:remove` |
-| `allowRemoveEvents` | `true` | No *Remove* in the events drawer. | `events:remove` |
+| `allowResetState` | `true` | No *Reset session state* in the session panel, and no *Reset character* on a pack card. The session reset is session-scoped only — the character's own `sdk.state.*` and its memories outlive it; the character reset is the one that wipes them, so it also needs `allowDeleteMemories` and `allowRemoveEvents`. Also the side door out of `allowRemoveEvents`: a reset drops every subscription at once. | `sessions:resetState`, `characters:resetState` |
+| `allowDeleteMemories` | `true` | No *Forget* in the memories panel (and no *Reset character*); add/edit still work. | `memories:remove`, `characters:resetState` |
+| `allowRemoveEvents` | `true` | No *Remove* in the events drawer. Also the side door out of *Reset character*. | `events:remove` |
 | `allowCloseMedia` | `true` | No *Close media* in the chat header. Characters' own `sdk.media.close`/`closeAll` still work — they never cross this channel. | `media:closeAll` |
 | `allowSandbox` | `true` | Sandbox tab closed; nav entry hidden. Characters' own scripts unaffected. | `sandbox:run`, `sandbox:cancel` |
 | `allowActionLog` | `true` | Action log tab closed; nav entry hidden, `navigate('log')` is a no-op. Actions are still recorded. | `audit:*` |
