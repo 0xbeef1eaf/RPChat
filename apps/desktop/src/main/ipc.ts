@@ -178,6 +178,18 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         const [mood, routine, routineEntries] = await Promise.all([p.mood.get(ref), p.routine.status(ref), p.routine.entries(ref)]);
         return { mood, routine, routineEntries };
       },
+      resetState: async (_e, characterRef) => {
+        const ref = requireString(characterRef, 'characterRef');
+        // The reset aborts a reply in flight, like the session-level ones; the generic check only
+        // knows channels that take a session id, so this one asks about the character's sessions.
+        const sessions = await engine.sessions.list();
+        if (sessions.some((s) => s.characterRef === ref && engine.chat.isRunning(s.id))) {
+          const state = await services.policy.current();
+          const refusal = refusalForStoppingTurn(state.restrictions, state.managedBy);
+          if (refusal) throw new RpError('PERMISSION_DENIED', refusal);
+        }
+        await engine.resetCharacter(ref);
+      },
     },
     events: {
       list: async (_e, sessionId) => {

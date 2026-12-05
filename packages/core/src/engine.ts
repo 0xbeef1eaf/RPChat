@@ -17,7 +17,7 @@ import type {
   RoutineStatus,
   Storage,
 } from '@rp/shared';
-import { RpError } from '@rp/shared';
+import { RpError, parseCharacterRef } from '@rp/shared';
 import { ActionLoop } from './action-loop.js';
 import { BehaviourRunner } from './behaviours.js';
 import { CapabilityDispatcher } from './dispatcher.js';
@@ -29,7 +29,7 @@ import { HelpHandler } from './handlers/help.js';
 import { MediaSourcesHandler } from './handlers/media-sources.js';
 import { MemoryHandler } from './handlers/memory.js';
 import { PackHandler } from './handlers/pack.js';
-import { StateHandler } from './handlers/state.js';
+import { StateHandler, characterScope } from './handlers/state.js';
 import { TimersHandler } from './handlers/timers.js';
 import { AuditService } from './services/audit.js';
 import { ChatService } from './services/chat.js';
@@ -435,6 +435,26 @@ export class Engine {
   /** Current mood + routine of a character (`IpcApi.characters.status`). */
   async characterStatus(characterRef: string): Promise<{ mood: MoodState; routine: RoutineStatus; routineEntries: RoutineEntry[] }> {
     return { mood: await this.mood.get(characterRef), routine: await this.routine.status(characterRef), routineEntries: await this.routine.entries(characterRef) };
+  }
+
+  /**
+   * Start a character over: everything it keeps about the user and itself is wiped, but the
+   * conversations stay. Gone: its long-term state (`char:<ref>` — `sdk.state`, mood, routine
+   * and whatever else lives there), its memories and their cached vectors, its pending timers,
+   * and the runtime state of each of its sessions (scratch values, the history summary, event
+   * subscriptions — see `SessionService.resetState`). Kept: the messages, the pack itself.
+   * A running turn is aborted first. Throws `NOT_FOUND` for a character no installed pack has.
+   */
+  async resetCharacter(characterRef: string): Promise<void> {
+    const target = parseCharacterRef(characterRef);
+    this.packs.getCharacter(characterRef);
+    for (const session of await this.sessions.list()) {
+      if (session.characterRef === characterRef) await this.chat.resetState(session.id);
+    }
+    for (const timer of await this.timers.list({ characterRef })) await this.timers.cancel(timer.id);
+    await this.storage.state.clear(characterScope(target));
+    await this.memories.removeForCharacter(characterRef);
+    this.logger.info(`[engine] reset ${characterRef}: state, memories, timers and the runtime state of its sessions`);
   }
 
   /** Stop timers, dispose handlers and the runner, close storage. Never keeps the process alive. */
