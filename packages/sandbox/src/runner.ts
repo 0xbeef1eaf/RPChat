@@ -23,7 +23,7 @@ import type {
   SerializedError,
 } from '@rp/shared';
 import { BOOTSTRAP_SOURCE, RESULT_SERIALISER_SUFFIX } from './bootstrap.js';
-import { ASYNC_WRAPPER_LINES, ENTRY_FUNCTION_NAME, PRELUDE_LINES, transpile, wrapAsAsyncFunctionBody } from './transpile.js';
+import { ASYNC_WRAPPER_LINES, ENTRY_FUNCTION_NAME, PRELUDE_LINES, checkPrelude, diagnoseWithPrelude, transpile, wrapAsAsyncFunctionBody } from './transpile.js';
 import { SourceMapper } from './sourcemap.js';
 import { mapHostCrash, mapIsolateError, timeoutError, withSourceContext } from './errors.js';
 import type { TerminationKind, TerminationLimits, TerminationState } from './errors.js';
@@ -85,6 +85,11 @@ const TRUNCATED_MARKER = '…[truncated]';
  */
 const MAX_LIB_CALL_REPORTS = 200;
 const LIB_TRUNCATED_MARKER = `…[library calls past the first ${MAX_LIB_CALL_REPORTS} of this run are not in the action log]`;
+/**
+ * Distinct preludes whose syntax check is remembered. One per character with a library, and a
+ * changed library is a new prelude, so this only has to outlast the characters in use at once.
+ */
+const MAX_CHECKED_PRELUDES = 64;
 
 /**
  * Executes character code in a QuickJS WebAssembly isolate.
@@ -102,6 +107,12 @@ export class QuickJsRunner implements CodeRunner {
   private readonly waiting: Array<() => void> = [];
   /** In-flight runs, so `dispose` can wait for them. */
   private readonly active = new Set<Promise<unknown>>();
+  /**
+   * The outcome of syntax-checking each prelude seen so far (undefined: it is fine), most
+   * recently used last. A character's library is the same text in every one of its runs, so
+   * it is checked once and only the model's code is transpiled per run.
+   */
+  private readonly checkedPreludes = new Map<string, RpError | undefined>();
   private disposed = false;
 
   constructor(options: QuickJsRunnerOptions = {}) {
@@ -132,13 +143,14 @@ export class QuickJsRunner implements CodeRunner {
     let compiledCode: string;
     let mapper: SourceMapper | undefined;
     try {
+      if (request.prelude !== undefined) this.checkPreludeOnce(request.prelude);
       const transpileOptions = request.prelude !== undefined ? { prelude: request.prelude } : {};
       const transpiled = transpile(request.code, request.language, transpileOptions);
       compiledCode = transpiled.js;
       // Positions the isolate reports are in the wrapped, reformatted output;
       // this maps them back to the lines the model actually wrote (skipping the prelude).
       if (transpiled.map) {
-        mapper = new SourceMapper(transpiled.map, ASYNC_WRAPPER_LINES, PRELUDE_LINES + transpiled.preludeLines, transpiled.preludeLines);
+        mapper = new SourceMapper(transpiled.map, ASYNC_WRAPPER_LINES, PRELUDE_LINES, transpiled.preludeLines, transpiled.preludeAt);
       }
     } catch (err) {
       return {
@@ -184,15 +196,44 @@ export class QuickJsRunner implements CodeRunner {
         compiledCode,
       };
       if (outcome.ok) result.returnValue = outcome.value;
-      else result.error = withSourceContext(outcome.error, request.code, mapper);
+      else if (outcome.unparsable && request.prelude !== undefined) {
+        // The action transpiled alone but not next to the prelude: let esbuild say which name and line.
+        const diagnosis = diagnoseWithPrelude(request.code, request.language, request.prelude);
+        result.error = diagnosis
+          ? withSourceContext(serializeError(diagnosis), request.code)
+          : withSourceContext(outcome.error, request.code, mapper);
+      } else result.error = withSourceContext(outcome.error, request.code, mapper);
       return result;
     } finally {
       this.releaseLane(lane);
     }
   }
 
+  /** Throw the prelude's syntax error, checking it only the first time this runner sees it. */
+  private checkPreludeOnce(prelude: string): void {
+    let error: RpError | undefined;
+    if (this.checkedPreludes.has(prelude)) {
+      error = this.checkedPreludes.get(prelude);
+      this.checkedPreludes.delete(prelude); // re-inserted below as the most recent
+    } else {
+      try {
+        checkPrelude(prelude);
+      } catch (err) {
+        if (!(err instanceof RpError)) throw err;
+        error = err;
+      }
+      if (this.checkedPreludes.size >= MAX_CHECKED_PRELUDES) {
+        const oldest = this.checkedPreludes.keys().next();
+        if (!oldest.done) this.checkedPreludes.delete(oldest.value);
+      }
+    }
+    this.checkedPreludes.set(prelude, error);
+    if (error) throw error;
+  }
+
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.checkedPreludes.clear();
     for (const wake of this.waiting.splice(0)) wake();
     await Promise.allSettled([...this.active]);
     for (const lane of this.lanes.splice(0)) this.disposeLane(lane);
@@ -255,7 +296,8 @@ export class QuickJsRunner implements CodeRunner {
   }
 }
 
-type Outcome = { ok: true; value: Json } | { ok: false; error: SerializedError };
+/** `unparsable`: the entry failed to evaluate at all, before any of it ran. */
+type Outcome = { ok: true; value: Json } | { ok: false; error: SerializedError; unparsable?: true };
 
 interface PendingHostCall {
   deferred: QuickJSDeferredPromise;
@@ -371,7 +413,7 @@ class RunSession implements TerminationState {
       const entry = wrapAsAsyncFunctionBody(`${compiledCode}\nreturn ${ENTRY_FUNCTION_NAME}();`) + RESULT_SERIALISER_SUFFIX;
       const evalResult = this.enter(() => context.evalCode(entry, 'action.js', { type: 'global' }));
       if (evalResult.error) {
-        return { ok: false, error: this.mapError(this.dumpAndDispose(evalResult.error)) };
+        return { ok: false, error: this.mapError(this.dumpAndDispose(evalResult.error)), unparsable: true };
       }
       const main = this.scope.manage(evalResult.value);
 

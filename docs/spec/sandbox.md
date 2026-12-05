@@ -10,7 +10,8 @@ export class QuickJsRunner implements CodeRunner {
   run(request: CodeRunRequest): Promise<CodeRunResult>;
   dispose(): Promise<void>;
 }
-export function transpile(code: string, language: 'ts' | 'js', options?: { prelude?: string }): { js: string; map?: string; preludeLines: number } // throws RpError('SANDBOX_COMPILE', message, { line, column }) — or { library: true, libraryLine, libraryColumn } for a prelude error (§5)
+export function transpile(code: string, language: 'ts' | 'js', options?: { prelude?: string }): { js: string; map?: string; preludeLines: number; preludeAt?: number } // throws RpError('SANDBOX_COMPILE', message, { line, column }); the prelude is spliced in untranspiled (§5)
+export function checkPrelude(prelude: string): void // throws RpError('SANDBOX_COMPILE', message, { library: true, libraryLine, libraryColumn }) (§5)
 export function wrapAsAsyncFunctionBody(js: string): string;   // `(async () => {\n${js}\n})()` — must keep `return` valid
 ```
 
@@ -69,9 +70,22 @@ A library with `@internal` exports renders exactly the same way plus a second ar
 `lib2`) would travel into any handler the library stores through §4. `transpile(code, language, { prelude })` places it between
 the wrapper's first line and the code, plus a newline, inside the same `async function __rp_main`, so
 `lib` is a local const the user's code sees and nothing else changes: same isolate, same `sdk`, same
-limits. `Transpiled.preludeLines` counts its lines and the `SourceMapper` subtracts them
-(`originalLineOffset = PRELUDE_LINES + preludeLines`), so `line`, `column`, `frame` and `stack` keep
-pointing at the user's own lines.
+limits.
+
+The prelude is already ES2020 JavaScript (the pack loader bundled it), so it is not transpiled per run:
+esbuild sees only the wrapper and the user's code, and the prelude is spliced into its output right after
+the wrapper's `"use strict";` line (below any helpers esbuild declared), verbatim. `Transpiled.preludeLines`
+counts its lines and `Transpiled.preludeAt` says which line of `js` it starts on; the `SourceMapper` maps a
+line inside that range straight to the library (column for column) and shifts every line below it back
+before reading esbuild's map, so `line`, `column`, `frame` and `stack` keep pointing at the user's own lines.
+The runner syntax-checks each distinct prelude once with `checkPrelude` and remembers the outcome for as
+long as it lives (one per character in use; a changed library is a new prelude), so a character's library
+is parsed by esbuild once per session rather than once per run. If the spliced result then fails to parse
+in the isolate — the action redeclaring `lib`, say — the runner transpiles the action together with the
+prelude once, on that failure path only, so the error still names the identifier and the user's line.
+Caching compiled QuickJS bytecode would also skip the isolate's parse, but quickjs-emscripten 0.32 exposes
+neither `JS_EvalFunction` nor bytecode-enabled `JS_WriteObject`/`JS_ReadObject`, so every fresh context
+still parses the source it is given.
 
 Failures that belong to the library are named as such rather than mapped onto the action: a stack frame
 inside the prelude is kept as `at lib.<name> (library:<line>:<col>)` (QuickJS names the function after
@@ -93,5 +107,5 @@ undefined (`sdk.lib` is an empty library).
 - TypeScript syntax (types, generics, `satisfies`) transpiles; syntax error → SANDBOX_COMPILE with line
 - a runtime failure reports the model's own line/column, a caret frame and a stack in `action.ts` coordinates
 - `signal.abort()` mid-await rejects with SANDBOX_TIMEOUT
-- prelude: `lib.double` defined by the prelude is callable from the code, and through `sdk.lib.double` too (`sdk.lib === lib`, frozen, nothing else on it and nothing crossing to the host); a bundled library keeps its private helpers out of the code's scope; without a prelude `sdk.lib` is empty even when a surface names a `lib` module; a failure in the code after a three-line prelude still reports the user's line; a failure inside a library function shows `at lib.<name> (library:…)`; a prelude syntax error is reported as a library problem without a caret into the action
+- prelude: `lib.double` defined by the prelude is callable from the code, and through `sdk.lib.double` too (`sdk.lib === lib`, frozen, nothing else on it and nothing crossing to the host); a bundled library keeps its private helpers out of the code's scope; without a prelude `sdk.lib` is empty even when a surface names a `lib` module; a failure in the code after a three-line prelude still reports the user's line; a failure inside a library function shows `at lib.<name> (library:…)`; a prelude syntax error is reported as a library problem without a caret into the action; a prelude is checked once per runner however many runs use it; lines below a spliced prelude map back even when esbuild adds helpers above it; an action declaring its own `lib` gets a compile error at its line
 - runner survives 200 sequential runs without leaking (assert no exceptions; optional memory check)
