@@ -20,6 +20,26 @@ class CallRouter {
   /// The abilities to offer in hello.
   List<String> abilities() => [for (final a in _abilities) if (a.enabled) a.name];
 
+  /// The ability of type [T], if this phone has it (settings screen, tests).
+  T? find<T extends Ability>() => _abilities.whereType<T>().firstOrNull;
+
+  /// App start: abilities pick up state saved before a restart.
+  Future<void> start() async {
+    for (final a in _abilities.whereType<AbilityHooks>()) {
+      try {
+        await a.start();
+      } on Object {
+        // One ability's bad state must not stop the others.
+      }
+    }
+  }
+
+  /// Stop and panic hide: every ability undoes what it left on the phone, all at once.
+  Future<void> safeStop() => Future.wait([
+        for (final a in _abilities.whereType<AbilityHooks>())
+          a.onSafeStop().catchError((Object _) {}),
+      ]);
+
   ResultFrame _error(String id, String code, String message, [Map<String, Object?>? details]) =>
       ResultFrame(seq: 0, id: id, ok: false, error: ErrorInfo(code: code, message: message, details: details));
 

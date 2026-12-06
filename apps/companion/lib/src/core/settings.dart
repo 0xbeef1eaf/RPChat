@@ -29,6 +29,26 @@ class Settings extends ChangeNotifier {
   /// Let the desktop show characters' calendars here (the `calendar` ability).
   bool calendar = true;
 
+  // Acting on the phone itself: each ability has its own switch, all off until the user turns
+  // them on.
+
+  /// Alarms set by the desktop (`alarm`).
+  bool phoneAlarms = false;
+
+  /// Do Not Disturb from the desktop (`focus`).
+  bool phoneFocus = false;
+
+  /// Overlays above other apps (`overlay`, `sdk.phone.flash`).
+  bool phoneOverlay = false;
+
+  /// Vibration patterns (`vibrate`), and the cap on one run in ms.
+  bool phoneVibrate = false;
+  int vibrateMaxMs = 60000;
+
+  /// Wallpaper changes (`wallpaper`); the lock screen has its own switch.
+  bool phoneWallpaper = false;
+  bool wallpaperLockScreen = false;
+
   Future<void> load() async {
     final j = await _store.read('settings');
     if (j is Map) {
@@ -40,6 +60,13 @@ class Settings extends ChangeNotifier {
       drivingDetection = j['drivingDetection'] as bool? ?? false;
       health = j['health'] as bool? ?? false;
       calendar = j['calendar'] as bool? ?? true;
+      phoneAlarms = j['phoneAlarms'] as bool? ?? false;
+      phoneFocus = j['phoneFocus'] as bool? ?? false;
+      phoneOverlay = j['phoneOverlay'] as bool? ?? false;
+      phoneVibrate = j['phoneVibrate'] as bool? ?? false;
+      vibrateMaxMs = j['vibrateMaxMs'] as int? ?? 60000;
+      phoneWallpaper = j['phoneWallpaper'] as bool? ?? false;
+      wallpaperLockScreen = j['wallpaperLockScreen'] as bool? ?? false;
     }
     notifyListeners();
   }
@@ -53,6 +80,13 @@ class Settings extends ChangeNotifier {
     bool? drivingDetection,
     bool? health,
     bool? calendar,
+    bool? phoneAlarms,
+    bool? phoneFocus,
+    bool? phoneOverlay,
+    bool? phoneVibrate,
+    int? vibrateMaxMs,
+    bool? phoneWallpaper,
+    bool? wallpaperLockScreen,
   }) async {
     this.serviceEnabled = serviceEnabled ?? this.serviceEnabled;
     this.appLock = appLock ?? this.appLock;
@@ -62,6 +96,13 @@ class Settings extends ChangeNotifier {
     this.drivingDetection = drivingDetection ?? this.drivingDetection;
     this.health = health ?? this.health;
     this.calendar = calendar ?? this.calendar;
+    this.phoneAlarms = phoneAlarms ?? this.phoneAlarms;
+    this.phoneFocus = phoneFocus ?? this.phoneFocus;
+    this.phoneOverlay = phoneOverlay ?? this.phoneOverlay;
+    this.phoneVibrate = phoneVibrate ?? this.phoneVibrate;
+    this.vibrateMaxMs = vibrateMaxMs ?? this.vibrateMaxMs;
+    this.phoneWallpaper = phoneWallpaper ?? this.phoneWallpaper;
+    this.wallpaperLockScreen = wallpaperLockScreen ?? this.wallpaperLockScreen;
     await _store.write('settings', {
       'serviceEnabled': this.serviceEnabled,
       'appLock': this.appLock,
@@ -71,6 +112,13 @@ class Settings extends ChangeNotifier {
       'drivingDetection': this.drivingDetection,
       'health': this.health,
       'calendar': this.calendar,
+      'phoneAlarms': this.phoneAlarms,
+      'phoneFocus': this.phoneFocus,
+      'phoneOverlay': this.phoneOverlay,
+      'phoneVibrate': this.phoneVibrate,
+      'vibrateMaxMs': this.vibrateMaxMs,
+      'phoneWallpaper': this.phoneWallpaper,
+      'wallpaperLockScreen': this.wallpaperLockScreen,
     });
     notifyListeners();
   }

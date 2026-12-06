@@ -297,7 +297,7 @@ export class Engine {
       logger,
     });
 
-    this.hush = new HushService({ now });
+    this.hush = new HushService({ now, store: opts.storage.state, logger });
     const chatOptions: ConstructorParameters<typeof ChatService>[0] = {
       storage: opts.storage,
       packs: this.packs,
@@ -426,6 +426,8 @@ export class Engine {
     if (this.started) return;
     this.started = true;
     await this.packs.start();
+    // A Stop pressed shortly before a restart still keeps the characters quiet.
+    await this.hush.load();
     await this.timers.start();
     await this.routine.tick(); // record the initial routine states without emitting transitions
     await this.eventService.updateInterest();

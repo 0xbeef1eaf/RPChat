@@ -395,6 +395,31 @@ offers `health` only when the user switched it on and Health Connect granted acc
 - `workouts` are oldest first, at most 100. `type` is Health Connect's exercise type in lower case.
 - The desktop waits 30 s.
 
+### Acting on the phone
+
+Each of these abilities has its own switch on the phone, off by default. While the phone thinks the
+user is driving it refuses every one of them with `PERMISSION_DENIED`, `details.reason: "driving"`.
+Other refusals carry `details.reason` too: `ability-off`, `on-call`, `policy-access`,
+`overlay-permission`, `exact-alarms`, `lock-screen-off`.
+
+| Call | `args` | `value` |
+|---|---|---|
+| `vibrate.play` | `steps: [{ strength 0..1, durationMs }]` (1–100), `repeat?: true \| n` | `{ durationMs, clamped, amplitude, maxMs }` |
+| `vibrate.stop` | — | `{ stopped }` |
+| `alarm.set` | `at` (ms since the epoch, at most 7 days ahead), `label` (≤ 40 chars) | `{ id, at }` |
+| `alarm.cancel` | `id` | `{ cancelled }` |
+| `focus.set` | `on`, `untilMs?` (60 000 – 43 200 000, default 3 600 000) | `{ on, until? }` |
+| `wallpaper.set` | `blob` (`asset:<uuid>`), `screen: "home" \| "lock" \| "both"` | `{ screen, saved?: { home?, lock? } }` |
+| `wallpaper.restore` | — | `{ restored: { home?: "saved" \| "default", lock?: … } }` |
+| `overlay.show` | `blob` or `text` (≤ 200 chars), `durationMs?` (≤ 5000), `opacity?` (≤ 0.8) | `{ durationMs, clamped, opacity }` |
+| `overlay.hide` | — | `{ hidden: true }` |
+
+- **Pack images** (`wallpaper.set`, `overlay.show`) come as a blob id the desktop made for this call:
+  `asset:<uuid>`. The phone fetches it with `blob.request`. The desktop serves it only to the device it
+  was made for, for 5 minutes. Any other id gets `NOT_FOUND`. These calls have `timeoutMs: 60000`.
+- **Stop** on the phone (and panic hide) also undoes these locally: vibration off, overlay down, its
+  Do Not Disturb ended, wallpapers restored, a ringing alarm silenced.
+
 ### Events the desktop acts on
 
 | `event` | What the desktop does |
@@ -419,7 +444,8 @@ and goes into the chat with `via: { kind: "companion", channel: <device name> }`
 |---|---|
 | `PERMISSION_DENIED` | The ability is switched off on the phone, or refused while driving (`details.reason: "driving"`). |
 | `CAPABILITY_UNKNOWN` | The phone has no such ability or method. |
-| `CAPABILITY_FAILED` | The ability failed. |
+| `PERMISSION_DENIED` (refusal) | The phone refused it, e.g. while driving: `details.reason: "driving"`. |
+| `CAPABILITY_FAILED` | The ability failed (e.g. the image did not arrive: `details.reason: "blob"`). |
 | `INVALID_ARGUMENT` | The arguments do not fit the method. |
 | `NOT_FOUND` | No such blob, session or notification. |
 | `SANDBOX_TIMEOUT` | The call ran past `timeoutMs`. |

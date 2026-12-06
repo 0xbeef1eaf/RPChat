@@ -1,20 +1,29 @@
 /// Every ability this phone has. Add a new one here (one line), in its own file.
 library;
 
-import '../core/driving_guard.dart';
+import 'dart:io';
+
 import '../calendar/calendar_model.dart';
 import '../calendar/phone_calendar.dart';
+import '../core/driving_guard.dart';
 import '../core/settings.dart';
+import '../device/phone_actions.dart';
 import '../health/health_source.dart';
 import '../location/location_service.dart';
 import '../notify/notices.dart';
+import '../store/store.dart';
 import '../todo/todo_model.dart';
 import 'ability.dart';
-import 'health.dart';
+import 'alarm.dart';
 import 'calendar.dart';
+import 'focus.dart';
+import 'health.dart';
 import 'location.dart';
 import 'notifications.dart';
+import 'overlay.dart';
 import 'todo.dart';
+import 'vibrate.dart';
+import 'wallpaper.dart';
 
 /// What abilities may need from the app.
 class AbilityContext {
@@ -29,6 +38,11 @@ class AbilityContext {
     required this.phoneCalendar,
     this.health,
     this.healthReady,
+    required this.phone,
+    required this.phoneCaps,
+    required this.docs,
+    required this.fetchBlob,
+    required this.now,
   });
 
   final Notifier notifier;
@@ -47,12 +61,37 @@ class AbilityContext {
   final bool Function()? healthReady;
   final CalendarModel calendar;
   final PhoneCalendarSync phoneCalendar;
+
+  /// The vibrator, alarms, Do Not Disturb, wallpaper and overlay (Kotlin side).
+  final PhoneActions phone;
+
+  /// What the phone can do right now (refreshed by the core before each hello).
+  final PhoneCaps Function() phoneCaps;
+
+  /// The app's encrypted documents, for state that must survive a restart.
+  final DocStore docs;
+
+  /// A blob from the desktop (`blob.request`), or null when it did not arrive in time.
+  final Future<File?> Function(String id, Duration timeout) fetchBlob;
+  final int Function() now;
 }
 
 List<Ability> buildAbilities(AbilityContext ctx) => [
       if (ctx.health case final health?) HealthAbility(source: health, on: () => ctx.settings.health, ready: ctx.healthReady ?? () => false),
       CalendarAbility(model: ctx.calendar, phone: ctx.phoneCalendar, on: () => ctx.settings.calendar),
+      AlarmAbility(phone: ctx.phone, caps: ctx.phoneCaps, on: () => ctx.settings.phoneAlarms, drivingGuard: ctx.drivingGuard, docs: ctx.docs, now: ctx.now),
+      FocusAbility(phone: ctx.phone, caps: ctx.phoneCaps, on: () => ctx.settings.phoneFocus, drivingGuard: ctx.drivingGuard, docs: ctx.docs, now: ctx.now),
       LocationAbility(service: ctx.location),
       NotificationsAbility(notifier: ctx.notifier, on: () => ctx.settings.desktopNotifications, avatarFor: ctx.avatarFor),
+      OverlayAbility(phone: ctx.phone, caps: ctx.phoneCaps, on: () => ctx.settings.phoneOverlay, drivingGuard: ctx.drivingGuard, fetchBlob: ctx.fetchBlob),
       TodoAbility(model: ctx.todo),
+      VibrateAbility(phone: ctx.phone, caps: ctx.phoneCaps, on: () => ctx.settings.phoneVibrate, maxMs: () => ctx.settings.vibrateMaxMs, drivingGuard: ctx.drivingGuard),
+      WallpaperAbility(
+          phone: ctx.phone,
+          caps: ctx.phoneCaps,
+          on: () => ctx.settings.phoneWallpaper,
+          lockScreen: () => ctx.settings.wallpaperLockScreen,
+          drivingGuard: ctx.drivingGuard,
+          docs: ctx.docs,
+          fetchBlob: ctx.fetchBlob),
     ];

@@ -65,6 +65,10 @@ export const DEFAULT_COMPANION_PORT = 47841;
 export const REACHABLE_GRACE_MS = 2 * 60_000;
 /** `notifications.show` and other calls wait this long for a result by default. */
 export const CALL_TIMEOUT_MS = 15_000;
+/** How long a shared pack asset (`asset:<token>`) may be fetched by the device it was shared with. */
+export const SHARED_BLOB_TTL_MS = 5 * 60_000;
+/** At most this many shared assets wait per device; the oldest go first. */
+export const SHARED_BLOB_MAX = 16;
 /** Largest `stream.delta.delta`. */
 const DELTA_MAX = 16_384;
 const MAX_NOISE_MESSAGE = 65_535;
@@ -306,6 +310,8 @@ export class CompanionGateway {
   /** When each device's connection ended (ms), for the routing grace. */
   private readonly droppedAt = new Map<string, number>();
   private readonly calls = new Map<string, PendingCall>();
+  /** Pack assets handed to one device for one call: `asset:<token>` → who may read it, until when. */
+  private readonly shared = new Map<string, { device: string; expires: number; read: () => Promise<{ data: Uint8Array; mime?: string } | undefined> }>();
   private pairingCode: PairingCode | undefined;
   private key: KeyPair | undefined;
   private tailscale: string | null = null;
@@ -703,6 +709,24 @@ export class CompanionGateway {
         reject(err instanceof RpError ? err : new RpError('INVALID_ARGUMENT', (err as Error).message));
       }
     });
+  }
+
+  /**
+   * Lets one device fetch one pack asset with `blob.request`, for a call about to be made (a
+   * wallpaper, an overlay image). The id is a fresh random token, valid for that device only and
+   * for {@link SHARED_BLOB_TTL_MS}, so a phone can never read arbitrary pack files. Returns the
+   * blob id and the device id to call (the same target `call` would pick).
+   */
+  shareBlob(device: string, read: () => Promise<{ data: Uint8Array; mime?: string } | undefined>, ttlMs = SHARED_BLOB_TTL_MS): { blob: string; device: string } {
+    const d = this.target(device);
+    if (!d) throw new RpError('CAPABILITY_FAILED', 'No phone is paired with rpchat (Settings → Companion)', { reason: 'no-device' });
+    const now = this.now();
+    for (const [id, s] of this.shared) if (s.expires <= now) this.shared.delete(id);
+    const mine = [...this.shared].filter(([, s]) => s.device === d.id);
+    for (const [id] of mine.slice(0, Math.max(0, mine.length - SHARED_BLOB_MAX + 1))) this.shared.delete(id);
+    const blob = `asset:${randomUUID()}`;
+    this.shared.set(blob, { device: d.id, expires: now + ttlMs, read });
+    return { blob, device: d.id };
   }
 
   /**
@@ -1145,7 +1169,13 @@ export class CompanionGateway {
     const fail = (code: string, message: string): void => conn.send({ t: 'blob.chunk', id, offset, total: 0, data: '', last: true, error: { code, message } });
     let blob: { data: Uint8Array; mime?: string } | undefined;
     try {
-      blob = await this.deps.blob(id);
+      if (id.startsWith('asset:')) {
+        // Only the device it was shared with, and only while the token lives.
+        const s = this.shared.get(id);
+        blob = s && s.device === conn.device?.id && s.expires > this.now() ? await s.read() : undefined;
+      } else {
+        blob = await this.deps.blob(id);
+      }
     } catch (err) {
       this.deps.logger.warn(`[companion] reading blob ${id} failed`, err);
       return fail('INTERNAL', 'the blob could not be read');

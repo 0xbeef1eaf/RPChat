@@ -35,3 +35,13 @@ abstract class Ability {
   /// An unknown method throws `AbilityError(ErrorCodes.capabilityUnknown, …)`.
   Future<Object?> call(String method, Map<String, Object?> args);
 }
+
+/// Optional hooks for abilities that leave something behind on the phone (a vibration, an
+/// overlay, Do Not Disturb, a wallpaper). Mix it in and override what you need.
+abstract mixin class AbilityHooks {
+  /// The app started (settings loaded): pick up state saved before a restart.
+  Future<void> start() async {}
+
+  /// Stop or panic hide: undo what this ability did, at once.
+  Future<void> onSafeStop() async {}
+}

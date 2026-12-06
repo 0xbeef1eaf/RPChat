@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ChatEvent } from '@rp/shared';
-import { HUSH_MS, HushService } from './services/hush.js';
+import { HUSH_KEY, HUSH_MS, HUSH_SCOPE, HushService } from './services/hush.js';
+import { MemoryStorage } from './storage/memory.js';
 import { ECHO_REF, MINIMAL_DIR, createTestEngine } from './test/helpers.js';
 import type { TestEngine } from './test/helpers.js';
 
@@ -29,6 +30,55 @@ describe('HushService', () => {
     expect(hush.state()).toBeNull();
     expect(hush.allowWake('p/a')).toBe(true);
     expect(hush.allowNotify('p/a')).toBe(true);
+  });
+});
+
+describe('HushService across a restart', () => {
+  it('keeps the window and the used high wakes in storage', async () => {
+    let now = Date.parse('2026-01-01T12:00:00Z');
+    const storage = new MemoryStorage();
+    const first = new HushService({ now: () => new Date(now), store: storage.state });
+    first.start('phone');
+    expect(first.allowWake('p/a', 'high')).toBe(true);
+    await first.flush();
+
+    // The app restarts five minutes later.
+    now += 5 * 60_000;
+    const second = new HushService({ now: () => new Date(now), store: storage.state });
+    expect(second.active('p/a')).toBe(false);
+    await second.load();
+    expect(second.state()).toEqual({ since: '2026-01-01T12:00:00.000Z', until: '2026-01-01T12:15:00.000Z', by: 'phone' });
+    expect(second.allowNotify('p/a')).toBe(false);
+    expect(second.allowWake('p/a', 'high')).toBe(false);
+    expect(second.allowWake('p/b', 'high')).toBe(true);
+    await second.flush();
+    expect(await storage.state.get(HUSH_SCOPE, HUSH_KEY)).toMatchObject({ highWakeUsed: ['p/a', 'p/b'] });
+
+    second.clear();
+    await second.flush();
+    expect(await storage.state.get(HUSH_SCOPE, HUSH_KEY)).toBeUndefined();
+  });
+
+  it('drops a saved window that ended while the app was closed', async () => {
+    let now = Date.parse('2026-01-01T12:00:00Z');
+    const storage = new MemoryStorage();
+    const first = new HushService({ now: () => new Date(now), store: storage.state });
+    first.start('phone');
+    await first.flush();
+    now += HUSH_MS + 1;
+    const second = new HushService({ now: () => new Date(now), store: storage.state });
+    await second.load();
+    await second.flush();
+    expect(second.state()).toBeNull();
+    expect(await storage.state.get(HUSH_SCOPE, HUSH_KEY)).toBeUndefined();
+  });
+
+  it('ignores a damaged saved value', async () => {
+    const storage = new MemoryStorage();
+    await storage.state.set(HUSH_SCOPE, HUSH_KEY, { since: 'yesterday' });
+    const hush = new HushService({ now: () => new Date(), store: storage.state });
+    await hush.load();
+    expect(hush.state()).toBeNull();
   });
 });
 

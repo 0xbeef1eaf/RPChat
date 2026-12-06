@@ -43,6 +43,7 @@ all mirroring `@rp/shared` (add them to the structural-identity test where they 
 | `phone` | pack | `health({ since, kinds?: ('steps' \| 'workouts')[], device? }): { since, steps?: { total, days: [{ date, steps }] }, workouts?: [{ type, start, end, durationMin, energyKcal?, distanceKm? }] }` (D) — Health Connect on the paired phone, off until the user switches it on in the app; `since` at most 30 days back; see "Phone companion" below |
 | `toys` | pack | `list(): ToyDevice[]`; `vibrate({ strength, durationMs, device? }): ToyPlayback & { strength }` (D); `pattern(steps: Array<{ strength, durationMs }>, { device?, repeat?: boolean \| number }): ToyPlayback & { steps, plays }` (D); `stop(device?): { stopped }`; `status(): { enabled, connected, serverName, maxStrength, maxDurationMs, devices, playing }` — Buttplug v3 client to Intiface (`settings.toys`), off until enabled; strengths lowered to `maxStrength`, each run cut at `maxDurationMs`; patterns are played by the host; see §4b |
 | `location` | pack | `current({ device?, round? }): { lat, lon, accuracyM, at }` (D; rounded on the phone, `round` 0..5 decimals, default 3 ≈ 100 m); `distanceFrom('home' \| 'here' \| fenceId, { device? }): number` (km to 0.1, worked out on the phone); `geofence.add({ id, center: 'home' \| 'here' \| { lat, lon }, radiusM, on, dwellMs?, expiresAt? }, { device? }): { fence, evicted }`; `geofence.remove(id, { device? }): { removed }`; `geofence.list({ device? }): LocationFence[]` — the companion's `location` ability (docs/spec/companion.md §6.3); `device` defaults to `"phone"`; radii under 150 m refused; ids scoped per character |
+| `phone` | pack | `vibrate(steps: Array<{ strength, durationMs }>, { repeat?, device? }): { durationMs, clamped, amplitude, device }` (D); `stopVibrate({ device? }): { stopped }`; `alarm({ at, label?, device? }): { id, at, device }` (D); `cancelAlarm(id, { device? }): { cancelled }`; `focus({ on, untilMs?, device? }): { on, until? }` (D); `flash({ asset? \| text?, durationMs?, opacity? }, { device? }): { durationMs, clamped, opacity }` (D) — the paired phone (companion app); `device` defaults to `"phone"`; see "Phone companion" below |
 | `system` (v1.1) | pack | + `clipboardRead(): string` (D) |
 | `system` (v1.2) | pack | + the virtual terminals (Linux, daemon-only except the first): `vtStatus(): { available; vt?; ourVt?; ours; locked; until? }`; `vtSwitchBack(): { vt; switched }` (D); `vtPreventSwitching(durationMs?, opts?: { reason? }): { indefinite; until?; durationMs? }` (D; no duration holds the console until `vtAllowSwitching`); `vtAllowSwitching(): void` (D) |
 
@@ -576,9 +577,9 @@ The phone app talks to the desktop's `CompanionGateway` (docs/spec/companion.md)
   The host stops every toy (`toys.stopAll`) and closes all media first. Then core's `HushService`
   hushes every character for 15 minutes: `ui.notify` returns `{ hushed: true }` and shows nothing (on
   either device), and self-wakes are dropped (audited, status "paused: quiet after Stop"), except the
-  first `priority: "high"` wake of each character. A second Stop starts a fresh window. The hush is kept
-  in memory: a restart ends it early.
-
+  first `priority: "high"` wake of each character. A second Stop starts a fresh window. The window and
+  the used high wakes are saved in storage (`state` scope `host`, key `hush`) and read back at engine
+  start, so a restart inside the 15 minutes keeps the characters quiet.
 ## Phone companion: location (M2)
 
 - **`sdk.location`** (`capabilities/location.ts`, `LocationHandler`) calls the phone's `location`
@@ -594,3 +595,29 @@ The phone app talks to the desktop's `CompanionGateway` (docs/spec/companion.md)
   `geofence` event. It goes to that character only (scoped by `data.characterRef`), is an interaction
   event (never debounced) and runs no model turn. Crossings that happened offline arrive late, with
   their original `at`. A crossing for a character that no longer exists is dropped.
+
+### Acting on the phone (`sdk.phone`, `sdk.wallpaper` with `device`)
+
+`capabilities/phone.ts` (`PhoneHandler`) sends ability calls through `CompanionGateway.call`. Each
+ability has its own switch in the phone app, off by default, and is offered in `hello` only when
+switched on and permitted by Android. The phone checks everything again itself.
+
+| SDK | Phone ability | Notes |
+|---|---|---|
+| `sdk.phone.vibrate(steps, { repeat?, device? })`, `stopVibrate()` | `vibrate.play` / `vibrate.stop` | the `sdk.toys.pattern` steps; the phone cuts each run at its own cap (Settings, 60 s by default) |
+| `sdk.phone.alarm({ at, label? })`, `cancelAlarm(id)` | `alarm.set` / `alarm.cancel` | up to 7 days ahead, 10 at once; rung by the app (`AlarmManager.setAlarmClock`), not the clock app |
+| `sdk.phone.focus({ on, untilMs? })` | `focus.set` | Do Not Disturb "priority only"; ends after `untilMs` (default 1 h, 1 min to 12 h) |
+| `sdk.wallpaper.set(asset, { device, screen? })`, `restore({ device })` | `wallpaper.set` / `wallpaper.restore` | `screen`: `home` (default), `lock`, `both`; the lock screen has its own switch on the phone |
+| `sdk.phone.flash({ asset \| text, durationMs?, opacity? })` | `overlay.show` | at most 5 s and 0.8 opacity; never during a call |
+
+- **Images** travel as blobs. `CompanionGateway.shareBlob(device, read)` hands out `asset:<uuid>`, valid
+  for that device only and for 5 minutes (16 at most per device). The phone fetches it with
+  `blob.request`. Only images are shared. Calls that carry one wait 60 s for the result.
+- **Hush.** In the 15 minutes after Stop, `vibrate`, `alarm` and `flash` return `{ hushed: true }` and
+  send nothing. `focus` and `wallpaper` still work (turning things off must stay possible).
+- **Refusals** come back as the phone's errors: `PERMISSION_DENIED` with `details.reason` `ability-off`,
+  `driving`, `on-call`, `policy-access`, `overlay-permission`, `exact-alarms` or `lock-screen-off`. An
+  offline phone is `CAPABILITY_FAILED` with `reason: 'device-offline'`, as for every call.
+- **Stop on the phone** (and panic hide) stops the vibration, takes the overlay down, ends the Do Not
+  Disturb the app set, puts back every wallpaper it changed and silences a ringing alarm, on the phone
+  itself, before the desktop hears of it.

@@ -9,6 +9,7 @@ import type { Logger, ProviderFactory } from '@rp/core';
 import { MEDIA_SOURCES_MODULE_ID, createStandardRegistry } from '@rp/sdk';
 import { QuickJsRunner } from '@rp/sandbox';
 import { createProvider } from '@rp/llm';
+import { resolveAssetPath } from '@rp/pack';
 import type { AppSettings, DevRules, LoadedPack, PermissionDecision, PermissionRequest, Session, Storage, TelegramChat, UiPromptAnswer, UiPromptRequest } from '@rp/shared';
 import { SYSTEM_INSTALL_DIR, clampVisionMaxImagePx } from '@rp/shared';
 import { IPC_EVENT_CHANNELS, RpError, assetUrl, parseCharacterRef } from '@rp/shared';
@@ -27,7 +28,6 @@ import { WebcamHandler } from './capabilities/webcam.js';
 import { ToysHandler } from './capabilities/toys.js';
 import { TodoHandler, TodoStore } from './capabilities/todo.js';
 import { TodoPhoneSync } from './companion/todo-sync.js';
-import { PhoneHandler } from './capabilities/phone.js';
 import { MessagingHandler, fetchTelegramChats } from './capabilities/messaging.js';
 import { TelegramTopics, threadFromLabel, threadFromTopic } from './capabilities/telegram-topics.js';
 import type { MessagingThread } from './capabilities/telegram-topics.js';
@@ -101,6 +101,8 @@ import { TrayMenuStore } from './capabilities/tray-menu.js';
 import { VIDEO_CACHE_DIRNAME, VIDEO_CACHE_PACK_ID, VideoCompat } from './capabilities/video-compat.js';
 import { REMOTE_MEDIA_DIRNAME, REMOTE_MEDIA_PACK_ID, RemoteMediaCache } from './capabilities/remote-media.js';
 import { WallpaperHandler } from './capabilities/wallpaper.js';
+import { PHONE_BLOB_CALL_TIMEOUT_MS, PhoneHandler } from './capabilities/phone.js';
+import type { PhoneCalls } from './capabilities/phone.js';
 import type { DisplayBackend } from './display/backend.js';
 import { selectBackend } from './display/backend.js';
 import { findHelperBinary, findMediaHelperBinary } from './display/helper-process.js';
@@ -382,7 +384,39 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     },
     logger,
   });
+  // `sdk.phone` and `{ device: "phone" }` on sdk.wallpaper: ability calls through the gateway, with
+  // pack images shared as one-use blobs only that phone may fetch.
+  const phoneCalls = (): PhoneCalls => {
+    const gw = companion;
+    if (!gw) throw new RpError('CAPABILITY_FAILED', 'The phone companion is not ready yet', { reason: 'device-offline', lastSeen: null });
+    return {
+      call: (device, ability, method, args, timeoutMs) => gw.call(device, ability, method, args, timeoutMs),
+      shareAsset: (device, packId, asset) => {
+        const file = resolveAssetPath(packs.getLoaded(packId).root, asset);
+        const mime = imageMime(file);
+        if (!mime?.startsWith('image/')) throw new RpError('INVALID_ARGUMENT', 'only images (png, jpg, webp, gif) can be sent to the phone');
+        return gw.shareBlob(device, async () => {
+          const data = await fs.promises.readFile(file).catch(() => undefined);
+          return data ? { data: new Uint8Array(data), mime } : undefined;
+        });
+      },
+    };
+  };
+  // `sdk.phone`: health, vibration, alarms, Do Not Disturb and overlays, all through the gateway.
+  const phone = new PhoneHandler({
+    call: (device, ability, method, args, timeoutMs) => phoneCalls().call(device, ability, method, args, timeoutMs),
+    shareAsset: (device, packId, asset) => phoneCalls().shareAsset(device, packId, asset),
+    allowNotify: (ref) => engine.hush.allowNotify(ref),
+  });
   const wallpaper = new WallpaperHandler({
+    phone: {
+      set: (device, packId, asset, screen) => {
+        const p = phoneCalls();
+        const shared = p.shareAsset(device, packId, asset);
+        return p.call(shared.device, 'wallpaper', 'set', { blob: shared.blob, screen }, PHONE_BLOB_CALL_TIMEOUT_MS);
+      },
+      restore: (device) => phoneCalls().call(device, 'wallpaper', 'restore', {}),
+    },
     commands,
     packs,
     backend: () => backend,
@@ -578,13 +612,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   });
   // `sdk.location`: the phone's location and geofences, through the companion's `location` ability.
   const location = new LocationHandler({
-    call: (device, ability, method, args, timeoutMs) => {
-      if (!companion) throw new RpError('CAPABILITY_FAILED', 'The phone companion is not ready yet', { reason: 'device-offline', lastSeen: null });
-      return companion.call(device, ability, method, args, timeoutMs);
-    },
-  });
-  // `sdk.phone`: abilities only the phone has (health), through `CompanionGateway.call`.
-  const phone = new PhoneHandler({
     call: (device, ability, method, args, timeoutMs) => {
       if (!companion) throw new RpError('CAPABILITY_FAILED', 'The phone companion is not ready yet', { reason: 'device-offline', lastSeen: null });
       return companion.call(device, ability, method, args, timeoutMs);
