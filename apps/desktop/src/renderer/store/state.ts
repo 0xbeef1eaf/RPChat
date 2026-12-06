@@ -18,7 +18,7 @@ import { DEFAULT_APP_RESTRICTIONS } from '@rp/shared';
 export type RouteName = 'chat' | 'packs' | 'settings' | 'log' | 'sdk' | 'editor' | 'sandbox';
 
 /** Tabs of the Settings view; `openSettings(tab)` jumps straight to one. */
-export type SettingsTab = 'general' | 'providers' | 'permissions' | 'senses' | 'integrations' | 'toys' | 'commands' | 'plugins' | 'browser' | 'system' | 'updates' | 'display';
+export type SettingsTab = 'general' | 'providers' | 'permissions' | 'senses' | 'integrations' | 'toys' | 'companion' | 'commands' | 'plugins' | 'browser' | 'system' | 'updates' | 'display';
 
 export type EditorSection = 'pack' | 'character' | 'scripts' | 'media' | 'readme' | 'publish';
 

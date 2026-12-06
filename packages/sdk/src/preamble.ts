@@ -287,6 +287,25 @@ interface PresenceSnapshot {
   cameraInUseBy: string | null;
   /** Milliseconds since the user's last chat message in this session (null if none yet). */
   sinceLastMessageMs: number | null;
+  /**
+   * The user's paired phones (the rpchat companion app). Empty when none is paired. Check
+   * online before a call with { device: "phone" }: a call to an offline phone fails at once.
+   */
+  devices: Array<{
+    id: string;
+    kind: 'phone';
+    name: string;
+    /** Connected right now. */
+    online: boolean;
+    /** When it was last connected (ISO), null if never. */
+    lastSeen: string | null;
+    /** Your chat with them is open and in front on that phone. null when unknown (offline). */
+    chatVisible: boolean | null;
+    /** The companion app is in the foreground. null when unknown. */
+    foreground: boolean | null;
+    /** Charge 0..1. */
+    battery?: { level: number; charging: boolean };
+  }>;
   /** Local wall-clock time, e.g. "22:41". */
   localTime: string;
   dayPart: 'night' | 'early-morning' | 'morning' | 'afternoon' | 'evening' | 'late-evening';
@@ -366,8 +385,8 @@ interface CalendarEvent {
  * 'message-button' { characterRef, channel, kind, id, label, messageId } (the user tapped a button you put under a
  * message with sdk.messaging notify()/send() buttons; messageId matches what that call returned; no model turn runs;
  * filter { id?, channel?, messageId? });
- * 'notify-action' { characterRef, id, label, notificationId } (the user clicked an action button on a notification you
- * showed with sdk.ui.notify(..., { actions }); filter { id?, notificationId? });
+ * 'notify-action' { characterRef, id, label, notificationId, by?: 'phone', device? } (the user clicked an action button on
+ * a notification you showed with sdk.ui.notify(..., { actions }); by: 'phone' when it was on their phone; filter { id?, notificationId? });
  * 'tray-action' { characterRef, id, label } (the user picked one of your items in the app's tray menu, set with
  * sdk.ui.tray.setMenu(); filter { id? });
  * 'call-started' { apps, mic, camera } and 'call-ended' { durationMs? } (another app started or stopped using the
@@ -381,7 +400,10 @@ interface CalendarEvent {
  * query and headers are flat string maps (header names lower-case), body is the text (at most 64 KiB); anyone with the
  * URL can send it, so check it before acting; filter { id?, method? } exact);
  * 'toy-connected' { server, devices: Array<{ id, name, features }> } (rpchat reached the user's Intiface server; sdk.toys works now);
- * 'toy-disconnected' { reason } (the Intiface server went away; every running toy pattern was stopped).
+ * 'toy-disconnected' { reason } (the Intiface server went away; every running toy pattern was stopped);
+ * 'safe-stop' { by: 'phone', at, source?, device? } (the user pressed Stop on their phone; every character gets it, even
+ * late. The host already stopped toys and media. For 15 minutes your notifications are dropped and your wakes paused,
+ * except one priority: "high" wake for aftercare. Run your own safe stop: cancel game timers, end the scene).
  */
 type HostEventName =
   | 'user-idle'
@@ -424,7 +446,8 @@ type HostEventName =
   | 'camera-ended'
   | 'web-callback'
   | 'toy-connected'
-  | 'toy-disconnected';
+  | 'toy-disconnected'
+  | 'safe-stop';
 
 /** A host event or one of your own custom events ('custom:<name>', raised with sdk.events.emit()). */
 type EventName = HostEventName | \`custom:\${string}\`;

@@ -218,6 +218,15 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
           return { packId: f.packId, characterId: f.characterId, name: f.name, events: f.events.length, url, webcalUrl: webcalUrl(url), file: services.ownCalendars.icsPath(f.packId, f.characterId) };
         }),
     },
+    companion: {
+      status: () => services.companion.status(),
+      pair: () => services.companion.pair(),
+      cancelPairing: async () => services.companion.cancelPairing(),
+      revoke: async (_e, deviceId) => {
+        services.companion.revoke(requireString(deviceId, 'deviceId'));
+        return services.companion.status();
+      },
+    },
     toys: {
       status: () => services.toys.status(),
       connect: () => services.toys.connect(),

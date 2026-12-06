@@ -10,7 +10,7 @@
  * whether they are still with rpchat — someone can be typing away in another window
  * for an hour, which is `atKeyboard` but not `inApp`.
  */
-import type { HostEvent, HostEventName, Json, NowPlaying, PresenceSnapshot } from '@rp/shared';
+import type { HostEvent, HostEventName, Json, NowPlaying, PresenceDevice, PresenceSnapshot } from '@rp/shared';
 import { UNKNOWN_CALL_STATE, type CallState } from './calls.js';
 
 export interface ActiveWindow {
@@ -348,6 +348,7 @@ export function toSnapshot(sample: PresenceSample, thresholds: IdleThresholds, n
     screenSharing: sample.calls?.screenSharing ?? null,
     cameraInUseBy: sample.calls?.cameraInUseBy ?? null,
     sinceLastMessageMs: null,
+    devices: [],
     localTime: localTimeOf(now),
     dayPart: dayPartOf(now),
   };
@@ -404,9 +405,15 @@ export class PresenceProvider {
   private disposed = false;
 
   private classify: ((window: ActiveWindow) => WindowOwnershipInfo) | undefined;
+  private devices: ((sessionId?: string) => PresenceDevice[]) | undefined;
 
   constructor(private readonly o: PresenceProviderOptions) {
     this.classify = o.classifyWindow?.bind(o);
+  }
+
+  /** `presence.devices`: the paired phones, from the companion gateway (wired once it exists). */
+  setDeviceSource(source: (sessionId?: string) => PresenceDevice[]): void {
+    this.devices = source;
   }
 
   /** Wire the ownership classifier late (the widgets it looks up are created after the senses). */
@@ -434,10 +441,18 @@ export class PresenceProvider {
     return (this.o.now ?? (() => new Date()))();
   }
 
-  async snapshot(_sessionId?: string): Promise<PresenceSnapshot> {
+  async snapshot(sessionId?: string): Promise<PresenceSnapshot> {
     const { idleThresholdMs, appIdleThresholdMs } = await this.o.settings();
     const sample = await this.sample(this.o.snapshotCacheMs ?? 1000);
-    return toSnapshot(sample, { idleThresholdMs, appIdleThresholdMs }, this.now());
+    const snap = toSnapshot(sample, { idleThresholdMs, appIdleThresholdMs }, this.now());
+    if (this.devices) {
+      try {
+        snap.devices = this.devices(sessionId);
+      } catch (err) {
+        this.o.logger.warn('[senses] reading the companion devices failed', err);
+      }
+    }
+    return snap;
   }
 
   subscribe(listener: (event: HostEvent) => void): () => void {

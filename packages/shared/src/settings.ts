@@ -299,6 +299,24 @@ export function clampToyMaxDuration(value: unknown): number {
   return Math.min(TOYS_MAX_DURATION_MAX_MS, Math.max(TOYS_MAX_DURATION_MIN_MS, Math.round(value)));
 }
 
+/** Settings → Companion: the phone app's gateway (docs/spec/companion.md). */
+export interface CompanionSettings {
+  /** Run the gateway at all. Off by default. */
+  enabled: boolean;
+  /** Port of the gateway's own server (Tailscale address, else 127.0.0.1). Default 47841. */
+  port: number;
+  /**
+   * Public https base URL of the user's own tunnel to this gateway port, advertised as
+   * `wss://<host>/companion`. Empty: `web.callbackBaseUrl` is used when set (its tunnel reaches
+   * the gateway through the callback server's `/companion` path).
+   */
+  publicUrl: string;
+  /** A paired phone not seen for this many days is forgotten. Default 30. */
+  pairingExpiryDays: number;
+}
+
+export const DEFAULT_COMPANION_SETTINGS: CompanionSettings = { enabled: false, port: 47841, publicUrl: '', pairingExpiryDays: 30 };
+
 export interface AppSettings {
   providers: ProviderConfig[];
   /** Id of the provider used when a session has no override. */
@@ -343,6 +361,8 @@ export interface AppSettings {
   wallpaperRestoreFile: string;
   /** `sdk.toys` (Intiface / Buttplug): off by default, with the user's strength and duration caps. */
   toys: ToysSettings;
+  /** The phone companion's gateway: off by default. */
+  companion: CompanionSettings;
   memory: MemorySettings;
   history: HistorySettings;
   senses: {
@@ -521,6 +541,7 @@ export const DEFAULT_SETTINGS: Omit<AppSettings, 'runLimits'> & { runLimits?: Ru
   maxInputLockMs: 5 * 60_000,
   wallpaperRestoreFile: '',
   toys: DEFAULT_TOYS_SETTINGS,
+  companion: DEFAULT_COMPANION_SETTINGS,
   memory: DEFAULT_MEMORY_SETTINGS,
   history: DEFAULT_HISTORY_SETTINGS,
   updates: { automatic: true, checkIntervalHours: 6, forceRestart: false, restartCountdownSeconds: 60 },

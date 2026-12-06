@@ -1,9 +1,14 @@
 /**
  * Where a self-wake's reply goes (`sdk.llm.wake(prompt, { replyTo })`): the host's half of the
- * engine's `ReplyChannel`. `messaging` and `auto` send the reply to the character's own messaging
- * thread (its Telegram bot) — `auto` only when the user cannot see the chat right now.
+ * engine's `ReplyChannel`. `messaging` and `auto` send the reply to where the user reads: the
+ * paired phone (the companion app) when one is connected or just dropped off, else the
+ * character's own messaging thread (its Telegram bot). `auto` does so only when the user cannot
+ * see the chat right now, on the desktop or on a phone.
  */
 import type { MessageVia, PresenceSnapshot } from '@rp/shared';
+
+/** `MessageVia.kind` of the phone companion (the same as `COMPANION_KIND` in companion/gateway.ts). */
+export const COMPANION_KIND = 'companion';
 
 /** Away from the machine this long counts as not seeing the chat, even with the window up. */
 export const CHAT_UNSEEN_IDLE_MS = 3 * 60_000;
@@ -36,31 +41,47 @@ export interface ReplyRouteDeps {
   ownChannel(characterRef: string): Promise<{ name: string; kind: string } | undefined>;
   /** Send one message to the character's own channel; resolves whether it was accepted. */
   sendOwn(characterRef: string, text: string): Promise<boolean>;
+  /** The phone companion's gateway, when the app has one. */
+  companion?: {
+    /** The phone to reach: connected, or dropped off moments ago (it syncs when back). */
+    reachableDevice(): { name: string } | undefined;
+    /** Whether a phone shows this session's chat in the foreground. */
+    chatVisible(sessionId: string): boolean;
+  };
 }
 
 /** The engine's `ReplyChannel` over the desktop's windows, senses and messaging channels. */
 export function createReplyChannel(deps: ReplyRouteDeps): {
   channelFor(characterRef: string): Promise<MessageVia | undefined>;
-  chatVisible(): Promise<boolean | null>;
-  deliver(characterRef: string, texts: string[]): Promise<boolean>;
+  chatVisible(session?: { sessionId: string; characterRef: string }): Promise<boolean | null>;
+  deliver(characterRef: string, texts: string[], via?: MessageVia): Promise<boolean>;
 } {
+  const desktopVisible = async (): Promise<boolean> => {
+    const win = deps.mainWindow();
+    if (!win || win.isDestroyed()) return false;
+    let presence: Pick<PresenceSnapshot, 'screenLocked' | 'idleMs'> | undefined;
+    try {
+      presence = await deps.presence();
+    } catch {
+      presence = undefined;
+    }
+    return canSeeChat({ visible: win.isVisible(), minimized: win.isMinimized(), screenLocked: presence?.screenLocked ?? null, idleMs: presence?.idleMs ?? null });
+  };
   return {
     async channelFor(characterRef) {
+      const phone = deps.companion?.reachableDevice();
+      if (phone) return { kind: COMPANION_KIND, channel: phone.name };
       const own = await deps.ownChannel(characterRef);
       return own ? { kind: own.kind, channel: own.name } : undefined;
     },
-    async chatVisible() {
-      const win = deps.mainWindow();
-      if (!win || win.isDestroyed()) return false;
-      let presence: Pick<PresenceSnapshot, 'screenLocked' | 'idleMs'> | undefined;
-      try {
-        presence = await deps.presence();
-      } catch {
-        presence = undefined;
-      }
-      return canSeeChat({ visible: win.isVisible(), minimized: win.isMinimized(), screenLocked: presence?.screenLocked ?? null, idleMs: presence?.idleMs ?? null });
+    async chatVisible(session) {
+      if (session && deps.companion?.chatVisible(session.sessionId)) return true;
+      return desktopVisible();
     },
-    async deliver(characterRef, texts) {
+    async deliver(characterRef, texts, via) {
+      // The reply is in the transcript already: sync carries it to the phone, which raises its own
+      // notification. All that is left is to say whether a phone is there to get it.
+      if (via?.kind === COMPANION_KIND) return texts.length > 0 && deps.companion?.reachableDevice() !== undefined;
       let ok = texts.length > 0;
       for (const text of texts) ok = (await deps.sendOwn(characterRef, text)) && ok;
       return ok;

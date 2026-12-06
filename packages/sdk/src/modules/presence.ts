@@ -2,9 +2,9 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const presenceModule: CapabilityModuleSpec = {
   id: 'presence',
-  version: '1.2.0',
+  version: '1.3.0',
   title: 'Presence',
-  summary: "Sense what the user is doing: idle time (the machine's and the app's), active window, now playing, battery, time of day, whether the chat window is up, and calls and screen sharing.",
+  summary: "Sense what the user is doing: idle time (the machine's and the app's), active window, now playing, battery, time of day, whether the chat window is up, calls and screen sharing, and the paired phones (online, chat open, battery).",
   permission: 'pack',
   apiTypeName: 'PresenceApi',
   typings: `/**
@@ -18,9 +18,13 @@ interface PresenceApi {
    * A full snapshot: both idle times (the machine's and the app's), whether the user is at the
    * keyboard and whether they are in the app, active window, lock state, battery, now playing,
    * whether the chat window is shown and focused, whether another app is on a call, sharing the
-   * screen or using the camera, time since their last message, local time and part of day.
+   * screen or using the camera, time since their last message, local time and part of day, and
+   * devices: the paired phones (the rpchat companion app), each { id, kind: "phone", name, online,
+   * lastSeen, chatVisible, foreground, battery? }. chatVisible is true when your chat is open and in
+   * front on that phone; chatVisible and foreground are null while it is offline.
    * @example const p = await sdk.presence.status(); if (!p.atKeyboard) return { skip: "away" };
    * @example const p = await sdk.presence.status(); if (p.screenSharing || p.inCall) return { skip: "someone else may be watching" };
+   * @example const phone = (await sdk.presence.status()).devices.find((d) => d.online); if (phone) await sdk.ui.notify("Luna", "Look at me", { device: "phone" });
    */
   status(): Promise<PresenceSnapshot>;
   /**
@@ -49,6 +53,7 @@ interface PresenceApi {
 - **Two idle timers, on purpose.** \`idleMs\`/\`atKeyboard\` is the machine: no keyboard or mouse anywhere. \`appIdleMs\`/\`inApp\` is rpchat itself: the user can be busy in their editor for an hour — at the keyboard the whole time — with the conversation untouched. "They left" is \`atKeyboard === false\`; "they are here but not with me" is \`atKeyboard && !inApp\`.
 - **Is the chat on screen?** \`chatVisible\` is the window shown and not minimised (it can still be behind other windows). \`chatFocused\` is the user actually in it. Both are null when the host cannot tell.
 - **Calls and screen sharing.** \`inCall\` is true while another app uses the microphone or camera. \`screenSharing\` is true while another app shares or records the screen through the desktop portal. \`cameraInUseBy\` names the app holding the camera. rpchat's own webcam and voice captures never count. Hold back widgets, media and the webcam while any of them is true: other people may be watching. On Linux this comes from PipeWire and the processes holding \`/dev/video*\`; elsewhere (or without PipeWire) the fields are null unless the user sets the *Calls and screen sharing* command in Settings → Commands. Screen recorders that bypass the portal (wf-recorder, OBS with wlr capture) are not seen.
+- **The phone.** \`devices\` lists the user's paired phones (the rpchat companion app): \`{ id, kind: "phone", name, online, lastSeen, chatVisible, foreground, battery? }\`. \`chatVisible\` is your chat open and in front on that phone; it and \`foreground\` are null while the phone is offline. Calls with \`{ device: "phone" }\` fail at once when it is offline, so check \`online\` first when it matters. The \`<senses>\` line says it briefly ("phone "Pixel 9" online, chat open").
 - To be *told* when something changes (user goes idle, leaves the app, song changes, window changes, a call or screen share starts or ends) use \`sdk.events.on\` instead of polling.
 - Window titles may reveal private things: be discreet, do not read them back word for word.
 - \`activeWindow\`/\`nowPlaying\` are null (not an error) when the host cannot sample them: outside Hyprland the user must set the Active window / Now playing commands in Settings → Commands (playerctl is the default when installed).

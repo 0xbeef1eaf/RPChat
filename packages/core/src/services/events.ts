@@ -14,6 +14,7 @@ export const HOST_EVENT_NAMES: readonly HostEventName[] = [
   'message-button', 'notify-action', 'tray-action',
   'call-started', 'call-ended', 'screen-share-started', 'screen-share-ended', 'camera-started', 'camera-ended',
   'toy-connected', 'toy-disconnected',
+  'safe-stop',
 ];
 /**
  * Discrete user interactions: every one of them is meaningful (a second click, the next widget
@@ -24,6 +25,7 @@ export const INTERACTION_EVENTS: ReadonlySet<string> = new Set([
   'widget-message', 'avatar-clicked', 'media-clicked', 'media-started', 'media-closed', 'chat-shown', 'chat-hidden', 'browser-message', 'message-received',
   'voice-heard', 'app-started', 'web-callback',
   'message-button', 'notify-action', 'tray-action',
+  'safe-stop',
 ]);
 export const SUBSCRIPTIONS_PER_SESSION = 30;
 export const SUBSCRIPTION_CODE_MAX_BYTES = 16 * 1024;

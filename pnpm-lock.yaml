@@ -40,6 +40,9 @@ importers:
 
   apps/desktop:
     dependencies:
+      '@rp/companion-protocol':
+        specifier: workspace:*
+        version: link:../../packages/companion-protocol
       '@rp/core':
         specifier: workspace:*
         version: link:../../packages/core

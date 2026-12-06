@@ -235,7 +235,17 @@ export function sensesLine(s: PresenceSnapshot, idleThresholdMs = 120_000, appId
   if (s.inCall) parts.push('on a call (mic or camera in use by another app)');
   if (s.screenSharing) parts.push('sharing their screen (others may see anything shown)');
   if (s.cameraInUseBy) parts.push(`camera in use by ${s.cameraInUseBy}`);
+  for (const d of Array.isArray(s.devices) ? s.devices : []) parts.push(deviceLine(d));
   return parts.join('; ');
+}
+
+/** One companion device, briefly: `phone "Pixel 9" online, chat open`. */
+function deviceLine(d: PresenceSnapshot['devices'][number]): string {
+  const name = `${d.kind} "${d.name}"`;
+  if (!d.online) return `${name} offline`;
+  const state = d.chatVisible === true ? ', chat open' : d.foreground === true ? ', app open' : d.foreground === false ? ', app in background' : '';
+  const battery = d.battery && d.battery.level < 0.15 && !d.battery.charging ? `, battery ${Math.round(d.battery.level * 100)}%` : '';
+  return `${name} online${state}${battery}`;
 }
 
 function turnNoteText(notes: string[]): string {

@@ -9,6 +9,7 @@ export function defaultSettings(): AppSettings {
     providers: [],
     vision: { ...rest.vision },
     toys: { ...rest.toys },
+    companion: { ...rest.companion },
     runLimits: { ...(runLimits ?? DEFAULT_RUN_LIMITS) },
     media: { maxConcurrent: { ...media.maxConcurrent }, maxQueued: { ...media.maxQueued } },
   };
@@ -77,6 +78,8 @@ export function mergeSettings(stored: Partial<AppSettings> | undefined, base: Ap
   else if (!merged.toys || typeof merged.toys !== 'object') merged.toys = { ...base.toys };
   // The caps are safety limits: a hand-edited file must not be able to lift them out of range.
   merged.toys = { ...merged.toys, maxStrength: clampToyMaxStrength(merged.toys.maxStrength), maxDurationMs: clampToyMaxDuration(merged.toys.maxDurationMs) };
+  if (stored.companion && typeof stored.companion === 'object') merged.companion = { ...base.companion, ...stored.companion };
+  else if (!merged.companion || typeof merged.companion !== 'object') merged.companion = { ...base.companion };
   if (stored.permissions && typeof stored.permissions === 'object') {
     // `functionAllow` is replaced, not merged: the map only holds decisions that differ from "on",
     // so switching a function back on has to be able to take its key out again.

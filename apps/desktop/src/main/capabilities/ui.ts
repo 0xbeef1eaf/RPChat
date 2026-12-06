@@ -42,6 +42,23 @@ export interface UiHandlerDeps {
   /** Native pickers (Electron `dialog`); injectable for tests. */
   pickFiles?: (opts: { title?: string; filters?: Array<{ name: string; extensions: string[] }>; multiple?: boolean }) => Promise<string[] | null>;
   pickFolder?: (opts: { title?: string }) => Promise<string | null>;
+  /** The quiet window after Stop (`safe-stop`): false drops the notification. */
+  allowNotify?: (characterRef: string) => boolean;
+  /**
+   * `notify(..., { device: "phone" })`: show it on a paired phone (the companion's
+   * `notifications.show`). Rejects with `device-offline` when the phone is not connected.
+   */
+  phoneNotify?: (
+    device: string,
+    n: { characterRef: string; title: string; body: string; actions?: Array<{ id: string; label: string }> },
+  ) => Promise<{ notificationId: string; device: string; actions: boolean }>;
+}
+
+/** `opts.device`: undefined (or "desktop") for the desktop, else "phone" or a device id or name. */
+function deviceOf(v: unknown): string | undefined {
+  if (v === undefined || v === null || v === 'desktop') return undefined;
+  if (typeof v !== 'string' || !v.trim() || v.length > 128) throw new RpError('INVALID_ARGUMENT', 'device must be "phone", "desktop" or a paired device id');
+  return v.trim();
 }
 
 function clip(v: unknown, max: number, what: string): string {
@@ -65,11 +82,19 @@ export class UiHandler implements CapabilityHandler {
         const urgency = urgencyOf(opts['urgency']);
         const actions = parseActions(opts['actions']);
         const notificationId = randomUUID();
+        const ref = characterRef(context.packId, context.characterId);
+        // After Stop the character stays quiet for a while: nothing is shown, anywhere.
+        if (this.deps.allowNotify && !this.deps.allowNotify(ref)) return { notificationId, actions: false, hushed: true };
+        const device = deviceOf(opts['device']);
+        if (device) {
+          if (!this.deps.phoneNotify) throw new RpError('CAPABILITY_FAILED', 'No phone companion in this app', { reason: 'no-device' });
+          const shown = await this.deps.phoneNotify(device, { characterRef: ref, title, body, ...(actions ? { actions } : {}) });
+          return { notificationId: shown.notificationId, actions: shown.actions, device: shown.device };
+        }
         if (!actions) {
           this.notify(title, body, urgency);
           return { notificationId, actions: false };
         }
-        const ref = characterRef(context.packId, context.characterId);
         const shown = await this.notifyWithActions({
           title,
           body,
