@@ -6,6 +6,9 @@ import 'package:path_provider/path_provider.dart';
 import 'src/chat/blob_cache.dart';
 import 'src/core/companion.dart';
 import 'src/device/device_bridge.dart';
+import 'src/location/geofence_platform.dart';
+import 'src/location/location_platform.dart';
+import 'src/location/location_service.dart';
 import 'src/notify/local_notifier.dart';
 import 'src/store/secure_secret_store.dart';
 import 'src/store/store.dart';
@@ -24,6 +27,7 @@ Future<void> main() async {
     blobs: BlobCache(Directory('${support.path}/blobs')),
     notifier: LocalNotifier(),
     device: PlatformDeviceBridge(),
+    location: LocationService(docs: docs, platform: const DeviceLocationPlatform(), geofences: AndroidGeofencePlatform()),
   );
   runApp(CompanionApp(core: core));
   await core.init();

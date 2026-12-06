@@ -406,6 +406,9 @@ interface CalendarEvent {
  * said they can't do it); 'todo-opened' { characterRef, id, by, device? } (they opened it). Only you get them; no model turn;
  * 'toy-connected' { server, devices: Array<{ id, name, features }> } (rpchat reached the user's Intiface server; sdk.toys works now);
  * 'toy-disconnected' { reason } (the Intiface server went away; every running toy pattern was stopped);
+ * 'geofence' { characterRef, id, transition: 'enter' | 'exit' | 'dwell', at, device } (the phone crossed one of your
+ * geofences from sdk.location.geofence.add; id is your own id; no coordinates; late when the phone was offline, at is
+ * when it happened; only you get it; filter { id?, transition? } exact);
  * 'safe-stop' { by: 'phone', at, source?, device? } (the user pressed Stop on their phone; every character gets it, even
  * late. The host already stopped toys and media. For 15 minutes your notifications are dropped and your wakes paused,
  * except one priority: "high" wake for aftercare. Run your own safe stop: cancel game timers, end the scene).
@@ -456,6 +459,7 @@ type HostEventName =
   | 'todo-snoozed'
   | 'toy-connected'
   | 'toy-disconnected'
+  | 'geofence'
   | 'safe-stop';
 
 /** A host event or one of your own custom events ('custom:<name>', raised with sdk.events.emit()). */

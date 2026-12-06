@@ -41,6 +41,7 @@ all mirroring `@rp/shared` (add them to the structural-identity test where they 
 | `crypto` | pack | `encrypt(path: string): void` (D); `decrypt(path: string): void` (D) — one of the user's own files, in place, under an app-managed AES-256-GCM key (`docs/spec/system.md` "`sdk.crypto` key storage"); paths outside the home directory or that look like a system/session file (`.service`, `.desktop`, `.conf`, ...) are refused before anything is touched |
 | `todo` | pack | `add({ id?, title, notes?, due?, steps?, proof?, locked?, discreetTitle?, snooze? }): { id, created }`; `update(id, patch): TodoItem`; `complete(id): { completed }`; `remove(id): { removed }`; `list({ open? }): TodoItem[]` — a per-character to-do list the host stores (`userData/todo/<pack>-<character>.json`, 200 open items max) and shows under the character, in the tray and on the phone; the user's actions raise `todo-done` / `todo-snoozed` / `todo-declined` / `todo-opened`; see docs/spec/companion.md §7.1 |
 | `toys` | pack | `list(): ToyDevice[]`; `vibrate({ strength, durationMs, device? }): ToyPlayback & { strength }` (D); `pattern(steps: Array<{ strength, durationMs }>, { device?, repeat?: boolean \| number }): ToyPlayback & { steps, plays }` (D); `stop(device?): { stopped }`; `status(): { enabled, connected, serverName, maxStrength, maxDurationMs, devices, playing }` — Buttplug v3 client to Intiface (`settings.toys`), off until enabled; strengths lowered to `maxStrength`, each run cut at `maxDurationMs`; patterns are played by the host; see §4b |
+| `location` | pack | `current({ device?, round? }): { lat, lon, accuracyM, at }` (D; rounded on the phone, `round` 0..5 decimals, default 3 ≈ 100 m); `distanceFrom('home' \| 'here' \| fenceId, { device? }): number` (km to 0.1, worked out on the phone); `geofence.add({ id, center: 'home' \| 'here' \| { lat, lon }, radiusM, on, dwellMs?, expiresAt? }, { device? }): { fence, evicted }`; `geofence.remove(id, { device? }): { removed }`; `geofence.list({ device? }): LocationFence[]` — the companion's `location` ability (docs/spec/companion.md §6.3); `device` defaults to `"phone"`; radii under 150 m refused; ids scoped per character |
 | `system` (v1.1) | pack | + `clipboardRead(): string` (D) |
 | `system` (v1.2) | pack | + the virtual terminals (Linux, daemon-only except the first): `vtStatus(): { available; vt?; ourVt?; ours; locked; until? }`; `vtSwitchBack(): { vt; switched }` (D); `vtPreventSwitching(durationMs?, opts?: { reason? }): { indefinite; until?; durationMs? }` (D; no duration holds the console until `vtAllowSwitching`); `vtAllowSwitching(): void` (D) |
 
@@ -511,3 +512,19 @@ The phone app talks to the desktop's `CompanionGateway` (docs/spec/companion.md)
   either device), and self-wakes are dropped (audited, status "paused: quiet after Stop"), except the
   first `priority: "high"` wake of each character. A second Stop starts a fresh window. The hush is kept
   in memory: a restart ends it early.
+
+## Phone companion: location (M2)
+
+- **`sdk.location`** (`capabilities/location.ts`, `LocationHandler`) calls the phone's `location`
+  ability through `CompanionGateway.call`. Permission `pack`, like `presence` and `webcam`: it reads a
+  sensor, and the phone has its own switch and Android permission on top. `current` is marked
+  dangerous because it is the one call that returns coordinates.
+- **Rounding happens on the phone.** The desktop rounds again, which costs nothing. `accuracyM` is
+  the phone's accuracy or the rounding error, whichever is larger.
+- **Fence ids** on the phone are `<characterRef>:<id>`. The handler adds the prefix, strips it from
+  results and drops anything from another character, so packs never see or clash with each other's
+  fences.
+- **`geofence`** `{ characterRef, id, transition, at, device }`: a crossing, from the phone's reliable
+  `geofence` event. It goes to that character only (scoped by `data.characterRef`), is an interaction
+  event (never debounced) and runs no model turn. Crossings that happened offline arrive late, with
+  their original `at`. A crossing for a character that no longer exists is dropped.

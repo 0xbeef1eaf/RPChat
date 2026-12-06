@@ -19,6 +19,7 @@ import type { Frame, FrameOf, FrameType, KeyPair, OutboxState, OutgoingFrame, Tr
 import { RpError } from '@rp/shared';
 import type { ChatEvent, ChatMessage, HostEvent, MessageVia, Session } from '@rp/shared';
 import { CompanionGateway, bindHosts, tunnelEndpoint } from './gateway.js';
+import { LocationHandler } from '../capabilities/location.js';
 import type { GatewayDeps } from './gateway.js';
 import { decodeCursor } from './sync.js';
 
@@ -562,6 +563,52 @@ describe('calls', () => {
     phone.send({ t: 'result', id: call.id, ok: false, error: { code: 'CAPABILITY_FAILED', message: 'driving', details: { reason: 'driving' } } });
     await expect(p).rejects.toMatchObject({ code: 'CAPABILITY_FAILED', details: { reason: 'driving' } });
     await expect(r.gw.call('phone', 'camera', 'capture', {})).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  });
+});
+
+describe('location', () => {
+  const ctx = { packId: 'p', characterId: 'velvet', sessionId: 's1', callId: 'c1' } as never;
+
+  it('runs sdk.location through the location ability, with fence ids scoped to the character', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    expect(await phone.pair(r)).toBe('open');
+    phone.hello({ abilities: ['notifications', 'location'] });
+    await phone.next('welcome');
+    const loc = new LocationHandler({ call: (d, a, m, args, t) => r.gw.call(d, a, m, args, t) });
+
+    const here = loc.invoke('current', [{ device: 'phone' }], ctx);
+    const c1 = await phone.next('call');
+    expect(c1).toMatchObject({ ability: 'location', method: 'current', args: { round: 3 } });
+    phone.send({ t: 'result', id: c1.id, ok: true, value: { lat: 52.5201, lon: 13.4049, accuracyM: 12, at: Date.parse('2026-12-06T10:00:00Z') } });
+    expect(await here).toEqual({ lat: 52.52, lon: 13.405, accuracyM: 56, at: '2026-12-06T10:00:00.000Z' });
+
+    const added = loc.invoke('geofence.add', [{ id: 'tether', center: 'here', radiusM: 300, on: ['exit'] }], ctx);
+    const c2 = await phone.next('call');
+    expect(c2).toMatchObject({ method: 'geofenceAdd', args: { id: 'p/velvet:tether', characterRef: 'p/velvet', center: 'here', radiusM: 300, on: ['exit'] } });
+    phone.send({ t: 'result', id: c2.id, ok: true, value: { fence: { ...c2.args, dwellMs: null, expiresAt: null, addedAt: 0 }, evicted: ['q/daddi:old', 'p/velvet:older'] } });
+    expect(await added).toMatchObject({ fence: { id: 'tether', center: 'here', radiusM: 300 }, evicted: ['older'] });
+
+    // A crossing comes back as a reliable event and reaches only that character.
+    phone.send({ t: 'event', id: 'g1', name: 'geofence', data: { id: 'p/velvet:tether', transition: 'exit', at: Date.parse('2026-12-06T11:00:00Z') }, at: Date.parse('2026-12-06T11:00:00Z') });
+    // One for a character that is gone is dropped.
+    phone.send({ t: 'event', id: 'g2', name: 'geofence', data: { id: 'x/gone:tether', transition: 'enter', at: 1 }, at: 1 });
+    await until(() => phone.outbox.pendingCount === 0);
+    const crossings = r.emitted.filter((e) => e.name === 'geofence');
+    expect(crossings).toEqual([
+      { name: 'geofence', data: { characterRef: 'p/velvet', id: 'tether', transition: 'exit', at: '2026-12-06T11:00:00.000Z', device: 'Pixel 9' }, at: '2026-12-06T11:00:00.000Z' },
+    ]);
+  });
+
+  it('fails fast offline, and with PERMISSION_DENIED when the phone does not offer location', async () => {
+    const r = await rig();
+    const loc = new LocationHandler({ call: (d, a, m, args, t) => r.gw.call(d, a, m, args, t) });
+    const phone = new FakePhone();
+    await phone.ready(r); // offers notifications only
+    await expect(loc.invoke('distanceFrom', ['home'], ctx)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    phone.terminate();
+    await until(() => r.gw.presenceDevices().every((d) => !d.online));
+    await expect(loc.invoke('current', [], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_FAILED', details: { reason: 'device-offline' } });
   });
 });
 

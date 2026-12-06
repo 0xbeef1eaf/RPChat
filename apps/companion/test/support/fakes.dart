@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:companion/src/chat/blob_cache.dart';
 import 'package:companion/src/core/companion.dart';
 import 'package:companion/src/device/device_bridge.dart';
+import 'package:companion/src/location/location_service.dart';
 import 'package:companion/src/notify/notices.dart';
 import 'package:companion/src/pairing/pairing.dart';
 import 'package:companion/src/protocol/connection.dart';
@@ -84,7 +85,13 @@ class Harness {
   final Companion core;
   final Directory tmp;
 
-  static Future<Harness> create({bool paired = true, MemorySecretStore? secrets, MemoryDocStore? docs, FakeDesktop? desktop}) async {
+  static Future<Harness> create({
+    bool paired = true,
+    MemorySecretStore? secrets,
+    MemoryDocStore? docs,
+    FakeDesktop? desktop,
+    LocationService Function(MemoryDocStore docs)? location,
+  }) async {
     final d = desktop ?? await FakeDesktop.create();
     final s = secrets ?? MemorySecretStore();
     final docStore = docs ?? MemoryDocStore();
@@ -108,6 +115,7 @@ class Harness {
       device: dev,
       transport: FakeTransport(d),
       timings: testTimings,
+      location: location?.call(docStore),
     );
     return Harness._(d, s, docStore, n, dev, core, tmp);
   }

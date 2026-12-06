@@ -18,6 +18,9 @@ class Settings extends ChangeNotifier {
 
   /// Remind about to-do items when they are due (a notification with the item's shown title).
   bool todoReminders = true;
+  /// Let characters use this phone's location and geofences (the `location` ability). Off until
+  /// the user turns it on and grants the permission.
+  bool location = false;
 
   Future<void> load() async {
     final j = await _store.read('settings');
@@ -26,20 +29,23 @@ class Settings extends ChangeNotifier {
       appLock = j['appLock'] as bool? ?? false;
       desktopNotifications = j['desktopNotifications'] as bool? ?? true;
       todoReminders = j['todoReminders'] as bool? ?? true;
+      location = j['location'] as bool? ?? false;
     }
     notifyListeners();
   }
 
-  Future<void> update({bool? serviceEnabled, bool? appLock, bool? desktopNotifications, bool? todoReminders}) async {
+  Future<void> update({bool? serviceEnabled, bool? appLock, bool? desktopNotifications, bool? todoReminders, bool? location}) async {
     this.serviceEnabled = serviceEnabled ?? this.serviceEnabled;
     this.appLock = appLock ?? this.appLock;
     this.desktopNotifications = desktopNotifications ?? this.desktopNotifications;
     this.todoReminders = todoReminders ?? this.todoReminders;
+    this.location = location ?? this.location;
     await _store.write('settings', {
       'serviceEnabled': this.serviceEnabled,
       'appLock': this.appLock,
       'desktopNotifications': this.desktopNotifications,
       'todoReminders': this.todoReminders,
+      'location': this.location,
     });
     notifyListeners();
   }

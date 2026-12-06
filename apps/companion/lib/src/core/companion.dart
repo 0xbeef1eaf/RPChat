@@ -10,6 +10,8 @@ import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
 import '../chat/blob_cache.dart';
 import '../chat/chat_model.dart';
 import '../device/device_bridge.dart';
+import '../location/geofence_platform.dart';
+import '../location/location_service.dart';
 import '../notify/notices.dart';
 import '../pairing/pairing.dart';
 import '../protocol/connection.dart';
@@ -47,9 +49,11 @@ class Companion extends ChangeNotifier {
     this.transport = const WebSocketTransport(),
     this.timings = const ConnectionTimings(),
     int Function()? now,
+    LocationService? location,
   })  : chat = ChatModel(docs),
         settings = Settings(docs),
         todo = TodoModel(docs),
+        location = location ?? LocationService(docs: docs, now: now),
         _now = now ?? (() => DateTime.now().millisecondsSinceEpoch);
 
   final SecretStore secrets;
@@ -64,11 +68,13 @@ class Companion extends ChangeNotifier {
 
   /// The characters' to-do lists (`sdk.todo`), sent by the desktop.
   final TodoModel todo;
+  /// Home, geofences and the location permission (the `location` ability).
+  final LocationService location;
   final int Function() _now;
 
   late final Identity identity;
   late final PairingRepository _pairings = PairingRepository(secrets);
-  late final CallRouter calls = CallRouter(buildAbilities(AbilityContext(notifier: notifier, settings: settings, avatarFor: _avatarPathForRef, todo: todo)));
+  late final CallRouter calls = CallRouter(buildAbilities(AbilityContext(notifier: notifier, settings: settings, avatarFor: _avatarPathForRef, todo: todo, location: location)));
 
   DeviceInfo _info = const DeviceInfo(model: 'Android phone', appVersion: '0.0.0');
   Pairing? _pairing;
@@ -109,6 +115,9 @@ class Companion extends ChangeNotifier {
   Future<void> init() async {
     identity = await Identity.load(secrets);
     await settings.load();
+    location.enabled = () => settings.location;
+    location.onCrossing = _onCrossing;
+    await _safe(location.load, null);
     _pairing = await _pairings.load();
     await chat.load();
     await todo.load();
@@ -133,6 +142,8 @@ class Companion extends ChangeNotifier {
     for (final s in await _safe(device.takeQueuedStops, const <SafeStopSource>[])) {
       await safeStop(s);
     }
+    // Fences back with the OS after a reboot; crossings from while Dart was not running.
+    await _safe(location.start, null);
     final launch = await _safe(notifier.launchTap, null);
     if (launch != null) _onTap(launch);
   }
@@ -212,6 +223,8 @@ class Companion extends ChangeNotifier {
     _outbox = Outbox();
     await docs.clear();
     await settings.update(); // keep the settings
+    // The fences belonged to that desktop's characters; home stays.
+    await _safe(location.clearFences, null);
     await chat.clear();
     await todo.clear();
     await blobs.clear();
@@ -432,9 +445,18 @@ class Companion extends ChangeNotifier {
     await _sendReliable(SendFrame(seq: 0, sessionId: sessionId, clientMessageId: id, text: t));
   }
 
-  Future<void> sendEvent(EventData data) async {
+  /// Queues a reliable event. [at] is when it happened (default now); [id] makes a repeat of the
+  /// same happening a duplicate the desktop drops.
+  Future<void> sendEvent(EventData data, {int? at, String? id}) async {
     if (_pairing == null) return;
-    await _sendReliable(EventFrame(seq: 0, id: randomId('ev-'), data: data, at: _now()));
+    await _sendReliable(EventFrame(seq: 0, id: id ?? randomId('ev-'), data: data, at: at ?? _now()));
+  }
+
+  /// A geofence crossing: a reliable event with no coordinates, at the time the OS saw it. The
+  /// id comes from the native queue entry, so a crossing re-read after a crash is not sent twice.
+  Future<void> _onCrossing(GeofenceCrossing c) async {
+    if (_pairing == null) return;
+    await sendEvent(GeofenceEventData(id: c.id, transition: c.transition, at: c.at), at: c.at, id: 'geo-${c.key}');
   }
 
   Future<void> pressButton(String messageId, String buttonId) =>
@@ -503,6 +525,8 @@ class Companion extends ChangeNotifier {
     _updatePresence(_presence.copyWith(foreground: fg));
     if (!fg || was) return;
     kick();
+    // The user may be back from the system settings with a different location permission.
+    unawaited(_refreshLocationAccess());
     // The desktop skips stream.delta while the phone is in the background: catch up.
     if (online && _syncRequestId == null) unawaited(_requestSync(chat.cursor));
   }
@@ -541,6 +565,46 @@ class Companion extends ChangeNotifier {
 
   Future<void> setDesktopNotifications(bool on) => settings.update(desktopNotifications: on);
 
+  /// The location switch. Off removes every geofence. Either way the desktop hears at once: the
+  /// connection starts over so `hello` lists the abilities again.
+  Future<void> setLocationEnabled(bool on) async {
+    final was = location.available;
+    await settings.update(location: on);
+    if (on) {
+      await _safe(location.restore, null);
+    } else {
+      await _safe(location.clearFences, null);
+    }
+    if (location.available != was) await _rehello();
+  }
+
+  Future<void> _refreshLocationAccess() async {
+    final was = location.available;
+    final wasAlways = location.access;
+    await location.refreshAccess();
+    if (location.access != wasAlways) await _safe(location.restore, null);
+    if (location.available != was) await _rehello();
+  }
+
+  /// Location permission asked from the Settings screen.
+  Future<void> requestLocationPermission({bool background = false}) async {
+    final was = location.available;
+    if (background) {
+      await location.requestBackground();
+    } else {
+      await location.requestForeground();
+    }
+    if (location.available != was) await _rehello();
+  }
+
+  /// Reconnects so the next `hello` carries the current abilities.
+  Future<void> _rehello() async {
+    if (_conn == null || _pairing == null) return;
+    await _stopConnection();
+    _connect();
+    notifyListeners();
+  }
+
   Future<void> _applyService() async {
     final on = _pairing != null && settings.serviceEnabled;
     await _safe(() => device.setServiceRunning(on), null);
@@ -555,6 +619,7 @@ class Companion extends ChangeNotifier {
     }
     unawaited(_conn?.stop());
     unawaited(_navigation.close());
+    location.dispose();
     unawaited(blobs.close());
     super.dispose();
   }

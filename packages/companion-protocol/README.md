@@ -133,7 +133,7 @@ A message in `sync.batch` has the visible fields of the desktop's `ChatMessage`:
 `role`, `content`, `createdAt`, `kind?`, `origin?`, `turnId?`, `via?`, `sentVia?`,
 `error?: { message }`, `buttons?: [{ id, label }]` (up to 8), `truncated?`, and `clientMessageId?` (on a user message that came from a phone's `send`: the id that phone chose, so it can swap its pending copy for the real one).
 
-### Events (M1)
+### Events
 
 The `data` of an event is checked against `schema/events.json`, by event name.
 
@@ -144,6 +144,7 @@ The `data` of an event is checked against `schema/events.json`, by event name.
 | `safe-stop` | `{ source: "app" \| "notification" \| "tile" }`: the Stop button. |
 | `presence` | `{ foreground, chatVisible, screenOn, battery? }`: a change that must arrive even late. |
 | `todo-action` | `{ characterRef, id, action: "done" \| "snooze" \| "decline" \| "open" }`: the user acted on a to-do item (`sdk.todo`). |
+| `geofence` | `{ id, transition: "enter" \| "exit" \| "dwell", at }`: the phone crossed a geofence (M2). `id` is `<characterRef>:<id>`. `at` is when the OS saw it, also the frame's `at`. Never any coordinates. |
 
 The `presence` frame is the live state, and the latest one wins. The `presence` event is for a
 change that happened offline and must still be delivered.
@@ -217,7 +218,7 @@ Avatars (and later photos) are fetched in chunks:
 3. After a reconnect, the phone asks again from the bytes it already has (`offset`).
 4. On failure, the desktop sends one chunk with `error`, empty `data` and `last: true`.
 
-## Abilities (M1)
+## Abilities
 
 A `call` names an `ability` and a `method`. The phone lists the abilities the user switched on in
 `hello.abilities`. A call to an ability that is not listed fails on the desktop with
@@ -269,6 +270,38 @@ Times are ISO 8601. Answer `{ ok: true, value: { ok: true } }`, or `INVALID_ARGU
   and also when it refuses an action (the item is gone, no snoozes left).
 - A `webcam` item needs the desktop webcam: do not tick it on the phone.
 
+### `location` (M2)
+
+The phone's position, distances and geofences, for `sdk.location` (design §6.1, §6.3). The phone
+offers `location` only while its Location switch is on and Android allows location.
+
+Every fence id is `<characterRef>:<id>` (the protocol's `GeofenceId`). The desktop adds the prefix
+and drops anything from another character. Coordinates of "home" and "here" never leave the phone.
+
+| `method` | `args` | `value` |
+|---|---|---|
+| `current` | `{ round }`: decimals, 0–5 (3 ≈ 100 m) | `{ lat, lon, accuracyM, at }`. Rounded on the phone. `accuracyM` is never finer than the rounding. `at` is the fix time (ms). |
+| `distanceFrom` | `{ from: "home" }`, `{ from: "here", characterRef }` or `{ from: "fence", id }` | `{ km }`, to 0.1, worked out on the phone. "here" is the centre of that character's newest "here" fence. |
+| `geofenceAdd` | `{ id, characterRef, center: "home" \| "here" \| { lat, lon }, radiusM, on: [...], dwellMs?, expiresAt? }` | `{ fence, evicted: [ids] }`. Adding an existing id replaces it. |
+| `geofenceRemove` | `{ id }` | `{ removed }` |
+| `geofenceList` | `{ characterRef }` | `{ fences: [fence] }`, that character's only. |
+
+A `fence` is `{ id, center: "home" | "here" | { lat, lon }, radiusM, on, dwellMs | null, expiresAt | null, addedAt }`
+(times in ms).
+
+- `radiusM` is 150 to 100000. `dwellMs` (default 300000) applies when `on` has `dwell`. `expiresAt`
+  is epoch ms in the future.
+- The phone keeps at most 90 fences across all characters, and drops the oldest first. Expired fences
+  go on their own.
+- The OS watches the fences (Android Geofencing API). A crossing raises the reliable `geofence` event.
+  The event id is fixed per crossing, so a crossing read twice after a crash is dropped by the
+  desktop (rule 8).
+- Errors: `PERMISSION_DENIED` when location is off on the phone, or `details.reason: "permission"`
+  (no Android permission) or `"background-location"` (fences need "Allow all the time").
+  `CAPABILITY_FAILED` with `details.reason`: `"no-home"`, `"no-here"`, `"location-off"`, `"timeout"`,
+  `"too-many"`. `NOT_FOUND` for an unknown fence in `distanceFrom`. `INVALID_ARGUMENT` for bad args.
+- The desktop waits 30 s (`call.timeoutMs`): a fresh fix can take a while.
+
 ### Events the desktop acts on
 
 | `event` | What the desktop does |
@@ -278,6 +311,7 @@ Times are ISO 8601. Answer `{ ok: true, value: { ok: true } }`, or `INVALID_ARGU
 | `safe-stop` | Stops every toy and all media, hushes every character for 15 minutes, and raises `safe-stop` `{ by: "phone", at, source, device }` for every character. |
 | `presence` | Updates the device's presence, unless a newer one already arrived. |
 | `todo-action` | Applies the action to the character's to-do list as the user on the phone and raises `todo-done` / `todo-snoozed` / `todo-declined` / `todo-opened` `{ characterRef, id, by: "phone", device, … }`. A refused action is dropped and the list is sent again. |
+| `geofence` | Raises `geofence` `{ characterRef, id, transition, at, device }` for that character only, with the prefix taken off `id`. A crossing for a character that is gone is dropped. |
 
 `send` raises `message-received` `{ characterRef, channel: <device name>, kind: "companion", text, photos: [] }`
 and goes into the chat with `via: { kind: "companion", channel: <device name> }`.

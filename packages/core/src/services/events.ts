@@ -15,6 +15,7 @@ export const HOST_EVENT_NAMES: readonly HostEventName[] = [
   'call-started', 'call-ended', 'screen-share-started', 'screen-share-ended', 'camera-started', 'camera-ended',
   'toy-connected', 'toy-disconnected',
   'todo-declined', 'todo-done', 'todo-opened', 'todo-snoozed',
+  'geofence',
   'safe-stop',
 ];
 /**
@@ -27,6 +28,7 @@ export const INTERACTION_EVENTS: ReadonlySet<string> = new Set([
   'voice-heard', 'app-started', 'web-callback',
   'message-button', 'notify-action', 'tray-action',
   'todo-declined', 'todo-done', 'todo-opened', 'todo-snoozed',
+  'geofence',
   'safe-stop',
 ]);
 export const SUBSCRIPTIONS_PER_SESSION = 30;

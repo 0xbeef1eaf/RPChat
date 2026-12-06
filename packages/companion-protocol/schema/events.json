@@ -55,6 +55,17 @@
         "id": { "description": "The item id.", "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,64}$" },
         "action": { "$ref": "defs.json#/$defs/TodoActionKind" }
       }
+    },
+    "geofence": {
+      "description": "The phone crossed one of a character's geofences. No coordinates, ever.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "transition", "at"],
+      "properties": {
+        "id": { "$ref": "defs.json#/$defs/GeofenceId" },
+        "transition": { "$ref": "defs.json#/$defs/GeofenceTransition" },
+        "at": { "$ref": "defs.json#/$defs/Timestamp" }
+      }
     }
   }
 }
