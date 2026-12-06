@@ -433,11 +433,19 @@ void main() {
         'volume': 0.3,
       });
       expect(r, containsPair('volume', 0.3));
-      await pumpEventQueue();
-      audio.live.firstWhere((p) => p.playing).complete();
-      await pumpEventQueue();
-      audio.live.firstWhere((p) => p.playing).complete();
-      await pumpEventQueue();
+      // Each step waits for the event it causes: the next track's player may start before the
+      // last one is disposed, so the newest playing player is the one to finish.
+      Future<void> until(int count) async {
+        for (var i = 0; i < 500 && names().length < count; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+        }
+      }
+
+      await until(1);
+      audio.live.lastWhere((p) => p.playing).complete();
+      await until(2);
+      audio.live.lastWhere((p) => p.playing).complete();
+      await until(3);
       expect(names(), [
         'audio-track {"playId":"pl","index":0}',
         'audio-track {"playId":"pl","index":1}',
