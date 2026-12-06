@@ -157,6 +157,10 @@ export interface PlayAudioOptions {
    * (or forever with `loop`). Combine with `loop` to fill the whole time.
    */
   durationMs?: number;
+  /** Fade to silence over the last this-many ms of the sound (on a phone: of `durationMs` when set). */
+  fadeOutMs?: number;
+  /** `"phone"` or a paired device's id or name plays it on that phone (`companion/phone-audio.ts`). */
+  device?: 'desktop' | 'phone' | string;
 }
 
 /** What the audio page plays with: the sdk options plus the fades of a `sdk.media.playPlaylist` crossfade (host only). */

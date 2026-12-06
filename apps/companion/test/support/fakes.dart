@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' hide Platform;
 
+import 'package:companion/src/audio/audio_platform.dart';
 import 'package:companion/src/chat/blob_cache.dart';
 import 'package:companion/src/core/companion.dart';
 import 'package:companion/src/device/device_bridge.dart';
@@ -186,6 +187,7 @@ class Harness {
     bool ios = false,
     PhoneSensors? sensors,
     HealthSource? health,
+    AudioPlatform? audio,
   }) async {
     final d = desktop ?? await FakeDesktop.create();
     final s = secrets ?? MemorySecretStore();
@@ -219,6 +221,7 @@ class Harness {
       transport: FakeTransport(d),
       timings: testTimings,
       location: location?.call(docStore),
+      audio: audio,
     );
     return Harness._(d, s, docStore, n, dev, core, tmp, phone);
   }

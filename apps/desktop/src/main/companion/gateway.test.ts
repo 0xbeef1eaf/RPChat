@@ -1131,3 +1131,117 @@ describe('calendar', () => {
     await created;
   });
 });
+
+describe('blob offers', () => {
+  const fetchBlob = async (phone: FakePhone, id: string): Promise<{ data?: Uint8Array; mime?: string; error?: string }> => {
+    phone.send({ t: 'blob.request', id });
+    const asm = new BlobAssembler();
+    let out: Uint8Array | null = null;
+    let mime: string | undefined;
+    while (!out) {
+      const c = await phone.next('blob.chunk', (f) => f.id === id);
+      if (c.error) return { error: c.error.code };
+      mime ??= c.mime;
+      out = asm.add(c);
+    }
+    return { data: out, ...(mime ? { mime } : {}) };
+  };
+
+  it('serves an offered file under its id until it expires or is withdrawn, never as a path', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    const file = path.join(r.dir, 'song.mp3');
+    const bytes = new Uint8Array(100_000).map((_, i) => (i * 7) % 256);
+    fs.writeFileSync(file, bytes);
+    const id = r.gw.offerBlob(file, 'audio/mpeg', 60_000);
+    expect(id).toMatch(/^offer:[0-9a-f-]{36}$/);
+    expect(await fetchBlob(phone, id)).toEqual({ data: bytes, mime: 'audio/mpeg' });
+    // A path or a made-up offer id reaches nothing; an offer: id never falls back to deps.blob.
+    expect((await fetchBlob(phone, 'offer:avatar:p/velvet')).error).toBe('NOT_FOUND');
+    expect((await fetchBlob(phone, file.slice(1, 120))).error).toBe('NOT_FOUND');
+
+    const withdrawn = r.gw.offerBlob(file, undefined, 60_000);
+    expect(r.gw.withdrawBlob(withdrawn)).toBe(true);
+    expect((await fetchBlob(phone, withdrawn)).error).toBe('NOT_FOUND');
+
+    // Later than the TTL: gone.
+    const start = Date.now();
+    r.deps.now = () => start + 61_000;
+    expect((await fetchBlob(phone, id)).error).toBe('NOT_FOUND');
+    delete r.deps.now;
+  });
+
+  it('serves a device-bound offer only to that device, and a vanished file is NOT_FOUND', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    const file = path.join(r.dir, 'tts.wav');
+    fs.writeFileSync(file, 'RIFF');
+    const mine = r.gw.offerBlob(file, 'audio/wav', 60_000, phone.deviceId);
+    const theirs = r.gw.offerBlob(file, 'audio/wav', 60_000, 'dev-Other');
+    expect((await fetchBlob(phone, mine)).data).toEqual(new Uint8Array(Buffer.from('RIFF')));
+    expect((await fetchBlob(phone, theirs)).error).toBe('NOT_FOUND');
+    fs.rmSync(file);
+    expect((await fetchBlob(phone, mine)).error).toBe('NOT_FOUND');
+  });
+});
+
+describe('phone events for other modules', () => {
+  it('forwards audio events to listeners, with the device, until they unsubscribe', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    const seen: Array<{ device: string; name: string; data: unknown }> = [];
+    const off = r.gw.onPhoneEvent((e) => seen.push({ device: e.device.name, name: e.name, data: e.data }));
+    phone.send({ t: 'event', id: 'a1', name: 'audio-track', data: { playId: 'pl', index: 1 }, at: Date.now() });
+    phone.send({ t: 'event', id: 'a3', name: 'audio-ended', data: { playId: 'pl', reason: 'headphones' }, at: Date.now() });
+    phone.send({ t: 'event', id: 'a4', name: 'safe-stop', data: { source: 'app' }, at: Date.now() });
+    await until(() => r.stops.length === 1);
+    expect(seen).toEqual([
+      { device: 'Pixel 9', name: 'audio-track', data: { playId: 'pl', index: 1 } },
+      { device: 'Pixel 9', name: 'audio-ended', data: { playId: 'pl', reason: 'headphones' } },
+    ]);
+    off();
+    phone.send({ t: 'event', id: 'a5', name: 'audio-track', data: { playId: 'pl', index: 2 }, at: Date.now() });
+    await until(() => phone.outbox.pendingCount === 0);
+    expect(seen).toHaveLength(2);
+    expect(r.gw.resolveDevice('phone')).toEqual({ id: phone.deviceId, name: 'Pixel 9' });
+  });
+
+  it('plays a file on the phone end to end: offer, fetch, check the hash, events', async () => {
+    const { PhoneAudio } = await import('./phone-audio.js');
+    const { createHash } = await import('node:crypto');
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    phone.terminate();
+    await until(() => r.gw.presenceDevices().every((d) => !d.online));
+    expect(await phone.connect(r.port, r.key.publicKey)).toBe('open');
+    phone.hello({ abilities: ['notifications', 'audio'] });
+    await phone.next('welcome');
+    const file = path.join(r.dir, 'whisper.ogg');
+    fs.writeFileSync(file, 'OggS-whisper');
+    const audio = new PhoneAudio({ gateway: () => r.gw, logger: silent });
+    const ended: string[] = [];
+    const playing = audio.play('phone', [{ file }], { volume: 0.3 }, { onEnded: (why) => ended.push(why) }, 'play');
+    const call = await phone.next('call');
+    expect(call).toMatchObject({ ability: 'audio', method: 'play', args: { volume: 0.3, track: { size: 12, mime: 'audio/ogg' } } });
+    const track = call.args.track as { blob: string; sha256: string };
+    phone.send({ t: 'blob.request', id: track.blob });
+    const asm = new BlobAssembler();
+    let got: Uint8Array | null = null;
+    while (!got) got = asm.add(await phone.next('blob.chunk'));
+    expect(createHash('sha256').update(got).digest('hex')).toBe(track.sha256);
+    phone.send({ t: 'result', id: call.id, ok: true, value: { playing: true, volume: 0.3, route: 'headphones' } });
+    const started = await playing;
+    expect(started).toMatchObject({ device: 'Pixel 9', route: 'headphones' });
+    phone.send({ t: 'event', id: 'e-end', name: 'audio-ended', data: { playId: started.playId, reason: 'ended' }, at: Date.now() });
+    await until(() => ended.length === 1);
+    expect(ended).toEqual(['ended']);
+    // Over: the offer is withdrawn.
+    phone.send({ t: 'blob.request', id: track.blob });
+    expect((await phone.next('blob.chunk')).error?.code).toBe('NOT_FOUND');
+    audio.dispose();
+  });
+});

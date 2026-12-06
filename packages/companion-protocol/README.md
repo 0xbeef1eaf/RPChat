@@ -154,6 +154,8 @@ The `data` of an event is checked against `schema/events.json`, by event name.
 | `geofence` | `{ id, transition: "enter" \| "exit" \| "dwell", at }`: the phone crossed a geofence (M2). `id` is `<characterRef>:<id>`. `at` is when the OS saw it, also the frame's `at`. Never any coordinates. |
 | `calendar-edit` | `{ characterRef, kind: "block" \| "override", id?, change }`: an edit on the Calendar screen (see `calendar` below). |
 | `calendar-answer` | `{ characterRef, eventId, answerId }`: a tap on one of an event's answers. |
+| `audio-track` | `{ playId, index }`: a track of an `audio.play` or `audio.playlist` call started (0 is the first). |
+| `audio-ended` | `{ playId, reason }`: that call is over. `reason` is `ended`, `stopped`, `timeout`, `error` or `headphones`. |
 
 The `presence` frame is the live state, and the latest one wins. The `presence` event is for a
 change that happened offline and must still be delivered.
@@ -252,13 +254,17 @@ String lengths count UTF-16 code units, as in JavaScript and Dart.
 
 ### Blobs
 
-Avatars (and later photos) are fetched in chunks:
+Avatars, offered files (audio) and later photos are fetched in chunks:
 
 1. The phone sends `blob.request { id, offset? }`.
 2. The desktop answers with `blob.chunk` frames in order. Each has the byte `offset`, the `total`
    size, and up to 32768 bytes as standard base64. The final one has `last: true`.
 3. After a reconnect, the phone asks again from the bytes it already has (`offset`).
 4. On failure, the desktop sends one chunk with `error`, empty `data` and `last: true`.
+
+Blob ids: `avatar:<characterRef>` for the default avatars in `welcome`, and `offer:<uuid>` for a file
+the desktop offered for one call (`CompanionGateway.offerBlob`). An offer works for one device and
+until it expires or the call ends; after that it is `NOT_FOUND`. An `offer:` id never names a path.
 
 ## Abilities
 
@@ -420,6 +426,35 @@ Other refusals carry `details.reason` too: `ability-off`, `on-call`, `policy-acc
 - **Stop** on the phone (and panic hide) also undoes these locally: vibration off, overlay down, its
   Do Not Disturb ended, wallpapers restored, a ringing alarm silenced.
 
+### `audio.play`, `audio.playlist`, `audio.stop`, `audio.status`
+
+Pack audio and the character's voice (`sdk.media.playAudio` / `playPlaylist` and `sdk.voice.speak`
+with `{ device: "phone" }`).
+
+A track is `{ blob, sha256, size, mime? }`: an `offer:` blob id, the file's SHA-256 (64 lowercase hex
+digits) and size, and its MIME type. The phone keeps files by hash: it fetches the blob only when it
+does not have that hash, and refuses data whose hash does not match.
+
+| Method | `args` | `value` |
+|---|---|---|
+| `play` | `playId`, `track`, `volume?` (0..1), `loop?`, `fadeInMs?`, `fadeOutMs?` (0..30000), `durationMs?` | `{ playing: true, playId, volume, route: "headphones" \| "speaker" }` |
+| `playlist` | `playId`, `tracks` (1..200), `volume?`, `loop?`, `crossfadeMs?` (0..12000) | the same |
+| `stop` | `playId?` (none: everything) | `{ stopped: <count> }` |
+| `status` | `{}` | `{ plays: [{ playId, index, count }], headphones, ringer, speakerAllowed, volumeCap, driving }` |
+
+- `play` and `playlist` answer once the first track plays, so the desktop waits up to 90 s (the
+  download). Later playlist tracks download while earlier ones play.
+- `volume` is capped by the user's setting; `value.volume` is what it plays at.
+- `fadeOutMs` fades over the end of `durationMs` when set, else of the file. `durationMs` ends the
+  play with `reason: "timeout"`.
+- Refusals: `PERMISSION_DENIED` when switched off, or while driving (`details.reason: "driving"`);
+  `CAPABILITY_FAILED` with `details.reason` `"headphones"` (no headphones, speaker not allowed),
+  `"silent"` (silent or vibrate mode without headphones), `"busy"` (4 plays already),
+  `"fetch-failed"`, `"hash-mismatch"` or `"player"`.
+- The phone sends `audio-track` for each track that starts and `audio-ended` once at the end. Stop on
+  the phone ends every play with `stopped`. Headphones going away end them with `headphones`, unless
+  the user allows the speaker.
+
 ### Events the desktop acts on
 
 | `event` | What the desktop does |
@@ -432,6 +467,7 @@ Other refusals carry `details.reason` too: `ability-off`, `on-call`, `policy-acc
 | `geofence` | Raises `geofence` `{ characterRef, id, transition, at, device }` for that character only, with the prefix taken off `id`. A crossing for a character that is gone is dropped. |
 | `calendar-edit` | Raises `calendar-edit` `{ characterRef, kind, id?, change, by: "phone", device }` for that character. Unknown characters are dropped. |
 | `calendar-answer` | Raises `calendar-answer` `{ characterRef, eventId, id: answerId, label, title, by: "phone", device }`. Unknown events, hidden events and unknown answers are dropped. |
+| `audio-track`, `audio-ended` | Passed to `onPhoneEvent` listeners: `phone-audio.ts` raises `media-track`, `media-closed` and `media-playlist-ended` with `device`. Events for a play the desktop no longer knows are dropped. |
 
 `send` raises `message-received` `{ characterRef, channel: <device name>, kind: "companion", text, photos: [] }`
 and goes into the chat with `via: { kind: "companion", channel: <device name> }`.

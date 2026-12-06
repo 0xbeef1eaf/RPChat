@@ -16,6 +16,10 @@
  * Once a model is installed, a missing binary or an unknown model name is an error rather than a
  * silent drop back to step 3 — installing a model is deliberate, and a character quietly speaking
  * in espeak's robot voice hides the problem.
+ *
+ * `speak(text, { device: "phone" })` synthesises here the same way and plays the file on a paired
+ * phone (`companion/phone-audio.ts`), under the phone's audio rules. Only steps that write a file
+ * can do that: a `tts` template without `{file}`, and the window's speechSynthesis, fail instead.
  */
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
@@ -33,6 +37,8 @@ import { joinAudio, splitForSynthesis, writeWavFile } from './voice-engine.js';
 import type { QwenRunner } from './qwen-engine.js';
 import { qwenProfileFor } from './qwen-engine.js';
 import { PhraseListener, parseListenFor } from './voice-listen.js';
+import type { PhonePlayListener, PhonePlayOptions, PhonePlayResult, PhoneTrack } from '../companion/phone-audio.js';
+import { deviceOption } from './media.js';
 import {
   QWEN_TTS_BINARY,
   QWEN_TTS_ENV,
@@ -88,6 +94,11 @@ export interface VoiceHandlerDeps {
   /** Injectable for tests (`listenFor`'s clock and pause). */
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  /** Plays speech on a paired phone (`{ device: "phone" }`). Absent: such calls fail with `no-device`. */
+  phone?: {
+    play(device: string, tracks: PhoneTrack[], options: PhonePlayOptions, listener: PhonePlayListener, kind: 'play' | 'playlist'): Promise<PhonePlayResult>;
+    stop(playId: string): Promise<void>;
+  };
 }
 
 export function speechSynthesisScript(text: string, rate: number | undefined, voice: string | undefined): string {
@@ -153,7 +164,7 @@ async function readEngineMarker(dir: string): Promise<string | undefined> {
 
 export class VoiceHandler implements CapabilityHandler {
   readonly moduleId = 'voice';
-  private current: { abort: AbortController; itemId?: string } | undefined;
+  private current: { abort: AbortController; itemId?: string; device?: string; deviceName?: string; phonePlayId?: string } | undefined;
   private cache: { at: number; models: VoiceModel[] } | undefined;
 
   private readonly phrases: PhraseListener;
@@ -171,8 +182,7 @@ export class VoiceHandler implements CapabilityHandler {
   async invoke(method: string, args: Json[], context: ActionContext): Promise<Json | void> {
     switch (method) {
       case 'speak':
-        await this.speak(args[0], asObject(args[1]), context);
-        return;
+        return (await this.speak(args[0], asObject(args[1]), context)) as Json | void;
       case 'stop':
         await this.stop();
         return;
@@ -189,7 +199,15 @@ export class VoiceHandler implements CapabilityHandler {
     }
   }
 
-  private async speak(textArg: unknown, opts: Record<string, unknown>, context: ActionContext): Promise<void> {
+  private async speak(textArg: unknown, opts: Record<string, unknown>, context: ActionContext): Promise<{ device: string } | void> {
+    const device = deviceOption(opts.device);
+    if (device && !this.deps.phone) throw new RpError('CAPABILITY_FAILED', 'No phone companion in this app', { reason: 'no-device' });
+    await this.speakAnywhere(textArg, opts, context, device);
+    const name = this.current?.deviceName;
+    if (device && name) return { device: name };
+  }
+
+  private async speakAnywhere(textArg: unknown, opts: Record<string, unknown>, context: ActionContext, device: string | undefined): Promise<void> {
     if (typeof textArg !== 'string' || textArg.trim().length === 0) throw new RpError('INVALID_ARGUMENT', 'text must be a non-empty string');
     const text = textArg.trim().slice(0, VOICE_TEXT_MAX);
     const rate = typeof opts.rate === 'number' && opts.rate > 0 ? Math.min(4, opts.rate) : undefined;
@@ -197,7 +215,7 @@ export class VoiceHandler implements CapabilityHandler {
     const wait = opts.wait === true;
     await this.stop();
     const abort = new AbortController();
-    this.current = { abort };
+    this.current = { abort, ...(device ? { device } : {}) };
 
     // 1. The user's own command template is the escape hatch and outranks everything.
     const userTpl = this.deps.commands.userTemplate ? await this.deps.commands.userTemplate('tts') : undefined;
@@ -212,6 +230,7 @@ export class VoiceHandler implements CapabilityHandler {
     if (isConfigured(tpl)) return this.speakWithTemplate(tpl, { text, rate, voice }, wait, abort);
 
     // 4. The hidden audio window's speechSynthesis.
+    if (device) throw new RpError('CAPABILITY_FAILED', 'Speech on the phone needs a voice model or a tts command that writes {file}', { reason: 'no-tts-file' });
     const win = this.deps.audioWindow();
     await win.whenReady();
     const ok = await win.runScript?.(speechSynthesisScript(text, rate, voice));
@@ -229,6 +248,9 @@ export class VoiceHandler implements CapabilityHandler {
     abort: AbortController,
   ): Promise<void> {
     const writesFile = tpl.command.includes('{file}');
+    if (this.current?.device && !writesFile) {
+      throw new RpError('CAPABILITY_FAILED', 'Speech on the phone needs a tts command that writes {file}', { reason: 'no-tts-file', template: 'tts' });
+    }
     const file = path.join(this.deps.ttsDir, `${randomUUID()}.wav`);
     if (writesFile) await fs.mkdir(this.deps.ttsDir, { recursive: true });
     const substitutions: Record<string, string> = {
@@ -459,6 +481,8 @@ export class VoiceHandler implements CapabilityHandler {
   }
 
   private async play(file: string, wait: boolean, abort: AbortController): Promise<void> {
+    const device = this.current?.device;
+    if (device) return this.playOnPhone(device, file, wait, abort);
     const win = this.deps.audioWindow();
     await win.whenReady();
     const id = `tts-${randomUUID()}`;
@@ -491,11 +515,45 @@ export class VoiceHandler implements CapabilityHandler {
     } else void done.then(cleanup);
   }
 
+  /**
+   * Plays the synthesised file on a phone. The phone has fetched the whole file once the call
+   * resolves, so it is deleted then; with `wait`, this also waits for the phone to finish.
+   */
+  private async playOnPhone(device: string, file: string, wait: boolean, abort: AbortController): Promise<void> {
+    const phone = this.deps.phone!;
+    let ended!: () => void;
+    const done = new Promise<void>((resolve) => (ended = resolve));
+    let started: PhonePlayResult;
+    try {
+      started = await phone.play(device, [{ file }], {}, { onEnded: () => ended() }, 'play');
+    } finally {
+      await fs.rm(file, { force: true }).catch(() => undefined);
+    }
+    if (abort.signal.aborted) {
+      await phone.stop(started.playId);
+      return;
+    }
+    if (this.current?.abort === abort) {
+      this.current.phonePlayId = started.playId;
+      this.current.deviceName = started.device;
+    }
+    if (!wait) return;
+    abort.signal.addEventListener('abort', () => ended(), { once: true });
+    const t = setTimeout(() => ended(), 120_000);
+    t.unref?.();
+    await done;
+    clearTimeout(t);
+  }
+
   private async stop(): Promise<void> {
     const current = this.current;
     this.current = undefined;
     if (!current) return;
     current.abort.abort();
+    if (current.phonePlayId) {
+      await this.deps.phone?.stop(current.phonePlayId);
+      return;
+    }
     const win = this.deps.audioWindow();
     if (current.itemId && !win.isDestroyed()) win.send({ type: 'close', id: current.itemId });
     await win.runScript?.('(function(){try{if(window.speechSynthesis)speechSynthesis.cancel();}catch(e){}})();').catch(() => undefined);

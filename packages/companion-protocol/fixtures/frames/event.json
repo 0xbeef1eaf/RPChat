@@ -138,6 +138,28 @@
         "answerId": "done"
       },
       "at": 1765044080000
+    },
+    {
+      "t": "event",
+      "seq": 15,
+      "id": "ev-audio-1",
+      "name": "audio-track",
+      "data": {
+        "playId": "pl-1",
+        "index": 2
+      },
+      "at": 1765044050000
+    },
+    {
+      "t": "event",
+      "seq": 16,
+      "id": "ev-audio-2",
+      "name": "audio-ended",
+      "data": {
+        "playId": "pl-1",
+        "reason": "headphones"
+      },
+      "at": 1765044060000
     }
   ],
   "invalid": [
@@ -317,6 +339,34 @@
         "data": {
           "characterRef": "velvet/velvet",
           "eventId": "x"
+        },
+        "at": 1
+      }
+    },
+    {
+      "why": "audio-track index is negative",
+      "frame": {
+        "t": "event",
+        "seq": 7,
+        "id": "e",
+        "name": "audio-track",
+        "data": {
+          "playId": "pl-1",
+          "index": -1
+        },
+        "at": 1
+      }
+    },
+    {
+      "why": "audio-ended reason is not in the enum",
+      "frame": {
+        "t": "event",
+        "seq": 7,
+        "id": "e",
+        "name": "audio-ended",
+        "data": {
+          "playId": "pl-1",
+          "reason": "paused"
         },
         "at": 1
       }

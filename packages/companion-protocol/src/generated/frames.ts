@@ -47,8 +47,8 @@ export const MESSAGE_KIND_VALUES: readonly MessageKind[] = ['text', 'emote'];
 export type MessageOrigin = 'llm' | 'behaviour' | 'timer' | 'event' | 'routine' | 'greeting';
 export const MESSAGE_ORIGIN_VALUES: readonly MessageOrigin[] = ['llm', 'behaviour', 'timer', 'event', 'routine', 'greeting'];
 
-export type EventName = 'button' | 'notify-action' | 'safe-stop' | 'presence' | 'todo-action' | 'geofence' | 'calendar-edit' | 'calendar-answer';
-export const EVENT_NAME_VALUES: readonly EventName[] = ['button', 'notify-action', 'safe-stop', 'presence', 'todo-action', 'geofence', 'calendar-edit', 'calendar-answer'];
+export type EventName = 'button' | 'notify-action' | 'safe-stop' | 'presence' | 'todo-action' | 'geofence' | 'calendar-edit' | 'calendar-answer' | 'audio-track' | 'audio-ended';
+export const EVENT_NAME_VALUES: readonly EventName[] = ['button', 'notify-action', 'safe-stop', 'presence', 'todo-action', 'geofence', 'calendar-edit', 'calendar-answer', 'audio-track', 'audio-ended'];
 
 /** What the user did with a to-do item (sdk.todo). */
 export type TodoActionKind = 'done' | 'snooze' | 'decline' | 'open';
@@ -65,6 +65,10 @@ export const CALENDAR_EDIT_KIND_VALUES: readonly CalendarEditKind[] = ['block', 
 
 export type SafeStopSource = 'app' | 'notification' | 'tile';
 export const SAFE_STOP_SOURCE_VALUES: readonly SafeStopSource[] = ['app', 'notification', 'tile'];
+
+/** Why phone audio stopped: it ran out, the desktop stopped it, its durationMs ran out, it failed, or the headphones went away. */
+export type AudioEndReason = 'ended' | 'stopped' | 'timeout' | 'error' | 'headphones';
+export const AUDIO_END_REASON_VALUES: readonly AudioEndReason[] = ['ended', 'stopped', 'timeout', 'error', 'headphones'];
 
 /** What told the phone it is driving: activity recognition, or speed from location. */
 export type DrivingSource = 'activity' | 'speed';
@@ -253,6 +257,18 @@ export interface CalendarAnswerEventData {
   characterRef: string;
   eventId: Id;
   answerId: ButtonId;
+}
+
+/** A track of an audio.play or audio.playlist call started (index 0 is the first). */
+export interface AudioTrackEventData {
+  playId: Id;
+  index: number;
+}
+
+/** An audio.play or audio.playlist call is over. */
+export interface AudioEndedEventData {
+  playId: Id;
+  reason: AudioEndReason;
 }
 
 /** The JSON inside the pairing QR code. */
@@ -485,6 +501,8 @@ export interface EventDataMap {
   'geofence': GeofenceEventData;
   'calendar-edit': CalendarEditEventData;
   'calendar-answer': CalendarAnswerEventData;
+  'audio-track': AudioTrackEventData;
+  'audio-ended': AudioEndedEventData;
 }
 
 /** Any frame. Switch on `t`. */
@@ -647,7 +665,9 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           "todo-action",
           "geofence",
           "calendar-edit",
-          "calendar-answer"
+          "calendar-answer",
+          "audio-track",
+          "audio-ended"
         ]
       },
       TodoActionKind: {
@@ -686,6 +706,17 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           "app",
           "notification",
           "tile"
+        ]
+      },
+      AudioEndReason: {
+        description: "Why phone audio stopped: it ran out, the desktop stopped it, its durationMs ran out, it failed, or the headphones went away.",
+        type: "string",
+        enum: [
+          "ended",
+          "stopped",
+          "timeout",
+          "error",
+          "headphones"
         ]
       },
       DrivingSource: {
@@ -1250,6 +1281,42 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           },
           answerId: {
             $ref: "defs.json#/$defs/ButtonId"
+          }
+        }
+      },
+      "audio-track": {
+        description: "A track of an audio.play or audio.playlist call started (index 0 is the first).",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "playId",
+          "index"
+        ],
+        properties: {
+          playId: {
+            $ref: "defs.json#/$defs/Id"
+          },
+          index: {
+            type: "integer",
+            minimum: 0,
+            maximum: 199
+          }
+        }
+      },
+      "audio-ended": {
+        description: "An audio.play or audio.playlist call is over.",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "playId",
+          "reason"
+        ],
+        properties: {
+          playId: {
+            $ref: "defs.json#/$defs/Id"
+          },
+          reason: {
+            $ref: "defs.json#/$defs/AudioEndReason"
           }
         }
       }
