@@ -399,9 +399,11 @@ Future<void> _addOverride(BuildContext context, Companion core, CharacterCalenda
   final week = cal.shownWeek ?? const CalWeek();
   final situations = week.situations;
   final now = DateTime.now();
-  var date = DateTime(now.year, now.month, now.day);
   var from = const TimeOfDay(hour: 18, minute: 0);
   var until = const TimeOfDay(hour: 23, minute: 0);
+  // Tonight by default; once tonight's evening is over, tomorrow's (a change already past is not shown).
+  var date = DateTime(now.year, now.month, now.day);
+  if (!DateTime(date.year, date.month, date.day, until.hour, until.minute).isAfter(now)) date = DateTime(now.year, now.month, now.day + 1);
   String? situation = situations.isEmpty ? null : situations.first.id;
   final note = TextEditingController();
   final situationText = TextEditingController();
