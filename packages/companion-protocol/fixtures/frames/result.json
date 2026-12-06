@@ -1,0 +1,57 @@
+{
+  "type": "result",
+  "valid": [
+    {
+      "t": "result",
+      "seq": 4,
+      "id": "call-1",
+      "ok": true,
+      "value": {
+        "notificationId": "n-1"
+      }
+    },
+    {
+      "t": "result",
+      "seq": 5,
+      "id": "call-2",
+      "ok": false,
+      "error": {
+        "code": "PERMISSION_DENIED",
+        "message": "Notifications are switched off.",
+        "details": {
+          "ability": "notify"
+        }
+      }
+    },
+    {
+      "t": "result",
+      "seq": 6,
+      "id": "call-3",
+      "ok": true
+    }
+  ],
+  "invalid": [
+    {
+      "why": "error code is lower case",
+      "frame": {
+        "t": "result",
+        "seq": 4,
+        "id": "c",
+        "ok": false,
+        "error": {
+          "code": "denied",
+          "message": "x"
+        }
+      }
+    },
+    {
+      "why": "ok is a string",
+      "frame": {
+        "t": "result",
+        "seq": 4,
+        "id": "c",
+        "ok": "true"
+      }
+    }
+  ]
+}

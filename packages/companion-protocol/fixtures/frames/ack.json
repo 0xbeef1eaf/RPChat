@@ -1,0 +1,32 @@
+{
+  "type": "ack",
+  "valid": [
+    {
+      "t": "ack",
+      "seq": 13,
+      "ack": 9
+    },
+    {
+      "t": "ack",
+      "seq": 14,
+      "ack": 0
+    }
+  ],
+  "invalid": [
+    {
+      "why": "ack is missing",
+      "frame": {
+        "t": "ack",
+        "seq": 13
+      }
+    },
+    {
+      "why": "ack is a float",
+      "frame": {
+        "t": "ack",
+        "seq": 13,
+        "ack": 2.5
+      }
+    }
+  ]
+}

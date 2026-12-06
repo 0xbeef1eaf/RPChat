@@ -1,0 +1,57 @@
+{
+  "type": "call",
+  "valid": [
+    {
+      "t": "call",
+      "seq": 6,
+      "id": "call-1",
+      "ability": "notify",
+      "method": "show",
+      "args": {
+        "title": "Luna",
+        "text": "Time for a break.",
+        "actions": [
+          {
+            "id": "ok",
+            "label": "OK"
+          }
+        ]
+      },
+      "timeoutMs": 15000
+    },
+    {
+      "t": "call",
+      "seq": 7,
+      "id": "call-2",
+      "ability": "notify",
+      "method": "cancel",
+      "args": {}
+    }
+  ],
+  "invalid": [
+    {
+      "why": "args is an array",
+      "frame": {
+        "t": "call",
+        "seq": 6,
+        "id": "c",
+        "ability": "notify",
+        "method": "show",
+        "args": [
+          "x"
+        ]
+      }
+    },
+    {
+      "why": "method has a dot",
+      "frame": {
+        "t": "call",
+        "seq": 6,
+        "id": "c",
+        "ability": "notify",
+        "method": "show.now",
+        "args": {}
+      }
+    }
+  ]
+}

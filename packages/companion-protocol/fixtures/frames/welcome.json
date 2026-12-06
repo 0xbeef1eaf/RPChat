@@ -1,0 +1,54 @@
+{
+  "type": "welcome",
+  "valid": [
+    {
+      "t": "welcome",
+      "seq": 1,
+      "ack": 0,
+      "name": "Desk",
+      "protocol": 1,
+      "characters": [
+        {
+          "ref": "com.example.luna/luna",
+          "name": "Luna",
+          "avatar": "avatar:com.example.luna/luna:default"
+        },
+        {
+          "ref": "com.example.velvet/vee",
+          "name": "Vee"
+        }
+      ],
+      "serverTime": 1765040400000
+    }
+  ],
+  "invalid": [
+    {
+      "why": "a character has an unknown property",
+      "frame": {
+        "t": "welcome",
+        "seq": 1,
+        "name": "Desk",
+        "protocol": 1,
+        "characters": [
+          {
+            "ref": "a/b",
+            "name": "B",
+            "color": "red"
+          }
+        ],
+        "serverTime": 1
+      }
+    },
+    {
+      "why": "serverTime is a string",
+      "frame": {
+        "t": "welcome",
+        "seq": 1,
+        "name": "Desk",
+        "protocol": 1,
+        "characters": [],
+        "serverTime": "2026-12-06T10:00:00Z"
+      }
+    }
+  ]
+}

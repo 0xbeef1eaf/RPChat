@@ -1,0 +1,34 @@
+{
+  "type": "bye",
+  "valid": [
+    {
+      "t": "bye",
+      "seq": 21,
+      "reason": "shutdown"
+    },
+    {
+      "t": "bye",
+      "seq": 22,
+      "reason": "revoked",
+      "message": "This phone was removed in Settings."
+    }
+  ],
+  "invalid": [
+    {
+      "why": "reason is not in the enum",
+      "frame": {
+        "t": "bye",
+        "seq": 21,
+        "reason": "tired"
+      }
+    },
+    {
+      "why": "unknown frame type",
+      "frame": {
+        "t": "goodbye",
+        "seq": 21,
+        "reason": "shutdown"
+      }
+    }
+  ]
+}

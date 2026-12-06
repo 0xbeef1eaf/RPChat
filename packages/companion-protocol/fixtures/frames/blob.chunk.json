@@ -1,0 +1,53 @@
+{
+  "type": "blob.chunk",
+  "valid": [
+    {
+      "t": "blob.chunk",
+      "seq": 17,
+      "id": "avatar:x",
+      "offset": 0,
+      "total": 5,
+      "mime": "image/png",
+      "data": "iVBORw0=",
+      "last": true
+    },
+    {
+      "t": "blob.chunk",
+      "seq": 18,
+      "id": "avatar:y",
+      "offset": 0,
+      "total": 0,
+      "data": "",
+      "last": true,
+      "error": {
+        "code": "NOT_FOUND",
+        "message": "No such blob."
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "why": "data is not base64",
+      "frame": {
+        "t": "blob.chunk",
+        "seq": 17,
+        "id": "a",
+        "offset": 0,
+        "total": 1,
+        "data": "not base64!",
+        "last": true
+      }
+    },
+    {
+      "why": "last is missing",
+      "frame": {
+        "t": "blob.chunk",
+        "seq": 17,
+        "id": "a",
+        "offset": 0,
+        "total": 1,
+        "data": "AA=="
+      }
+    }
+  ]
+}

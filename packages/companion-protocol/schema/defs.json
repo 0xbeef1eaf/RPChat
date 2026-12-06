@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rpchat.invalid/companion/1/defs.json",
+  "title": "rpchat companion protocol v1: shared types",
+  "$defs": {
+    "Seq": {
+      "description": "Per-direction frame counter. Starts at 1 and only grows, across reconnects.",
+      "type": "integer", "minimum": 1, "maximum": 9007199254740991
+    },
+    "Ack": {
+      "description": "The highest reliable seq received from the peer. 0 means none yet.",
+      "type": "integer", "minimum": 0, "maximum": 9007199254740991
+    },
+    "Id": { "description": "An opaque identifier.", "type": "string", "minLength": 1, "maxLength": 128 },
+    "Timestamp": {
+      "description": "Milliseconds since the Unix epoch.",
+      "type": "integer", "minimum": 0, "maximum": 9007199254740991
+    },
+    "IsoTime": { "description": "An ISO 8601 date-time string.", "type": "string", "minLength": 1, "maxLength": 64 },
+    "BlobId": {
+      "description": "A blob the desktop serves with blob.request (avatars; later photos).",
+      "type": "string", "pattern": "^[A-Za-z0-9_.:/-]{1,128}$"
+    },
+    "AbilityName": {
+      "description": "A phone ability, e.g. notify.",
+      "type": "string", "pattern": "^[a-z][a-zA-Z0-9.-]{0,63}$"
+    },
+    "ButtonId": { "description": "A button or notification action id.", "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,48}$" },
+    "Platform": { "type": "string", "enum": ["android", "ios"] },
+    "NetworkKind": { "type": "string", "enum": ["wifi", "cellular", "ethernet", "none", "unknown"] },
+    "MessageRole": { "type": "string", "enum": ["user", "assistant", "system"] },
+    "MessageKind": { "type": "string", "enum": ["text", "emote"] },
+    "MessageOrigin": { "type": "string", "enum": ["llm", "behaviour", "timer", "event", "routine", "greeting"] },
+    "EventName": { "type": "string", "enum": ["button", "notify-action", "safe-stop", "presence"] },
+    "SafeStopSource": { "type": "string", "enum": ["app", "notification", "tile"] },
+    "ByeReason": {
+      "type": "string",
+      "enum": ["shutdown", "revoked", "rejected", "replaced", "protocol-error", "unsupported-version", "idle"]
+    },
+    "Battery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["level", "charging"],
+      "properties": {
+        "level": { "description": "Charge from 0 to 1.", "type": "number", "minimum": 0, "maximum": 1 },
+        "charging": { "type": "boolean" }
+      }
+    },
+    "Network": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/NetworkKind" },
+        "metered": { "type": "boolean" }
+      }
+    },
+    "Character": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ref", "name"],
+      "properties": {
+        "ref": { "description": "The character ref, `<packId>/<characterId>`.", "type": "string", "minLength": 3, "maxLength": 200 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "avatar": { "description": "The default avatar, fetched with blob.request.", "$ref": "#/$defs/BlobId" }
+      }
+    },
+    "Session": {
+      "description": "A chat session (the visible fields of the desktop's Session).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "characterRef", "title", "createdAt", "updatedAt", "messageCount"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Id" },
+        "characterRef": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "title": { "type": "string", "maxLength": 500 },
+        "createdAt": { "$ref": "#/$defs/IsoTime" },
+        "updatedAt": { "$ref": "#/$defs/IsoTime" },
+        "messageCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "lastMessagePreview": { "type": "string", "maxLength": 500 }
+      }
+    },
+    "MessageVia": {
+      "description": "The channel a message came in on or was also sent to.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "channel"],
+      "properties": {
+        "kind": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "channel": { "type": "string", "maxLength": 200 }
+      }
+    },
+    "MessageError": {
+      "description": "Only the message of the desktop's error; codes and details stay on the desktop.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["message"],
+      "properties": { "message": { "type": "string", "maxLength": 2000 } }
+    },
+    "MessageButton": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label"],
+      "properties": {
+        "id": { "$ref": "#/$defs/ButtonId" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 40 }
+      }
+    },
+    "Message": {
+      "description": "A chat message (the visible fields of the desktop's ChatMessage).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "sessionId", "role", "content", "createdAt"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Id" },
+        "sessionId": { "$ref": "#/$defs/Id" },
+        "role": { "$ref": "#/$defs/MessageRole" },
+        "content": { "description": "Markdown text as the chat view shows it.", "type": "string" },
+        "createdAt": { "$ref": "#/$defs/IsoTime" },
+        "kind": { "$ref": "#/$defs/MessageKind" },
+        "origin": { "$ref": "#/$defs/MessageOrigin" },
+        "turnId": { "$ref": "#/$defs/Id" },
+        "via": { "$ref": "#/$defs/MessageVia" },
+        "sentVia": { "$ref": "#/$defs/MessageVia" },
+        "error": { "$ref": "#/$defs/MessageError" },
+        "buttons": {
+          "description": "Buttons under a message card. A tap raises the button event.",
+          "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/MessageButton" }
+        },
+        "truncated": {
+          "description": "True when content was cut to fit one frame.",
+          "type": "boolean"
+        }
+      }
+    },
+    "ErrorInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "description": "An error code, e.g. PERMISSION_DENIED.", "type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,63}$" },
+        "message": { "type": "string", "maxLength": 2000 },
+        "details": { "description": "Any JSON value with more detail." }
+      }
+    }
+  }
+}

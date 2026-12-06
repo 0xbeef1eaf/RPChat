@@ -1,0 +1,3 @@
+.dart_tool/
+# A library package: the Flutter app's own lockfile pins the versions.
+pubspec.lock

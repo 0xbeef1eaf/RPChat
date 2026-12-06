@@ -65,6 +65,8 @@ jobs:
             libopenblas-dev clang libbpf-dev \
             xvfb x11-apps xdotool imagemagick sway grim apparmor
       - run: pnpm install --frozen-lockfile
+      - name: Companion protocol code is up to date with its schema
+        run: pnpm --filter @rp/companion-protocol run check:generated
       - name: Build packages and app (compiles and bundles the native helper)
         run: pnpm build
         env:
@@ -127,3 +129,21 @@ jobs:
             ${{ runner.temp }}/packaged/*.png
           if-no-files-found: ignore
           retention-days: 3
+
+  companion-dart:
+    name: Companion protocol (Dart)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        with:
+          sdk: 3.14.2
+      # The Dart side of the protocol: the generated frame classes, Noise IK and the pairing MAC,
+      # tested against the official Noise vectors and the fixtures the TypeScript tests check.
+      - name: Analyze and test
+        working-directory: packages/companion-protocol/dart
+        run: |
+          dart pub get
+          dart analyze --fatal-infos
+          dart test
