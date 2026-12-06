@@ -171,6 +171,8 @@ export function defaultTemplates(
   const nowPlaying = probe('playerctl')
     ? { command: `playerctl metadata --format '{"title":"{{title}}","artist":"{{artist}}","album":"{{album}}","app":"{{playerName}}","status":"{{status}}"}'` }
     : empty;
+  // `{value}` is dropped when empty (buildArgv), so one template covers `playerctl next` and `playerctl volume 0.4`.
+  const mediaControl = probe('playerctl') ? { command: 'playerctl {action} {value}' } : empty;
   let screenshot: CommandTemplate = empty;
   let tts: CommandTemplate = empty;
   let volumeSet: CommandTemplate = empty;
@@ -211,6 +213,7 @@ export function defaultTemplates(
     activeWindow: empty,
     nowPlaying,
     callState: empty,
+    mediaControl,
     screenshot,
     tts,
     stt: empty,

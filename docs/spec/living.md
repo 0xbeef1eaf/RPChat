@@ -115,7 +115,8 @@ manifest, characters, README and asset summary (no permission information).
   `settings.media` reached the front of its queue and opened — immediate starts do not raise it, since the call itself
   already resolved with `state: 'open'`) and `media-closed` (the same plus `reason: 'click' | 'timeout' | 'ended' | 'api' |
   'error'`, whenever an item goes away — including `closeAll`, app shutdown, and a queued item that was closed or could
-  not start): no special keys, so `{ mediaId }`,
+  not start), `media-track` (data `{ playlistId, index, asset, mediaId, count }`, a track of the character's
+  `sdk.media.playPlaylist` started) and `media-playlist-ended` (data `{ playlistId, reason: 'ended' | 'stopped' | 'error' }`): no special keys, so `{ mediaId }`,
   `{ asset }` or `{ reason }` match through the generic path. `chat-shown` (data `{ hiddenMs? }`) and `chat-hidden`
   (data `{ shownMs?, reason }`): the rpchat window itself became visible or went away — shown at startup, from the tray,
   a notification click, a second `rpchat` or restored from minimised; hidden to the tray (`reason: 'hidden'`),
@@ -315,7 +316,11 @@ transitions + wake, mood decay/nudge/prompt words, senses line rendering.
   CAPABILITY_FAILED and the file is removed), `system.clipboardRead`. The `media` handler (`MediaManager`,
   `emit` dep) raises `media-clicked` from the overlay's `clicked` event, `media-started` when a queued item finally opens, and `media-closed` with the
   reason from the overlay's `closed` detail, the page (`click`/`timeout`/`ended`/`error`) or its own
-  close (`api`); `ShowImageOptions.closeOnClick` is forwarded to the page.
+  close (`api`); `ShowImageOptions.closeOnClick` is forwarded to the page. A playlist (`sdk.media.playPlaylist`)
+  raises `media-track` `{ playlistId, index, asset, mediaId, count }` for each track it starts and
+  `media-playlist-ended` `{ playlistId, reason }` when it is over; both carry `characterRef`, so only
+  the owner's subscriptions fire. `sdk.media.control` runs the `mediaControl` template (default
+  `playerctl {action} {value}` when `playerctl` is on PATH).
 - **IPC**: `characters.status`, `events.list/remove`, `senses.snapshot`, `packs.inspect`, and the new
   `InstalledPackView` fields; forward the new chat events.
 - **Settings defaults**: extend `defaultTemplates` for all new templates (Hyprland-aware).

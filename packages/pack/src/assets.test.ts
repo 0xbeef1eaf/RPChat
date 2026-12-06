@@ -210,6 +210,20 @@ describe('folderTagsFor / applyMediaTags / summariseTags', () => {
     expect(folderTagsFor('../x/y.png')).toEqual([]);
   });
 
+  it('carries a bpm from media.json, the last matching entry winning', () => {
+    const base = { kind: 'audio' as const, bytes: 1, mime: 'audio/mpeg', tags: [] };
+    const [a, b, c] = applyMediaTags(
+      [
+        { ...base, path: 'media/audio/drills/a.mp3' },
+        { ...base, path: 'media/audio/drills/b.mp3' },
+        { ...base, path: 'media/audio/c.mp3' },
+      ],
+      { entries: [{ match: 'media/audio/drills', bpm: 120 }, { match: 'media/audio/drills/b.mp3', bpm: 96 }] },
+    );
+    expect([a!.bpm, b!.bpm, c!.bpm]).toEqual([120, 96, undefined]);
+    expect(c).not.toHaveProperty('bpm');
+  });
+
   it('summarises tags by count desc then name, with vocabulary descriptions', () => {
     const base = { kind: 'image' as const, bytes: 1, mime: 'image/png' };
     const assets = applyMediaTags(

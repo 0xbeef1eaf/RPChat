@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import type { MediaCloseReason } from '@rp/shared';
 import { closesOnClick, effectiveOpacity, effectiveVolume, type MediaEntry, type MediaLocalEvent } from './mediaState';
 import { fitMedia, type NaturalSize } from './fit';
-import { startPlayback } from './playback';
+import { FADE_TICK_MS, fadedVolume, startPlayback } from './playback';
 
 interface MediaItemViewProps {
   entry: MediaEntry;
@@ -56,6 +56,21 @@ export function MediaItemView({ entry, onEvent }: MediaItemViewProps) {
     el.volume = effectiveVolume(volume);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entry.id, volume]);
+  // Playlist crossfades: an audio item may fade in from silence and out over its last stretch.
+  const fadeInMs = entry.kind === 'audio' ? (entry.options.fadeInMs ?? 0) : 0;
+  const fadeOutMs = entry.kind === 'audio' ? (entry.options.fadeOutMs ?? 0) : 0;
+  useEffect(() => {
+    const el = mediaRef.current;
+    if (!el || (fadeInMs <= 0 && fadeOutMs <= 0)) return;
+    const base = effectiveVolume(volume);
+    const tick = (): void => {
+      el.volume = fadedVolume(base, el.currentTime, el.duration, fadeInMs, fadeOutMs);
+    };
+    tick();
+    const timer = window.setInterval(tick, FADE_TICK_MS);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entry.id, volume, fadeInMs, fadeOutMs]);
   useEffect(() => {
     const el = mediaRef.current;
     if (!el || entry.kind === 'image') return;
