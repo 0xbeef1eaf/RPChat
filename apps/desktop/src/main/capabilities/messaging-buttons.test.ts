@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ActionContext, MessagingChannel } from '@rp/shared';
+import type { MessagingPhone } from './messaging.js';
 import { MessagingHandler, buildMessageRequest, inlineKeyboard, parseButtons, readsReplies, telegramMessageId, textWithButtons } from './messaging.js';
 
 const ctx: ActionContext = { packId: 'com.x.p', characterId: 'luna', sessionId: 's', packRoot: '/nowhere', trigger: { kind: 'llm', actionId: 'a', messageId: 'm' } };
@@ -68,5 +69,76 @@ describe('message buttons', () => {
     expect(sent[1]!.body.reply_markup).toBeUndefined();
     // Without buttons the result is as before (plus Telegram's message id).
     expect(await h.invoke('send', ['discord', 'plain'], ctx)).toEqual({ ok: true });
+  });
+});
+
+describe('a connected phone takes personal messages', () => {
+  function withPhone(channels: MessagingChannel[], opts: { connected?: boolean; fails?: boolean } = {}) {
+    const sent: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const shown: Array<{ device: string; m: Parameters<MessagingPhone['show']>[1] }> = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      sent.push({ url, body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> });
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 77 } }));
+    }) as unknown as typeof fetch;
+    const phone: MessagingPhone = {
+      device: () => (opts.connected === false ? undefined : { id: 'dev1', name: 'Pixel 9' }),
+      show: async (device, m) => {
+        if (opts.fails) throw new Error('device-offline');
+        shown.push({ device, m });
+        return { notificationId: 'n1', device: 'Pixel 9' };
+      },
+    };
+    const h = new MessagingHandler({
+      channels: async () => channels,
+      runCommand: async () => ({ code: 0, stdout: '', stderr: '' }) as never,
+      fetchImpl,
+      phone,
+      threadOf: async (_s, threadId) => (threadId === 'quiet' ? { sessionId: 's2', id: 'quiet', title: 'Quiet', muted: true } : threadId === 't1' ? { sessionId: 's1', id: 't1', title: 'Gym' } : null),
+    });
+    return { h, sent, shown };
+  }
+
+  it('notify goes to the phone, not Telegram, with tappable buttons', async () => {
+    const { h, sent, shown } = withPhone([own]);
+    const result = await h.invoke('notify', ['Still in?', { buttons: [{ id: 'in', label: 'Still in' }], threadId: 't1' }], ctx);
+    expect(result).toEqual({ ok: true, channel: 'Pixel 9', kind: 'companion', messageId: 'n1', buttons: 'inline' });
+    expect(sent).toEqual([]);
+    expect(shown).toEqual([{ device: 'dev1', m: { characterRef: LUNA, text: 'Still in?', buttons: [{ id: 'in', label: 'Still in' }], thread: { sessionId: 's1', id: 't1', title: 'Gym' } } }]);
+  });
+
+  it('lists more than three buttons under the text, as Android shows only three', async () => {
+    const { h, shown } = withPhone([own]);
+    const buttons = [1, 2, 3, 4].map((i) => ({ id: `b${i}`, label: `B${i}` }));
+    expect(await h.invoke('notify', ['Pick', { buttons }], ctx)).toMatchObject({ ok: true, buttons: 'text' });
+    expect(shown[0]!.m).toEqual({ characterRef: LUNA, text: 'Pick\n\n[B1]  [B2]  [B3]  [B4]', thread: null });
+  });
+
+  it('works without a channel of its own, and a muted thread still sends nothing', async () => {
+    const { h, shown } = withPhone([]);
+    expect(await h.invoke('notify', ['Hi'], ctx)).toMatchObject({ ok: true, kind: 'companion' });
+    expect(await h.invoke('notify', ['Hi', { threadId: 'quiet' }], ctx)).toEqual({ ok: false, channel: 'Pixel 9', kind: 'companion', muted: true });
+    expect(shown).toHaveLength(1);
+  });
+
+  it('falls back to Telegram when the phone cannot take it, and fails without a channel', async () => {
+    const { h, sent } = withPhone([own], { fails: true });
+    expect(await h.invoke('notify', ['Hi'], ctx)).toMatchObject({ ok: true, channel: 'luna', messageId: '77' });
+    expect(sent).toHaveLength(1);
+    await expect(withPhone([], { fails: true }).h.invoke('notify', ['Hi'], ctx)).rejects.toThrow('device-offline');
+  });
+
+  it('uses Telegram while no phone is connected', async () => {
+    const { h, sent, shown } = withPhone([own], { connected: false });
+    expect(await h.invoke('notify', ['Hi'], ctx)).toMatchObject({ ok: true, channel: 'luna' });
+    expect(sent).toHaveLength(1);
+    expect(shown).toEqual([]);
+  });
+
+  it('send: the own channel goes to the phone, a shared channel still goes out', async () => {
+    const { h, sent, shown } = withPhone([own, shared]);
+    expect(await h.invoke('send', ['luna', 'Hi'], ctx)).toMatchObject({ ok: true, kind: 'companion' });
+    expect(await h.invoke('send', ['discord', 'Hi all'], ctx)).toMatchObject({ ok: true });
+    expect(shown).toHaveLength(1);
+    expect(sent.map((s) => s.url)).toEqual(['https://discord.example/hook']);
   });
 });

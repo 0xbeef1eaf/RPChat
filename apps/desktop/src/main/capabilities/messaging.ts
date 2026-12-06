@@ -96,6 +96,8 @@ export interface MessageButton {
 export const BUTTON_ID_RE = /^[A-Za-z0-9_.:-]{1,48}$/;
 export const BUTTON_LABEL_MAX = 40;
 export const BUTTONS_MAX = 8;
+/** Buttons a phone notification can carry (Android's limit); more are listed under the text. */
+export const PHONE_BUTTONS_MAX = 3;
 /** Callback data of a button whose keyboard goes away after the first tap. */
 export const BUTTON_ONCE_PREFIX = 'rpb:';
 /** Callback data of a button that stays (`keepButtons: true`): every tap counts. */
@@ -205,7 +207,23 @@ export interface MessagingHandlerDeps {
   threadOf?: (sessionId: string, threadId: unknown) => Promise<MessagingThread | null>;
   /** Telegram forum topics for threads; without it, thread messages are labelled. */
   topics?: Pick<TelegramTopics, 'placement'>;
+  /**
+   * The paired phone (the companion app). While one is connected, a character's personal messages
+   * (`notify`, and `send` to its own channel) go there as a notification instead of to its own
+   * channel. When the phone cannot take one, the channel is used after all.
+   */
+  phone?: MessagingPhone;
 }
+
+export interface MessagingPhone {
+  /** The connected phone that shows notifications, or undefined when there is none right now. */
+  device(): { id: string; name: string } | undefined;
+  /** Show one message on `device`; a tap on a button raises `message-button` (kind `companion`). */
+  show(device: string, m: { characterRef: string; text: string; buttons?: MessageButton[]; thread: MessagingThread | null }): Promise<{ notificationId: string; device: string }>;
+}
+
+/** What `notify`/`send` answer. */
+type DeliverResult = { ok: boolean; messageId?: string; buttons?: 'inline' | 'text'; kind?: 'companion'; channel?: string };
 
 export class MessagingHandler implements CapabilityHandler {
   readonly moduleId = 'messaging';
@@ -250,13 +268,21 @@ export class MessagingHandler implements CapabilityHandler {
   /** `notify(text)`: deliver to this character's own channel — its own thread — and nowhere else. */
   private async notify(ref: string, textArg: unknown, optsArg: unknown, sessionId: string): Promise<Json> {
     const own = (await this.deps.channels()).find((c) => c.character === ref);
+    const opts = (optsArg && typeof optsArg === 'object' && !Array.isArray(optsArg) ? optsArg : {}) as Record<string, unknown>;
+    const phone = this.deps.phone?.device();
+    if (phone) {
+      const thread = this.deps.threadOf ? await this.deps.threadOf(sessionId, opts['threadId']) : null;
+      if (thread?.muted) return { ok: false, channel: phone.name, kind: 'companion', muted: true };
+      const shown = await this.onPhone(phone, ref, textArg, optsArg, thread, own !== undefined);
+      if (shown) return shown;
+      return { ...(await this.deliver(own!, ref, textArg, optsArg, await this.placement(own!, thread))), channel: own!.name };
+    }
     if (!own) {
       throw new RpError(
         'NOT_FOUND',
         'You have no messaging channel of your own yet; the user can add one (for example a Telegram bot just for you) and pick you as its character under Settings → Integrations → Messaging channels',
       );
     }
-    const opts = (optsArg && typeof optsArg === 'object' && !Array.isArray(optsArg) ? optsArg : {}) as Record<string, unknown>;
     const thread = this.deps.threadOf ? await this.deps.threadOf(sessionId, opts['threadId']) : null;
     if (thread?.muted) return { ok: false, channel: own.name, muted: true };
     return { ...(await this.deliver(own, ref, textArg, optsArg, await this.placement(own, thread))), channel: own.name };
@@ -276,7 +302,41 @@ export class MessagingHandler implements CapabilityHandler {
         { channel: nameArg, configured: names },
       );
     }
+    // The character's own channel is personal: a connected phone takes it instead.
+    const phone = channel.character === ref ? this.deps.phone?.device() : undefined;
+    if (phone) {
+      const shown = await this.onPhone(phone, ref, textArg, optsArg, null, true);
+      if (shown) return shown;
+    }
     return this.deliver(channel, ref, textArg, optsArg);
+  }
+
+  /**
+   * Show a personal message on the connected phone. Undefined when the phone could not take it and
+   * `fallback` says there is a channel to use instead; without one, the phone's error is thrown.
+   */
+  private async onPhone(
+    phone: { id: string; name: string },
+    ref: string,
+    textArg: unknown,
+    optsArg: unknown,
+    thread: MessagingThread | null,
+    fallback: boolean,
+  ): Promise<DeliverResult | undefined> {
+    if (typeof textArg !== 'string' || textArg.trim().length === 0) throw new RpError('INVALID_ARGUMENT', 'text must be a non-empty string');
+    const opts = (optsArg && typeof optsArg === 'object' && !Array.isArray(optsArg) ? optsArg : {}) as Record<string, unknown>;
+    const buttons = parseButtons(opts['buttons']);
+    // Android shows at most three buttons on a notification; more are listed under the text.
+    const tappable = buttons !== undefined && buttons.length <= PHONE_BUTTONS_MAX;
+    const base = buttons && !tappable ? textWithButtons(textArg, buttons) : textArg;
+    const text = base.length > MESSAGE_MAX_CHARS ? `${base.slice(0, MESSAGE_MAX_CHARS - 1)}…` : base;
+    try {
+      const shown = await this.deps.phone!.show(phone.id, { characterRef: ref, text, ...(tappable ? { buttons } : {}), thread });
+      return { ok: true, channel: shown.device, kind: 'companion', messageId: shown.notificationId, ...(buttons ? { buttons: tappable ? ('inline' as const) : ('text' as const) } : {}) };
+    } catch (err) {
+      if (!fallback) throw err;
+      return undefined;
+    }
   }
 
   /**
@@ -284,7 +344,7 @@ export class MessagingHandler implements CapabilityHandler {
    * back to this character (its own telegram thread, read by the inbox); anywhere else they are
    * listed under the text. The result says which (`buttons`), and carries Telegram's message id.
    */
-  private async deliver(channel: MessagingChannel, ref: string, textArg: unknown, optsArg: unknown, place: ThreadPlacement = {}): Promise<{ ok: boolean; messageId?: string; buttons?: 'inline' | 'text' }> {
+  private async deliver(channel: MessagingChannel, ref: string, textArg: unknown, optsArg: unknown, place: ThreadPlacement = {}): Promise<DeliverResult> {
     if (typeof textArg !== 'string' || textArg.trim().length === 0) throw new RpError('INVALID_ARGUMENT', 'text must be a non-empty string');
     const opts = (optsArg && typeof optsArg === 'object' && !Array.isArray(optsArg) ? optsArg : {}) as Record<string, unknown>;
     const buttons = parseButtons(opts['buttons']);
