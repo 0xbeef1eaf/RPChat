@@ -274,7 +274,7 @@ camera at another screen. `sdk.vision.meta()` reports the signed fields for such
     title.
 - **The Stop button** is always one tap away (in the app, its notification and a quick tile). It
   stops toys, audio, vibration and overlays on the phone at once.
-  - **Always delivered.** It raises `safe-stop` `{ by: 'phone', at }` for every character on the
+  - **Always delivered.** The phone sends the reliable event `safe-stop` `{ source: 'app' | 'notification' | 'tile' }`; the desktop raises host event `safe-stop` `{ by: 'phone', at, source, device }` for every character on the
     desktop. When the desktop is offline it is queued on the phone and delivered at the next
     connection. The pack runs its own Safe stop on it and cancels its game timers.
   - **What the host does, every time:**
