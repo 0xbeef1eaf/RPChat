@@ -42,6 +42,7 @@ import { LocalEmbedder } from './memory/local-embedder.js';
 import { WebHandler } from './capabilities/web.js';
 import { SecretStore, SecretsHandler } from './capabilities/secrets.js';
 import { OAuthHandler } from './capabilities/oauth.js';
+import { CallbackStore, WebCallbacks } from './capabilities/web-callbacks.js';
 import { WidgetsHandler } from './capabilities/widgets.js';
 import type { WidgetRecord } from './capabilities/widgets.js';
 import { electronCapturer } from './capture.js';
@@ -128,6 +129,8 @@ export interface AppServices {
   telegram: TelegramInbox;
   /** The characters' own tray menu items (`sdk.ui.tray.setMenu`); cleared like `secrets`. */
   trayMenu: TrayMenuStore;
+  /** `sdk.web.callbackUrl` tokens, server and tunnel; cleared like the secrets. */
+  webCallbacks: WebCallbacks;
   /** Settings picker: the chats a bot has heard from, including the ones the inbox already read. */
   telegramChats(token: string): Promise<TelegramChat[]>;
   backend(): DisplayBackend;
@@ -534,10 +537,24 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   const secretStore = new SecretStore({ file: path.join(opts.userData, 'secrets.json'), safeStorage, logger });
   const secrets = new SecretsHandler({ store: secretStore, askSecret: (question, placeholder, context) => ui.askSecret(question, placeholder, context) });
   let oauth: OAuthHandler | undefined;
+  // sdk.web.callbackUrl: a 127.0.0.1 server of its own (never the loopback one) behind the user's tunnel or a cloudflared quick tunnel.
+  const webCallbacks = new WebCallbacks({
+    store: new CallbackStore({ file: path.join(opts.userData, 'web-callbacks.json'), logger }),
+    settings: async () => (await settingsOf()).web,
+    emit: (event) => engine.hostEvents.emit(event),
+    confirm: (owner, context) =>
+      ui.askConfirm(
+        `Give ${characterNameOf(engine, owner)} a public web address? Anyone on the internet who has it can send this character messages until you revoke it under Settings → Integrations → Web access.`,
+        context,
+      ),
+    cloudflaredAvailable: () => hasExecutable('cloudflared', env),
+    logger,
+  });
   const web = new WebHandler({
     settings: async () => (await settingsOf()).web,
     secrets: secretStore,
     oauth: { authorization: (owner, id) => oauth!.authorization(owner, id) },
+    callbacks: webCallbacks,
   });
   oauth = new OAuthHandler({ store: secretStore, openExternal: (url) => shell.openExternal(url), assertAllowed: (url) => web.assertAllowed(url), logger });
   // A character's own calendar: files in userData/calendars, served read-only for subscribing.
@@ -862,6 +879,8 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   });
 
   await engine.start();
+  // Stored callback URLs keep working across restarts (with the user's own base URL; a quick tunnel starts on the next callbackUrl).
+  void webCallbacks.restore();
   const telegram = new TelegramInbox({
     channels: async () => (await settingsOf()).messaging.channels,
     stateFile: path.join(dataDir, 'telegram-inbox.json'),
@@ -940,6 +959,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     secrets: secretStore,
     ownCalendars,
     ownCalendarUrl: (token) => ownCalendarUrl(loopback.listeningPort, token),
+    webCallbacks,
     telegram,
     trayMenu,
     telegramChats: (token) => telegramChatsWithInbox(token, telegram, fetchTelegramChats),
@@ -995,6 +1015,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       uiPrompts.rejectAll();
       telegram.stop();
       ui.dispose();
+      await webCallbacks.dispose().catch((err: unknown) => logger.warn('[web-callbacks] dispose failed', err));
       await senses.dispose().catch((err: unknown) => logger.warn('[senses] dispose failed', err));
       await plugins.dispose().catch((err: unknown) => logger.warn('[plugins] dispose failed', err));
       // An ordinary stop is an intended exit: unregister so the daemon does not relaunch us.

@@ -190,6 +190,11 @@ export class UiHandler implements CapabilityHandler {
     return typeof answer === 'string' && answer.trim().length > 0 ? answer.trim() : null;
   }
 
+  /** A yes/no question the host asks on a character's behalf (e.g. before a first public callback URL). */
+  async askConfirm(question: string, context: ActionContext): Promise<boolean> {
+    return (await this.ask({ kind: 'confirm', question }, context)) === true;
+  }
+
   private ask(partial: Pick<UiPromptRequest, 'kind' | 'question' | 'options' | 'placeholder' | 'defaultValue' | 'multiline' | 'secret'>, context: ActionContext): Promise<UiPromptAnswer> {
     const request: UiPromptRequest = {
       promptId: randomUUID(),

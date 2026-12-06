@@ -1,4 +1,4 @@
-/** `sdk.web`: allowlisted http(s) fetch, RSS/Atom, and open-meteo weather. */
+/** `sdk.web`: allowlisted http(s) fetch, RSS/Atom, open-meteo weather, and public callback URLs (web-callbacks.ts). */
 import type { ActionContext, CapabilityHandler, Json } from '@rp/shared';
 import { RpError, characterRef, hasSecretPlaceholder, scrubSecrets } from '@rp/shared';
 import { isAllowlisted } from './allowlist.js';
@@ -25,7 +25,11 @@ export interface WebHandlerDeps {
   secrets?: Pick<SecretStore, 'get'>;
   /** `opts.auth`: the Authorization header of an `sdk.oauth` connection. */
   oauth?: { authorization(owner: string, id: unknown): Promise<{ header: string; token: string }> };
+  /** `callbackUrl` / `revokeCallback` / `listCallbacks` (web-callbacks.ts). Without it they fail. */
+  callbacks?: { invoke(method: string, args: Json[], owner: string, context: ActionContext): Promise<Json | void> };
 }
+
+const CALLBACK_METHODS: ReadonlySet<string> = new Set(['callbackUrl', 'revokeCallback', 'listCallbacks']);
 
 /** Who a request is made for: secrets and OAuth connections are looked up under this character. */
 export interface FetchContext {
@@ -100,6 +104,10 @@ export class WebHandler implements CapabilityHandler {
   }
 
   async invoke(method: string, args: Json[], context: ActionContext): Promise<Json | void> {
+    if (CALLBACK_METHODS.has(method)) {
+      if (!this.deps.callbacks) throw new RpError('CAPABILITY_FAILED', 'Callback URLs are not available in this app');
+      return this.deps.callbacks.invoke(method, args, characterRef(context.packId, context.characterId), context);
+    }
     if ((method === 'fetch' || method === 'rss') && typeof args[0] === 'string') await this.assertAllowed(args[0]);
     switch (method) {
       case 'fetch':

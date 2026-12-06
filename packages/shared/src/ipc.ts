@@ -14,6 +14,7 @@ import type { CryptoStatus } from './crypto.js';
 import type { BrowserBlock, BrowserBridgeStatus, BrowserExtensionUpdate } from './browser.js';
 import type { UpdatePackaging, UpdateStatus } from './updates.js';
 import type { SandboxRunRequest, SandboxRunResult } from './sandbox.js';
+import type { WebCallbackStatus } from './web-callbacks.js';
 
 export type Unsubscribe = () => void;
 
@@ -284,6 +285,10 @@ export interface IpcApi {
      * the bot or adds it to a group.
      */
     telegramChats(token: string): Promise<TelegramChat[]>;
+    /** `sdk.web.callbackUrl`: the callback server, its public base URL and every live callback. */
+    webCallbacks(): Promise<WebCallbackStatus>;
+    /** Revoke one callback URL; the character is asked again before its next one. */
+    revokeWebCallback(characterRef: string, id: string): Promise<WebCallbackStatus>;
   };
   audit: {
     list(options?: { sessionId?: string; limit?: number }): Promise<AuditEntry[]>;

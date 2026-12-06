@@ -194,6 +194,7 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         await services.trayMenu.clearOwner(ref);
         const { packId, characterId } = parseCharacterRef(ref);
         await services.ownCalendars.clearOwner(packId, characterId).catch((err) => logger.warn('[calendar] could not empty the calendar on reset', err));
+        await services.webCallbacks.clearOwner(ref);
       },
     },
     events: {
@@ -318,6 +319,11 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
       },
       defaultCommands: async () => services.commands.defaults(),
       telegramChats: (_e, token: string) => services.telegramChats(requireString(token, 'token')),
+      webCallbacks: () => services.webCallbacks.status(),
+      revokeWebCallback: async (_e, characterRef: string, id: string) => {
+        await services.webCallbacks.revokeByUser(requireString(characterRef, 'characterRef'), requireString(id, 'id'));
+        return services.webCallbacks.status();
+      },
     },
     audit: {
       list: (_e, options) => engine.audit.list(options ?? {}),
@@ -550,6 +556,8 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
       if (removed > 0) logger.info(`[secrets] removed ${removed} secret(s) of uninstalled pack ${packId}`);
       await services.trayMenu.clearPack(packId).catch(() => 0);
       await services.ownCalendars.clearPack(packId).catch(() => 0);
+      const callbacks = await services.webCallbacks.clearPack(packId).catch(() => 0);
+      if (callbacks > 0) logger.info(`[web-callbacks] revoked ${callbacks} callback URL(s) of uninstalled pack ${packId}`);
     }
   });
   const offUpdates = services.updates.subscribe((status) => {

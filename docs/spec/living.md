@@ -26,7 +26,7 @@ all mirroring `@rp/shared` (add them to the structural-identity test where they 
 | `screen` | pack | `look(opts?: { monitor?: MonitorSelector; question?: string }): { description: string; width; height }` (D) — screenshot (scaled to `settings.vision.maxImagePx`) described by the vision model (see `vision`); `draw(shapes: DrawShape[], opts?: { monitor?; durationMs? }): { ids: string[] }`; `clear(ids?: string[]): void` |
 | `vision` | pack | `look(asset: AssetRef \| string, opts?: { question?; answer?: Record<string, 'boolean' \| 'number' \| 'string'>; frames?; maxSize? }): { description: string; answer?: Record<string, Json> }` — an image, or `frames` (1..16, default 4) evenly spaced stills of a video taken with ffmpeg, described by the vision model of Settings → Providers → Vision (else the session's); `answer` keys come back held to their declared type or are omitted; pictures are turned upright (EXIF), scaled to `settings.vision.maxImagePx` (default 1024) and re-encoded without metadata; `settings.vision.localOnly` refuses cloud models; failures are `CAPABILITY_FAILED` with `details.reason` `not-configured` / `not-local` / `refused` / `no-ffmpeg` / `decode` / `provider` / `empty`. `meta(asset): { width, height, takenAt, gps, camera, stripped }` reads EXIF (JPEG, HEIC/HEIF, PNG/WebP `eXIf`/`EXIF`) locally with no model. `asset` as for `sdk.media`, and a plain path the pack lacks is looked up in the character home |
 | `calendar` | pack | `upcoming(hours?: number): CalendarEvent[]` (default 24 h, max 14 d); `today(): CalendarEvent[]`; (1.1) the character's own calendar: `create({ title, start, end?, allDay?, description? }): { id }`; `delete(id): { deleted }`; `list(): CalendarEvent[]`; `feed(): { name, url, webcal, file, events }` (see below) |
-| `web` | pack | `fetch(url, opts?: { method?: 'GET'\|'POST'; headers?; body?: string; maxBytes? }): { status; headers; text }` (D; restricted to the allowlist when one is set); `rss(url, limit?): Array<{ title; link; published?; summary? }>` (allowlist likewise); `weather(place: string): { place; tempC; feelsLikeC; condition; windKph; humidity; forecast: Array<{ day; minC; maxC; condition }> }` (open-meteo, always allowed) |
+| `web` | pack | `fetch(url, opts?: { method?: 'GET'\|'POST'; headers?; body?: string; maxBytes? }): { status; headers; text }` (D; restricted to the allowlist when one is set); `rss(url, limit?): Array<{ title; link; published?; summary? }>` (allowlist likewise); `weather(place: string): { place; tempC; feelsLikeC; condition; windKph; humidity; forecast: Array<{ day; minC; maxC; condition }> }` (open-meteo, always allowed); `callbackUrl(id, opts?: { rotate?; reply?: string \| { body; contentType? } \| null }): string` (D; a public URL, see Callback URLs below); `revokeCallback(id): boolean`; `listCallbacks(): Array<{ id; url \| null; createdAt; lastCalledAt?; calls }>` |
 | `events` | trusted | `on(event: HostEventName, handler: Handler, opts?: { filter?: Record<string, Json>; input?: Json; once?: boolean; label?: string }): EventSubscriptionInfo`; `off(id): boolean`; `list(): EventSubscriptionInfo[]`; `emit(name: string, data?: Json): void` (custom `custom:<name>` events a character can raise for its own subscriptions) |
 | `avatar` | pack | `show(opts?: { expression?; size?; monitor?; position?; x?; y?; layer?; opacity?; clickThrough?; lookAtCursor? }): AvatarStateInfo`; `set(patch: { expression?; size?; lookAtCursor?; opacity?; clickThrough? }): AvatarStateInfo`; `say(text, opts?: { durationMs? }): void` (speech bubble); `animate(name: AvatarAnimation): void`; `moveTo(target: { monitor?; position?; x?; y? }, opts?: { durationMs? }): void`; `hide(): void`; `state(): AvatarStateInfo \| null`; `expressions(): string[]` |
 | `widgets` | pack | `show(spec: { id?; title?; html; width?; height? } & OverlayOptions): WidgetInfo`; `update(id, patch: { html?; title?; postMessage?: Json }): void`; (1.4) `navigate(id, { html; transition?: 'fade' \| 'slide' \| 'none'; title? }): void` (docs/spec/overlay.md §7); `close(id): void`; `closeAll(): void`; `list(): WidgetInfo[]` — `html` may embed pack images as `{{asset:<path>}}` placeholders, substituted by the host (docs/spec/overlay.md §5; a bad path → INVALID_ARGUMENT) |
@@ -290,7 +290,7 @@ transitions + wake, mood decay/nudge/prompt words, senses line rendering.
   of "127.0.0.1", and counted once however often it is listed. A character reset empties the
   calendar (the URL stays); uninstalling the pack deletes it. `web` (allowlist match on hostname, `preauthorize` =
   allowlisted; http(s) only; timeout 20 s; `maxBytes`; `rss` via a small RSS/Atom parser; `weather`
-  via open-meteo geocoding + forecast), `avatar` (one overlay per character, kind `avatar`, loads
+  via open-meteo geocoding + forecast; callback URLs, below), `avatar` (one overlay per character, kind `avatar`, loads
   `media.html` with `avatar-*` commands; expressions from `avatarSet` (fallback: the `avatar` image as
   `neutral`; either may be a `.webm`, played as a muted loop); `moveTo` animates by re-placing through the backend in steps or via CSS when on the same
   monitor; keeps the last state per character in main memory, so `state()` still answers after
@@ -411,3 +411,31 @@ that voice bugs must be reproduced under Electron, because the addon behaves dif
 - **Chat**: character header shows mood word + energy and routine state (from `characters.status`,
   refreshed on `mood-changed`/`routine-changed`); an "Events" drawer listing live subscriptions for the
   session with remove buttons; `event-fired` shows a small inline marker.
+
+## Callback URLs (`sdk.web.callbackUrl`)
+
+`apps/desktop/src/main/capabilities/web-callbacks.ts`. A public URL whose requests reach one character.
+
+- **Server.** Its own `http` server on `127.0.0.1:settings.web.callbackPort` (default 47831), never the
+  loopback server. It serves only `/cb/<token>[/<path>]` and answers 404 to everything else. It starts
+  on the first `callbackUrl`, again at app start when callbacks are stored, and stops when none are left.
+- **Tokens.** 24 random bytes, base64url (192 bits), one per (characterRef, id), the same token for the
+  same id until `rotate: true`. Stored in `<userData>/web-callbacks.json` (0600) with the call count,
+  the last call time and an optional reply. At most 8 per character. Revoked by `revokeCallback`, by
+  Settings → Integrations → Web access, on a character reset and on a pack uninstall.
+- **Limits.** GET, POST and PUT (405 otherwise). Bodies over 64 KiB get 413. 30 requests per minute
+  per token, then 429 with `Retry-After`. The answer is 200 `ok` or the callback's `reply`
+  (`text/plain` or `application/json`, at most 4096 characters).
+- **Event.** Each accepted request raises `web-callback` `{ characterRef, id, method, path, query,
+  headers, body }` through `engine.hostEvents.emit`; `characterRef` scopes it to that character. `path`
+  is what followed the token (`/` when nothing did), `query` keeps the first value of each key,
+  header names are lower-case, `body` is UTF-8 text.
+- **Public base URL**, in order: (a) `settings.web.callbackBaseUrl`, the user's own tunnel (Tailscale
+  Funnel, ngrok, a Cloudflare named tunnel) forwarding to the port; (b) with `cloudflared` on PATH, a
+  quick tunnel (`cloudflared tunnel --no-autoupdate --url http://127.0.0.1:<port>`) started on demand,
+  its `https://<name>.trycloudflare.com` URL read from its output, stopped on quit. A quick tunnel URL
+  changes every time it starts, so a URL from it is only good until the app restarts; (c) otherwise
+  `CAPABILITY_FAILED` naming both options.
+- **Permission.** `callbackUrl` is dangerous. The first one per character asks the user (a host
+  `confirm` prompt); the answer is kept with the tokens. A revoke from Settings forgets it, so the
+  next URL asks again.
