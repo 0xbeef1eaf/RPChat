@@ -76,7 +76,16 @@ class Companion extends ChangeNotifier {
   late final PairingRepository _pairings = PairingRepository(secrets);
   late final CallRouter calls = CallRouter(buildAbilities(AbilityContext(notifier: notifier, settings: settings, avatarFor: _avatarPathForRef, todo: todo, location: location)));
 
-  DeviceInfo _info = const DeviceInfo(model: 'Android phone', appVersion: '0.0.0');
+  DeviceInfo _info = DeviceInfo.fallback;
+
+  /// The push token for `hello` (iOS), looked up once at start and updated when the OS changes it.
+  PushToken? _push;
+  Future<void>? _pushLookup;
+
+  /// A push wake in progress: completes when the sync it asked for is over.
+  Completer<void>? _wakeSync;
+  int _wakes = 0;
+  int _shownCount = 0;
   Pairing? _pairing;
   Connection? _conn;
   Outbox _outbox = Outbox();
@@ -96,6 +105,13 @@ class Companion extends ChangeNotifier {
   Stream<String> get openSessionRequests => _navigation.stream;
 
   bool get ready => _ready;
+
+  /// iOS: no foreground service. The connection lives while the app is open, and briefly after
+  /// a push wakes it; the rest of the time the desktop pushes.
+  bool get isIos => _info.platform == Platform.ios;
+
+  /// The push token this phone gives the desktop, if any.
+  PushToken? get pushToken => _push;
   Pairing? get pairing => _pairing;
   bool get paired => _pairing != null;
   ConnectionPhase get phase => _phase;
@@ -124,6 +140,7 @@ class Companion extends ChangeNotifier {
     _outbox = await _loadOutbox();
     try {
       _info = await device.info();
+      if (isIos) _pushLookup = _lookupPushToken();
       final st = await device.state();
       _presence = _presence.copyWith(screenOn: st.screenOn, battery: st.battery);
     } on Object {
@@ -265,8 +282,15 @@ class Companion extends ChangeNotifier {
 
   Future<void> _stopConnection() async {
     final c = _conn;
+    if (c == null) return;
     _conn = null;
-    await c?.stop();
+    // The stopped connection's own phase changes are ignored from here on (see _onPhase).
+    _phase = ConnectionPhase.idle;
+    chat.clearStreams();
+    _sentPresence = null;
+    _syncRequestId = null;
+    notifyListeners();
+    await c.stop();
   }
 
   void _rememberEndpoint(String ep) {
@@ -279,16 +303,62 @@ class Companion extends ChangeNotifier {
   /// Reconnect now if waiting (the app came to the front).
   void kick() => _conn?.kick();
 
-  Future<HelloFrame> _hello() async => HelloFrame(
-        seq: 0,
-        deviceId: identity.deviceId,
-        name: _info.model,
-        platform: Platform.android,
-        appVersion: _info.appVersion,
-        protocol: protocolVersion,
-        abilities: calls.abilities(),
-        battery: _presence.battery,
-      );
+  Future<HelloFrame> _hello() async {
+    // The first hello after start waits briefly for the token, so the desktop can push from then on.
+    final lookup = _pushLookup;
+    if (lookup != null) await lookup.timeout(const Duration(seconds: 3), onTimeout: () {});
+    return HelloFrame(
+      seq: 0,
+      deviceId: identity.deviceId,
+      name: _info.model,
+      platform: _info.platform,
+      appVersion: _info.appVersion,
+      protocol: protocolVersion,
+      abilities: calls.abilities(),
+      battery: _presence.battery,
+      push: _push,
+    );
+  }
+
+  Future<void> _lookupPushToken() async {
+    _push = await _safe(device.pushToken, null) ?? _push;
+  }
+
+  // ---- Push (iOS) ----
+
+  /// A new token: the desktop learns it from a fresh hello, so reconnect if connected.
+  Future<void> _onPushToken(PushToken t) async {
+    if (_push?.token == t.token && _push?.sandbox == t.sandbox) return;
+    _push = t;
+    if (_conn != null) {
+      await _stopConnection();
+      _connect();
+    }
+  }
+
+  /// The desktop pushed (or iOS gave a background refresh): connect, sync, show the real
+  /// notifications, then let iOS suspend the app again.
+  Future<void> _onPushWake() async {
+    if (_pairing == null) {
+      await _safe(() => device.pushDone(synced: false, shown: false), null);
+      return;
+    }
+    _wakes++;
+    final shownBefore = _shownCount;
+    final done = _wakeSync ??= Completer<void>();
+    if (_conn == null) {
+      _connect();
+    } else {
+      kick();
+      if (online && _syncRequestId == null) unawaited(_requestSync(chat.cursor));
+    }
+    var synced = true;
+    await done.future.timeout(const Duration(seconds: 20), onTimeout: () => synced = false);
+    if (identical(_wakeSync, done)) _wakeSync = null;
+    await _safe(() => device.pushDone(synced: synced, shown: _shownCount > shownBefore), null);
+    _wakes--;
+    if (isIos && _wakes == 0 && !_presence.foreground) await _stopConnection();
+  }
 
   Future<void> _onPhase(Connection conn, ConnectionPhase ph) async {
     if (!identical(conn, _conn)) return;
@@ -389,7 +459,15 @@ class Companion extends ChangeNotifier {
         initialSync: initial,
         avatarPath: path,
       );
-      if (n != null) await _safe(() => notifier.showMessage(n), null);
+      if (n != null) {
+        await _safe(() => notifier.showMessage(n), null);
+        _shownCount++;
+      }
+    }
+    // The sync a push wake waits for is over once its last page is in.
+    if (mine && !b.more) {
+      final w = _wakeSync;
+      if (w != null && !w.isCompleted) w.complete();
     }
   }
 
@@ -515,6 +593,10 @@ class Companion extends ChangeNotifier {
         _updatePresence(_presence.copyWith(battery: battery));
       case StopPressed(:final source):
         unawaited(safeStop(source));
+      case PushWake():
+        unawaited(_onPushWake());
+      case PushTokenChanged(:final token):
+        unawaited(_onPushToken(token));
     }
   }
 
@@ -524,11 +606,19 @@ class Companion extends ChangeNotifier {
     final was = _presence.foreground;
     _updatePresence(_presence.copyWith(foreground: fg));
     if (!fg || was) return;
+    if (_conn == null && _pairing != null) _connect();
     kick();
     // The user may be back from the system settings with a different location permission.
     unawaited(_refreshLocationAccess());
     // The desktop skips stream.delta while the phone is in the background: catch up.
     if (online && _syncRequestId == null) unawaited(_requestSync(chat.cursor));
+  }
+
+  /// The app went to the background (paused or hidden, not just inactive). On iOS the app is
+  /// suspended within seconds and its socket goes silent, so the connection is closed now: the
+  /// desktop then knows at once that it must push instead.
+  void enteredBackground() {
+    if (isIos && _wakes == 0) unawaited(_stopConnection());
   }
 
   void setVisibleChat(String? sessionId) {
@@ -606,6 +696,8 @@ class Companion extends ChangeNotifier {
   }
 
   Future<void> _applyService() async {
+    // Android only: iOS has no foreground service (the native side ignores these calls anyway).
+    if (isIos) return;
     final on = _pairing != null && settings.serviceEnabled;
     await _safe(() => device.setServiceRunning(on), null);
     if (on) await _safe(() => device.setServiceStatus(online ? 'Connected' : 'Connecting…'), null);

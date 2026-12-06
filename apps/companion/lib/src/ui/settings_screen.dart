@@ -17,13 +17,22 @@ class SettingsScreen extends StatelessWidget {
         builder: (context, _) {
           final s = core.settings;
           return ListView(children: [
-            SwitchListTile(
-              key: const Key('setting-service'),
-              title: const Text('Stay connected in the background'),
-              subtitle: const Text('Keeps a quiet "Connected" notification so messages arrive while the app is closed.'),
-              value: s.serviceEnabled,
-              onChanged: core.setServiceEnabled,
-            ),
+            if (core.isIos)
+              ListTile(
+                key: const Key('setting-push'),
+                title: const Text('Push'),
+                subtitle: Text(core.pushToken == null
+                    ? 'Off: this phone has no push token yet. Allow notifications for Companion in iOS Settings, then open the app again.'
+                    : 'On. While the app is closed, your desktop sends "New message" and the app fetches the text.'),
+              )
+            else
+              SwitchListTile(
+                key: const Key('setting-service'),
+                title: const Text('Stay connected in the background'),
+                subtitle: const Text('Keeps a quiet "Connected" notification so messages arrive while the app is closed.'),
+                value: s.serviceEnabled,
+                onChanged: core.setServiceEnabled,
+              ),
             SwitchListTile(
               key: const Key('setting-desktop-notifications'),
               title: const Text('Notifications from the desktop'),

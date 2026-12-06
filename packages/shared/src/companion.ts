@@ -13,6 +13,8 @@ export interface CompanionDeviceInfo {
   lastSeen: string | null;
   online: boolean;
   battery?: { level: number; charging: boolean };
+  /** The push service its token is for, when it sent one (it can be woken while offline). */
+  push?: 'apns' | 'fcm';
 }
 
 export interface CompanionStatus {
@@ -30,6 +32,25 @@ export interface CompanionStatus {
   devices: CompanionDeviceInfo[];
   /** The live pairing code, if one is open. */
   pairing: { expiresAt: string } | null;
+  /** Which push credentials are stored (never the keys themselves). */
+  push?: CompanionPushStatus;
+}
+
+/** Settings → Companion → Push: what is stored. The keys are never shown again. */
+export interface CompanionPushStatus {
+  apns: { configured: boolean; bundleId?: string; production?: boolean };
+  fcm: { configured: boolean; projectId?: string };
+}
+
+/**
+ * New push credentials from Settings. A field left out keeps what is stored; `null` deletes it.
+ * - `apns`: the `.p8` auth key text, its key id, the team id, the app's bundle id, and whether to
+ *   use production APNs (TestFlight, ad hoc) rather than the sandbox (debug builds).
+ * - `fcm`: the service-account JSON text and, optionally, the project id (else the JSON's own).
+ */
+export interface CompanionPushInput {
+  apns?: { key: string; keyId: string; teamId: string; bundleId: string; production: boolean } | null;
+  fcm?: { serviceAccount: string; projectId?: string } | null;
 }
 
 /** A fresh one-time pairing code, ready to show as a QR code. */

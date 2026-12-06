@@ -142,6 +142,24 @@ enum Platform {
   }
 }
 
+enum PushKind {
+  apns('apns'),
+  fcm('fcm');
+
+  const PushKind(this.wire);
+
+  /// The value on the wire.
+  final String wire;
+
+  static PushKind fromJson(Object? json, [String path = r'$']) {
+    final s = checkString(json, path);
+    for (final v in values) {
+      if (v.wire == s) return v;
+    }
+    fail(path, 'must be one of apns, fcm');
+  }
+}
+
 enum NetworkKind {
   wifi('wifi'),
   cellular('cellular'),
@@ -372,6 +390,37 @@ final class Network {
   Map<String, Object?> toJson() => <String, Object?>{
         'kind': kind.wire,
         if (metered != null) 'metered': metered!,
+      };
+}
+
+/// Where the desktop sends a content-free push while the phone is not connected.
+final class PushToken {
+  const PushToken({required this.kind, required this.token, this.sandbox});
+
+  final PushKind kind;
+
+  /// The APNs device token (hex) or the FCM registration token.
+  final String token;
+
+  /// APNs only: the token belongs to the sandbox (development) environment.
+  final bool? sandbox;
+
+  static const _keys = <String>{'kind', 'token', 'sandbox'};
+  static const _required = <String>{'kind', 'token'};
+
+  factory PushToken.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return PushToken(
+      kind: PushKind.fromJson(m['kind'], '$path.kind'),
+      token: checkString(m['token'], '$path.token', minLength: 1, maxLength: 4096),
+      sandbox: m.containsKey('sandbox') ? checkBool(m['sandbox'], '$path.sandbox') : null,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'kind': kind.wire,
+        'token': token,
+        if (sandbox != null) 'sandbox': sandbox!,
       };
 }
 
@@ -882,7 +931,7 @@ final class PairingProof {
 
 /// The phone's first frame on every connection.
 final class HelloFrame extends Frame {
-  const HelloFrame({required this.seq, this.ack, required this.deviceId, required this.name, required this.platform, required this.appVersion, required this.protocol, required this.abilities, this.battery, this.network});
+  const HelloFrame({required this.seq, this.ack, required this.deviceId, required this.name, required this.platform, required this.appVersion, required this.protocol, required this.abilities, this.battery, this.network, this.push});
 
   static const type = 'hello';
 
@@ -914,11 +963,14 @@ final class HelloFrame extends Frame {
 
   final Network? network;
 
+  /// The phone's push token, when it has one. The desktop pushes only while the phone is not connected.
+  final PushToken? push;
+
   @override
   HelloFrame withHeader({required int seq, int? ack}) =>
-      HelloFrame(seq: seq, ack: ack, deviceId: deviceId, name: name, platform: platform, appVersion: appVersion, protocol: protocol, abilities: abilities, battery: battery, network: network);
+      HelloFrame(seq: seq, ack: ack, deviceId: deviceId, name: name, platform: platform, appVersion: appVersion, protocol: protocol, abilities: abilities, battery: battery, network: network, push: push);
 
-  static const _keys = <String>{'t', 'seq', 'ack', 'deviceId', 'name', 'platform', 'appVersion', 'protocol', 'abilities', 'battery', 'network'};
+  static const _keys = <String>{'t', 'seq', 'ack', 'deviceId', 'name', 'platform', 'appVersion', 'protocol', 'abilities', 'battery', 'network', 'push'};
   static const _required = <String>{'t', 'seq', 'deviceId', 'name', 'platform', 'appVersion', 'protocol', 'abilities'};
 
   factory HelloFrame.fromJson(Object? json, [String path = r'$']) {
@@ -935,6 +987,7 @@ final class HelloFrame extends Frame {
       abilities: checkList(m['abilities'], '$path.abilities', (e, ep) => checkString(e, ep, pattern: r'^[a-z][a-zA-Z0-9.-]{0,63}$'), maxItems: 64),
       battery: m.containsKey('battery') ? Battery.fromJson(m['battery'], '$path.battery') : null,
       network: m.containsKey('network') ? Network.fromJson(m['network'], '$path.network') : null,
+      push: m.containsKey('push') ? PushToken.fromJson(m['push'], '$path.push') : null,
     );
   }
 
@@ -951,6 +1004,7 @@ final class HelloFrame extends Frame {
         'abilities': abilities,
         if (battery != null) 'battery': battery!.toJson(),
         if (network != null) 'network': network!.toJson(),
+        if (push != null) 'push': push!.toJson(),
       };
 }
 

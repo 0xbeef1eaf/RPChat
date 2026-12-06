@@ -14,6 +14,9 @@
  *   delivered once across reconnects and restarts.
  * - Chat sync, live updates, `send` into the chat, ability calls (`notifications.show`) and the
  *   phone's events (`button`, `notify-action`, `safe-stop`, `presence`, `todo-action`).
+ * - Push (§4): a phone that sent a push token in `hello` and is not connected gets a content-free
+ *   push for a new assistant message, or when a notification for it could not be shown
+ *   (`push.ts` decides about hush, debounce and credentials).
  */
 import { randomUUID } from 'node:crypto';
 import * as http from 'node:http';
@@ -41,11 +44,12 @@ import {
 } from '@rp/companion-protocol';
 import type { ByeReason, EventFrame, Frame, HelloFrame, KeyPair, OutgoingFrame, PresenceFrame, ResultFrame, SyncRequestFrame, Transport, Character, Battery } from '@rp/companion-protocol';
 import { RpError } from '@rp/shared';
-import type { ChatEvent, ChatMessage, CompanionDeviceInfo, CompanionPairing, CompanionSettings, CompanionStatus, HostEvent, Json, MessageVia, PresenceDevice, Session } from '@rp/shared';
+import type { ChatEvent, ChatMessage, CompanionDeviceInfo, CompanionPairing, CompanionPushInput, CompanionPushStatus, CompanionSettings, CompanionStatus, HostEvent, Json, MessageVia, PresenceDevice, Session } from '@rp/shared';
 import { ChangeJournal, DeviceRegistry, DeviceStateStore, type PairedDevice } from './store.js';
 import { COMPANION_KIND } from '../reply-route.js';
 import { decodeCursor, encodeCursor, isVisibleMessage, syncPage, wireMessage, wireSession } from './sync.js';
 import { parseWireFenceId } from '../capabilities/location.js';
+import type { PushNotifier, PushReason } from './push.js';
 
 /** The channel kind of replies and messages that go through the companion (`MessageVia.kind`). */
 export { COMPANION_KIND };
@@ -130,6 +134,13 @@ export interface GatewayDeps {
   onDeviceReady?(deviceId: string): void;
   /** The user acted on a to-do item on the phone (`todo-action`). */
   todoAction?(action: { characterRef: string; id: string; action: 'done' | 'snooze' | 'decline' | 'open'; device: string; deviceId: string }): Promise<void>;
+  /** Wakes offline phones with a content-free push (APNs / FCM). Absent: no push. */
+  push?: Pick<PushNotifier, 'wake' | 'reset'>;
+  /** The stored push credentials (Settings → Companion → Push). */
+  pushCredentials?: {
+    summary(): Promise<CompanionPushStatus>;
+    update(input: CompanionPushInput): Promise<unknown>;
+  };
 }
 
 interface PairingCode {
@@ -276,6 +287,8 @@ export class CompanionGateway {
   private tailscaleTimer: NodeJS.Timeout | undefined;
   private unsubscribeChat: (() => void) | undefined;
   private starting: Promise<void> = Promise.resolve();
+  /** Assistant messages a push was already considered for (an edit or the end of a stream does not push again). */
+  private readonly pushedMessages = new Set<string>();
 
   constructor(private readonly deps: GatewayDeps) {
     this.registry = new DeviceRegistry(path.join(deps.dir, 'devices.json'));
@@ -471,6 +484,7 @@ export class CompanionGateway {
     this.outboxes.delete(id);
     this.presence.delete(id);
     this.states.remove(id);
+    this.deps.push?.reset(id);
     this.deps.logger.info(`[companion] revoked ${d.name}`);
     this.changed();
     return true;
@@ -498,7 +512,15 @@ export class CompanionGateway {
       ...(this.lastError ? { error: this.lastError } : {}),
       devices: this.registry.list().map((d) => this.deviceInfo(d)),
       pairing: code ? { expiresAt: new Date(code.expiresAt).toISOString() } : null,
+      ...(this.deps.pushCredentials ? { push: await this.deps.pushCredentials.summary() } : {}),
     };
+  }
+
+  /** Settings → Companion → Push: check and store (or delete) credentials, then the new status. */
+  async setPush(input: CompanionPushInput): Promise<CompanionStatus> {
+    if (!this.deps.pushCredentials) throw new RpError('CAPABILITY_FAILED', 'Push is not available in this build');
+    await this.deps.pushCredentials.update(input);
+    return this.status();
   }
 
   private deviceInfo(d: PairedDevice): CompanionDeviceInfo {
@@ -513,6 +535,7 @@ export class CompanionGateway {
       lastSeen: this.live.has(d.id) ? new Date(this.now()).toISOString() : d.lastSeen,
       online: this.live.has(d.id),
       ...(p?.battery ? { battery: { ...p.battery } } : {}),
+      ...(d.push ? { push: d.push.kind } : {}),
     };
   }
 
@@ -603,7 +626,14 @@ export class CompanionGateway {
     const d = this.target(device);
     const id = randomUUID();
     const args: Record<string, unknown> = { id, title: n.title, body: n.body, characterRef: n.characterRef, ...(n.actions?.length ? { actions: n.actions } : {}) };
-    await this.call(device, 'notifications', 'show', args);
+    try {
+      await this.call(device, 'notifications', 'show', args);
+    } catch (err) {
+      // Still never queued: the call fails, but an offline phone with a push token is woken, so
+      // the user sees "New message" and opens the app.
+      if (d && err instanceof RpError && (err.details as { reason?: string } | undefined)?.reason === 'device-offline' && !this.live.has(d.id)) void this.wake(d, 'notification');
+      throw err;
+    }
     if (d) this.states.rememberNotification(d.id, id, { characterRef: n.characterRef, actions: n.actions ?? [], at: new Date(this.now()).toISOString() });
     return { notificationId: id, device: d?.name ?? device, actions: Boolean(n.actions?.length) };
   }
@@ -781,7 +811,7 @@ export class CompanionGateway {
       const taken = this.registry.get(hello.deviceId);
       const id = taken && taken.publicKey !== conn.remoteKey ? randomUUID() : hello.deviceId;
       const nowIso = new Date(this.now()).toISOString();
-      const device: PairedDevice = { id, name: hello.name, platform: hello.platform, publicKey: conn.remoteKey, abilities: [...hello.abilities], appVersion: hello.appVersion, pairedAt: nowIso, lastSeen: nowIso };
+      const device: PairedDevice = { id, name: hello.name, platform: hello.platform, publicKey: conn.remoteKey, abilities: [...hello.abilities], appVersion: hello.appVersion, pairedAt: nowIso, lastSeen: nowIso, ...(hello.push ? { push: { ...hello.push } } : {}) };
       this.registry.add(device);
       // A fresh pairing starts the seq over on both sides.
       this.states.remove(id);
@@ -809,6 +839,8 @@ export class CompanionGateway {
       abilities: [...hello.abilities],
       appVersion: hello.appVersion,
       lastSeen: new Date(this.now()).toISOString(),
+      // No token in this hello: the phone has none now (push switched off, or not granted).
+      push: hello.push ? { ...hello.push } : undefined,
     })!;
     if (hello.battery) this.presence.set(device.id, { ...(this.presence.get(device.id) ?? { foreground: true, chatVisible: null, screenOn: true, at: 0 }), battery: hello.battery });
     conn.send({ t: 'welcome', name: clip(this.deps.desktopName() || 'rpchat', 100), protocol: PROTOCOL_VERSION, characters: this.deps.characters().slice(0, 1000), serverTime: this.now() });
@@ -1005,9 +1037,11 @@ export class CompanionGateway {
       case 'message-updated':
         this.journal.changed(event.message.id, event.sessionId, now);
         void this.pushMessage(event.sessionId, event.message);
+        this.maybeWake(event.message);
         return;
       case 'message-added':
         void this.pushMessage(event.sessionId, event.message);
+        this.maybeWake(event.message);
         return;
       case 'message-removed':
         this.journal.removed(event.messageId, event.sessionId, now);
@@ -1018,6 +1052,30 @@ export class CompanionGateway {
         return;
       default:
         return;
+    }
+  }
+
+  // ---- push ---------------------------------------------------------------------------------
+
+  /** A new assistant message (once it has text): wake every offline phone that has a push token. */
+  private maybeWake(message: ChatMessage): void {
+    if (!this.deps.push || message.role !== 'assistant' || !isVisibleMessage(message)) return;
+    if (this.pushedMessages.has(message.id)) return;
+    this.pushedMessages.add(message.id);
+    if (this.pushedMessages.size > 1000) this.pushedMessages.delete(this.pushedMessages.values().next().value!);
+    for (const d of this.registry.list()) if (d.push && !this.live.has(d.id)) void this.wake(d, 'message');
+  }
+
+  private async wake(d: PairedDevice, reason: PushReason): Promise<void> {
+    if (!this.deps.push || !d.push || this.live.has(d.id)) return;
+    await this.deps.push.wake({ id: d.id, name: d.name, push: d.push }, reason);
+  }
+
+  /** The push service said this device's token is dead: forget it until the next `hello`. */
+  forgetPushToken(deviceId: string): void {
+    if (this.registry.get(deviceId)?.push) {
+      this.registry.update(deviceId, { push: undefined });
+      this.changed();
     }
   }
 

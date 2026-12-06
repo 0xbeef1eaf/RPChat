@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { DEFAULT_COMPANION_SETTINGS, type AppSettings, type CompanionPairing, type CompanionStatus } from '@rp/shared';
+import { DEFAULT_COMPANION_SETTINGS, type AppSettings, type CompanionPairing, type CompanionPushInput, type CompanionStatus } from '@rp/shared';
 import { api, errorMessage } from '../../api';
 import { formatRelative } from '../../lib/format';
 import { toast } from '../../store/actions';
@@ -208,6 +208,7 @@ export function CompanionSection({ settings, onPatch }: CompanionSectionProps) {
                   <td>
                     {d.online ? 'online' : <span className="muted">offline</span>}
                     {d.battery ? ` · ${Math.round(d.battery.level * 100)}%${d.battery.charging ? ' charging' : ''}` : ''}
+                    {d.push ? ` · push (${d.push === 'apns' ? 'APNs' : 'FCM'})` : ''}
                   </td>
                   <td>
                     <button type="button" className="btn btn-sm btn-danger" onClick={() => void revoke(d.id, d.name)}>
@@ -222,6 +223,8 @@ export function CompanionSection({ settings, onPatch }: CompanionSectionProps) {
           <span className="muted small">No phone is paired yet.</span>
         )}
       </div>
+
+      <PushCard status={status} onStatus={setStatus} />
 
       {pairing ? (
         <Modal title="Pair a phone" onClose={closePairing}>
@@ -247,6 +250,88 @@ export function CompanionSection({ settings, onPatch }: CompanionSectionProps) {
           </div>
         </Modal>
       ) : null}
+    </div>
+  );
+}
+
+/** Settings → Companion → Push: the user's own APNs key and FCM service account. Stored as secrets, never shown again. */
+function PushCard({ status, onStatus }: { status: CompanionStatus | null; onStatus: (s: CompanionStatus) => void }) {
+  const push = status?.push;
+  const [apns, setApns] = useState({ key: '', keyId: '', teamId: '', bundleId: 'app.rpchat.companion', production: true });
+  const [fcm, setFcm] = useState({ serviceAccount: '', projectId: '' });
+  const [busy, setBusy] = useState(false);
+
+  const save = async (input: CompanionPushInput, done: string) => {
+    setBusy(true);
+    try {
+      onStatus(await api().companion.setPush(input));
+      toast('info', done);
+      if (input.apns !== undefined) setApns((a) => ({ ...a, key: '' }));
+      if (input.fcm !== undefined) setFcm({ serviceAccount: '', projectId: '' });
+    } catch (err) {
+      toast('error', errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="card" style={{ padding: '10px 14px' }}>
+      <h3 style={{ marginBottom: 6 }}>Push</h3>
+      <p className="muted small">
+        Wakes a phone that is not connected when a character writes. The push says only "New message"; the phone then fetches the text from this computer. This computer sends it straight to Apple or Google with your own keys. Nothing goes through an rpchat server. At most one push per phone per minute, and none while Stop has hushed the characters. An Android phone with the background connection on needs no push.
+      </p>
+      <div className="field-grid">
+        <div className="field">
+          <span className="field-label">iPhone (APNs)</span>
+          <span className="field-hint">
+            {push?.apns.configured ? `Stored for ${push.apns.bundleId} (${push.apns.production ? 'production' : 'sandbox'}). Paste again to replace it.` : 'Not set. From your Apple developer account: Keys → a key with Apple Push Notifications service.'}
+          </span>
+          <textarea rows={3} className="mono" placeholder="-----BEGIN PRIVATE KEY----- (the .p8 file)" value={apns.key} onChange={(e) => setApns({ ...apns, key: e.target.value })} />
+          <div className="row" style={{ gap: 8 }}>
+            <input type="text" placeholder="Key id" value={apns.keyId} onChange={(e) => setApns({ ...apns, keyId: e.target.value })} />
+            <input type="text" placeholder="Team id" value={apns.teamId} onChange={(e) => setApns({ ...apns, teamId: e.target.value })} />
+            <input type="text" placeholder="Bundle id" value={apns.bundleId} onChange={(e) => setApns({ ...apns, bundleId: e.target.value })} />
+          </div>
+          <label className="check">
+            <input type="checkbox" checked={apns.production} onChange={(e) => setApns({ ...apns, production: e.target.checked })} />
+            Production (TestFlight and installed builds). Off: the sandbox, for builds run from Xcode.
+          </label>
+          <div className="row" style={{ gap: 8 }}>
+            <button type="button" className="btn btn-sm btn-primary" disabled={busy || !apns.key.trim()} onClick={() => void save({ apns }, 'APNs key stored.')}>
+              Save
+            </button>
+            {push?.apns.configured ? (
+              <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={() => void save({ apns: null }, 'APNs key removed.')}>
+                Remove
+              </button>
+            ) : null}
+          </div>
+        </div>
+        <div className="field">
+          <span className="field-label">Android (FCM, optional)</span>
+          <span className="field-hint">
+            {push?.fcm.configured ? `Stored for project ${push.fcm.projectId}. Paste again to replace it.` : 'Not set. Only for an app built with your own Firebase project: Project settings → Service accounts → Generate new private key.'}
+          </span>
+          <textarea rows={3} className="mono" placeholder='{ "type": "service_account", ... }' value={fcm.serviceAccount} onChange={(e) => setFcm({ ...fcm, serviceAccount: e.target.value })} />
+          <input type="text" placeholder="Project id (empty: the one in the JSON)" value={fcm.projectId} onChange={(e) => setFcm({ ...fcm, projectId: e.target.value })} />
+          <div className="row" style={{ gap: 8 }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={busy || !fcm.serviceAccount.trim()}
+              onClick={() => void save({ fcm: { serviceAccount: fcm.serviceAccount, ...(fcm.projectId.trim() ? { projectId: fcm.projectId.trim() } : {}) } }, 'FCM service account stored.')}
+            >
+              Save
+            </button>
+            {push?.fcm.configured ? (
+              <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={() => void save({ fcm: null }, 'FCM service account removed.')}>
+                Remove
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

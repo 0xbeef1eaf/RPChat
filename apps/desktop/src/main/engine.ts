@@ -32,6 +32,7 @@ import { TelegramInbox, splitForTelegram, telegramChatsWithInbox } from './capab
 import { createReplyChannel } from './reply-route.js';
 import { CompanionGateway } from './companion/gateway.js';
 import { loadStaticKey, tailscaleIp } from './companion/host.js';
+import { PushCredentialStore, PushNotifier, PushSender, summarize } from './companion/push.js';
 import { createSafeStop } from './companion/safe-stop.js';
 import { LocationHandler } from './capabilities/location.js';
 import { PresenceHandler } from './capabilities/presence.js';
@@ -971,6 +972,14 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     const all = await settingsOf();
     await webCallbacks.holdOpen(all.companion.enabled && !all.companion.publicUrl.trim() && Boolean(all.web.callbackBaseUrl.trim()));
   }
+  // Content-free pushes to an offline phone, with the user's own APNs key / FCM service account (§4).
+  const pushCredentials = new PushCredentialStore(secretStore);
+  const pushNotifier = new PushNotifier({
+    sender: new PushSender({ credentials: () => pushCredentials.load() }),
+    hushed: () => engine.hush.state() !== null,
+    onInvalidToken: (deviceId) => companion?.forgetPushToken(deviceId),
+    logger,
+  });
   // The phone companion (docs/spec/companion.md): its own server, only while switched on.
   companion = new CompanionGateway({
     dir: path.join(opts.userData, 'companion'),
@@ -1017,6 +1026,11 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
         question: `Pair ${device.name} (${device.platform})? It will see every character's chats and can write to them. Abilities it offers: ${abilities}.`,
       };
       return uiPrompts.ask(promptId, () => windows.openPromptWindow({ kind: 'ui', prompt: request }) || windows.sendToMain(IPC_EVENT_CHANNELS.uiPrompt, request)).then((answer) => answer === true);
+    },
+    push: pushNotifier,
+    pushCredentials: {
+      summary: async () => summarize(await pushCredentials.load()),
+      update: (input) => pushCredentials.update(input),
     },
     safeStop: createSafeStop({
       stopToys: () => toys.stopAll(),
