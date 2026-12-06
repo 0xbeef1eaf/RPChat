@@ -207,8 +207,9 @@ next).
 | Ability | API | Notes |
 |---|---|---|
 | Toys over the phone's Bluetooth | `sdk.toys.*({ device: "phone" })` | the companion embeds a Buttplug client and enforces its own caps. **Possible today without the companion:** Intiface Central's mobile app as the remote server in Settings → Toys (#151), over Tailscale — to be confirmed. |
-| Camera with trusted time and place | `sdk.phone.capture({ kind: "photo" \| "video", seconds?, facing? })` | taken in-app only (no gallery), so it cannot be an old photo; returns a home asset plus `{ takenAt, location?, signature }` (§6.2) |
-| Location now | `sdk.location.current({ device: "phone" })` | coarse by default; coordinates go to the calling code only, never into the transcript |
+| Camera with trusted time and place | `sdk.phone.capture({ kind: "photo" \| "video", seconds?, facing?: "front" \| "back", overlay? })` | taken in-app only, never from the gallery; `overlay` is text shown in the viewfinder (§6.2); returns a home asset plus `{ takenAt, location?, signature }` |
+| Location now | `sdk.location.current({ device: "phone", round? })` | `round: 3` (the default) rounds to about 100 m **on the phone**, before anything leaves it; coordinates go to the calling code only, never into the transcript |
+| Distance | `sdk.location.distanceFrom("home" \| "here" \| geofenceId)` | km rounded to 0.1, computed on the phone; no coordinates leave it |
 | Geofences | `sdk.location.geofence.add/remove/list` | §6.3 |
 | Notifications with buttons | `sdk.ui.notify(..., { device: "phone", actions })` | lock-screen-safe text by default; `notify-action` with `by: "phone"` |
 | Presence | `sdk.presence.status().devices[]` | `{ id, kind: 'phone', online, lastSeen, chatVisible, foreground, driving, onCall, headphones, battery }` |
@@ -225,23 +226,33 @@ next).
 
 ### 6.2 Trusted captures
 
-A capture is taken by the companion's own camera screen: there is no gallery picker and no reused
-file. The phone signs `{ sha256(file), takenAt, location?, deviceId }` with its static key, and the
+A capture is taken by the companion's own camera screen. **Importing from the gallery is
+impossible by design**: there is no picker, and the camera module writes straight to the app's
+private storage. The pack can set:
+
+- `facing`: the front or back camera;
+- `seconds`: a short video instead of a photo;
+- `overlay`: text shown in the viewfinder for the user to act on, such as "hold up three fingers" or
+  a code word. It is not burned into the file; the pack checks for it with `sdk.vision.look`. It
+  makes staged or pre-taken photos hard. The phone signs `{ sha256(file), takenAt, location?, deviceId }` with its static key, and the
 desktop checks the signature against the paired key. The result tells the pack that this device
 produced these bytes at this time, which is the honest limit; a determined user can still point the
 camera at another screen. `sdk.vision.meta()` reports the signed fields for such files.
 
 ### 6.3 Geofences
 
-- **The API:** `sdk.location.geofence.add({ id, center: "home" | { lat, lon }, radiusM, on: ["enter",
-  "exit", "dwell"], dwellMs?, expiresAt? })`, plus `remove` and `list`.
+- **The API:** `sdk.location.geofence.add({ id, center: "home" | "here" | { lat, lon }, radiusM, on:
+  ["enter", "exit", "dwell"], dwellMs?, expiresAt? })`, plus `remove` and `list`. `"here"` is her
+  position when the fence is added, resolved and kept on the phone (the tether's anchor, each leg of
+  a relay dare). Several fences with the same centre at fixed radii (3–5 rings) give the toy games'
+  distance pull.
 - **How it runs:** the phone's own region monitoring (the Android Geofencing API, iOS region
   monitoring) watches the fences, so nothing is polled.
 - **Events:** a crossing raises `geofence` `{ id, transition, at }` to that character only, with no
   coordinates and no model turn. When the phone is offline it is queued on the phone and delivered
   late, with its original `at`.
-- **`center: "home"`:** the phone keeps "home" itself (set once in the app), so the commonest fence
-  needs no coordinates from the PC.
+- **`center: "home"` / `"here"`:** the phone keeps both itself ("home" is set once in the app), so the
+  commonest fences need no coordinates from the PC. Scoring by distance uses `distanceFrom` (§6.1).
 - **Limits:** about 20 active fences on iOS and 100 on Android; the companion keeps the newest and
   expires old ones. Radii under about 150 m are refused. iOS needs "Always" location permission.
   The user sees and can clear the active fences in the app.
@@ -249,11 +260,26 @@ camera at another screen. `sdk.vision.meta()` reports the signed fields for such
 ### 6.4 Safety on the phone
 
 - **A neutral app.** Icon and name are neutral (user-chosen from a few), with an app PIN or
-  biometric lock. Lock-screen notifications use discreet text unless the user turns that off.
+  biometric lock.
+- **Lock-screen text** defaults to "New message", with no character name. A character may set its
+  own neutral `lockScreenTitle` (in `character.json`), and the user can override it per character
+  in Settings → Companion. Full text only appears once the phone is unlocked.
 - **The Stop button** is always one tap away (in the app, its notification and a quick tile). It
-  stops toys, audio, vibration and overlays on the phone at once. It also raises `safe-stop` `{ by:
-  'phone' }` on the desktop, which the host treats like the desktop's own stop (`sdk.toys.stopAll`,
-  `media.closeAll`). Packs must treat it as a Safe stop.
+  stops toys, audio, vibration and overlays on the phone at once.
+  - **Always delivered.** It raises `safe-stop` `{ by: 'phone', at }` for every character on the
+    desktop. When the desktop is offline it is queued on the phone and delivered at the next
+    connection. The pack runs its own Safe stop on it and cancels its game timers.
+  - **What the host does, every time:**
+    - stops toys and media (`sdk.toys.stopAll`, `media.closeAll`);
+    - for 15 minutes, suppresses the character's vibration, alarms and notifications, and pauses its
+      wakes;
+    - allows exactly **one** `priority: "high"` wake in that window, so the character can offer
+      aftercare.
+- **Driving.** `presence.devices[].driving` comes from opt-in activity recognition (Android
+  `IN_VEHICLE` / `ON_BICYCLE`, iOS `CMMotionActivity` automotive), with speed from location as the
+  fallback when that permission is off. Car Bluetooth alone misses buses, taxis and bikes. While
+  `driving` is true the phone refuses toy, vibration, overlay and audio calls itself, whatever the
+  desktop asks. Packs treat "unknown" as not driving.
 - **Panic hide** clears everything visible (notifications, wallpaper back to the saved one, overlays
   off) and shows the neutral screen.
 - **Caps on the phone.** Toy, volume and vibration caps are enforced by the phone itself, so a
@@ -290,8 +316,16 @@ Round 2's own calendar (`sdk.calendar.create/delete/list/feed`, #149) gains:
 - `{ device: "phone" }`, which syncs to a separate calendar on the phone.
 
 The companion's Calendar screen shows the character's own calendar plus a week grid the pack
-supplies (`sdk.calendar.setWeek(blocks)`). The user's edits (one-off changes, moved blocks) come
-back as `calendar-edit` `{ itemId?, change }` events. The pack decides what they mean.
+supplies. The pack owns what the grid means (its situations and discretion rules); the host only
+displays it.
+
+- **The API:** `sdk.calendar.setWeek({ blocks, overrides })`, sent again whenever the pack's data
+  changes.
+  - `blocks`: `[{ day: 0–6, start: "HH:MM", end: "HH:MM", situation, label, color? }]`, the
+    regular week.
+  - `overrides`: `[{ id, from, until, situation, note }]`, one-off changes.
+- **Edits on the phone** (a dragged block, "someone's home tonight") come back as `calendar-edit` `{
+  kind: 'block' | 'override', id?, change }` events. The pack applies them and re-sends the week.
 
 ## 8. Threads (request 36)
 
@@ -342,13 +376,19 @@ desktop from drifting, and iOS stays one codebase.
 
 ### 9.3 Milestones
 
+The order below follows the Velvet pack's priorities (2026-12-06).
+
 | | Scope | Depends on |
 |---|---|---|
 | **M0** (now, no app) | Toys on the phone through Intiface Central's mobile server over Tailscale (#151's remote URL); buttons through Telegram (#146) | round 2 |
 | **M1** | `CompanionGateway`, pairing, Noise channel, Android app: chats (sync, send, stream), notifications with buttons, foreground service, `presence.devices`, `ReplyChannel` kind `companion`, Stop button and `safe-stop` | — |
-| **M2** | Trusted capture, location now, geofences, presence (driving, on a call, headphones), voice messages | M1 |
-| **M3** | Audio / TTS / vibration / wallpaper / alarms / focus on the phone, `sdk.todo` (desktop + phone), calendar screen and sync | M1 |
-| **M4** | Threads (desktop, then phone), iOS build + APNs, health data, overlays | M1–M3 |
+| **M2** | Trusted capture, location now / `distanceFrom`, geofences, presence (driving, on a call, headphones), voice messages | M1 |
+| **M3** | `sdk.todo` with steps and the set timer (desktop and phone), and the vibration pulse code | M1 |
+| **M4** | Threads (desktop, then phone) | — |
+| **M5** | Audio and TTS on the phone, alarms, the calendar screen and sync, focus, wallpaper | M1 |
+| **M6** | iOS build + APNs, health data, overlays | M1–M5 |
+
+Until M4, the Daddi practice runs on round 2: buttons, `turnNote` and `promptLibrary`.
 
 Each milestone is its own set of PRs, with the module docs and `docs/spec/living.md` updated as
 modules gain `device` options.
@@ -378,12 +418,13 @@ modules gain `device` options.
 
 - **Framework:** React Native (recommended) or Kotlin. This one is the user's to decide.
 - **Characters per phone:** all characters on one phone by default, or opt-in per character?
-- **Driving detection:** is the Android activity-recognition permission acceptable, or should it
-  only use "connected to car Bluetooth"?
-- **Lock-screen text:** is fixed text per character the right default ("Velvet: new message" vs
-  "New message")?
-- **Pack questions,** asked in the Velvet thread:
-  - the geofence and capture shapes;
-  - whether `safe-stop` from the phone needs anything beyond the pack's existing Safe stop;
-  - which M3 abilities matter first;
-  - whether threads (M4) should come before the phone abilities.
+- **Lock screen:** the Velvet pack recommends "New message" by default, with a per-character
+  `lockScreenTitle`. The user has the final say.
+
+Answered by the Velvet pack (2026-12-06) and folded in above:
+- geofence `"here"` and `distanceFrom` (§6.1, §6.3);
+- capture `facing`, `overlay` and `seconds` (§6.2);
+- Safe stop handling (§6.4);
+- driving detection (§6.4);
+- the week grid (§7.2);
+- the milestone order (§9.3).
