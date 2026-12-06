@@ -17,6 +17,7 @@ export const HOST_EVENT_NAMES: readonly HostEventName[] = [
   'todo-declined', 'todo-done', 'todo-opened', 'todo-snoozed',
   'geofence',
   'phone-driving-started', 'phone-driving-ended',
+  'calendar-answer', 'calendar-edit',
   'safe-stop',
 ];
 /**
@@ -30,6 +31,7 @@ export const INTERACTION_EVENTS: ReadonlySet<string> = new Set([
   'message-button', 'notify-action', 'tray-action',
   'todo-declined', 'todo-done', 'todo-opened', 'todo-snoozed',
   'geofence',
+  'calendar-answer', 'calendar-edit',
   'safe-stop',
 ]);
 export const SUBSCRIPTIONS_PER_SESSION = 30;

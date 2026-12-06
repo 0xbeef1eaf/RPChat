@@ -22,6 +22,10 @@
     <!-- Health (opt-in, asked in the app through Health Connect): steps and workouts, read only. -->
     <uses-permission android:name="android.permission.health.READ_STEPS" />
     <uses-permission android:name="android.permission.health.READ_EXERCISE" />
+    <!-- Optional copies of a character's events in the phone's own calendar. Asked at runtime,
+         only when the user turns it on in the Calendar screen. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <!-- Merged from plugins: CAMERA (mobile_scanner, QR pairing only) and USE_BIOMETRIC
          (local_auth, the optional app lock). -->
 

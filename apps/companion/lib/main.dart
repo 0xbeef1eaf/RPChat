@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'src/calendar/phone_calendar.dart';
 import 'src/chat/blob_cache.dart';
 import 'src/core/companion.dart';
 import 'src/device/device_bridge.dart';
@@ -40,6 +41,8 @@ Future<void> main() async {
     // Activity recognition, the audio mode and Health Connect are Android channels; iOS has none yet.
     sensors: Platform.isIOS ? null : PhoneSensors(bridge: PlatformSensorBridge(), speed: const GeolocatorSpeedSource()),
     health: Platform.isIOS ? null : HealthConnectSource(),
+    // The phone's own calendar is written through an Android channel (CalendarChannel.kt).
+    phoneCalendar: Platform.isIOS ? const NoPhoneCalendar() : PlatformPhoneCalendar(),
   );
   runApp(CompanionApp(core: core));
   await core.init();

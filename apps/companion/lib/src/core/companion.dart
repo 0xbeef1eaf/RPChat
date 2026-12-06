@@ -7,6 +7,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
 
+import '../calendar/calendar_model.dart';
+import '../calendar/phone_calendar.dart';
 import '../chat/blob_cache.dart';
 import '../chat/chat_model.dart';
 import '../device/device_bridge.dart';
@@ -53,12 +55,15 @@ class Companion extends ChangeNotifier {
     this.health,
     this.transport = const WebSocketTransport(),
     this.timings = const ConnectionTimings(),
+    PhoneCalendar phoneCalendar = const NoPhoneCalendar(),
     int Function()? now,
     LocationService? location,
   })  : chat = ChatModel(docs),
         settings = Settings(docs),
         todo = TodoModel(docs),
         location = location ?? LocationService(docs: docs, now: now),
+        calendar = CalendarModel(docs),
+        phoneCalendar = PhoneCalendarSync(docs, phoneCalendar),
         _now = now ?? (() => DateTime.now().millisecondsSinceEpoch);
 
   final SecretStore secrets;
@@ -81,6 +86,9 @@ class Companion extends ChangeNotifier {
   final TodoModel todo;
   /// Home, geofences and the location permission (the `location` ability).
   final LocationService location;
+  /// The characters' calendars (the Calendar screen) and their copies in the phone's own calendar.
+  final CalendarModel calendar;
+  final PhoneCalendarSync phoneCalendar;
   final int Function() _now;
 
   late final Identity identity;
@@ -97,6 +105,8 @@ class Companion extends ChangeNotifier {
       drivingGuard: drivingGuard,
       health: health,
       healthReady: () => _healthReady,
+      calendar: calendar,
+      phoneCalendar: phoneCalendar,
     )),
     guard: drivingGuard,
   );
@@ -164,6 +174,7 @@ class Companion extends ChangeNotifier {
     _pairing = await _pairings.load();
     await chat.load();
     await todo.load();
+    await calendar.load();
     _outbox = await _loadOutbox();
     try {
       _info = await device.info();
@@ -268,10 +279,12 @@ class Companion extends ChangeNotifier {
     _pairing = null;
     _applySpeedAllowed();
     _outbox = Outbox();
+    await _safe(phoneCalendar.removeAll, null);
     await docs.clear();
     await settings.update(); // keep the settings
     // The fences belonged to that desktop's characters; home stays.
     await _safe(location.clearFences, null);
+    await calendar.clear();
     await chat.clear();
     await todo.clear();
     await blobs.clear();
@@ -594,6 +607,25 @@ class Companion extends ChangeNotifier {
   }
 
   Future<void> setTodoReminders(bool on) => settings.update(todoReminders: on);
+  /// A change made on the Calendar screen: sent to the pack (queued while offline) and shown as
+  /// pending until the pack sends the week again.
+  Future<void> editCalendar(CalendarEditEventData edit) async {
+    await sendEvent(edit);
+    await calendar.addPending(edit.characterRef, edit);
+  }
+
+  /// Whether a character's events also go to the phone's own calendar. Asks for calendar access
+  /// first; returns false when it was refused.
+  Future<bool> setPhoneCalendarMode(String ref, PhoneCalendarMode mode) async {
+    if (mode != PhoneCalendarMode.off && !await _safe(phoneCalendar.calendar.permitted, false)) {
+      if (!await _safe(phoneCalendar.calendar.requestPermission, false)) return false;
+    }
+    await calendar.setMode(ref, mode);
+    await phoneCalendar.reconcile(ref, calendar.of(ref));
+    return true;
+  }
+
+  Future<void> setCalendarEnabled(bool on) => settings.update(calendar: on);
 
   /// Stop: always delivered, queued while offline.
   Future<void> safeStop(SafeStopSource source) => sendEvent(SafeStopEventData(source: source));

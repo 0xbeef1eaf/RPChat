@@ -26,6 +26,22 @@ class MainActivity : FlutterFragmentActivity() {
         SensorsChannel.onPermissionResult(requestCode, grantResults)
     }
 
+    override fun onResume() {
+        super.onResume()
+        CalendarChannel.activity = this
+    }
+
+    override fun onPause() {
+        if (CalendarChannel.activity === this) CalendarChannel.activity = null
+        super.onPause()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        CalendarChannel.onPermissionResult(requestCode, grantResults)
+    }
+
     override fun getCachedEngineId(): String = CompanionEngine.ID
 
     override fun shouldDestroyEngineWithHost(): Boolean = false

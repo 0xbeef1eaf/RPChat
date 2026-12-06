@@ -70,6 +70,29 @@
         "transition": { "$ref": "defs.json#/$defs/GeofenceTransition" },
         "at": { "$ref": "defs.json#/$defs/Timestamp" }
       }
+    },
+    "calendar-edit": {
+      "description": "The user changed a block of the week grid or a one-off change on the Calendar screen. No id on an override: a new one.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["characterRef", "kind", "change"],
+      "properties": {
+        "characterRef": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "kind": { "$ref": "defs.json#/$defs/CalendarEditKind" },
+        "id": { "$ref": "defs.json#/$defs/Id" },
+        "change": { "$ref": "defs.json#/$defs/CalendarChange" }
+      }
+    },
+    "calendar-answer": {
+      "description": "The user tapped one of an event's answers on the Calendar screen.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["characterRef", "eventId", "answerId"],
+      "properties": {
+        "characterRef": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "eventId": { "$ref": "defs.json#/$defs/Id" },
+        "answerId": { "$ref": "defs.json#/$defs/ButtonId" }
+      }
     }
   }
 }

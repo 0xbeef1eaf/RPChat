@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
 
+import 'calendar_screen.dart';
 import 'common.dart';
 import 'conversation_screen.dart';
 import 'settings_screen.dart';
@@ -14,6 +15,12 @@ class HomeScreen extends StatelessWidget {
     final core = CompanionScope.of(context);
     return Scaffold(
       appBar: companionAppBar(context, title: const Text('Chats'), actions: [
+        IconButton(
+          key: const Key('open-calendar'),
+          tooltip: 'Calendar',
+          icon: const Icon(Icons.calendar_month_outlined),
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const CalendarScreen())),
+        ),
         IconButton(
           tooltip: 'Settings',
           icon: const Icon(Icons.settings_outlined),

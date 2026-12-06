@@ -47,8 +47,8 @@ export const MESSAGE_KIND_VALUES: readonly MessageKind[] = ['text', 'emote'];
 export type MessageOrigin = 'llm' | 'behaviour' | 'timer' | 'event' | 'routine' | 'greeting';
 export const MESSAGE_ORIGIN_VALUES: readonly MessageOrigin[] = ['llm', 'behaviour', 'timer', 'event', 'routine', 'greeting'];
 
-export type EventName = 'button' | 'notify-action' | 'safe-stop' | 'presence' | 'todo-action' | 'geofence';
-export const EVENT_NAME_VALUES: readonly EventName[] = ['button', 'notify-action', 'safe-stop', 'presence', 'todo-action', 'geofence'];
+export type EventName = 'button' | 'notify-action' | 'safe-stop' | 'presence' | 'todo-action' | 'geofence' | 'calendar-edit' | 'calendar-answer';
+export const EVENT_NAME_VALUES: readonly EventName[] = ['button', 'notify-action', 'safe-stop', 'presence', 'todo-action', 'geofence', 'calendar-edit', 'calendar-answer'];
 
 /** What the user did with a to-do item (sdk.todo). */
 export type TodoActionKind = 'done' | 'snooze' | 'decline' | 'open';
@@ -59,6 +59,9 @@ export type GeofenceId = string;
 
 export type GeofenceTransition = 'enter' | 'exit' | 'dwell';
 export const GEOFENCE_TRANSITION_VALUES: readonly GeofenceTransition[] = ['enter', 'exit', 'dwell'];
+
+export type CalendarEditKind = 'block' | 'override';
+export const CALENDAR_EDIT_KIND_VALUES: readonly CalendarEditKind[] = ['block', 'override'];
 
 export type SafeStopSource = 'app' | 'notification' | 'tile';
 export const SAFE_STOP_SOURCE_VALUES: readonly SafeStopSource[] = ['app', 'notification', 'tile'];
@@ -164,6 +167,22 @@ export interface Message {
   clientMessageId?: Id;
 }
 
+/** What the user changed on the phone's Calendar screen. A block edit sets day, start and end (or remove); an override edit sets from, until, situation and note (or remove). The pack applies it and sends the week again. */
+export interface CalendarChange {
+  /** 0 (Sunday) to 6 (Saturday). */
+  day?: number;
+  /** Local time, HH:MM. */
+  start?: string;
+  /** Local time, HH:MM; 24:00 is midnight. */
+  end?: string;
+  from?: IsoTime;
+  until?: IsoTime;
+  situation?: string;
+  note?: string;
+  /** True: remove the block or override. */
+  remove?: boolean;
+}
+
 export interface ErrorInfo {
   /** An error code, e.g. PERMISSION_DENIED. */
   code: string;
@@ -219,6 +238,21 @@ export interface GeofenceEventData {
   id: GeofenceId;
   transition: GeofenceTransition;
   at: Timestamp;
+}
+
+/** The user changed a block of the week grid or a one-off change on the Calendar screen. No id on an override: a new one. */
+export interface CalendarEditEventData {
+  characterRef: string;
+  kind: CalendarEditKind;
+  id?: Id;
+  change: CalendarChange;
+}
+
+/** The user tapped one of an event's answers on the Calendar screen. */
+export interface CalendarAnswerEventData {
+  characterRef: string;
+  eventId: Id;
+  answerId: ButtonId;
 }
 
 /** The JSON inside the pairing QR code. */
@@ -449,6 +483,8 @@ export interface EventDataMap {
   'presence': PresenceEventData;
   'todo-action': TodoActionEventData;
   'geofence': GeofenceEventData;
+  'calendar-edit': CalendarEditEventData;
+  'calendar-answer': CalendarAnswerEventData;
 }
 
 /** Any frame. Switch on `t`. */
@@ -609,7 +645,9 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           "safe-stop",
           "presence",
           "todo-action",
-          "geofence"
+          "geofence",
+          "calendar-edit",
+          "calendar-answer"
         ]
       },
       TodoActionKind: {
@@ -633,6 +671,13 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           "enter",
           "exit",
           "dwell"
+        ]
+      },
+      CalendarEditKind: {
+        type: "string",
+        enum: [
+          "block",
+          "override"
         ]
       },
       SafeStopSource: {
@@ -948,6 +993,48 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           }
         }
       },
+      CalendarChange: {
+        description: "What the user changed on the phone's Calendar screen. A block edit sets day, start and end (or remove); an override edit sets from, until, situation and note (or remove). The pack applies it and sends the week again.",
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          day: {
+            description: "0 (Sunday) to 6 (Saturday).",
+            type: "integer",
+            minimum: 0,
+            maximum: 6
+          },
+          start: {
+            description: "Local time, HH:MM.",
+            type: "string",
+            pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+          },
+          end: {
+            description: "Local time, HH:MM; 24:00 is midnight.",
+            type: "string",
+            pattern: "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$"
+          },
+          from: {
+            $ref: "#/$defs/IsoTime"
+          },
+          until: {
+            $ref: "#/$defs/IsoTime"
+          },
+          situation: {
+            type: "string",
+            minLength: 1,
+            maxLength: 64
+          },
+          note: {
+            type: "string",
+            maxLength: 200
+          },
+          remove: {
+            description: "True: remove the block or override.",
+            type: "boolean"
+          }
+        }
+      },
       ErrorInfo: {
         type: "object",
         additionalProperties: false,
@@ -1114,6 +1201,55 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           },
           at: {
             $ref: "defs.json#/$defs/Timestamp"
+          }
+        }
+      },
+      "calendar-edit": {
+        description: "The user changed a block of the week grid or a one-off change on the Calendar screen. No id on an override: a new one.",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "characterRef",
+          "kind",
+          "change"
+        ],
+        properties: {
+          characterRef: {
+            type: "string",
+            minLength: 3,
+            maxLength: 200
+          },
+          kind: {
+            $ref: "defs.json#/$defs/CalendarEditKind"
+          },
+          id: {
+            $ref: "defs.json#/$defs/Id"
+          },
+          change: {
+            $ref: "defs.json#/$defs/CalendarChange"
+          }
+        }
+      },
+      "calendar-answer": {
+        description: "The user tapped one of an event's answers on the Calendar screen.",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "characterRef",
+          "eventId",
+          "answerId"
+        ],
+        properties: {
+          characterRef: {
+            type: "string",
+            minLength: 3,
+            maxLength: 200
+          },
+          eventId: {
+            $ref: "defs.json#/$defs/Id"
+          },
+          answerId: {
+            $ref: "defs.json#/$defs/ButtonId"
           }
         }
       }

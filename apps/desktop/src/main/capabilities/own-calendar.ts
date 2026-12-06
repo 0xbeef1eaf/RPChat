@@ -21,6 +21,19 @@ export const OWN_EVENT_KEEP_PAST_MS = 90 * 86_400_000;
 export const OWN_EVENT_PAST_MS = 366 * 86_400_000;
 export const OWN_EVENT_FUTURE_MS = 5 * 366 * 86_400_000;
 export const OWN_CALENDAR_ROUTE = '/calendar/';
+export const OWN_EVENT_DISCREET_MAX = 100;
+export const OWN_EVENT_ANSWERS_MAX = 4;
+export const OWN_EVENT_ANSWER_LABEL_MAX = 32;
+export const WEEK_BLOCKS_MAX = 200;
+export const WEEK_OVERRIDES_MAX = 100;
+export const WEEK_SITUATIONS_MAX = 24;
+export const WEEK_LABEL_MAX = 60;
+export const WEEK_NOTE_MAX = 200;
+export const WEEK_SITUATION_MAX = 64;
+/** An override may last at most this long. */
+export const WEEK_OVERRIDE_MAX_MS = 31 * 86_400_000;
+/** The week as JSON, so it always fits one frame to the phone. */
+export const WEEK_MAX_BYTES = 40_000;
 const DAY_MS = 86_400_000;
 
 /** One event as stored. Timed: ISO date-times (UTC). All-day: `YYYY-MM-DD`, `end` exclusive (the day after the last). */
@@ -31,8 +44,64 @@ export interface OwnEvent {
   end?: string;
   allDay: boolean;
   description?: string;
+  /** Kept for the pack only: never in the feed, on the phone or in any other view. */
+  hidden?: boolean;
+  /** The title feeds and the phone's own calendar show instead of `title`. */
+  discreetTitle?: string;
+  /** Buttons the phone shows on the event; a tap raises `calendar-answer`. */
+  answers?: OwnEventAnswer[];
+  /** `{ device }` from create/update: "phone" or a device id or name, whose own calendar gets a copy. */
+  device?: string;
   createdAt: string;
+  updatedAt?: string;
 }
+
+export interface OwnEventAnswer {
+  id: string;
+  label: string;
+}
+
+/** One block of the regular week (`sdk.calendar.setWeek`). `day` 0 is Sunday; times are local "HH:MM", end after start ("24:00" ends the day). */
+export interface WeekBlock {
+  id: string;
+  day: number;
+  start: string;
+  end: string;
+  situation: string;
+  label: string;
+  color?: string;
+}
+
+/** A one-off change to the week, from `from` to `until` (ISO date-times). */
+export interface WeekOverride {
+  id: string;
+  from: string;
+  until: string;
+  situation: string;
+  note?: string;
+  label?: string;
+  color?: string;
+}
+
+/** A situation the phone offers when the user adds a one-off change. */
+export interface WeekSituation {
+  id: string;
+  label: string;
+  color?: string;
+}
+
+export interface OwnWeek {
+  blocks: WeekBlock[];
+  overrides: WeekOverride[];
+  situations: WeekSituation[];
+  updatedAt: string;
+}
+
+/** What changed in a calendar, for the phone sync. */
+export type OwnCalendarChange =
+  | { kind: 'events'; upserted: string[]; removed: string[] }
+  | { kind: 'week' }
+  | { kind: 'all' };
 
 export interface OwnCalendarFile {
   packId: string;
@@ -41,6 +110,7 @@ export interface OwnCalendarFile {
   /** The secret in the subscription URL. */
   token: string;
   events: OwnEvent[];
+  week?: OwnWeek;
 }
 
 export interface OwnCalendarOwner {
@@ -111,6 +181,7 @@ export function serializeIcs(name: string, events: readonly OwnEvent[], now: Dat
   ];
   const stamp = icsUtc(now.toISOString());
   for (const ev of events) {
+    if (ev.hidden) continue;
     lines.push('BEGIN:VEVENT', `UID:${ev.id}@rpchat`, `DTSTAMP:${stamp}`, `CREATED:${icsUtc(ev.createdAt)}`);
     if (ev.allDay) {
       lines.push(`DTSTART;VALUE=DATE:${icsDate(ev.start)}`, `DTEND;VALUE=DATE:${icsDate(ev.end ?? addDays(ev.start, 1))}`);
@@ -118,8 +189,9 @@ export function serializeIcs(name: string, events: readonly OwnEvent[], now: Dat
       lines.push(`DTSTART:${icsUtc(ev.start)}`);
       if (ev.end) lines.push(`DTEND:${icsUtc(ev.end)}`);
     }
-    lines.push(`SUMMARY:${escapeIcsText(ev.title)}`);
-    if (ev.description) lines.push(`DESCRIPTION:${escapeIcsText(ev.description)}`);
+    // A discreet event shows only its discreet title: the description could give it away.
+    lines.push(`SUMMARY:${escapeIcsText(ev.discreetTitle ?? ev.title)}`);
+    if (ev.description && !ev.discreetTitle) lines.push(`DESCRIPTION:${escapeIcsText(ev.description)}`);
     lines.push('TRANSP:TRANSPARENT', 'END:VEVENT');
   }
   lines.push('END:VCALENDAR');
@@ -172,9 +244,30 @@ function dayArg(v: Json | undefined, what: string): string {
   return localYmd(timeArg(v, what));
 }
 
-/** Validate `create()`'s argument into an event (without id and creation time). */
-export function parseOwnEventInput(raw: Json | undefined, now: Date): Omit<OwnEvent, 'id' | 'createdAt'> {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new RpError('INVALID_ARGUMENT', 'create takes { title, start, end?, allDay?, description? }');
+export type OwnEventInput = Omit<OwnEvent, 'id' | 'createdAt' | 'updatedAt' | 'device'>;
+
+const ANSWER_ID_RE = /^[A-Za-z0-9_.:-]{1,48}$/;
+
+function parseAnswers(v: Json): OwnEventAnswer[] | undefined {
+  if (!Array.isArray(v)) throw new RpError('INVALID_ARGUMENT', 'answers must be an array of { id, label }');
+  if (v.length > OWN_EVENT_ANSWERS_MAX) throw new RpError('INVALID_ARGUMENT', `At most ${OWN_EVENT_ANSWERS_MAX} answers`);
+  const seen = new Set<string>();
+  const out = v.map((a) => {
+    if (!a || typeof a !== 'object' || Array.isArray(a)) throw new RpError('INVALID_ARGUMENT', 'each answer is { id, label }');
+    const id = a['id'];
+    const label = a['label'];
+    if (typeof id !== 'string' || !ANSWER_ID_RE.test(id)) throw new RpError('INVALID_ARGUMENT', 'answer ids are 1-48 letters, digits or _.:-');
+    if (typeof label !== 'string' || !label.trim()) throw new RpError('INVALID_ARGUMENT', 'answer labels are non-empty strings');
+    if (seen.has(id)) throw new RpError('INVALID_ARGUMENT', `answer id "${id}" is used twice`);
+    seen.add(id);
+    return { id, label: label.trim().slice(0, OWN_EVENT_ANSWER_LABEL_MAX) };
+  });
+  return out.length ? out : undefined;
+}
+
+/** Validate `create()`'s argument into an event (without id, times and device). */
+export function parseOwnEventInput(raw: Json | undefined, now: Date): OwnEventInput {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new RpError('INVALID_ARGUMENT', 'create takes { title, start, end?, allDay?, description?, hidden?, discreetTitle?, answers? }');
   const o = raw as Record<string, Json>;
   if (typeof o['title'] !== 'string' || o['title'].trim().length === 0) throw new RpError('INVALID_ARGUMENT', 'title must be a non-empty string');
   const title = o['title'].trim().replace(/\s+/g, ' ').slice(0, OWN_EVENT_TITLE_MAX);
@@ -207,7 +300,169 @@ export function parseOwnEventInput(raw: Json | undefined, now: Date): Omit<OwnEv
   if (startMs < now.getTime() - OWN_EVENT_PAST_MS || startMs > now.getTime() + OWN_EVENT_FUTURE_MS) {
     throw new RpError('INVALID_ARGUMENT', 'start must be within a year back and five years ahead');
   }
-  return { title, start, ...(end !== undefined ? { end } : {}), allDay, ...(description ? { description } : {}) };
+  if (o['hidden'] !== undefined && o['hidden'] !== null && typeof o['hidden'] !== 'boolean') throw new RpError('INVALID_ARGUMENT', 'hidden must be a boolean');
+  const hidden = o['hidden'] === true;
+  let discreetTitle: string | undefined;
+  if (o['discreetTitle'] !== undefined && o['discreetTitle'] !== null) {
+    if (typeof o['discreetTitle'] !== 'string') throw new RpError('INVALID_ARGUMENT', 'discreetTitle must be a string');
+    discreetTitle = o['discreetTitle'].trim().replace(/\s+/g, ' ').slice(0, OWN_EVENT_DISCREET_MAX) || undefined;
+  }
+  const answers = o['answers'] === undefined || o['answers'] === null ? undefined : parseAnswers(o['answers']);
+  return {
+    title,
+    start,
+    ...(end !== undefined ? { end } : {}),
+    allDay,
+    ...(description ? { description } : {}),
+    ...(hidden ? { hidden } : {}),
+    ...(discreetTitle ? { discreetTitle } : {}),
+    ...(answers ? { answers } : {}),
+  };
+}
+
+/** The stored event as `create()` input, so `update()` can merge a patch and validate the result. */
+function eventAsInput(ev: OwnEvent): Record<string, Json> {
+  const out: Record<string, Json> = { title: ev.title, start: ev.start, allDay: ev.allDay };
+  if (ev.end !== undefined) out['end'] = ev.end;
+  if (ev.description !== undefined) out['description'] = ev.description;
+  if (ev.hidden) out['hidden'] = true;
+  if (ev.discreetTitle !== undefined) out['discreetTitle'] = ev.discreetTitle;
+  if (ev.answers) out['answers'] = ev.answers.map((a) => ({ id: a.id, label: a.label }));
+  return out;
+}
+
+const PATCH_KEYS = new Set(['title', 'start', 'end', 'allDay', 'description', 'hidden', 'discreetTitle', 'answers']);
+
+/** `update(id, patch)`: the event with the patch applied (null clears an optional field), validated like create(). */
+export function applyOwnEventPatch(ev: OwnEvent, patch: Json | undefined, now: Date): OwnEventInput {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new RpError('INVALID_ARGUMENT', 'update takes (id, { title?, start?, end?, allDay?, description?, hidden?, discreetTitle?, answers? })');
+  const merged = eventAsInput(ev);
+  for (const [k, v] of Object.entries(patch)) {
+    if (!PATCH_KEYS.has(k)) throw new RpError('INVALID_ARGUMENT', `update cannot change "${k}"`);
+    if (v === null || v === undefined) delete merged[k];
+    else merged[k] = v;
+  }
+  // Switching between timed and all-day without new times: keep the day, drop the end.
+  if ('allDay' in patch && Boolean(patch['allDay']) !== ev.allDay && !('start' in patch)) {
+    merged['start'] = ev.allDay ? ev.start : localYmd(new Date(ev.start));
+    if (!('end' in patch)) delete merged['end'];
+  }
+  return parseOwnEventInput(merged, now);
+}
+
+// ---- the week ----------------------------------------------------------------------------
+
+const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$|^24:00$/;
+const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const WEEK_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+
+function minutes(hhmm: string): number {
+  return Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+}
+
+function str(o: Record<string, Json>, key: string, max: number, what: string, required: boolean): string | undefined {
+  const v = o[key];
+  if (v === undefined || v === null) {
+    if (required) throw new RpError('INVALID_ARGUMENT', `${what}.${key} is required`);
+    return undefined;
+  }
+  if (typeof v !== 'string' || (required && !v.trim())) throw new RpError('INVALID_ARGUMENT', `${what}.${key} must be a${required ? ' non-empty' : ''} string`);
+  return v.trim().slice(0, max) || undefined;
+}
+
+function color(o: Record<string, Json>, what: string): string | undefined {
+  const v = o['color'];
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'string' || !COLOR_RE.test(v)) throw new RpError('INVALID_ARGUMENT', `${what}.color must be "#rrggbb"`);
+  return v.toLowerCase();
+}
+
+function obj(v: Json | undefined, what: string): Record<string, Json> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new RpError('INVALID_ARGUMENT', `${what} must be an object`);
+  return v as Record<string, Json>;
+}
+
+/** Validate `setWeek({ blocks, overrides, situations? })`. Blocks without an id get `<day>-<start>` ("1-09:00"). */
+export function parseWeekInput(raw: Json | undefined, now: Date): OwnWeek {
+  const o = obj(raw, 'setWeek');
+  for (const k of Object.keys(o)) if (!['blocks', 'overrides', 'situations'].includes(k)) throw new RpError('INVALID_ARGUMENT', `setWeek has no "${k}"`);
+  const blocksRaw = o['blocks'] ?? [];
+  const overridesRaw = o['overrides'] ?? [];
+  const situationsRaw = o['situations'] ?? [];
+  if (!Array.isArray(blocksRaw)) throw new RpError('INVALID_ARGUMENT', 'blocks must be an array');
+  if (!Array.isArray(overridesRaw)) throw new RpError('INVALID_ARGUMENT', 'overrides must be an array');
+  if (!Array.isArray(situationsRaw)) throw new RpError('INVALID_ARGUMENT', 'situations must be an array');
+  if (blocksRaw.length > WEEK_BLOCKS_MAX) throw new RpError('INVALID_ARGUMENT', `At most ${WEEK_BLOCKS_MAX} blocks`);
+  if (overridesRaw.length > WEEK_OVERRIDES_MAX) throw new RpError('INVALID_ARGUMENT', `At most ${WEEK_OVERRIDES_MAX} overrides`);
+  if (situationsRaw.length > WEEK_SITUATIONS_MAX) throw new RpError('INVALID_ARGUMENT', `At most ${WEEK_SITUATIONS_MAX} situations`);
+  const blockIds = new Set<string>();
+  const blocks = blocksRaw.map((b, i): WeekBlock => {
+    const what = `blocks[${i}]`;
+    const x = obj(b, what);
+    const day = x['day'];
+    if (typeof day !== 'number' || !Number.isInteger(day) || day < 0 || day > 6) throw new RpError('INVALID_ARGUMENT', `${what}.day must be 0 (Sunday) to 6 (Saturday)`);
+    const start = x['start'];
+    const end = x['end'];
+    if (typeof start !== 'string' || !HHMM_RE.test(start) || start === '24:00') throw new RpError('INVALID_ARGUMENT', `${what}.start must be "HH:MM"`);
+    if (typeof end !== 'string' || !HHMM_RE.test(end)) throw new RpError('INVALID_ARGUMENT', `${what}.end must be "HH:MM" ("24:00" for midnight)`);
+    if (minutes(end) <= minutes(start)) throw new RpError('INVALID_ARGUMENT', `${what}: end must be after start (split a block that runs past midnight in two)`);
+    let id = x['id'] === undefined || x['id'] === null ? `${day}-${start}` : x['id'];
+    if (typeof id !== 'string' || !WEEK_ID_RE.test(id)) throw new RpError('INVALID_ARGUMENT', `${what}.id must be 1-64 letters, digits or _.:-`);
+    if (blockIds.has(id)) {
+      if (x['id'] !== undefined && x['id'] !== null) throw new RpError('INVALID_ARGUMENT', `block id "${id}" is used twice`);
+      let n = 2;
+      while (blockIds.has(`${id}-${n}`)) n++;
+      id = `${id}-${n}`;
+    }
+    blockIds.add(id);
+    const situation = str(x, 'situation', WEEK_SITUATION_MAX, what, true)!;
+    const label = str(x, 'label', WEEK_LABEL_MAX, what, false) ?? situation;
+    const c = color(x, what);
+    return { id, day, start, end, situation, label, ...(c ? { color: c } : {}) };
+  });
+  const overrideIds = new Set<string>();
+  const overrides = overridesRaw.map((v, i): WeekOverride => {
+    const what = `overrides[${i}]`;
+    const x = obj(v, what);
+    const id = x['id'];
+    if (typeof id !== 'string' || !WEEK_ID_RE.test(id)) throw new RpError('INVALID_ARGUMENT', `${what}.id must be 1-64 letters, digits or _.:-`);
+    if (overrideIds.has(id)) throw new RpError('INVALID_ARGUMENT', `override id "${id}" is used twice`);
+    overrideIds.add(id);
+    const from = timeArg(x['from'], `${what}.from`);
+    const until = timeArg(x['until'], `${what}.until`);
+    if (until.getTime() <= from.getTime()) throw new RpError('INVALID_ARGUMENT', `${what}: until must be after from`);
+    if (until.getTime() - from.getTime() > WEEK_OVERRIDE_MAX_MS) throw new RpError('INVALID_ARGUMENT', `${what} may last at most 31 days`);
+    if (from.getTime() > now.getTime() + OWN_EVENT_FUTURE_MS || until.getTime() < now.getTime() - OWN_EVENT_PAST_MS) {
+      throw new RpError('INVALID_ARGUMENT', `${what} must be within a year back and five years ahead`);
+    }
+    const situation = str(x, 'situation', WEEK_SITUATION_MAX, what, true)!;
+    const note = str(x, 'note', WEEK_NOTE_MAX, what, false);
+    const label = str(x, 'label', WEEK_LABEL_MAX, what, false);
+    const c = color(x, what);
+    return { id, from: from.toISOString(), until: until.toISOString(), situation, ...(note ? { note } : {}), ...(label ? { label } : {}), ...(c ? { color: c } : {}) };
+  });
+  const situationIds = new Set<string>();
+  const situations = situationsRaw.map((v, i): WeekSituation => {
+    const what = `situations[${i}]`;
+    const x = obj(v, what);
+    const id = str(x, 'id', WEEK_SITUATION_MAX, what, true)!;
+    if (situationIds.has(id)) throw new RpError('INVALID_ARGUMENT', `situation "${id}" is listed twice`);
+    situationIds.add(id);
+    const c = color(x, what);
+    return { id, label: str(x, 'label', WEEK_LABEL_MAX, what, false) ?? id, ...(c ? { color: c } : {}) };
+  });
+  // Without a list, the situations are the blocks' own, in order of appearance.
+  if (situations.length === 0) {
+    for (const b of blocks) {
+      if (situationIds.has(b.situation) || situations.length >= WEEK_SITUATIONS_MAX) continue;
+      situationIds.add(b.situation);
+      situations.push({ id: b.situation, label: b.label, ...(b.color ? { color: b.color } : {}) });
+    }
+  }
+  if (Buffer.byteLength(JSON.stringify({ blocks, overrides, situations }), 'utf8') > WEEK_MAX_BYTES) {
+    throw new RpError('INVALID_ARGUMENT', `The week is too large (over ${WEEK_MAX_BYTES / 1000} kB as JSON); use fewer blocks or overrides, or shorter labels and notes`);
+  }
+  return { blocks, overrides, situations, updatedAt: now.toISOString() };
 }
 
 /** When an event is over, in ms (all-day: the end of its last day, local time). */
@@ -229,7 +484,36 @@ export function sortOwnEvents(events: readonly OwnEvent[]): OwnEvent[] {
 
 /** The stored event as `sdk.calendar` returns events. */
 export function toCalendarEvent(ev: OwnEvent, calendar: string): CalendarEvent {
-  return { id: ev.id, title: ev.title, start: ev.start, ...(ev.end ? { end: ev.end } : {}), allDay: ev.allDay, ...(ev.description ? { description: ev.description } : {}), calendar };
+  return {
+    id: ev.id,
+    title: ev.title,
+    start: ev.start,
+    ...(ev.end ? { end: ev.end } : {}),
+    allDay: ev.allDay,
+    ...(ev.description ? { description: ev.description } : {}),
+    calendar,
+    ...(ev.hidden ? { hidden: true } : {}),
+    ...(ev.discreetTitle ? { discreetTitle: ev.discreetTitle } : {}),
+    ...(ev.answers ? { answers: ev.answers.map((a) => ({ ...a })) } : {}),
+    ...(ev.device ? { device: ev.device } : {}),
+  };
+}
+
+function parseStoredWeek(raw: unknown): OwnWeek | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const w = raw as Record<string, unknown>;
+  try {
+    // Stored weeks were validated on the way in; re-validating keeps a hand-edited file safe.
+    const now = new Date();
+    // Overrides long over are dropped, so an old one never makes the whole week unreadable.
+    const overrides = Array.isArray(w['overrides'])
+      ? (w['overrides'] as Array<Record<string, unknown>>).filter((o) => !(Date.parse(String(o?.['until'])) < now.getTime() - OWN_EVENT_KEEP_PAST_MS))
+      : w['overrides'];
+    const parsed = parseWeekInput({ blocks: w['blocks'] as Json, overrides: overrides as Json, situations: w['situations'] as Json }, now);
+    return { ...parsed, updatedAt: typeof w['updatedAt'] === 'string' ? w['updatedAt'] : parsed.updatedAt };
+  } catch {
+    return undefined;
+  }
 }
 
 function parseFile(raw: unknown): OwnCalendarFile | undefined {
@@ -251,12 +535,27 @@ function parseFile(raw: unknown): OwnCalendarFile | undefined {
             ...(typeof x['end'] === 'string' ? { end: x['end'] } : {}),
             allDay,
             ...(typeof x['description'] === 'string' ? { description: x['description'] } : {}),
+            ...(x['hidden'] === true ? { hidden: true } : {}),
+            ...(typeof x['discreetTitle'] === 'string' && x['discreetTitle'] ? { discreetTitle: x['discreetTitle'] } : {}),
+            ...(Array.isArray(x['answers']) ? storedAnswers(x['answers']) : {}),
+            ...(typeof x['device'] === 'string' && x['device'] ? { device: x['device'] } : {}),
             createdAt: typeof x['createdAt'] === 'string' ? x['createdAt'] : new Date(0).toISOString(),
+            ...(typeof x['updatedAt'] === 'string' ? { updatedAt: x['updatedAt'] } : {}),
           },
         ];
       })
     : [];
-  return { packId: r['packId'], characterId: r['characterId'], name: typeof r['name'] === 'string' ? r['name'] : ownCalendarName(r['characterId']), token: r['token'], events };
+  const week = parseStoredWeek(r['week']);
+  return { packId: r['packId'], characterId: r['characterId'], name: typeof r['name'] === 'string' ? r['name'] : ownCalendarName(r['characterId']), token: r['token'], events, ...(week ? { week } : {}) };
+}
+
+function storedAnswers(v: unknown[]): { answers?: OwnEventAnswer[] } {
+  try {
+    const answers = parseAnswers(v as Json);
+    return answers ? { answers } : {};
+  } catch {
+    return {};
+  }
 }
 
 function safePart(s: string): string {
@@ -268,6 +567,8 @@ function safePart(s: string): string {
 export interface OwnCalendarStoreOptions {
   dir: string;
   now?: () => Date;
+  /** Called after each change is on disk (the phone sync follows it). */
+  onChange?: (owner: { packId: string; characterId: string }, change: OwnCalendarChange) => void;
 }
 
 /** Per-character calendars on disk. Writes to one file are queued, so concurrent calls do not lose events. */
@@ -310,6 +611,14 @@ export class OwnCalendarStore {
     await writeAtomic(`${base}.ics`, serializeIcs(file.name, file.events, this.now()));
   }
 
+  private notify(owner: { packId: string; characterId: string }, change: OwnCalendarChange): void {
+    try {
+      this.opts.onChange?.({ packId: owner.packId, characterId: owner.characterId }, change);
+    } catch {
+      // a listener's problem
+    }
+  }
+
   /** Run `fn` on the character's calendar after any earlier change to it has finished. */
   private change<T>(owner: OwnCalendarOwner, fn: (file: OwnCalendarFile) => T): Promise<T> {
     const key = this.base(owner.packId, owner.characterId);
@@ -332,25 +641,77 @@ export class OwnCalendarStore {
     return run;
   }
 
-  async create(owner: OwnCalendarOwner, input: Json | undefined): Promise<{ id: string }> {
+  /** `device`: "phone" or a device id or name whose own calendar gets a copy (already checked by the caller). */
+  async create(owner: OwnCalendarOwner, input: Json | undefined, device?: string): Promise<{ id: string }> {
     const event = parseOwnEventInput(input, this.now());
-    return this.change(owner, (file) => {
+    const result = await this.change(owner, (file) => {
       if (file.events.length >= OWN_CALENDAR_MAX_EVENTS) {
         throw new RpError('INVALID_ARGUMENT', `Your calendar is full (${OWN_CALENDAR_MAX_EVENTS} events); delete some first`);
       }
       const id = randomUUID();
-      file.events.push({ id, ...event, createdAt: this.now().toISOString() });
+      file.events.push({ id, ...event, ...(device ? { device } : {}), createdAt: this.now().toISOString() });
       return { id };
     });
+    this.notify(owner, { kind: 'events', upserted: [result.id], removed: [] });
+    return result;
+  }
+
+  /**
+   * Change one event. `device`: undefined keeps the current target, null removes it, a string
+   * sets it. Throws NOT_FOUND for an unknown id.
+   */
+  async update(owner: OwnCalendarOwner, id: Json | undefined, patch: Json | undefined, device?: string | null): Promise<{ id: string; updated: boolean }> {
+    if (typeof id !== 'string' || id.length === 0) throw new RpError('INVALID_ARGUMENT', 'id must be an event id from create() or list()');
+    const result = await this.change(owner, (file) => {
+      const i = file.events.findIndex((e) => e.id === id);
+      if (i < 0) throw new RpError('NOT_FOUND', `No event ${id} in your calendar`);
+      const old = file.events[i]!;
+      const next = applyOwnEventPatch(old, patch, this.now());
+      const target = device === undefined ? old.device : device ?? undefined;
+      file.events[i] = { id, ...next, ...(target ? { device: target } : {}), createdAt: old.createdAt, updatedAt: this.now().toISOString() };
+      return { id, updated: true };
+    });
+    this.notify(owner, { kind: 'events', upserted: [id], removed: [] });
+    return result;
   }
 
   async delete(owner: OwnCalendarOwner, id: Json | undefined): Promise<{ deleted: boolean }> {
     if (typeof id !== 'string' || id.length === 0) throw new RpError('INVALID_ARGUMENT', 'id must be an event id from create() or list()');
-    return this.change(owner, (file) => {
+    const result = await this.change(owner, (file) => {
       const before = file.events.length;
       file.events = file.events.filter((e) => e.id !== id);
       return { deleted: file.events.length < before };
     });
+    if (result.deleted) this.notify(owner, { kind: 'events', upserted: [], removed: [id] });
+    return result;
+  }
+
+  /** Replace the character's week grid (`sdk.calendar.setWeek`). */
+  async setWeek(owner: OwnCalendarOwner, input: Json | undefined): Promise<{ blocks: number; overrides: number }> {
+    const week = parseWeekInput(input, this.now());
+    const result = await this.change(owner, (file) => {
+      file.week = week;
+      return { blocks: week.blocks.length, overrides: week.overrides.length };
+    });
+    this.notify(owner, { kind: 'week' });
+    return result;
+  }
+
+  /** The stored week grid, or null before the first setWeek. */
+  async week(owner: { packId: string; characterId: string }): Promise<OwnWeek | null> {
+    return (await this.read(owner.packId, owner.characterId))?.week ?? null;
+  }
+
+  /** The whole calendar as stored (events pruned and sorted), for the phone sync; undefined when there is none. */
+  async snapshot(packId: string, characterId: string): Promise<OwnCalendarFile | undefined> {
+    const file = await this.read(packId, characterId);
+    if (!file) return undefined;
+    return { ...file, events: sortOwnEvents(pruneOwnEvents(file.events, this.now())) };
+  }
+
+  /** One event's answers, for the label of a `calendar-answer` from the phone. */
+  async event(packId: string, characterId: string, id: string): Promise<OwnEvent | undefined> {
+    return (await this.read(packId, characterId))?.events.find((e) => e.id === id);
   }
 
   async list(owner: OwnCalendarOwner): Promise<CalendarEvent[]> {
@@ -402,7 +763,9 @@ export class OwnCalendarStore {
     if (!file) return;
     await this.change({ packId, characterId, characterName: file.name.replace(/ \(rpchat\)$/, '') }, (f) => {
       f.events = [];
+      delete f.week;
     });
+    this.notify({ packId, characterId }, { kind: 'all' });
   }
 
   /** Remove every calendar of a pack (uninstall). Returns how many went. */
@@ -414,6 +777,7 @@ export class OwnCalendarStore {
       await fs.rm(`${base}.json`, { force: true });
       await fs.rm(`${base}.ics`, { force: true });
       removed++;
+      this.notify(file, { kind: 'all' });
     }
     return removed;
   }
