@@ -246,7 +246,9 @@ class Companion extends ChangeNotifier {
       await conn.stop();
       _phase = ConnectionPhase.idle;
       notifyListeners();
-      return PairResult.failed(describeEnd(conn.end ?? ConnectionEnd.unreachable));
+      final end = conn.end ?? ConnectionEnd.unreachable;
+      final tried = conn.lastFailures;
+      return PairResult.failed([describeEnd(end), if (end == ConnectionEnd.unreachable && tried.isNotEmpty) ...tried].join('\n'));
     }
     _pairing = candidate.withLastEndpoint(conn.endpoint ?? candidate.endpoints.first);
     await _pairings.save(_pairing!);
@@ -406,7 +408,8 @@ class Companion extends ChangeNotifier {
       if (end == ConnectionEnd.revoked || end == ConnectionEnd.unknownDevice) {
         await unpair(notice: describeEnd(end!));
       } else if (end != null) {
-        _notice = describeEnd(end);
+        final tried = conn.lastFailures;
+        _notice = [describeEnd(end), if (end == ConnectionEnd.unreachable && tried.isNotEmpty) ...tried].join('\n');
         notifyListeners();
       }
     }

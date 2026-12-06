@@ -6,15 +6,24 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
-  "files": ["dist", "schema"],
+  "files": [
+    "dist",
+    "schema"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run",
     "generate": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/generate.ts",
     "check:generated": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/generate.ts --check"
+  },
+  "dependencies": {
+    "@noble/ciphers": "2.4.0"
   },
   "devDependencies": {
     "@types/node": "^22",
