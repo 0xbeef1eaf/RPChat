@@ -20,8 +20,8 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import type { ActionContext, CapabilityHandler, CommandTemplate, Json, LoadedPack, VoiceSettings } from '@rp/shared';
-import { RpError, assetUrl } from '@rp/shared';
+import type { ActionContext, CapabilityHandler, CommandTemplate, HostEvent, Json, LoadedPack, VoiceSettings } from '@rp/shared';
+import { RpError, assetUrl, characterRef } from '@rp/shared';
 import { joinRelative, resolveAssetPath } from '@rp/pack';
 import type { CommandRunner } from './commands-runner.js';
 import { commandFailed, isConfigured, notConfigured, spawnCapture } from '../commands.js';
@@ -32,6 +32,7 @@ import type { SynthResult, VoiceEngine } from './voice-engine.js';
 import { joinAudio, splitForSynthesis, writeWavFile } from './voice-engine.js';
 import type { QwenRunner } from './qwen-engine.js';
 import { qwenProfileFor } from './qwen-engine.js';
+import { PhraseListener, parseListenFor } from './voice-listen.js';
 import {
   QWEN_TTS_BINARY,
   QWEN_TTS_ENV,
@@ -82,6 +83,11 @@ export interface VoiceHandlerDeps {
   engine?: VoiceEngine;
   /** Injectable for tests. */
   spawn?: (file: string, args: string[], opts: { signal?: AbortSignal; timeoutMs?: number }) => Promise<CommandResult>;
+  /** Raises `voice-heard` for background `listenFor`. Without it only foreground listens work. */
+  emit?: (event: HostEvent) => void;
+  /** Injectable for tests (`listenFor`'s clock and pause). */
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export function speechSynthesisScript(text: string, rate: number | undefined, voice: string | undefined): string {
@@ -150,7 +156,17 @@ export class VoiceHandler implements CapabilityHandler {
   private current: { abort: AbortController; itemId?: string } | undefined;
   private cache: { at: number; models: VoiceModel[] } | undefined;
 
-  constructor(private readonly deps: VoiceHandlerDeps) {}
+  private readonly phrases: PhraseListener;
+
+  constructor(private readonly deps: VoiceHandlerDeps) {
+    this.phrases = new PhraseListener({
+      commands: deps.commands,
+      logger: deps.logger,
+      ...(deps.emit ? { emit: deps.emit } : {}),
+      ...(deps.now ? { now: deps.now } : {}),
+      ...(deps.sleep ? { sleep: deps.sleep } : {}),
+    });
+  }
 
   async invoke(method: string, args: Json[], context: ActionContext): Promise<Json | void> {
     switch (method) {
@@ -162,6 +178,12 @@ export class VoiceHandler implements CapabilityHandler {
         return;
       case 'listen':
         return (await this.listen(asObject(args[0]))) as unknown as Json;
+      case 'listenFor':
+        return (await this.phrases.start(parseListenFor(args[0], args[1]), characterRef(context.packId, context.characterId))) as unknown as Json;
+      case 'stopListening': {
+        if (args[0] !== undefined && args[0] !== null && typeof args[0] !== 'string') throw new RpError('INVALID_ARGUMENT', 'id must be a string');
+        return this.phrases.stop(characterRef(context.packId, context.characterId), typeof args[0] === 'string' ? args[0] : undefined);
+      }
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.voice.${method}`);
     }
@@ -486,6 +508,7 @@ export class VoiceHandler implements CapabilityHandler {
   }
 
   async dispose(): Promise<void> {
+    this.phrases.stopAll();
     await this.stop();
   }
 }

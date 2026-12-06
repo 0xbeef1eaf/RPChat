@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const voiceModule: CapabilityModuleSpec = {
   id: 'voice',
-  version: '1.0.0',
+  version: '1.1.0',
   title: 'Voice',
   summary: "Speak out loud through the user's speakers and (with approval) listen through the microphone.",
   permission: 'pack',
@@ -29,6 +29,34 @@ interface VoiceApi {
    * @example const { text } = await sdk.voice.listen({ maxSeconds: 8 });
    */
   listen(opts?: { maxSeconds?: number }): Promise<{ text: string }>;
+  /**
+   * Listen until the user says one of the phrases. Speech is recognised on this computer by the
+   * user's Listen command, in short chunks; small recognition mistakes, case and punctuation are
+   * forgiven, and a filler word inside a phrase ("yes, um, Velvet") still counts.
+   * @param phrases What to listen for, 1..20 phrases (e.g. ["yes velvet", "thank you"]).
+   * @param opts timeoutMs: how long to listen, 1000..300000 (default 10000); the wait does not count
+   *   against your action's time budget. chunkSeconds: length of each recorded chunk, 1..15 (default
+   *   3; shorter answers sooner, longer recognises better). background: return { id } at once and keep
+   *   listening for up to 30 minutes (timeoutMs up to 1800000), raising a 'voice-heard' event
+   *   { id, heard, hits, text } for every chunk with a hit; only one background listen per character,
+   *   a new one replaces it. once: with background, stop after the first hit.
+   * @returns heard: the first phrase heard, as you wrote it, or null at the timeout; text: what was said
+   *   in that chunk (everything heard, when nothing matched); hits: each phrase heard in that chunk with
+   *   how often; elapsedMs. With background: { id, timeoutMs }.
+   * @example const r = await sdk.voice.listenFor(["yes velvet"], { timeoutMs: 15000 });
+   *   return r.heard ? "she said it" : "silence";
+   * @example const { id } = await sdk.voice.listenFor(["thank you"], { background: true, timeoutMs: 600000 });
+   *   await sdk.events.on("voice-heard", async (input) => {
+   *     await sdk.state.set("thanks", Number(await sdk.state.get("thanks") ?? 0) + Number(input.data.hits[0].count));
+   *   }, { filter: { id } });
+   */
+  listenFor(phrases: string[], opts?: { timeoutMs?: number; chunkSeconds?: number; background?: boolean; once?: boolean }): Promise<{ heard: string | null; text: string; hits: Array<{ phrase: string; count: number }>; elapsedMs: number } | { id: string; timeoutMs: number }>;
+  /**
+   * Stop your background listenFor.
+   * @param id Only stop it if it is this one.
+   * @returns true if one was stopped.
+   */
+  stopListening(id?: string): Promise<boolean>;
 }`,
   docs: `Talk out loud and, when invited, listen. Requires the \`voice\` capability.
 
@@ -36,7 +64,8 @@ interface VoiceApi {
 - You already sound like yourself: the voice comes from the character's own configuration. Leave \`voice\` unset unless you deliberately want to speak as something else.
 - Use \`wait: true\` only when the next thing depends on the speech having finished (e.g. before \`listen()\`).
 - \`listen()\` returns plain text, possibly empty; confirm what you understood before acting on it.
-- \`listen()\` needs a speech-to-text command (there is no platform default) and \`speak()\` a voice model, a TTS command or the built-in voice: a CAPABILITY_FAILED names what is missing and where (Settings → Commands) — tell the user rather than retrying.
+- \`listenFor()\` is for spoken answers you can check without a model: a trigger word, "yes Velvet", counting thank-yous. It runs the same Listen command over and over in short chunks, so a word said right across two chunks can be missed now and then; listen a little longer rather than retrying at once. Stop a background listen with \`stopListening()\` when the game is over.
+- \`listen()\` and \`listenFor()\` need a speech-to-text command (there is no platform default) and \`speak()\` a voice model, a TTS command or the built-in voice: a CAPABILITY_FAILED names what is missing and where (Settings → Commands) — tell the user rather than retrying.
 
 \`\`\`ts
 await sdk.voice.speak("Welcome back! Tea?", { wait: true });
@@ -47,5 +76,7 @@ return { heard: text };
     speak: { description: 'Speak text through the speakers.' },
     stop: { description: 'Stop speech in progress.' },
     listen: { description: 'Record the microphone and transcribe it.', dangerous: true },
+    listenFor: { description: 'Listen on the microphone until the user says one of some phrases.', dangerous: true },
+    stopListening: { description: 'Stop a background listenFor.' },
   },
 };

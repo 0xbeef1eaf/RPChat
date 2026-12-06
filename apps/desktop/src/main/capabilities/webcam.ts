@@ -11,9 +11,15 @@ import type { ActionContext, CapabilityHandler, Json } from '@rp/shared';
 import { RpError, characterRef } from '@rp/shared';
 import type { AssetRef } from '@rp/core';
 import { assetKindFor, mimeFor } from '@rp/pack';
-import { notConfigured, templateLocation } from '../commands.js';
+import type { CommandResult } from '../commands.js';
+import { hasExecutable, notConfigured, spawnCapture, templateLocation } from '../commands.js';
 import type { CommandRunner } from './commands-runner.js';
 import { characterHomeDir } from './files.js';
+import { matchTranscript } from './transcript-match.js';
+import type { MotionSummary } from './webcam-motion.js';
+import { MOTION_WARMUP_SECONDS, decodeArgs, motionSamples, parseMotionOptions, splitFrames, summariseMotion } from './webcam-motion.js';
+
+export { TRANSCRIPT_MATCH_THRESHOLD, matchTranscript, normaliseWords } from './transcript-match.js';
 
 /** Folder inside the character home that captures are written to. */
 export const WEBCAM_DIR = 'webcam';
@@ -22,9 +28,16 @@ export const WEBCAM_VIDEO_MAX_SECONDS = 60;
 /** Room over `seconds` for the command to start up and flush the file before we give up on it. */
 const VIDEO_OVERHEAD_MS = 30_000;
 
+/** Decoding a clip into tiny frames is fast; this is only there so a stuck ffmpeg cannot hang the call. */
+const DECODE_TIMEOUT_MS = 120_000;
+
 export interface WebcamHandlerDeps {
   commands: CommandRunner;
   userData: string;
+  /** Injectable for tests: runs ffmpeg to decode a clip for `motion`. */
+  spawn?: (file: string, args: string[], opts: { timeoutMs?: number }) => Promise<CommandResult>;
+  /** Injectable for tests: whether a tool is on PATH. */
+  has?: (name: string) => boolean;
 }
 
 /** `webcam/2026-09-15T12-30-00-123Z-1a2b3c4d.jpg` — sorts chronologically and never collides. */
@@ -41,67 +54,6 @@ export function validateSeconds(value: unknown): number {
     throw new RpError('INVALID_ARGUMENT', `seconds must be between ${WEBCAM_VIDEO_MIN_SECONDS} and ${WEBCAM_VIDEO_MAX_SECONDS}`);
   }
   return rounded;
-}
-
-/** Lower-case words with punctuation and accents stripped. */
-export function normaliseWords(text: string): string[] {
-  return text
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s']/gu, ' ')
-    .replace(/'/g, '')
-    .split(/\s+/)
-    .filter((w) => w.length > 0);
-}
-
-function levenshtein(a: string, b: string): number {
-  if (a === b) return 0;
-  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
-  for (let i = 1; i <= a.length; i++) {
-    let diag = prev[0]!;
-    prev[0] = i;
-    for (let j = 1; j <= b.length; j++) {
-      const up = prev[j]!;
-      prev[j] = Math.min(up + 1, prev[j - 1]! + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1));
-      diag = up;
-    }
-  }
-  return prev[b.length]!;
-}
-
-/** How close a word is to another, 0..1 (1 = identical). */
-function wordSimilarity(a: string, b: string): number {
-  const longest = Math.max(a.length, b.length);
-  return longest === 0 ? 1 : 1 - levenshtein(a, b) / longest;
-}
-
-export const TRANSCRIPT_MATCH_THRESHOLD = 0.8;
-
-/**
- * Pure: whether `transcript` says `expected`, tolerant of STT noise. Every expected word is looked
- * for, in order, in the transcript (a word counts when it is at least 75% similar, so "agre" or
- * "every" for "evry" pass); the score is the share of expected words found. Extra words around the
- * phrase ("um, I agree to every term, okay") do not count against it. Returns the score too.
- */
-export function matchTranscript(transcript: string, expected: string, threshold = TRANSCRIPT_MATCH_THRESHOLD): { matched: boolean; score: number } {
-  const want = normaliseWords(expected);
-  const got = normaliseWords(transcript);
-  if (want.length === 0) return { matched: true, score: 1 };
-  if (got.length === 0) return { matched: false, score: 0 };
-  let found = 0;
-  let from = 0;
-  for (const w of want) {
-    for (let j = from; j < got.length; j++) {
-      if (wordSimilarity(w, got[j]!) >= 0.75) {
-        found++;
-        from = j + 1;
-        break;
-      }
-    }
-  }
-  const score = found / want.length;
-  return { matched: score >= threshold, score: Math.round(score * 100) / 100 };
 }
 
 /** Room for the transcriber over the clip length. */
@@ -129,8 +81,44 @@ export class WebcamHandler implements CapabilityHandler {
         if (opts.transcribe !== true && expect === undefined) return clip as unknown as Json;
         return { ...clip, ...(await this.transcribe(path.join(this.homeFor(context), clip.path), expect)) } as unknown as Json;
       }
+      case 'motion':
+        return (await this.motion(args[0], context)) as unknown as Json;
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.webcam.${method}`);
+    }
+  }
+
+  /**
+   * `motion`: record a clip with the user's camera video command (plus a second for the camera to
+   * settle), decode it with ffmpeg into 64×48 grayscale frames and compare neighbouring frames. The
+   * clip is deleted afterwards unless `keep` asks for it, so by default nothing stays on disk.
+   */
+  async motion(optsArg: unknown, context: ActionContext): Promise<MotionSummary & { durationMs: number; frames: number; clip?: AssetRef }> {
+    const opts = parseMotionOptions(optsArg);
+    if (!(this.deps.has ?? ((n: string) => hasExecutable(n)))('ffmpeg')) {
+      throw new RpError('CAPABILITY_FAILED', 'sdk.webcam.motion needs ffmpeg on PATH to read the clip, and it was not found; ask the user to install ffmpeg', { reason: 'no-ffmpeg' });
+    }
+    const seconds = Math.ceil(opts.durationMs / 1000);
+    const recordSeconds = seconds + MOTION_WARMUP_SECONDS;
+    const clip = await this.capture(context, 'webcamVideo', 'mp4', { seconds: String(recordSeconds) }, recordSeconds * 1000 + VIDEO_OVERHEAD_MS);
+    const clipFile = path.join(this.homeFor(context), clip.path);
+    const tmpDir = path.join(this.deps.userData, 'tmp');
+    const raw = path.join(tmpDir, `motion-${randomUUID()}.gray`);
+    try {
+      await fs.mkdir(tmpDir, { recursive: true });
+      const result = await (this.deps.spawn ?? spawnCapture)('ffmpeg', decodeArgs(clipFile, opts.fps, raw), { timeoutMs: DECODE_TIMEOUT_MS });
+      if (result.code !== 0) {
+        throw new RpError('CAPABILITY_FAILED', `Could not read the camera clip: ${result.stderr.trim().split('\n').pop() || `ffmpeg exited ${result.code}`}`, { reason: 'decode' });
+      }
+      const frames = splitFrames(new Uint8Array(await fs.readFile(raw)));
+      if (frames.length < 2) {
+        throw new RpError('CAPABILITY_FAILED', `The camera clip had ${frames.length} usable frame(s), too few to compare; check the camera video command in ${templateLocation('webcamVideo')}`, { reason: 'no-frames' });
+      }
+      const summary = summariseMotion(motionSamples(frames, opts.fps, seconds), opts.stillBelow);
+      return { ...summary, durationMs: summary.samples.length * 1000, frames: frames.length, ...(opts.keep ? { clip } : {}) };
+    } finally {
+      await fs.rm(raw, { force: true }).catch(() => undefined);
+      if (!opts.keep) await fs.rm(clipFile, { force: true }).catch(() => undefined);
     }
   }
 

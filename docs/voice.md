@@ -247,6 +247,21 @@ a half download is never visible to the model scanner, and a retry skips whateve
 Sizes are pinned per file — the repository publishes no checksums — so changing the revision means
 re-checking every one. `--int8` quantises at load, so there is no smaller on-disk form.
 
+## Listening for phrases (`sdk.voice.listenFor`)
+
+The app has no speech recogniser of its own. Speech to text is the user's **Listen** command
+(Settings → Commands → Listen). It records up to `{seconds}` from the microphone and prints the
+transcript. `listenFor` runs that command again and again in short chunks and looks for the phrases
+in each transcript.
+
+- Without a Listen command, `listenFor` fails and tells the user to install a local recogniser,
+  such as whisper.cpp (`whisper-cli`) or vosk.
+- A command that stops on silence works best: a chunk ends early when the user stops talking.
+- Each chunk starts a new recording, so a word said exactly across two chunks can be lost. The
+  joined transcript of the last two chunks is checked too, which catches most of these.
+- sherpa-onnx ships a keyword spotter, but it needs its own model download. The app does not use it
+  yet.
+
 ## Changing dependencies
 
 CI installs with `--frozen-lockfile`, so adding a dependency to a `package.json` without

@@ -2,9 +2,9 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const webcamModule: CapabilityModuleSpec = {
   id: 'webcam',
-  version: '1.1.0',
+  version: '1.2.0',
   title: 'Webcam',
-  summary: "Take a photo or a short clip with the user's camera, saved into your own home folder.",
+  summary: "Take a photo or a short clip with the user's camera, saved into your own home folder, or measure how much the user moves.",
   permission: 'pack',
   apiTypeName: 'WebcamApi',
   typings: `/**
@@ -35,14 +35,32 @@ interface WebcamApi {
    *   const ok = said.matched ?? (await sdk.ui.ask("Type it instead: I agree to every term")) === "I agree to every term";
    */
   takeVideo(seconds: number, opts?: { transcribe?: boolean; expect?: string }): Promise<AssetRef & { transcript?: string; matched?: boolean; matchScore?: number; transcribeError?: string }>;
+  /**
+   * Watch the camera for a while and measure how much the picture moves, second by second. It is
+   * worked out on this computer by comparing frames: no model sees anything and it costs nothing.
+   * Use it for "hold still" and "freeze" games; use sdk.vision for anything that needs judgement.
+   * @param opts durationMs: how long to watch, 1000..300000 (default 5000); the call returns when
+   *   done, and the wait does not count against your action's time budget. fps: frames compared per
+   *   second, 1..10 (default 4). stillBelow: the level a second may reach and still count as still
+   *   (default 0.02). keep: also keep the clip in your home folder and return it as clip (default:
+   *   the clip is deleted).
+   * @returns samples: one level per second, 0..1 (the share of the picture that changed; about 0 is
+   *   still, 0.02 to 0.1 is fidgeting or breathing hard, above 0.1 is clear movement); max and mean of
+   *   them; still: no second went above stillBelow; movedAt: the first second that did (0-based) or null;
+   *   frames: how many frames were compared.
+   * @example const m = await sdk.webcam.motion({ durationMs: 20000 });
+   *   return m.still ? "perfectly still" : "you moved at second " + m.movedAt;
+   */
+  motion(opts?: { durationMs?: number; fps?: number; stillBelow?: number; keep?: boolean }): Promise<{ samples: number[]; max: number; mean: number; still: boolean; movedAt: number | null; durationMs: number; frames: number; clip?: AssetRef }>;
 }`,
   docs: `Look through the user's camera. Requires the \`webcam\` capability (Settings → Permissions).
 
 - This is the most invasive thing you can do, and nothing stops you but your own judgement. Capture only when the user asks, or when they have clearly invited it ("look at me", "how do I look?"). Never from a timer, an event or a wake, and never to check up on them. Say what you are about to do before you do it.
 - One capture answers a question; a second one rarely does. Never loop or poll the camera.
-- Both calls save into \`webcam/\` in your home folder and return an \`AssetRef\` with \`source: 'home'\`. Hand that ref straight to \`sdk.media\` to put the capture on screen, or to \`sdk.files.open/read/list/delete\` to work with the file; \`sdk.files.homePath()\` tells the user where it is. \`sdk.wallpaper.set\` is the one asset call that takes pack assets only.
+- \`takeImage\` and \`takeVideo\` save into \`webcam/\` in your home folder and return an \`AssetRef\` with \`source: 'home'\`. Hand that ref straight to \`sdk.media\` to put the capture on screen, or to \`sdk.files.open/read/list/delete\` to work with the file; \`sdk.files.homePath()\` tells the user where it is. \`sdk.wallpaper.set\` is the one asset call that takes pack assets only.
 - Captures pile up in your home folder. Delete one with \`sdk.files.delete(ref.path)\` when you are done with it, unless the user wants it kept.
-- With no camera command configured both calls throw CAPABILITY_FAILED naming the command and Settings → Commands; tell the user rather than retrying.
+- \`motion()\` records with the same camera command, compares small grey frames on this computer and deletes the clip, so it is cheap: prefer it to \`sdk.vision.look\` when all you need is "did they move". The levels are rough. Lighting changes are mostly ignored, but a moving background (a TV, a pet) counts. It needs ffmpeg as well.
+- With no camera command configured every call throws CAPABILITY_FAILED naming the command and Settings → Commands; tell the user rather than retrying.
 
 \`\`\`ts
 const shot = await sdk.webcam.takeImage();
@@ -52,5 +70,6 @@ return { saved: shot.path, bytes: shot.bytes };
   methods: {
     takeImage: { description: "Take one photo with the user's camera.", dangerous: true },
     takeVideo: { description: "Record a short clip with the user's camera.", dangerous: true },
+    motion: { description: "Watch the user's camera and measure movement per second, on the device.", dangerous: true },
   },
 };
