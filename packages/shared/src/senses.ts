@@ -151,8 +151,8 @@ export type HostEventName =
   | 'todo-done'          // data: { characterRef, id, by: 'desktop' | 'phone', device?, proof?: { source: 'home', path }, proofPending? }  the user ticked one of this character's to-do items; proof is the photo it asked for; no model turn
   | 'todo-opened'        // data: { characterRef, id, by: 'desktop' | 'phone', device? }  the user opened one of this character's to-do items; no model turn
   | 'todo-snoozed'       // data: { characterRef, id, by: 'desktop' | 'phone', device?, until, times }  the user snoozed one of this character's to-do items (within its snooze rule); no model turn
-  | 'toy-connected'      // data: { server, devices: Array<{ id, name, features }> }  rpchat connected to the Intiface server (sdk.toys)
-  | 'toy-disconnected'   // data: { reason }  the connection to the Intiface server was lost or closed; running patterns were stopped
+  | 'toy-connected'      // data: { server, devices: Array<{ id, name, features }>, transport: 'desktop' }  rpchat connected to the toys (its built-in engine or the user's Intiface server; sdk.toys)
+  | 'toy-disconnected'   // data: { reason, transport: 'desktop' }  that connection was lost or closed; running patterns were stopped
   | 'geofence'          // data: { characterRef, id, transition: 'enter' | 'exit' | 'dwell', at, device }  the phone crossed one of this character's geofences (sdk.location.geofence); no coordinates; only that character gets it, late if the phone was offline (at is when it happened)
   | 'phone-driving-started' // data: { device, source: 'activity' | 'speed' }  a paired phone says the user started driving (or riding a bus or a bike); every character gets it
   | 'phone-driving-ended'   // data: { device, source: 'activity' | 'speed' }  that phone says the drive is over

@@ -283,12 +283,14 @@ export interface IpcApi {
     /** Download the pinned cloudflared into userData/bin (sha256 checked). */
     installCloudflared(): Promise<CompanionStatus>;
   };
-  /** Settings → Toys (`sdk.toys`, Intiface). */
+  /** Settings → Toys (`sdk.toys`: the built-in engine or an Intiface server). */
   toys: {
     /** Connection, caps and toys; never connects. */
     status(): Promise<ToysStatus>;
-    /** Connect now (the module must be on); throws with the reason when the server is unreachable. */
+    /** Connect now (the module must be on), starting the built-in engine if that is the connection; throws with the reason when it cannot. */
     connect(): Promise<ToysStatus>;
+    /** Connect and look for toys for a few seconds; found ones appear in `status().found` (built-in connection). */
+    scan(): Promise<ToysStatus>;
     /** The global stop: cancel every running pattern and send StopAllDevices. Never refused by the policy. */
     stopAll(): Promise<{ cancelled: number; sent: boolean }>;
   };

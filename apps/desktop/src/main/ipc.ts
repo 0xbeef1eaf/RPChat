@@ -275,6 +275,7 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
     toys: {
       status: () => services.toys.status(),
       connect: () => services.toys.connect(),
+      scan: () => services.toys.scan(),
       stopAll: () => services.toys.stopAll(),
     },
     sessions: {

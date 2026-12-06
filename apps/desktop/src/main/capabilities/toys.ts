@@ -1,6 +1,7 @@
 /**
- * `sdk.toys`: the user's sex toys through their Intiface server (Buttplug protocol v3, see
- * `buttplug.ts`). Safety lives here, not in the sandbox:
+ * `sdk.toys`: the user's sex toys over the Buttplug protocol v3 (see `buttplug.ts`), through the
+ * engine rpchat runs itself (`toy-engine.ts`, the default) or an Intiface server the user runs.
+ * Safety lives here, not in the sandbox:
  *
  * - Off until the user enables it (`settings.toys.enabled`); nothing connects before that.
  * - Every strength is lowered to `settings.toys.maxStrength` and every vibrate/pattern run is cut
@@ -8,12 +9,16 @@
  * - Patterns are played by the host, so they outlive the action, and every one of them is
  *   cancelled by `stopAll()` — the tray item, the Settings button, app quit, engine stop, a
  *   character or session reset and a pack uninstall — and by the connection dropping.
+ * - With the built-in engine, only the toys the user paired in Settings → Toys
+ *   (`settings.toys.pairedDevices`) can be driven; anything else nearby that the engine connects
+ *   to is shown in Settings and otherwise ignored (the global stop still stops it).
  */
 import { randomUUID } from 'node:crypto';
-import type { ActionContext, CapabilityHandler, HostEvent, Json, ToyDeviceView, ToysSettings, ToysStatus } from '@rp/shared';
+import type { ActionContext, CapabilityHandler, HostEvent, Json, ToyDeviceView, ToyEngineState, ToysSettings, ToysStatus } from '@rp/shared';
 import { RpError, clampToyMaxDuration, clampToyMaxStrength } from '@rp/shared';
 import { ButtplugClient } from './buttplug.js';
 import type { ButtplugDevice, ToySocket } from './buttplug.js';
+import { ToyEngineError } from './toy-engine.js';
 
 /** Shortest step a pattern may have, ms: below this a BLE toy cannot keep up anyway. */
 export const TOY_STEP_MIN_MS = 50;
@@ -24,8 +29,22 @@ export const TOY_SCAN_MS = 10_000;
 export const TOY_RECONNECT_MIN_MS = 2000;
 export const TOY_RECONNECT_MAX_MS = 30_000;
 
+/** The built-in engine as the handler uses it (`ToyEngine`, or a fake in tests). */
+export interface ToyEngineControl {
+  ensureRunning(): Promise<string>;
+  stop(): Promise<void>;
+  info(): { state: ToyEngineState; error?: string };
+}
+
+/** `transport` on `toy-connected` / `toy-disconnected`: these toys hang off this computer. */
+export const TOY_TRANSPORT_DESKTOP = 'desktop';
+/** The connection key for the built-in engine (its port changes on every start). */
+const BUILTIN = 'builtin';
+
 export interface ToysHandlerDeps {
   settings(): Promise<ToysSettings>;
+  /** The bundled engine (`connection: 'builtin'`); without it the built-in connection reports it is missing. */
+  engine?: ToyEngineControl;
   /** Transport factory; the real WebSocket by default. */
   openSocket?: (url: string) => ToySocket;
   /** Raise `toy-connected` / `toy-disconnected`. */
@@ -50,6 +69,11 @@ interface Playback {
   play: number;
   stepTimer?: ReturnType<typeof setTimeout>;
   endTimer?: ReturnType<typeof setTimeout>;
+}
+
+/** Which connection a settings block asks for: `BUILTIN` or the external server's address. */
+function targetOf(s: ToysSettings): string {
+  return s.connection === 'builtin' ? BUILTIN : s.serverUrl;
 }
 
 export function toyId(index: number): string {
@@ -105,7 +129,9 @@ export function clampRun(steps: Step[], plays: number | null, caps: { maxStrengt
 export class ToysHandler implements CapabilityHandler {
   readonly moduleId = 'toys';
   private client: ButtplugClient | undefined;
-  private clientUrl = '';
+  /** `BUILTIN`, or the external server's address. */
+  private clientTarget = '';
+  private scanning = false;
   private connecting: Promise<ButtplugClient> | undefined;
   private readonly playbacks = new Map<string, Playback>();
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -123,7 +149,7 @@ export class ToysHandler implements CapabilityHandler {
         return (await this.status()) as unknown as Json;
       case 'list': {
         const client = await this.ensureConnected();
-        return [...client.devices.values()].map(view) as unknown as Json;
+        return this.usable(client, await this.deps.settings()).map(view) as unknown as Json;
       }
       case 'vibrate': {
         const opts = asObject(args[0], 'opts');
@@ -153,12 +179,12 @@ export class ToysHandler implements CapabilityHandler {
         const device = deviceArg(args[0]);
         if (device === undefined) {
           const client = this.client?.connected ? this.client : undefined;
-          const all = client ? [...client.devices.values()].map((d) => ({ id: toyId(d.index), name: view(d).name })) : [];
+          const all = client ? this.usable(client, await this.deps.settings()).map((d) => ({ id: toyId(d.index), name: view(d).name })) : [];
           await this.stopAll();
           return { stopped: all } as unknown as Json;
         }
         const client = await this.ensureConnected();
-        const targets = this.resolve(client, device, false);
+        const targets = this.resolve(client, await this.deps.settings(), device, false);
         for (const d of targets) this.release(d.index);
         await Promise.all(targets.map((d) => client.stopDevice(d.index).catch((err: unknown) => this.deps.logger?.warn(`[toys] stop ${d.name} failed`, err))));
         return { stopped: targets.map((d) => ({ id: toyId(d.index), name: view(d).name })) } as unknown as Json;
@@ -171,16 +197,26 @@ export class ToysHandler implements CapabilityHandler {
   async status(): Promise<ToysStatus> {
     const s = await this.deps.settings();
     const client = this.client?.connected ? this.client : undefined;
+    const builtin = s.connection === 'builtin';
+    const paired = new Set(s.pairedDevices);
     return {
       enabled: s.enabled,
       connected: client !== undefined,
       serverName: client?.serverName ?? null,
-      serverUrl: s.serverUrl,
+      serverUrl: builtin ? (client ? this.clientUrl : '') : s.serverUrl,
       maxStrength: clampToyMaxStrength(s.maxStrength),
       maxDurationMs: clampToyMaxDuration(s.maxDurationMs),
-      devices: client ? [...client.devices.values()].map(view) : [],
+      devices: client ? this.usable(client, s).map(view) : [],
       playing: this.playbacks.size,
       ...(this.lastError ? { lastError: this.lastError } : {}),
+      connection: builtin ? 'builtin' : 'external',
+      ...(builtin
+        ? {
+            engine: this.deps.engine?.info() ?? { state: 'missing' as const, error: 'This build of RPChat does not include the toy engine.' },
+            scanning: this.scanning,
+            found: client ? [...client.devices.values()].map((d) => ({ ...view(d), paired: paired.has(d.name) })) : [],
+          }
+        : {}),
     };
   }
 
@@ -212,6 +248,16 @@ export class ToysHandler implements CapabilityHandler {
   }
 
   /**
+   * Settings → Toys "Scan": connect (starting the built-in engine) and look for toys for
+   * `TOY_SCAN_MS`. Found toys show up in `status().found`; pairing one is a settings change.
+   */
+  async scan(): Promise<ToysStatus> {
+    const client = await this.ensureConnected();
+    this.scanFor(client);
+    return this.status();
+  }
+
+  /**
    * Settings changed: switched off → stop and disconnect; another server → stop and drop the old
    * connection (the next call connects to the new one); tighter caps → stop what is playing.
    */
@@ -220,21 +266,32 @@ export class ToysHandler implements CapabilityHandler {
     const caps = { maxStrength: clampToyMaxStrength(s.maxStrength), maxDurationMs: clampToyMaxDuration(s.maxDurationMs) };
     const before = this.lastCaps;
     this.lastCaps = caps;
+    const pairedBefore = this.lastPaired;
+    this.lastPaired = (s.pairedDevices ?? []).join('\n');
     if (!s.enabled) {
       this.cancelReconnect();
       if (this.client || this.playbacks.size > 0) {
         await this.stopAll();
         this.disconnect('switched off in Settings');
       }
+      await this.deps.engine?.stop();
       return;
     }
-    if (this.client && this.clientUrl !== s.serverUrl) {
+    if (this.client && this.clientTarget !== targetOf(s)) {
       await this.stopAll();
-      this.disconnect('server address changed');
+      this.disconnect(s.connection === 'builtin' || this.clientTarget === BUILTIN ? 'connection changed' : 'server address changed');
+    }
+    if (s.connection !== 'builtin') await this.deps.engine?.stop();
+    if (this.clientTarget !== targetOf(s)) return;
+    // A toy taken off the paired list must not keep running what a character started.
+    if (pairedBefore !== undefined && pairedBefore !== this.lastPaired && this.playbacks.size > 0) {
+      await this.stopAll();
       return;
     }
     if (before && (caps.maxStrength < before.maxStrength || caps.maxDurationMs < before.maxDurationMs) && this.playbacks.size > 0) await this.stopAll();
   }
+
+  private lastPaired: string | undefined;
 
   async dispose(): Promise<void> {
     if (this.disposed) return;
@@ -242,6 +299,7 @@ export class ToysHandler implements CapabilityHandler {
     this.disposed = true;
     this.cancelReconnect();
     this.disconnect('app stopping');
+    await this.deps.engine?.stop();
   }
 
   // ---- playback ----------------------------------------------------------------------------
@@ -251,7 +309,7 @@ export class ToysHandler implements CapabilityHandler {
     const s = await this.deps.settings();
     const caps = { maxStrength: clampToyMaxStrength(s.maxStrength), maxDurationMs: clampToyMaxDuration(s.maxDurationMs) };
     const run = clampRun(steps, plays, caps);
-    const targets = this.resolve(client, device, true);
+    const targets = this.resolve(client, s, device, true);
     for (const d of targets) this.release(d.index);
     const p: Playback = { id: randomUUID(), devices: new Set(targets.map((d) => d.index)), steps: run.steps, plays, step: 0, play: 0 };
     this.playbacks.set(p.id, p);
@@ -318,9 +376,27 @@ export class ToysHandler implements CapabilityHandler {
     }
   }
 
-  private resolve(client: ButtplugClient, device: string | undefined, vibrate: boolean): ButtplugDevice[] {
+  /** The toys characters may drive: every connected one, or with the built-in engine the paired ones. */
+  private usable(client: ButtplugClient, s: ToysSettings): ButtplugDevice[] {
     const all = [...client.devices.values()];
-    if (all.length === 0) throw failed('No toy is connected to the Intiface server: switch one on and pair it in Intiface Central', { devices: [] });
+    if (s.connection !== 'builtin') return all;
+    const paired = new Set(s.pairedDevices);
+    return all.filter((d) => paired.has(d.name));
+  }
+
+  private resolve(client: ButtplugClient, s: ToysSettings, device: string | undefined, vibrate: boolean): ButtplugDevice[] {
+    const all = this.usable(client, s);
+    if (all.length === 0) {
+      if (s.connection !== 'builtin') throw failed('No toy is connected to the Intiface server: switch one on and pair it in Intiface Central', { devices: [] });
+      // Perhaps it was switched on since: look for it, so the next try can find it.
+      this.scanFor(client);
+      throw failed(
+        s.pairedDevices.length === 0
+          ? 'No toy is paired yet. The user can pair one in Settings → Toys.'
+          : `No paired toy is connected. RPChat is looking for ${s.pairedDevices.join(', ')}: the user should switch it on nearby.`,
+        { devices: [] },
+      );
+    }
     let matched: ButtplugDevice[];
     if (device === undefined) matched = all;
     else {
@@ -341,18 +417,40 @@ export class ToysHandler implements CapabilityHandler {
     if (this.disposed) throw failed('The app is stopping');
     const s = await this.deps.settings();
     if (!s.enabled) throw failed('Toys are switched off. The user can turn them on in Settings → Toys.', { reason: 'disabled' });
-    if (this.client?.connected && this.clientUrl === s.serverUrl) return this.client;
-    if (this.client && this.clientUrl !== s.serverUrl) {
+    const target = targetOf(s);
+    if (this.client?.connected && this.clientTarget === target) return this.client;
+    if (this.client && this.clientTarget !== target) {
       await this.stopAll();
-      this.disconnect('server address changed');
+      this.disconnect(target === BUILTIN || this.clientTarget === BUILTIN ? 'connection changed' : 'server address changed');
     }
-    this.connecting ??= this.open(s.serverUrl).finally(() => {
+    this.connecting ??= this.openTarget(s).finally(() => {
       this.connecting = undefined;
     });
     return this.connecting;
   }
 
-  private async open(url: string): Promise<ButtplugClient> {
+  private async openTarget(s: ToysSettings): Promise<ButtplugClient> {
+    if (s.connection !== 'builtin') return this.open(s.serverUrl, s.serverUrl, s);
+    const engine = this.deps.engine;
+    if (!engine) {
+      this.lastError = 'This build of RPChat does not include the toy engine.';
+      throw failed(`${this.lastError} The user can connect to an Intiface server instead (Settings → Toys → Advanced).`, { reason: 'engine-missing' });
+    }
+    let url: string;
+    try {
+      url = await engine.ensureRunning();
+    } catch (err) {
+      this.lastError = err instanceof Error ? err.message : String(err);
+      const reason = err instanceof ToyEngineError && err.reason === 'missing' ? 'engine-missing' : 'engine-failed';
+      throw failed(this.lastError, { reason });
+    }
+    return this.open(url, BUILTIN, s);
+  }
+
+  private clientUrl = '';
+
+  private async open(url: string, target: string, s: ToysSettings): Promise<ButtplugClient> {
+    const builtin = target === BUILTIN;
     let client: ButtplugClient | undefined;
     try {
       client = await ButtplugClient.connect(url, {
@@ -367,6 +465,7 @@ export class ToysHandler implements CapabilityHandler {
       });
     } catch (err) {
       this.lastError = err instanceof Error ? err.message : String(err);
+      if (builtin) throw failed(`Could not connect to RPChat's toy engine: ${this.lastError}`, { reason: 'engine-failed' });
       throw failed(`Could not reach the Intiface server at ${url}: ${this.lastError}. Start Intiface Central and its server, or check the address in Settings → Toys.`, { reason: 'unreachable', url });
     }
     if (this.disposed) {
@@ -375,26 +474,36 @@ export class ToysHandler implements CapabilityHandler {
     }
     this.client = client;
     this.clientUrl = url;
+    this.clientTarget = target;
     this.lastError = undefined;
     this.reconnectDelay = TOY_RECONNECT_MIN_MS;
     this.cancelReconnect();
-    const devices = [...client.devices.values()].map(view);
-    this.deps.logger?.info(`[toys] connected to ${client.serverName ?? 'Buttplug server'} at ${url} (${devices.length} toy(s))`);
-    this.deps.emit?.({ name: 'toy-connected', data: { server: client.serverName, devices } as unknown as Json, at: new Date().toISOString() });
-    if (devices.length === 0) this.scan(client);
+    const devices = this.usable(client, s).map(view);
+    this.deps.logger?.info(`[toys] connected to ${client.serverName ?? 'Buttplug server'} at ${url}${builtin ? ' (built-in engine)' : ''} (${devices.length} toy(s))`);
+    this.deps.emit?.({ name: 'toy-connected', data: { server: client.serverName, devices, transport: TOY_TRANSPORT_DESKTOP } as unknown as Json, at: new Date().toISOString() });
+    // Look for toys when none is known yet, or (built-in) when a paired one is not connected.
+    const names = new Set([...client.devices.values()].map((d) => d.name));
+    if (client.devices.size === 0 || (builtin && s.pairedDevices.some((n) => !names.has(n)))) this.scanFor(client);
     return client;
   }
 
-  /** No toy known yet: look for one for a while. Errors (no Bluetooth adapter, say) are only logged. */
-  private scan(client: ButtplugClient): void {
+  /** Look for toys for `TOY_SCAN_MS`. Errors (no Bluetooth adapter, say) are only logged. */
+  private scanFor(client: ButtplugClient): void {
+    if (this.scanning) return;
+    this.scanning = true;
     client.startScanning().then(
       () => {
+        if (this.scanTimer) clearTimeout(this.scanTimer);
         this.scanTimer = setTimeout(() => {
           this.scanTimer = undefined;
+          this.scanning = false;
           if (client.connected) client.stopScanning().catch(() => undefined);
         }, TOY_SCAN_MS);
       },
-      (err: unknown) => this.deps.logger?.warn('[toys] StartScanning failed', err),
+      (err: unknown) => {
+        this.scanning = false;
+        this.deps.logger?.warn('[toys] StartScanning failed', err);
+      },
     );
   }
 
@@ -404,12 +513,13 @@ export class ToysHandler implements CapabilityHandler {
     this.client = undefined;
     if (this.scanTimer) clearTimeout(this.scanTimer);
     this.scanTimer = undefined;
+    this.scanning = false;
     // Nothing can reach the toys now; Intiface stops them itself when a client goes away.
     const cancelled = this.playbacks.size;
     for (const p of [...this.playbacks.values()]) this.cancel(p);
     this.lastError = reason;
     this.deps.logger?.info(`[toys] disconnected (${reason})${cancelled > 0 ? `; ${cancelled} running pattern(s) cancelled` : ''}`);
-    this.deps.emit?.({ name: 'toy-disconnected', data: { reason }, at: new Date().toISOString() });
+    this.deps.emit?.({ name: 'toy-disconnected', data: { reason, transport: TOY_TRANSPORT_DESKTOP }, at: new Date().toISOString() });
     if (!this.intentional && !this.disposed) this.scheduleReconnect();
   }
 
