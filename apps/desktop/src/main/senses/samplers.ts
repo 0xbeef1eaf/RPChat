@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import type { NowPlaying } from '@rp/shared';
 import type { CommandRunner } from '../capabilities/commands-runner.js';
 import type { HyprTransport } from '../display/hyprland.js';
+import { UNKNOWN_CALL_STATE, type CallState } from './calls.js';
 import type { ActiveWindow, PresenceSample, PresenceSampler } from './presence.js';
 
 /** `{title, app, class?}` JSON or `title<TAB>app` text → ActiveWindow. */
@@ -131,6 +132,10 @@ export interface SamplerParts {
   batteryPercent(): number | null;
   activeWindow(): Promise<ActiveWindow | null>;
   nowPlaying(): Promise<NowPlaying | null>;
+  /** The chat window's state, or null when there is no way to tell. Absent: unknown. */
+  chatWindow?(): { visible: boolean; focused: boolean } | null;
+  /** Other apps using the microphone, camera or screen. Absent: unknown. */
+  calls?(): Promise<CallState>;
 }
 
 /** Composes independent sources into one sample; every source failure degrades to null. */
@@ -141,7 +146,7 @@ export class CompositeSampler implements PresenceSampler {
   ) {}
 
   async sample(): Promise<PresenceSample> {
-    const [activeWindow, nowPlaying] = await Promise.all([
+    const [activeWindow, nowPlaying, calls] = await Promise.all([
       this.parts.activeWindow().catch((err) => {
         this.logger?.debug?.('[senses] activeWindow failed', err);
         return null;
@@ -150,7 +155,12 @@ export class CompositeSampler implements PresenceSampler {
         this.logger?.debug?.('[senses] nowPlaying failed', err);
         return null;
       }),
+      (this.parts.calls?.() ?? Promise.resolve(UNKNOWN_CALL_STATE)).catch((err) => {
+        this.logger?.debug?.('[senses] calls failed', err);
+        return UNKNOWN_CALL_STATE;
+      }),
     ]);
+    const chat = safe(() => this.parts.chatWindow?.() ?? null, null);
     return {
       idleMs: safe(() => this.parts.idleMs(), 0),
       appIdleMs: safe(() => this.parts.appIdleMs(), 0),
@@ -159,6 +169,9 @@ export class CompositeSampler implements PresenceSampler {
       batteryPercent: safe(() => this.parts.batteryPercent(), null),
       activeWindow,
       nowPlaying,
+      chatVisible: chat ? chat.visible : null,
+      chatFocused: chat ? chat.focused : null,
+      calls,
     };
   }
 }

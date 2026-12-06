@@ -293,7 +293,19 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   const commands = new CommandRunner({ settings: settingsOf, logger, env });
   const packs = { getLoaded: (packId: string): LoadedPack => engine.packs.getLoaded(packId) };
   // ---- phase 2 senses (created early: media clicks/closes are host events too) ----------
-  const senses = createSenses({ settings: settingsOf, commands, env, ...(hypr ? { hypr } : {}), logger });
+  const senses = createSenses({
+    settings: settingsOf,
+    commands,
+    env,
+    ...(hypr ? { hypr } : {}),
+    logger,
+    // `chatVisible` / `chatFocused`: no main window at all is a chat nobody can see.
+    chatWindow: () => {
+      const win = windows.getMainWindow?.();
+      if (!win || win.isDestroyed()) return { visible: false, focused: false };
+      return { visible: win.isVisible() && !win.isMinimized(), focused: win.isFocused() };
+    },
+  });
   const emit = (event: Parameters<typeof senses.provider.push>[0]): void => senses.provider.push(event);
   const video = new VideoCompat({ cacheDir: videoCacheDir, logger });
   const remote = new RemoteMediaCache({ dir: remoteMediaDir, locate: (assetPath, context) => engine.mediaSources.locate(assetPath, context), logger });

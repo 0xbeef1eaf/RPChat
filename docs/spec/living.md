@@ -22,7 +22,7 @@ all mirroring `@rp/shared` (add them to the structural-identity test where they 
 
 | module | perm | methods |
 |---|---|---|
-| `presence` | pack | `status(): PresenceSnapshot`; `nowPlaying(): NowPlaying \| null`; `activeWindow(): {title,app,class?} \| null`; `idleMs(): number` (the machine); `appIdleMs(): number` (rpchat itself — the second idle timer, see §4) |
+| `presence` | pack | `status(): PresenceSnapshot`; `nowPlaying(): NowPlaying \| null`; `activeWindow(): {title,app,class?} \| null`; `idleMs(): number` (the machine); `appIdleMs(): number` (rpchat itself — the second idle timer, see §4). `PresenceSnapshot` also has `chatVisible` / `chatFocused` (the main window shown and not minimised / focused) and `inCall` / `screenSharing` / `cameraInUseBy` (other apps using the mic or camera, the screen, the camera; see §4), all `null` when unknown (module 1.2.0) |
 | `screen` | pack | `look(opts?: { monitor?: MonitorSelector; question?: string }): { description: string; width; height }` (D) — screenshot (scaled to `settings.vision.maxImagePx`) described by the vision model (see `vision`); `draw(shapes: DrawShape[], opts?: { monitor?; durationMs? }): { ids: string[] }`; `clear(ids?: string[]): void` |
 | `vision` | pack | `look(asset: AssetRef \| string, opts?: { question?; answer?: Record<string, 'boolean' \| 'number' \| 'string'>; frames?; maxSize? }): { description: string; answer?: Record<string, Json> }` — an image, or `frames` (1..16, default 4) evenly spaced stills of a video taken with ffmpeg, described by the vision model of Settings → Providers → Vision (else the session's); `answer` keys come back held to their declared type or are omitted; pictures are turned upright (EXIF), scaled to `settings.vision.maxImagePx` (default 1024) and re-encoded without metadata; `settings.vision.localOnly` refuses cloud models; failures are `CAPABILITY_FAILED` with `details.reason` `not-configured` / `not-local` / `refused` / `no-ffmpeg` / `decode` / `provider` / `empty`. `meta(asset): { width, height, takenAt, gps, camera, stripped }` reads EXIF (JPEG, HEIC/HEIF, PNG/WebP `eXIf`/`EXIF`) locally with no model. `asset` as for `sdk.media`, and a plain path the pack lacks is looked up in the character home |
 | `calendar` | pack | `upcoming(hours?: number): CalendarEvent[]` (default 24 h, max 14 d); `today(): CalendarEvent[]` |
@@ -64,7 +64,7 @@ EngineOptions {
 }
 interface SensesProvider {
   snapshot(sessionId?: string): Promise<PresenceSnapshot>;     // host samples; core adds sinceLastMessageMs/localTime/dayPart if missing
-  /** Host pushes raw events (window-changed, user-idle/back, app-idle/back, battery-low, screen-locked/unlocked, song-changed, file-added, widget-message, avatar-clicked, chat-shown/chat-hidden, media-clicked, media-started, media-closed). */
+  /** Host pushes raw events (window-changed, user-idle/back, app-idle/back, battery-low, screen-locked/unlocked, song-changed, file-added, widget-message, avatar-clicked, chat-shown/chat-hidden, media-clicked, media-started, media-closed, call-started/ended, screen-share-started/ended, camera-started/ended). */
   subscribe(listener: (event: HostEvent) => void): () => void;
   /** Called with the union of event names any live subscription needs, so the host only samples what is used. */
   setInterest?(events: HostEventName[]): void;
@@ -117,13 +117,18 @@ manifest, characters, README and asset summary (no permission information).
   'error'`, whenever an item goes away — including `closeAll`, app shutdown, and a queued item that was closed or could
   not start): no special keys, so `{ mediaId }`,
   `{ asset }` or `{ reason }` match through the generic path. `chat-shown` (data `{ hiddenMs? }`) and `chat-hidden`
-  (data `{ shownMs? }`): the rpchat window itself became visible or went away — shown at startup, from the tray,
-  a notification click or a second `rpchat`; hidden to the tray, or closed for real with `closeToTray` off. No
+  (data `{ shownMs?, reason }`): the rpchat window itself became visible or went away — shown at startup, from the tray,
+  a notification click, a second `rpchat` or restored from minimised; hidden to the tray (`reason: 'hidden'`),
+  minimised (`'minimized'`), or closed for real with `closeToTray` off (`'closed'`). No
   filter keys; the duration says how long it had been away or up and is absent for the first transition after a
   start. `vt-changed` (data `{ vt, previous, ourVt, ours }`, the user switched virtual terminal):
   no special keys either, so `{ ours: false }` / `{ ours: true }` / `{ vt }` match through the
   generic path. `voice-heard` (data `{ characterRef, id, heard, hits, text }`, a background `sdk.voice.listenFor` heard a
-  phrase; scoped to that character): `{ id }` / `{ heard }` match through the generic path. Generic: any other filter key must equal `data[key]`.
+  phrase; scoped to that character): `{ id }` / `{ heard }` match through the generic path.
+  `call-started` `{ apps, mic, camera }` / `call-ended` `{ durationMs? }`,
+  `screen-share-started` `{ apps }` / `screen-share-ended` `{ durationMs? }` and `camera-started`
+  `{ app, previous? }` / `camera-ended` `{ app, durationMs? }` (host-sampled, see §4): generic path too,
+  e.g. `{ camera: true }` or `{ app: 'zoom' }`. Generic: any other filter key must equal `data[key]`.
 - Firing: run `code` via `BehaviourRunner.runScript` with `input = { event, data, ...input }`, trigger
   `{ kind: 'event', subscriptionId, event }`; if the character has an `onEvent` behaviour it also runs
   (input `{ event, data }`) for events with no matching subscription; audit as `events.fire`.
@@ -208,8 +213,29 @@ transitions + wake, mood decay/nudge/prompt words, senses line rendering.
   when `playerctl` is on PATH). Emits edge events (`user-idle`/`user-back` with the threshold
   `settings.senses.idleThresholdMs`, `app-idle`/`app-back` with `settings.senses.appIdleThresholdMs`,
   `battery-low`, `screen-*`, `song-changed`, `window-changed`,
-  `app-launched`; `user-idle`/`app-idle` again every 30 s while the absence lasts, so a subscription asking for a
+  `app-launched`, `call-*`, `screen-share-*`, `camera-*`; `user-idle`/`app-idle` again every 30 s while the absence lasts, so a subscription asking for a
   longer idle than the threshold is reached instead of waiting for an event that never comes).
+  **Chat window** (`chatVisible`, `chatFocused`): read from the main `BrowserWindow` at sample time
+  (`isVisible() && !isMinimized()`, `isFocused()`; no window at all is `false`), passed in as
+  `createSenses({ chatWindow })` from `engine.ts`. The `chat-shown`/`chat-hidden` events come from
+  `chat-visibility.ts` (desktop.md), which also counts minimise/restore.
+  **Calls** (`calls.ts`, `inCall`, `screenSharing`, `cameraInUseBy`): the `callState` command template
+  when set (prints `{inCall?, screenSharing?, cameraInUseBy?}`, missing keys unknown), else on Linux
+  `pw-dump` plus a `/proc/*/fd` scan for `/dev/video*` holders (at most every 15 s; browsers and Zoom
+  open the camera directly, which PipeWire does not see). In the dump, a `Stream/Input/Audio` node
+  linked from an `Audio/Source*` node is an app on the microphone (one linked from a sink is a monitor
+  recorder and does not count); a `Stream/Input/Video` linked from a camera node (`device.api`
+  v4l2/libcamera) is an app on the camera, and one linked from any other `Video/Source` (the portal's
+  screencast) is a screen share. The app name comes from the node or its client (`client.id`), as does
+  the pid. rpchat and its descendants (from `/proc/*/stat` parent pids, only walked when something is
+  capturing) never count, nor do mixers, patchbays and always-on filters (`IGNORED_CAPTURE_APPS`:
+  pavucontrol, EasyEffects, NoiseTorch, …). Without `pw-dump`, `inCall` is only ever `true` (camera) or
+  `null`, and `screenSharing` is `null`; outside Linux all three are `null` without the template.
+  Edges (`flagEdges`): the first known sample is the baseline, a start fires at once, an end only after
+  `FLAG_END_SAMPLES` (2) quiet samples in a row so a capture that blips during a device switch does not
+  end a call; `camera-started` fires again when the camera passes to another app. A
+  `pushActiveWindow` reuses the last sample and leaves these edges alone. Portal-less screen
+  recorders (wf-recorder, wlr-screencopy clients) are not seen.
   **Two idle timers** run side by side, each with its own threshold and its own edge state, and
   neither resets the other (`idleEdges` runs both): `idleMs`/`atKeyboard` is the machine, and
   `appIdleMs`/`inApp` is rpchat itself, from `app-activity.ts`. The app one is not derivable from the

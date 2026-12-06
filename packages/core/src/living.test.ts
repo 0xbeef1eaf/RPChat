@@ -767,7 +767,7 @@ describe('mood', () => {
 // ---------------------------------------------------------------------------------------------
 describe('senses', () => {
   it('renders the senses line and omits missing parts', () => {
-    const base = { at: 't', idleMs: 0, atKeyboard: true, appIdleMs: 0, inApp: true, activeWindow: null, screenLocked: null, onBattery: null, batteryPercent: null, nowPlaying: null, sinceLastMessageMs: null, localTime: '21:14', dayPart: 'evening' as const };
+    const base = { at: 't', idleMs: 0, atKeyboard: true, appIdleMs: 0, inApp: true, activeWindow: null, screenLocked: null, onBattery: null, batteryPercent: null, nowPlaying: null, chatVisible: null, chatFocused: null, inCall: null, screenSharing: null, cameraInUseBy: null, sinceLastMessageMs: null, localTime: '21:14', dayPart: 'evening' as const };
     expect(sensesLine(base)).toBe('Right now: 21:14 (evening); user at keyboard; in the app');
     expect(
       sensesLine({
@@ -785,6 +785,18 @@ describe('senses', () => {
     expect(sensesLine({ ...base, appIdleMs: 1_500_000, inApp: false })).toBe('Right now: 21:14 (evening); user at keyboard; not in the app for 25 min');
     // Away from the machine says it all; "not in the app" on top of it would be the same news twice.
     expect(sensesLine({ ...base, idleMs: 600_000, atKeyboard: false, appIdleMs: 900_000, inApp: false })).toBe('Right now: 21:14 (evening); user away 10 min');
+  });
+
+  it('says whether the chat window is up and whether a call or screen share is on', () => {
+    const base = { at: 't', idleMs: 0, atKeyboard: true, appIdleMs: 0, inApp: true, activeWindow: null, screenLocked: null, onBattery: null, batteryPercent: null, nowPlaying: null, chatVisible: null, chatFocused: null, inCall: null, screenSharing: null, cameraInUseBy: null, sinceLastMessageMs: null, localTime: '21:14', dayPart: 'evening' as const };
+    const head = 'Right now: 21:14 (evening); user at keyboard; in the app';
+    expect(sensesLine({ ...base, chatVisible: false, chatFocused: false })).toBe(`${head}; chat window hidden`);
+    expect(sensesLine({ ...base, chatVisible: true, chatFocused: true })).toBe(`${head}; chat window focused`);
+    expect(sensesLine({ ...base, chatVisible: true, chatFocused: false })).toBe(`${head}; chat window open but not focused`);
+    expect(sensesLine({ ...base, inCall: false, screenSharing: false })).toBe(head);
+    expect(sensesLine({ ...base, inCall: true, screenSharing: true, cameraInUseBy: 'zoom' })).toBe(
+      `${head}; on a call (mic or camera in use by another app); sharing their screen (others may see anything shown); camera in use by zoom`,
+    );
   });
 
   it('adds the line only when presence is switched on and the setting is on', async () => {
