@@ -5,8 +5,9 @@ name: Companion
 #
 # - Signing: with the repository secrets (COMPANION_KEYSTORE_BASE64, a PKCS12 keystore in base64,
 #   COMPANION_KEYSTORE_PASSWORD, COMPANION_KEY_PASSWORD, COMPANION_KEY_ALIAS) the APK is signed with
-#   the companion release key. Without them (pull requests from forks) Gradle falls back to the
-#   debug key, so the build still runs but the APK cannot update an installed release.
+#   the companion release key, on pushes to main only. Pull requests, this repo's included, never get
+#   the secrets: Gradle falls back to the debug key, so the build still runs but the APK cannot
+#   update an installed release.
 # - Publishing: pushes to main attach the APK to a prerelease tagged companion-v<version>. It is a
 #   prerelease, never "latest", because the desktop's in-app updater follows the latest full
 #   release; Obtainium follows the companion with "include prereleases" and the tag filter
@@ -106,15 +107,17 @@ jobs:
           echo "number=$n" >> "$GITHUB_OUTPUT"
           echo "version=0.1.$n" >> "$GITHUB_OUTPUT"
       - id: sign
-        name: Release key (when the secrets are available)
+        # The key reaches the job only on a push to main: pull requests (this repo's included) build
+        # with the debug key, so code that has not been merged never runs with the key in reach.
+        name: Release key (pushes to main only)
         env:
-          KEYSTORE_BASE64: ${{ secrets.COMPANION_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.COMPANION_KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.COMPANION_KEY_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.COMPANION_KEY_ALIAS }}
+          KEYSTORE_BASE64: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.COMPANION_KEYSTORE_BASE64 || '' }}
+          KEYSTORE_PASSWORD: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.COMPANION_KEYSTORE_PASSWORD || '' }}
+          KEY_PASSWORD: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.COMPANION_KEY_PASSWORD || '' }}
+          KEY_ALIAS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.COMPANION_KEY_ALIAS || '' }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "No signing secrets (a fork's pull request): the APK is signed with the debug key."
+            echo "Not a push to main (or no signing secrets): the APK is signed with the debug key."
             echo "signed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
