@@ -11,13 +11,14 @@ export class QuickJsRunner implements CodeRunner {
   dispose(): Promise<void>;
 }
 export function transpile(code: string, language: 'ts' | 'js', options?: { prelude?: string }): { js: string; map?: string; preludeLines: number; preludeAt?: number } // throws RpError('SANDBOX_COMPILE', message, { line, column }); the prelude is spliced in untranspiled (§5)
+export function stripSdkImports(code: string, options?: { hasPrelude?: boolean }): string
 export function checkPrelude(prelude: string): void // throws RpError('SANDBOX_COMPILE', message, { library: true, libraryLine, libraryColumn }) (§5)
 export function wrapAsAsyncFunctionBody(js: string): string;   // `(async () => {\n${js}\n})()` — must keep `return` valid
 ```
 
 ## Execution model
 
-1. `transpile` with esbuild (`target: 'es2020'`, `format: 'esm'` is wrong for a body — use `loader: 'ts'` on `async function __rp_main(){ <code> }` then extract; simplest: transform the string `async function __rp_main() {\n${code}\n}` and append `__rp_main()` in the isolate).
+1. `transpile` first strips or rewrites redundant `sdk`/`lib` module-loading boilerplate (`stripSdkImports`: `const sdk = require("sdk")`, `import sdk from "sdk"`, `import { media } from "@rp/sdk"`, `const sdk = await import("sdk")`, `require("sdk/media")`, `require("lib")`, etc.) while keeping the exact newline count of every replaced span so source maps and error lines stay aligned, and leaving non-SDK modules (`"fs"`, `"./helper"`, …) untouched. It then transpiles with esbuild (`target: 'es2020'`, `format: 'esm'` is wrong for a body — use `loader: 'ts'` on `async function __rp_main(){ <code> }` then extract; simplest: transform the string `async function __rp_main() {\n${code}\n}` and append `__rp_main()` in the isolate).
 2. Create a fresh `QuickJSAsyncContext` per run from the runtime of a **lane** (`setMemoryLimit`, `setMaxStackSize`). A lane is one `newQuickJSAsyncWASMModule()` and one `QuickJSAsyncRuntime`, used by one run at a time and reused afterwards; `maxConcurrentRuns` (default 4) of them are built lazily, and a run beyond that waits for one in arrival order. A module per lane rather than one shared by all of them is what bounds a crash: when an exception escapes wasm the lane is poisoned and dropped for the GC, and no other run was executing inside it. `1` restores strict serialisation.
 
    Concurrency is what lets the character's background code — event handlers, `code` timers — run while it is replying (docs/spec/core.md, ChatService). It is safe here because nothing is shared between two runs and because `__rp_host_call` never suspends the wasm stack (§4 below): every entry into wasm is synchronous, and the lanes only interleave at the `await` points between them. `RunClock` already excludes time spent waiting on a host call from both budgets, so a run that is parked does not burn its own `timeoutMs` while another lane works.

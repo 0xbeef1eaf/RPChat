@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import type { Message } from 'esbuild';
 import { RpError } from '@rp/shared';
 import type { ActionLanguage } from '@rp/shared';
+import { stripSdkImports } from './strip-sdk-imports.js';
 
 type EsbuildModule = typeof import('esbuild');
 let cachedEsbuild: EsbuildModule | undefined;
@@ -88,9 +89,10 @@ const EMITTED_WRAPPER_HEAD = `async function ${ENTRY_FUNCTION_NAME}() {\n  "use 
  */
 export function transpile(code: string, language: ActionLanguage, options: TranspileOptions = {}): Transpiled {
   const preludeLines = countPreludeLines(options.prelude);
+  const cleaned = stripSdkImports(code, { hasPrelude: preludeLines > 0 });
   let out: { code: string; map: string };
   try {
-    out = loadEsbuild().transformSync(`${PRELUDE}${code}\n}`, {
+    out = loadEsbuild().transformSync(`${PRELUDE}${cleaned}\n}`, {
       loader: language === 'ts' ? 'ts' : 'js',
       target: 'es2020',
       charset: 'utf8',
@@ -151,8 +153,9 @@ export function checkPrelude(prelude: string): void {
 export function diagnoseWithPrelude(code: string, language: ActionLanguage, prelude: string): RpError | undefined {
   const preludeLines = countPreludeLines(prelude);
   if (preludeLines === 0) return undefined;
+  const cleaned = stripSdkImports(code, { hasPrelude: true });
   try {
-    loadEsbuild().transformSync(`${PRELUDE}${prelude}\n${code}\n}`, {
+    loadEsbuild().transformSync(`${PRELUDE}${prelude}\n${cleaned}\n}`, {
       loader: language === 'ts' ? 'ts' : 'js',
       target: 'es2020',
       charset: 'utf8',

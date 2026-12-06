@@ -58,6 +58,16 @@ describe('transpile', () => {
   it('rejects import statements at compile time', () => {
     expect(() => transpile(`import fs from "fs";`, 'ts')).toThrow(RpError);
   });
+
+  it('strips sdk requires and imports while preserving compile-error line numbers', () => {
+    const out = transpile('const sdk = require("sdk");\nimport { media } from "@rp/sdk";\nreturn media;', 'ts');
+    expect(out.js).not.toContain('require');
+    expect(out.js).toContain('const { media } = sdk;');
+
+    expect(() => transpile('import {\n  media,\n} from "sdk";\nconst bad = ;', 'ts')).toThrow(
+      expect.objectContaining({ details: expect.objectContaining({ line: 4 }) }),
+    );
+  });
 });
 
 describe('checkPrelude', () => {
