@@ -6,6 +6,7 @@
  */
 import type { ActionContext, CapabilityHandler, Json } from '@rp/shared';
 import { RpError, characterRef } from '@rp/shared';
+import type { PhoneCapture } from '../companion/media.js';
 
 export interface PhoneHandlerDeps {
   /** `CompanionGateway.call`; rejects with `device-offline` when the phone is not connected. */
@@ -15,6 +16,8 @@ export interface PhoneHandlerDeps {
   shareAsset?: (device: string, packId: string, asset: string) => { blob: string; device: string };
   /** The quiet window after Stop: false makes vibrate, alarm and flash a no-op (`hushed: true`). */
   allowNotify?: (characterRef: string) => boolean;
+  /** `CompanionGateway.capture`: `capture.take`, then the proof checked and the file saved in the character's home. */
+  capture?: (device: string, characterRef: string, opts: CaptureOptions) => Promise<PhoneCapture>;
 }
 
 /** The gateway calls the handler needs, wired by the engine. */
@@ -140,6 +143,54 @@ export function assetPath(v: Json | undefined): string | undefined {
   throw new RpError('INVALID_ARGUMENT', 'asset must be an AssetRef or a pack-relative path');
 }
 
+// ---- capture ----------------------------------------------------------------------------
+
+export const CAPTURE_MAX_SECONDS = 60;
+export const CAPTURE_OVERLAY_MAX = 120;
+export const CAPTURE_TIMEOUT_MIN_MS = 10_000;
+export const CAPTURE_TIMEOUT_MAX_MS = 5 * 60_000;
+
+export interface CaptureOptions {
+  kind: 'photo' | 'video';
+  seconds?: number;
+  facing?: 'front' | 'back';
+  overlay?: string;
+  timeoutMs: number;
+}
+
+/** `sdk.phone.capture(opts)`'s options, checked; `timeoutMs` defaults to 5 minutes (the user's time). */
+export function captureOptions(v: unknown): CaptureOptions {
+  const o = optsOf(v);
+  const kind = o['kind'] ?? 'photo';
+  if (kind !== 'photo' && kind !== 'video') throw new RpError('INVALID_ARGUMENT', 'kind must be "photo" or "video"');
+  const out: CaptureOptions = { kind, timeoutMs: CAPTURE_TIMEOUT_MAX_MS };
+  const s = o['seconds'];
+  if (s !== undefined) {
+    if (typeof s !== 'number' || !Number.isFinite(s) || Math.round(s) < 1 || Math.round(s) > CAPTURE_MAX_SECONDS) throw new RpError('INVALID_ARGUMENT', `seconds must be between 1 and ${CAPTURE_MAX_SECONDS}`);
+    if (kind !== 'video') throw new RpError('INVALID_ARGUMENT', 'seconds is for kind "video"');
+    out.seconds = Math.round(s);
+  }
+  const f = o['facing'];
+  if (f !== undefined) {
+    if (f !== 'front' && f !== 'back') throw new RpError('INVALID_ARGUMENT', 'facing must be "front" or "back"');
+    out.facing = f;
+  }
+  const text = o['overlay'];
+  if (text !== undefined) {
+    if (typeof text !== 'string') throw new RpError('INVALID_ARGUMENT', 'overlay must be a string');
+    if (text.trim().length > CAPTURE_OVERLAY_MAX) throw new RpError('INVALID_ARGUMENT', `overlay must be at most ${CAPTURE_OVERLAY_MAX} characters`);
+    if (text.trim()) out.overlay = text.trim();
+  }
+  const t = o['timeoutMs'];
+  if (t !== undefined) {
+    if (typeof t !== 'number' || !Number.isFinite(t) || t < CAPTURE_TIMEOUT_MIN_MS || t > CAPTURE_TIMEOUT_MAX_MS) {
+      throw new RpError('INVALID_ARGUMENT', `timeoutMs must be between ${CAPTURE_TIMEOUT_MIN_MS} and ${CAPTURE_TIMEOUT_MAX_MS}`);
+    }
+    out.timeoutMs = Math.round(t);
+  }
+  return out;
+}
+
 export class PhoneHandler implements CapabilityHandler {
   readonly moduleId = 'phone';
 
@@ -239,6 +290,12 @@ export class PhoneHandler implements CapabilityHandler {
           call['text'] = words;
         }
         return result(await this.call(target, 'overlay', 'show', call, asset ? PHONE_BLOB_CALL_TIMEOUT_MS : undefined), device);
+      }
+      case 'capture': {
+        const opts = captureOptions(args[0]);
+        const device = phoneDevice(optsOf(args[0])['device']);
+        if (!this.deps.capture || !context) throw new RpError('CAPABILITY_FAILED', 'No phone companion in this app', { reason: 'no-device' });
+        return (await this.deps.capture(device, characterRef(context.packId, context.characterId), opts)) as unknown as Json;
       }
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `phone.${method} does not exist`);

@@ -3,6 +3,7 @@
 library;
 
 export 'src/base64url.dart';
+export 'src/capture.dart';
 export 'src/constants.dart';
 export 'src/generated/frames.dart';
 export 'src/json_check.dart' show FrameFormatException;

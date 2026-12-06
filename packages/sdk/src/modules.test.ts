@@ -49,7 +49,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   toys: { permission: 'pack', methods: ['list', 'vibrate', 'pattern', 'stop', 'status'] },
   todo: { permission: 'pack', methods: ['add', 'update', 'complete', 'remove', 'list'] },
   location: { permission: 'pack', methods: ['current', 'distanceFrom', 'geofence.add', 'geofence.remove', 'geofence.list'] },
-  phone: { permission: 'pack', methods: ['health', 'vibrate', 'stopVibrate', 'alarm', 'cancelAlarm', 'focus', 'flash'] },
+  phone: { permission: 'pack', methods: ['health', 'vibrate', 'stopVibrate', 'alarm', 'cancelAlarm', 'focus', 'flash', 'capture'] },
   system: {
     permission: 'pack',
     methods: ['openExternal', 'exec', 'readFile', 'writeFile', 'clipboardWrite', 'clipboardRead', 'vtStatus', 'vtSwitchBack', 'vtPreventSwitching', 'vtAllowSwitching'],
@@ -73,7 +73,7 @@ const OVERRIDES: Record<string, { prompt?: string[]; dangerous?: string[] }> = {
   crypto: { dangerous: ['encrypt', 'decrypt'] },
   toys: { dangerous: ['vibrate', 'pattern'] },
   location: { dangerous: ['current'] },
-  phone: { dangerous: ['health', 'vibrate', 'alarm', 'focus', 'flash'] },
+  phone: { dangerous: ['health', 'vibrate', 'alarm', 'focus', 'flash', 'capture'] },
   system: {
     dangerous: ['openExternal', 'exec', 'readFile', 'writeFile', 'clipboardWrite', 'clipboardRead', 'vtSwitchBack', 'vtPreventSwitching', 'vtAllowSwitching'],
   },

@@ -64,6 +64,27 @@
         "kind": "fcm",
         "token": "fGx1:APA91bHk-example_token"
       }
+    },
+    {
+      "t": "hello",
+      "seq": 101,
+      "deviceId": "dev-7f3a",
+      "name": "Pixel 9",
+      "platform": "android",
+      "appVersion": "0.1.0",
+      "protocol": 1,
+      "abilities": [
+        "notifications"
+      ],
+      "battery": {
+        "level": 0.82,
+        "charging": false
+      },
+      "network": {
+        "kind": "wifi",
+        "metered": false
+      },
+      "signingKey": "GDFqrP3q0VyN2-mj4JX2y2Q0bVd9pXaJwz8rU2nP1kE"
     }
   ],
   "invalid": [
@@ -165,6 +186,30 @@
           "token": "ab",
           "topic": "x"
         }
+      }
+    },
+    {
+      "why": "signingKey is not 32 bytes of base64url",
+      "frame": {
+        "t": "hello",
+        "seq": 1,
+        "deviceId": "dev-7f3a",
+        "name": "Pixel 9",
+        "platform": "android",
+        "appVersion": "0.1.0",
+        "protocol": 1,
+        "abilities": [
+          "notifications"
+        ],
+        "battery": {
+          "level": 0.82,
+          "charging": false
+        },
+        "network": {
+          "kind": "wifi",
+          "metered": false
+        },
+        "signingKey": "short"
       }
     }
   ]

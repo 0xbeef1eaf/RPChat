@@ -18,9 +18,11 @@ Both are generated from, or tested against, the same files, so they cannot drift
 | `src/codec.ts` | Frames to bytes and back, size limits, blob chunks. |
 | `src/outbox.ts` | Reliable delivery: seq, ack, replay, dedupe. |
 | `src/abilities.ts` | `DRIVING_BLOCKED_ABILITIES`: what the driving guard refuses. |
+| `src/capture.ts` | Trusted capture proofs: the signed message, Ed25519 sign and verify. |
 | `dart/` | The Dart package `rpchat_companion_protocol`. |
 | `dart/lib/src/generated/frames.dart` | Generated: Dart classes with `fromJson` / `toJson`. |
 | `dart/lib/src/noise.dart`, `pairing.dart` | The same Noise IK and pairing proof in Dart. |
+| `dart/lib/src/capture.dart` | The same capture proofs in Dart, and the upload chunker. |
 | `fixtures/` | Shared test data. Both sides must pass it. |
 | `test/vectors/noise-ik.json` | The official Noise test vectors for this protocol. |
 
@@ -114,7 +116,7 @@ Every frame has:
 
 | `t` | Direction | Reliable | Key fields |
 |---|---|---|---|
-| `hello` | phone → desktop | no | `deviceId`, `name`, `platform`, `appVersion`, `protocol`, `abilities`, `battery?`, `network?`, `push?: { kind: 'apns' \| 'fcm', token, sandbox? }` |
+| `hello` | phone → desktop | no | `deviceId`, `name`, `platform`, `appVersion`, `protocol`, `abilities`, `battery?`, `network?`, `push?: { kind: 'apns' \| 'fcm', token, sandbox? }`, `signingKey?` |
 | `welcome` | desktop → phone | no | `name`, `protocol`, `characters[{ ref, name, avatar? }]`, `serverTime` |
 | `sync.request` | phone → desktop | no | `requestId`, `cursor` (null = everything), `sessionId?`, `limit?` |
 | `sync.batch` | desktop → phone | no | `requestId` (null = unasked), `sessions`, `messages`, `removedMessageIds?`, `removedSessionIds?`, `cursor`, `more` |
@@ -129,6 +131,12 @@ Every frame has:
 | `blob.chunk` | desktop → phone | no | `id`, `offset`, `total`, `mime?`, `data` (base64), `last`, `error?` |
 | `ping` / `pong` | both | no | `time` (pong echoes the ping's) |
 | `bye` | both | no | `reason`, `message?` |
+| `upload.start` | phone → desktop | no | `id`, `mime`, `size`, `sha256`, `purpose` |
+| `upload.chunk` | phone → desktop | no | `id`, `offset`, `data` (base64) |
+| `upload.done` | phone → desktop | no | `id` |
+| `upload.ack` | desktop → phone | no | `id`, `offset`, `complete` |
+| `upload.error` | desktop → phone | no | `id`, `error` |
+| `send.media` | phone → desktop | **yes** | `sessionId`, `clientMessageId`, `kind` (`voice` \| `photo`), `upload`, `durationMs?`, `caption?`, `capture?` |
 
 A session in `sync.batch` has `id`, `characterRef`, `title`, `createdAt`, `updatedAt`, `messageCount`,
 `lastMessagePreview?`, and on a character's chat thread (`sdk.chat.threads`) also `parentId` (the
@@ -198,7 +206,8 @@ While a phone reports `driving: true`, these abilities are refused (`DRIVING_BLO
 - `result`: `value` goes with `ok: true`, `error` with `ok: false`.
 - `call` is never queued. A call to an offline phone fails on the desktop with
   `CAPABILITY_FAILED` and `details.reason: "device-offline"`.
-- The desktop drops a second `send` with the same `clientMessageId`.
+- The desktop drops a second `send` or `send.media` with the same `clientMessageId`.
+- `send.media` with `kind: "photo"` must carry `capture`.
 - `hello.protocol` and `welcome.protocol` must match `PROTOCOL_VERSION`. Otherwise close with 4003.
 - A frame from the wrong direction is a protocol error.
 
@@ -208,7 +217,7 @@ The Dart side must follow these rules exactly. `src/outbox.ts` is the reference 
 
 1. **Seq.** Each side numbers every frame it sends: 1, 2, 3, … The counter keeps going across
    reconnects and restarts, so it is stored. It restarts only when a device is paired again.
-2. **Reliable frames.** `send` and `event` are reliable (`FRAME_INFO[t].reliable`). The sender keeps
+2. **Reliable frames.** `send`, `send.media` and `event` are reliable (`FRAME_INFO[t].reliable`). The sender keeps
    each one in its outbox until the peer acks a `seq` at or above it.
 3. **Other frames** are sent once and forgotten. They are not acked, replayed or deduplicated.
 4. **Ack.** Each side tracks the highest `seq` of a reliable frame it has received. It sends that
@@ -241,6 +250,9 @@ sit in between.
 | Buttons per message | 8 |
 | Blob chunk | 32768 raw bytes (43692 base64 characters) |
 | Blob | 64 MiB |
+| Upload chunk | 32768 raw bytes (43692 base64 characters) |
+| Upload | 64 MiB |
+| Upload chunks in flight | 8 (`UPLOAD_WINDOW`) |
 
 String lengths count UTF-16 code units, as in JavaScript and Dart.
 
@@ -265,6 +277,101 @@ Avatars, offered files (audio) and later photos are fetched in chunks:
 Blob ids: `avatar:<characterRef>` for the default avatars in `welcome`, and `offer:<uuid>` for a file
 the desktop offered for one call (`CompanionGateway.offerBlob`). An offer works for one device and
 until it expires or the call ends; after that it is `NOT_FOUND`. An `offer:` id never names a path.
+### Uploads
+
+Files go from the phone to the desktop in chunks: voice messages, chat photos and trusted captures.
+The phone picks the upload `id` (8 to 64 of `A-Z a-z 0-9 _ -`, e.g. a UUID).
+
+1. The phone sends `upload.start { id, mime, size, sha256, purpose }`. `sha256` is the whole file's,
+   in lowercase hex. `purpose` is `capture`, `photo` or `voice`.
+2. The desktop answers `upload.ack { id, offset, complete }`. `offset` is how many bytes it already
+   holds: 0 for a new upload, more when it resumes one. `complete: true` means it already has it all.
+3. The phone sends `upload.chunk { id, offset, data }` from that offset, up to 32768 bytes each as
+   standard base64. It may send up to 8 chunks ahead of the last ack.
+4. The desktop acks every chunk with the new `offset`. A chunk at any other offset is ignored, and
+   the ack says where to go on from. The phone rewinds to that offset.
+5. After the last chunk the phone sends `upload.done { id }`. The desktop checks the size and the
+   hash, then answers `upload.ack` with `complete: true`. If bytes are missing, the ack has
+   `complete: false` and the offset to go on from.
+6. On a wrong hash, a size or type the purpose does not allow, or an unknown id, the desktop sends
+   `upload.error { id, error }` and forgets the upload. `error.details.reason` is `hash-mismatch`,
+   `too-large`, `bad-type`, `too-many-bytes` or `unknown-upload`. Start again with `upload.start`.
+
+**Resuming.** After a reconnect (or a desktop restart) the phone sends the same `upload.start`
+again. The desktop answers with the bytes it has. A different `size`, `sha256`, `mime` or `purpose`
+under the same id starts the upload over.
+
+**Types per purpose.**
+
+| `purpose` | `mime` |
+|---|---|
+| `capture` | `image/jpeg`, `image/png`, `image/heic`, `image/webp`, `video/mp4`, `video/quicktime`, `video/webm` |
+| `photo` | `image/jpeg`, `image/png`, `image/heic`, `image/webp` |
+| `voice` | `audio/mp4` (AAC in .m4a), `audio/aac`, `audio/mpeg`, `audio/ogg`, `audio/opus`, `audio/wav`, `audio/webm` |
+
+A finished upload waits on the desktop until a `send.media` or a capture result uses it. Unused and
+unfinished uploads are deleted after 24 hours. A device holds at most 8; a ninth drops the oldest.
+
+### Voice messages and photos: `send.media`
+
+The phone uploads the file first and waits for `upload.ack` with `complete: true`. Then it sends
+`send.media` (reliable, like `send`):
+
+- `kind: "voice"`: `upload` is a `voice` upload; `durationMs` is the clip's length.
+- `kind: "photo"`: `upload` is a `photo` upload taken with the app's own camera, and `capture` is its
+  signed proof (see below). `caption` is optional text.
+
+The desktop saves the file under `companion/` in the character's home and puts a user message in
+the chat:
+
+- voice: `[voice: companion/<file>]`, then the transcript on the next line (the desktop's
+  `sttFile` command), or `(not transcribed)`;
+- photo: `[photo: companion/<file>]`, then the caption if there is one.
+
+The phone shows its own pending copy until a sync brings the message back with its `clientMessageId`.
+A photo whose proof does not check out, or a `send.media` whose upload is missing, is dropped.
+
+### Trusted captures
+
+A trusted capture is a photo or clip taken by the app's own camera screen, never imported. The
+phone signs it so the desktop knows which phone made these bytes, and when.
+
+**The signing key.** The static key is X25519, which cannot sign. So the phone also makes an
+**Ed25519** key pair once, keeps the private half next to the static key, and sends the public half
+in every `hello` as `signingKey` (32 bytes, base64url). The desktop keeps the first `signingKey` a
+device sends and ignores a different one later; pairing again resets it. The `hello` arrives inside
+the Noise channel, so the key is bound to the paired static key.
+
+Why not an HMAC under the Noise session? That would prove something only to the desktop, only
+during that connection, and the desktop could make the same MAC itself. A signature can be checked
+again later (`sdk.vision.meta()` does it) and only the phone can make it.
+
+**The proof** (`CaptureProof`): `{ sha256, takenAt, deviceId, location?, signature }`.
+
+- `sha256`: the file's, lowercase hex. It must equal the upload's `sha256`.
+- `takenAt`: when the shutter fired, in ms since the epoch.
+- `deviceId`: the `hello.deviceId`.
+- `location`: `{ lat, lon, accuracy? }`, only when the user allows it. Round `lat` and `lon` to 5
+  decimals and `accuracy` to whole metres **before** signing.
+- `signature`: Ed25519 over the message below, base64url (64 bytes).
+
+The signed message is UTF-8 text, five lines joined with `\n` (no newline at the end):
+
+```
+rpchat-capture/1
+<sha256>
+<takenAt>
+<deviceId>
+<round(lat * 100000)>,<round(lon * 100000)>,<accuracy or nothing>
+```
+
+Without a location the last line is `-`. Example: `5252001,-1340495,12`, or `-1,17999999,` with no
+accuracy. `fixtures/capture.json` has signed examples; both sides must reproduce them.
+
+The desktop accepts a capture only when all of this holds: the proof fits the schema, `sha256`
+matches the finished upload, `deviceId` is the connection's `hello.deviceId`, and the signature
+verifies with the pinned `signingKey`. For `capture.take` it also checks that `takenAt` is within 2
+minutes of the call.
 
 ## Abilities
 
@@ -317,6 +424,27 @@ Times are ISO 8601. Answer `{ ok: true, value: { ok: true } }`, or `INVALID_ARGU
   The phone may apply them to its copy at once; the desktop sends the list again after each change,
   and also when it refuses an action (the item is gone, no snoozes left).
 - A `webcam` item needs the desktop webcam: do not tick it on the phone.
+### `capture.take` (M2)
+
+A trusted photo or clip, for `sdk.phone.capture(...)`. Offer `capture` in `hello.abilities` only
+when the app has camera permission and the user allows it.
+
+`args`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `kind` | `"photo"` \| `"video"` | What to take. |
+| `seconds` | integer 1–60, video only | The clip's length. |
+| `facing` | `"front"` \| `"back"`, optional | Which camera to start with. |
+| `overlay` | string, at most 120 chars, optional | Text to show over the viewfinder. Not burned into the file. |
+
+- Open the app's own camera screen. There is no gallery and no import.
+- Show `overlay` in the viewfinder. The user takes the shot, sees it, and confirms or retakes.
+- A cancel (or leaving the screen) answers `result` `{ ok: false, error: { code: "CAPABILITY_FAILED", details: { reason: "cancelled" } } }`.
+- On confirm: hash the file, sign the proof, upload it with `purpose: "capture"`, wait for
+  `complete: true`, then answer `{ ok: true, value: { upload, proof, durationMs? } }`.
+- The desktop waits up to 5 minutes (`call.timeoutMs`), then fails the call with `SANDBOX_TIMEOUT`.
+- A dropped connection fails the call on the desktop (`device-offline`). The pack asks again.
 
 ### `location` (M2)
 
@@ -472,6 +600,11 @@ does not have that hash, and refuses data whose hash does not match.
 `send` raises `message-received` `{ characterRef, channel: <device name>, kind: "companion", text, photos: [] }`
 and goes into the chat with `via: { kind: "companion", channel: <device name> }`.
 
+`send.media` raises `message-received` too: a voice message with `photos: []` and
+`voice: { path, mime, bytes, durationMs?, transcript? }`; a photo with
+`photos: [{ path, mime, bytes, asFile: true, caption?, capture: { takenAt, location?, device, verified: true } }]`.
+`via` carries `voice: <path>` or `photos: [<path>]`.
+
 ## Error codes
 
 `result.error.code` and `blob.chunk.error.code` use the desktop's error codes:
@@ -518,12 +651,14 @@ Then run the Dart tests too.
 | `fixtures/frames/<t>.json` | `{ type, valid: [frame…], invalid: [{ why, frame }…] }` for every frame type. |
 | `fixtures/noise/handshake.json` | Handshake transcripts from fixed keys: `pairing` and `reconnect`. Keys, both messages, the handshake hash, and transport ciphertexts of real frames in both directions. |
 | `fixtures/pairing.json` | A code, both static keys, the MAC, the proof, the message 1 payload, a wrong code, and a QR payload with its text. |
+| `fixtures/capture.json` | An Ed25519 seed and public key, and capture proofs with their exact signed messages. |
 
 Both sides must:
 
 - accept and round-trip every valid frame, and reject every invalid one;
 - reproduce every handshake byte, from either side;
-- compute the same MAC and QR text.
+- compute the same MAC and QR text;
+- make the same capture messages and signatures, and verify the other side's.
 
 ## Tests
 
