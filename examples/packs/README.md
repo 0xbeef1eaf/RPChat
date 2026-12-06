@@ -474,7 +474,8 @@ Standard modules (v1):
 | `pack`   | trusted    | `asset(path)`, `listAssets(prefix?)`, `tags()`, `readText(path)`, `info()`                       |
 | `timers` | trusted    | `schedule(delayMs, payload, opts?)`, `cancel(id)`, `list()`                                      |
 | `media`  | pack       | `showImage(asset, opts?)`, `playVideo(asset, opts?)`, `playAudio(asset, opts?)`, `overlay(asset, opts?)` (whole-screen, click-through), `close(id)`, `closeAll()`, `list()` |
-| `ui`     | pack       | `notify(title, body?)`, `confirm(question)`, `choose(question, options[])`                       |
+| `ui`     | pack       | `notify(title, body?, { urgency?, actions? })` (buttons raise `notify-action`), `confirm(question)`, `choose(question, options[])`, `tray.setMenu(items)` (your items in the tray menu; a pick raises `tray-action`) |
+| `messaging` | pack    | `notify(text, { buttons? })` (your own thread; a tap on a Telegram button raises `message-button`, no model turn), `send(channel, text, opts?)`, `channels()` |
 | `webcam` | pack       | `takeImage()`, `takeVideo(seconds)` — saved under `webcam/` in the character home, returned as a `source: 'home'` AssetRef that `sdk.media` can show; `motion({ durationMs })` — how much the picture moves, per second, measured on the device |
 | `vision` | pack       | `look(asset, { question?, answer?, frames? })` — what a vision model sees in an image or video (a pack asset, a webcam capture, a photo in the home folder), optionally as a typed `answer`; `meta(asset)` — EXIF time, GPS and camera, read locally |
 | `crypto` | pack       | `encrypt(path)`, `decrypt(path)` — one of the user's own files, in place, under a key the app manages |

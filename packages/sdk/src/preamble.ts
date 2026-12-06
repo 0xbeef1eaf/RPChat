@@ -340,7 +340,14 @@ interface CalendarEvent {
  * 'voice-heard' { id, heard, hits: Array<{ phrase, count }>, text } (a background sdk.voice.listenFor({ background: true })
  * heard one of its phrases; one event per chunk of speech with a hit, count says how often; filter { id?, heard? }),
  * 'app-started' { downSince: string | null, downMs: number | null } (the app just started; downSince is when it was last
- * seen running, null the very first time — settle what should have happened while it was off).
+ * seen running, null the very first time — settle what should have happened while it was off),
+ * 'message-button' { characterRef, channel, kind, id, label, messageId } (the user tapped a button you put under a
+ * message with sdk.messaging notify()/send() buttons; messageId matches what that call returned; no model turn runs;
+ * filter { id?, channel?, messageId? });
+ * 'notify-action' { characterRef, id, label, notificationId } (the user clicked an action button on a notification you
+ * showed with sdk.ui.notify(..., { actions }); filter { id?, notificationId? });
+ * 'tray-action' { characterRef, id, label } (the user picked one of your items in the app's tray menu, set with
+ * sdk.ui.tray.setMenu(); filter { id? }).
  */
 type HostEventName =
   | 'user-idle'
@@ -369,7 +376,10 @@ type HostEventName =
   | 'vt-changed'
   | 'message-received'
   | 'voice-heard'
-  | 'app-started';
+  | 'app-started'
+  | 'message-button'
+  | 'notify-action'
+  | 'tray-action';
 
 /** A host event or one of your own custom events ('custom:<name>', raised with sdk.events.emit()). */
 type EventName = HostEventName | \`custom:\${string}\`;

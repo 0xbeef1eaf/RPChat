@@ -190,6 +190,7 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         await engine.resetCharacter(ref);
         // A reset starts the character over: the credentials it stored go with its state.
         await services.secrets.clearOwner(ref);
+        await services.trayMenu.clearOwner(ref);
       },
     },
     events: {
@@ -538,6 +539,7 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
     if (!engine.packs.tryGetLoaded(packId)) {
       const removed = await services.secrets.clearPack(packId).catch(() => 0);
       if (removed > 0) logger.info(`[secrets] removed ${removed} secret(s) of uninstalled pack ${packId}`);
+      await services.trayMenu.clearPack(packId).catch(() => 0);
     }
   });
   const offUpdates = services.updates.subscribe((status) => {

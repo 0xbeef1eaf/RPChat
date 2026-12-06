@@ -13,6 +13,10 @@
  * the original bytes, metadata included. An album arrives as one message. Anything else that reaches the bot — a
  * stranger who found it, another group — is dropped, so the bot stays usable by the user alone.
  *
+ * Buttons a character put under its messages (`sdk.messaging.notify(text, { buttons })`) come back
+ * as `callback_query` updates: a tap from the channel's own chat raises `message-button` for the
+ * character, with no model turn, and the message notes which button was tapped.
+ *
  * Several channels may share one bot (one group per character): there is one poller per token, and
  * each message is routed by its chat id. The last update handled is kept per bot id (never the
  * token) in a small JSON file, so after a restart the app catches up on what arrived while it was
@@ -23,7 +27,7 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { ChatMessage, HostEvent, MessageVia, MessagingChannel, TelegramChat } from '@rp/shared';
-import { TELEGRAM_TOKEN_RE, buildMessageRequest, telegramApiUrl, telegramChatsFromUpdates } from './messaging.js';
+import { BUTTON_KEEP_PREFIX, BUTTON_ONCE_PREFIX, buildMessageRequest, readsReplies, telegramApiUrl, telegramChatsFromUpdates } from './messaging.js';
 
 /** Seconds Telegram holds a `getUpdates` open waiting for a message. */
 export const POLL_TIMEOUT_S = 25;
@@ -74,13 +78,10 @@ export interface TelegramInboxDeps {
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
 }
 
-/** The channels the inbox reads: telegram, tied to a character, with a valid token and a chat id. */
+/** The channels the inbox reads: telegram, tied to a character, with a valid token and a chat id (`readsReplies`). */
 export function receivingChannels(channels: MessagingChannel[]): MessagingChannel[] {
-  return channels.filter(
-    (c) => c.kind === 'telegram' && c.character && c.receive !== false && TELEGRAM_TOKEN_RE.test(c.token?.trim() ?? '') && (c.chatId?.trim() ?? '') !== '',
-  );
+  return channels.filter(readsReplies);
 }
-
 /** Pure: whether a Telegram `chat` object is the one a channel sends to (numeric id or `@username`). */
 export function chatMatches(channel: MessagingChannel, chat: { id?: unknown; username?: unknown } | undefined): boolean {
   const want = channel.chatId?.trim() ?? '';
@@ -115,6 +116,65 @@ export interface TelegramUpdate {
     location?: { latitude?: unknown; longitude?: unknown; horizontal_accuracy?: unknown; live_period?: unknown };
     chat?: { id?: unknown; username?: unknown };
     from?: { is_bot?: unknown; first_name?: unknown; username?: unknown };
+  };
+  /** A tap on one of the inline buttons `sdk.messaging` put under a message. */
+  callback_query?: {
+    id?: unknown;
+    data?: unknown;
+    from?: { is_bot?: unknown };
+    message?: {
+      message_id?: unknown;
+      text?: unknown;
+      chat?: { id?: unknown; username?: unknown };
+      reply_markup?: { inline_keyboard?: unknown };
+    };
+  };
+}
+
+/**
+ * What `getUpdates` asks for. Telegram remembers the last list per bot, so it is always given:
+ * the messages the inbox reads, the kinds the Settings chat picker learns chat ids from, and
+ * button taps.
+ */
+export const ALLOWED_UPDATES = ['message', 'edited_message', 'channel_post', 'my_chat_member', 'callback_query'] as const;
+
+/** One button tap, read out of a `callback_query`. */
+export interface ButtonTap {
+  queryId: string;
+  id: string;
+  label: string;
+  /** The keyboard stays (`keepButtons`): every tap counts, and the message is left as it is. */
+  keep: boolean;
+  messageId: string;
+  /** The message's own text, to mark which button was tapped. */
+  text?: string;
+  chat: { id?: unknown; username?: unknown } | undefined;
+}
+
+/**
+ * Pure: a tap on a button rpchat made (its callback data starts with one of our prefixes), with the
+ * label read back from the message's own keyboard. Anything else — another bot's data, a tap with
+ * no message (an inline-mode one) — is undefined.
+ */
+export function buttonTapOf(query: TelegramUpdate['callback_query']): ButtonTap | undefined {
+  if (!query || typeof query.id !== 'string' || typeof query.data !== 'string' || query.from?.is_bot === true) return undefined;
+  const keep = query.data.startsWith(BUTTON_KEEP_PREFIX);
+  if (!keep && !query.data.startsWith(BUTTON_ONCE_PREFIX)) return undefined;
+  const id = query.data.slice((keep ? BUTTON_KEEP_PREFIX : BUTTON_ONCE_PREFIX).length);
+  const message = query.message;
+  if (!id || !message || (typeof message.message_id !== 'number' && typeof message.message_id !== 'string')) return undefined;
+  const rows = Array.isArray(message.reply_markup?.inline_keyboard) ? (message.reply_markup.inline_keyboard as unknown[]) : [];
+  const key = rows
+    .flatMap((row) => (Array.isArray(row) ? (row as Array<{ text?: unknown; callback_data?: unknown }>) : []))
+    .find((k) => k && k.callback_data === query.data);
+  return {
+    queryId: query.id,
+    id,
+    label: typeof key?.text === 'string' ? key.text : id,
+    keep,
+    messageId: String(message.message_id),
+    ...(typeof message.text === 'string' ? { text: message.text } : {}),
+    chat: message.chat,
   };
 }
 
@@ -205,7 +265,11 @@ export class TelegramInbox {
         // Saved before handling: a crash mid-reply loses that reply rather than repeating the message.
         await this.saveOffset(token, offset);
         const channels = receivingChannels(await this.deps.channels()).filter((c) => c.token!.trim() === token);
-        for (const group of groupAlbums(updates)) {
+        for (const update of updates) {
+          if (!update.callback_query) continue;
+          await this.handleTap(token, channels, update.callback_query).catch((err: unknown) => this.deps.logger.warn(`[telegram] handling a button tap for bot ${botId(token)} failed`, err));
+        }
+        for (const group of groupAlbums(updates.filter((u) => !u.callback_query))) {
           if (signal.aborted) break;
           await this.handle(token, channels, group).catch((err: unknown) => this.deps.logger.warn(`[telegram] handling an update for bot ${botId(token)} failed`, err));
         }
@@ -299,6 +363,45 @@ export class TelegramInbox {
     }
   }
 
+  /**
+   * A tap on a button under one of the character's messages: the spinner on the phone is stopped
+   * at once, the character gets `message-button` (no model turn), and unless the buttons were
+   * meant to stay, the keyboard is replaced by a line saying which one was tapped. Taps from any
+   * chat but the channel's own are answered (so the phone stops spinning) and otherwise ignored.
+   */
+  private async handleTap(token: string, channels: MessagingChannel[], query: NonNullable<TelegramUpdate['callback_query']>): Promise<void> {
+    const tap = buttonTapOf(query);
+    const channel = tap ? channels.find((c) => chatMatches(c, tap.chat)) : undefined;
+    if (typeof query.id === 'string') await this.call(token, 'answerCallbackQuery', { callback_query_id: query.id });
+    if (!tap || !channel) {
+      this.deps.logger.debug(`[telegram] bot ${botId(token)}: ignored a button tap that is not ours or not from a channel's chat`);
+      return;
+    }
+    this.deps.target.emit({
+      name: 'message-button',
+      data: { characterRef: channel.character!, channel: channel.name, kind: 'telegram', id: tap.id, label: tap.label, messageId: tap.messageId },
+      at: new Date().toISOString(),
+    });
+    if (tap.keep) return;
+    const chatId = channel.chatId!.trim();
+    const edited = tap.text !== undefined
+      ? await this.call(token, 'editMessageText', { chat_id: chatId, message_id: Number(tap.messageId), text: markTapped(tap.text, tap.label) })
+      : false;
+    if (!edited) await this.call(token, 'editMessageReplyMarkup', { chat_id: chatId, message_id: Number(tap.messageId), reply_markup: { inline_keyboard: [] } });
+  }
+
+  /** One Bot API call with a JSON body; false (logged) when Telegram says no or cannot be reached. */
+  private async call(token: string, method: string, body: Record<string, unknown>): Promise<boolean> {
+    try {
+      const res = await this.fetch(telegramApiUrl(token, method), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      if (!res.ok) this.deps.logger.debug(`[telegram] ${method} for bot ${botId(token)} failed: HTTP ${res.status}`);
+      return res.ok;
+    } catch (err) {
+      this.deps.logger.debug(`[telegram] ${method} for bot ${botId(token)} failed`, err);
+      return false;
+    }
+  }
+
   /** Shows "typing…" in the thread until the returned function is called. */
   private keepTyping(channel: MessagingChannel): () => void {
     const token = channel.token!.trim();
@@ -348,7 +451,7 @@ export class TelegramInbox {
   }
 
   private async getUpdates(token: string, offset: number | undefined, timeoutS: number, signal: AbortSignal): Promise<TelegramUpdate[]> {
-    const query = new URLSearchParams({ timeout: String(timeoutS) });
+    const query = new URLSearchParams({ timeout: String(timeoutS), allowed_updates: JSON.stringify(ALLOWED_UPDATES) });
     if (offset !== undefined) query.set('offset', String(offset));
     const res = await this.fetch(`${telegramApiUrl(token, 'getUpdates')}?${query}`, { signal });
     const payload = (await res.json().catch(() => undefined)) as { result?: unknown; description?: unknown } | undefined;
@@ -465,6 +568,12 @@ export function groupAlbums(updates: TelegramUpdate[]): TelegramUpdate[][] {
     else groups.push([update]);
   }
   return groups;
+}
+
+/** Pure: a message's text with the tapped button noted under it (within Telegram's 4096 characters). */
+export function markTapped(text: string, label: string): string {
+  const note = `\n\n✓ ${label}`;
+  return text.length + note.length > 4096 ? `${text.slice(0, 4096 - note.length - 1)}…${note}` : `${text}${note}`;
 }
 
 function extensionFromPath(filePath: string): string | undefined {
