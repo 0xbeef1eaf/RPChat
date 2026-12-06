@@ -518,3 +518,12 @@ Package a directory with `packDirectory(dir, "my-pack.rppack")` from `@rp/pack`
 paths relative to the pack root; the app validates every entry before
 extracting and refuses archives with absolute paths or `..` segments.
 Installed packs live in `<userData>/packs/<packId>/<version>/`.
+
+While you work on a pack, `rpchat --install-pack <dir|.rppack>` reinstalls it
+into the running app (a relative path is taken from where you run it): the
+same install as Packs → Install, over the installed version and with
+`onInstall` run again, ending in a "Reinstalled <pack> <version>" toast. A new
+pack, or one whose characters changed, shows the Install dialog first; errors
+show as they do in the packs view. With no app running it starts the app and
+then installs. Machines whose system policy locks development switches off
+(`dev.allow: false`) refuse it.

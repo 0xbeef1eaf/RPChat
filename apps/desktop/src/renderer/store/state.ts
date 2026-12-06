@@ -6,6 +6,7 @@ import type {
   CharacterSummary,
   InstalledPackView,
   ModelExchange,
+  PackInspection,
   PermissionRequest,
   QueuedMessage,
   SerializedError,
@@ -97,6 +98,11 @@ export interface AppState {
   permissionRequests: PermissionRequest[];
   uiPrompts: UiPromptRequest[];
   toasts: Toast[];
+  /**
+   * A pack `rpchat --install-pack` asked to install that needs the user's say first (new, or its
+   * characters changed): shown in the Install dialog Packs → Install uses, whatever view is open.
+   */
+  cliInstall: { sourcePath: string; inspection: PackInspection } | null;
   /** Which character's memories panel is open, if any. */
   memoriesPanel: MemoriesPanelTarget | null;
   /** Bumped on every `memory-added` event so open panels re-fetch. */
@@ -140,6 +146,7 @@ export function initialState(): AppState {
     permissionRequests: [],
     uiPrompts: [],
     toasts: [],
+    cliInstall: null,
     memoriesPanel: null,
     memoryVersion: 0,
     characterStatusVersion: {},

@@ -18,7 +18,7 @@ type Namespaces = keyof IpcApi;
 /** Every request/response method, per namespace (event subscriptions are listed in `EVENT_METHODS`). */
 export const INVOKE_METHODS: { [K in Namespaces]: ReadonlyArray<keyof IpcApi[K] & string> } = {
   app: ['version', 'windowKind', 'openPath', 'setVisibleSession', 'activity', 'restrictions', 'readAsset', 'uiState', 'saveUiState'],
-  packs: ['list', 'pickInstallSource', 'inspect', 'install', 'uninstall', 'exportPack'],
+  packs: ['list', 'pickInstallSource', 'inspect', 'install', 'uninstall', 'exportPack', 'takeCliNotices'],
   capabilities: ['list', 'typings'],
   characters: ['list', 'status', 'resetState'],
   events: ['list', 'remove'],
@@ -57,7 +57,7 @@ export const INVOKE_METHODS: { [K in Namespaces]: ReadonlyArray<keyof IpcApi[K] 
 /** `namespace.method` → push channel. */
 export const EVENT_METHODS: { [K in Namespaces]?: Partial<Record<keyof IpcApi[K] & string, string>> } = {
   app: { onShowSession: IPC_EVENT_CHANNELS.showSession, onPolicyChange: IPC_EVENT_CHANNELS.policyChanged },
-  packs: { onChanged: IPC_EVENT_CHANNELS.packsChanged },
+  packs: { onChanged: IPC_EVENT_CHANNELS.packsChanged, onCliInstall: IPC_EVENT_CHANNELS.cliInstall },
   chat: { onEvent: IPC_EVENT_CHANNELS.chatEvent },
   permissions: { onRequest: IPC_EVENT_CHANNELS.permissionRequest },
   ui: { onPrompt: IPC_EVENT_CHANNELS.uiPrompt },

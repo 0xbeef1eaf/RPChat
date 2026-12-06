@@ -3,8 +3,8 @@
  * store through the pure reducers. Components call these; they never call the
  * API directly except for one-off reads that do not touch shared state.
  */
-import type { AppRestrictions, CharacterRef, PackInspection, PermissionDecision, PolicySnapshot, Session, SessionId, UiPromptAnswer } from '@rp/shared';
-import { clampChatZoom } from '@rp/shared';
+import type { AppRestrictions, CharacterRef, CliInstallNotice, PackInspection, PermissionDecision, PolicySnapshot, Session, SessionId, UiPromptAnswer } from '@rp/shared';
+import { clampChatZoom, cliInstallNoticeText } from '@rp/shared';
 import { api, errorMessage } from '../api';
 import { truncate } from '../lib/format';
 import { applyTheme } from '../lib/theme';
@@ -211,6 +211,8 @@ export async function bootstrap(): Promise<void> {
   });
   // A notification about a character's unprompted message opens that conversation.
   rp.app.onShowSession((sessionId) => void openSession(sessionId));
+  // `rpchat --install-pack <path>`: a toast for a quiet reinstall or a refusal, the Install dialog otherwise.
+  rp.packs.onCliInstall((notice) => applyCliInstallNotice(notice));
   // A policy written, replaced or removed while the app runs, so its restrictions do not wait for a restart.
   rp.app.onPolicyChange((snapshot) => applyPolicySnapshot(snapshot));
   watchVisibleSession();
@@ -227,6 +229,39 @@ export async function bootstrap(): Promise<void> {
   } catch (err) {
     update((s) => ({ ...s, booting: false, bootError: errorMessage(err) }));
   }
+  // Now that the shell is up to show them: what `rpchat --install-pack` said before this window
+  // was listening (the app started with the flag, or the window was being recreated).
+  try {
+    for (const notice of await rp.packs.takeCliNotices()) applyCliInstallNotice(notice);
+  } catch (err) {
+    console.warn('packs.takeCliNotices failed', err);
+  }
+}
+
+/** Show what an `rpchat --install-pack` request came to (main's `install-pack-flag.ts`). */
+export function applyCliInstallNotice(notice: CliInstallNotice): void {
+  if (notice.kind === 'confirm') {
+    update((s) => ({ ...s, cliInstall: { sourcePath: notice.sourcePath, inspection: notice.inspection } }));
+    return;
+  }
+  const text = cliInstallNoticeText(notice);
+  if (!text) return;
+  if (notice.kind === 'installed') toast('success', text);
+  else {
+    if (notice.kind === 'error') console.error(text);
+    toast('error', text);
+  }
+}
+
+/** The Install dialog for an `rpchat --install-pack` request: Install goes through `installPackFromPath`, as on Packs → Install. */
+export async function confirmCliInstall(): Promise<void> {
+  const pending = appStore.getState().cliInstall;
+  if (!pending) return;
+  if (await installPackFromPath(pending.sourcePath)) update((s) => (s.cliInstall?.sourcePath === pending.sourcePath ? { ...s, cliInstall: null } : s));
+}
+
+export function cancelCliInstall(): void {
+  update((s) => ({ ...s, cliInstall: null }));
 }
 
 /**

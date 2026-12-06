@@ -6,8 +6,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, nativeImage, powerMonitor, protocol, screen, session } from 'electron';
-import { ASSET_PROTOCOL, IPC_EVENT_CHANNELS } from '@rp/shared';
-import type { ChatMessage, UiSnapshot, UpdateStatus } from '@rp/shared';
+import { ASSET_PROTOCOL, IPC_EVENT_CHANNELS, cliInstallNoticeText } from '@rp/shared';
+import type { ChatMessage, CliInstallNotice, UiSnapshot, UpdateStatus } from '@rp/shared';
 import { handleAssetRequest } from './asset-protocol.js';
 import { ChatVisibility } from './chat-visibility.js';
 import { detectWindowSystem, isHyprland } from './display/layers.js';
@@ -16,7 +16,9 @@ import type { AppServices } from './engine.js';
 import { applyDevGuard, refusalMessage } from './dev-guard.js';
 import { configureEsbuildBinary } from './esbuild-binary.js';
 import { isBrowserSmokeRun, isSmokeRun, runBrowserSmoke, runSmokeTurn, smokeEnableModelTraffic, smokeLoadPlugin } from './dev-mode.js';
+import { CliNoticeQueue, InstallPackFlag, installPackFromSecondInstance, installPackLockData, parseInstallPackArg } from './install-pack-flag.js';
 import { registerIpc } from './ipc.js';
+import { refusalFor } from './system/restrictions.js';
 import { createLogger } from './logger.js';
 import { trayMenuTemplate } from './quit-guard.js';
 import { mergeTrayMenu } from './capabilities/tray-menu.js';
@@ -106,12 +108,14 @@ void acquireInstanceLock().then((hasLock) => {
  * from an update waits for the lock instead of giving up and leaving no rpchat at all.
  */
 async function acquireInstanceLock(): Promise<boolean> {
-  if (app.requestSingleInstanceLock()) return true;
+  // `--install-pack <path>`, read from this launch's own command line, for the running instance.
+  const lockData = installPackLockData(process.argv, process.cwd());
+  if (app.requestSingleInstanceLock(lockData)) return true;
   if (env.APPIMAGE_SILENT_INSTALL !== 'true') return false;
   logger.info('[main] started by an update while the previous version is still quitting; waiting for it');
   for (let waited = 0; waited < 30_000; waited += 250) {
     await new Promise((resolve) => setTimeout(resolve, 250));
-    if (app.requestSingleInstanceLock()) return true;
+    if (app.requestSingleInstanceLock(lockData)) return true;
   }
   logger.warn('[main] the previous version did not quit within 30 s; giving up');
   return false;
@@ -170,6 +174,8 @@ async function main(): Promise<void> {
     // is recreated whenever it is gone (a second `rpchat`, the tray, a notification click), and
     // one without it would close for real the next time — ending an app the policy keeps alive.
     onMainCreated: (win) => {
+      // A new window's renderer has not subscribed yet: `rpchat --install-pack` notices wait for it.
+      cliNotices.rendererGone();
       if (services) installCloseToTray(win, services);
       chatVisibility.watch(win);
       win.on('close', () => {
@@ -197,10 +203,25 @@ async function main(): Promise<void> {
     },
   });
 
+  // `rpchat --install-pack <path>` (install-pack-flag.ts): what it says reaches the main window's
+  // renderer through this queue, held until that renderer is listening.
+  const cliNotices = new CliNoticeQueue((notice) => windows.sendToMain(IPC_EVENT_CHANNELS.cliInstall, notice));
+  /** Set once the engine is up; requests from a second launch before then wait in `earlyInstalls`. */
+  let installPack: InstallPackFlag | undefined;
+  const earlyInstalls: Array<string | null> = [];
+
   // Running `rpchat` while it is already up (e.g. after an autostart with --hidden) shows it.
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, argv, workingDirectory, additionalData) => {
     // An update's new version asking for the lock while this one quits is not a request for a window.
     if (quitting || stopping) return;
+    // `rpchat --install-pack <path>` is a request to install, not to show the window: a quiet
+    // reinstall leaves it where it is, and one that needs a decision brings it up itself.
+    const asked = installPackFromSecondInstance(argv, workingDirectory, additionalData);
+    if (asked !== undefined) {
+      if (installPack) void installPack.request(asked);
+      else earlyInstalls.push(asked);
+      return;
+    }
     const win = windows.getMainWindow() ?? windows.createMainWindow();
     if (win.isMinimized()) win.restore();
     if (!win.isVisible()) win.show();
@@ -316,6 +337,7 @@ async function main(): Promise<void> {
         uiSnapshot = snapshot;
       },
     },
+    takeCliNotices: () => cliNotices.take(),
   });
   if (isSmokeRun(env)) await smokeEnableModelTraffic(engine);
   // The tray is always there (not only for --hidden): it is how the app stays alive for timers,
@@ -351,6 +373,20 @@ async function main(): Promise<void> {
     active.updates.start();
   });
   countdown = watchUpdateReady(active, windows);
+  // `rpchat --install-pack`: on this launch's own command line, and on any second launch since.
+  installPack = new InstallPackFlag({
+    devRules: devGuard.rules,
+    inspect: (sourcePath) => engine.packs.inspect(sourcePath),
+    installed: () => engine.packs.list(),
+    install: (sourcePath) => engine.packs.install(sourcePath),
+    restrictions: () => active.policy.current(),
+    refusalFor: (restrictions, managedBy) => refusalFor('packs:install', restrictions, managedBy),
+    notify: (notice) => showCliInstallNotice(notice, windows, cliNotices),
+    logger,
+  });
+  const ownRequest = parseInstallPackArg(process.argv, process.cwd());
+  if (ownRequest !== undefined) void installPack.request(ownRequest);
+  for (const asked of earlyInstalls.splice(0)) void installPack.request(asked);
   watchUnpromptedMessages(active, windows, () => visibleSession);
   logger.info(`[main] rpchat ${version} ready; ${engine.packs.characters().length} character(s) available`);
   if (isBrowserSmokeRun(env)) {
@@ -374,6 +410,27 @@ async function main(): Promise<void> {
       1500,
     );
   }
+}
+
+/**
+ * Show an `rpchat --install-pack` outcome: the main window's renderer toasts it (or opens the
+ * Install dialog for `confirm`, which brings the window up), and while the window is not on screen
+ * a desktop notification says it too — a quiet reinstall into an app sitting in the tray would
+ * otherwise say nothing at all.
+ */
+function showCliInstallNotice(notice: CliInstallNotice, windows: WindowManager, queue: CliNoticeQueue): void {
+  if (notice.kind === 'confirm') {
+    const win = windows.getMainWindow() ?? windows.createMainWindow();
+    queue.push(notice);
+    if (win.isMinimized()) win.restore();
+    if (!win.isVisible()) win.show();
+    win.focus();
+    return;
+  }
+  queue.push(notice);
+  const win = windows.getMainWindow();
+  const text = cliInstallNoticeText(notice);
+  if (text && !(win && win.isVisible()) && Notification.isSupported()) new Notification({ title: 'rpchat', body: text }).show();
 }
 
 /**
