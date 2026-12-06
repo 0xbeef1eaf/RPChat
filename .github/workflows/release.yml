@@ -139,4 +139,36 @@ jobs:
 
             - **Linux**: AppImage or `.deb` (image and video overlays run natively via the bundled GPUI + GStreamer helper `rp-media-gpui`, and Wayland layer-shell widget overlays on Hyprland/Sway use `rp-overlay-wlr`; the `.deb` declares the GStreamer, Vulkan and xkbcommon runtime dependencies, while Wayland widget overlays also use `gtk3`, `gtk-layer-shell` and `webkit2gtk-4.1`).
             - `latest-linux.yml` is the update manifest read by the app's in-place updater (Settings → Updates); leave it attached.
+            - **Android phone companion**: `companion-${{ needs.version.outputs.version }}.apk` (sideload, or follow this repository in Obtainium and pick the `companion-*.apk` asset). It is signed with the companion release key, so it installs over earlier builds; its checksum is in the `.apk.sha256` file.
             - Windows and macOS builds are not produced yet.
+
+  # The phone companion for the same commit, at the same version, attached to this release.
+  companion:
+    name: Companion APK
+    needs: version
+    if: needs.version.outputs.exists == 'false'
+    uses: ./.github/workflows/companion.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+    secrets: inherit
+
+  attach-companion:
+    name: Attach the companion APK
+    needs: [version, build, companion]
+    if: needs.version.outputs.exists == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Refuse an APK that is not release-signed
+        if: needs.companion.outputs.signed != 'true'
+        run: |
+          echo "::error::the companion APK was not signed with the release key; not attaching it"
+          exit 1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: companion-apk
+          path: out
+      - name: Upload to ${{ needs.version.outputs.tag }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ needs.version.outputs.tag }}" out/* --clobber --repo "${{ github.repository }}"
