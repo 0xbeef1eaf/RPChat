@@ -381,8 +381,10 @@ Desktop work, independent of the phone, which then shows threads natively.
 
 ### 9.2 Distribution
 
-- **Android:** CI builds a release APK signed with the repo's companion key. The user sideloads
-  it, or installs it through Obtainium, which follows the GitHub releases.
+- **Android:** every desktop release (`RPChat 0.1.<N>`) carries `companion-0.1.<N>.apk` from the
+  same commit, signed with the repo's companion key: the Release workflow calls the Companion
+  workflow and attaches the APK. The user sideloads it, or installs it through Obtainium (asset
+  filter `companion-.*\.apk$`).
   - **The key** is held in GitHub Actions secrets:
     - `COMPANION_KEYSTORE_BASE64`: a PKCS12 keystore, base64;
     - `COMPANION_KEYSTORE_PASSWORD` and `COMPANION_KEY_PASSWORD`;
