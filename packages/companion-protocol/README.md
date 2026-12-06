@@ -437,8 +437,11 @@ when the app has camera permission and the user allows it.
 | `seconds` | integer 1–60, video only | The clip's length. |
 | `facing` | `"front"` \| `"back"`, optional | Which camera to start with. |
 | `overlay` | string, at most 120 chars, optional | Text to show over the viewfinder. Not burned into the file. |
+| `characterRef` | string | Who asks (`<packId>/<characterId>`), for the screen's title and the notification. |
 
-- Open the app's own camera screen. There is no gallery and no import.
+- Open the app's own camera screen. There is no gallery and no import. When the app is in the
+  background, post a notification for the character's chat and open the camera once the user
+  brings the app to the front.
 - Show `overlay` in the viewfinder. The user takes the shot, sees it, and confirms or retakes.
 - A cancel (or leaving the screen) answers `result` `{ ok: false, error: { code: "CAPABILITY_FAILED", details: { reason: "cancelled" } } }`.
 - On confirm: hash the file, sign the proof, upload it with `purpose: "capture"`, wait for

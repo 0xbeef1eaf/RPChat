@@ -867,6 +867,7 @@ export class CompanionGateway {
     }
     const args: Record<string, unknown> = {
       kind: opts.kind,
+      characterRef,
       ...(opts.kind === 'video' ? { seconds: Math.min(CAPTURE_VIDEO_MAX_SECONDS, Math.max(1, Math.round(opts.seconds ?? 10))) } : {}),
       ...(opts.facing ? { facing: opts.facing } : {}),
       ...(opts.overlay ? { overlay: opts.overlay } : {}),

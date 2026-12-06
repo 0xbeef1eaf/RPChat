@@ -85,6 +85,14 @@ If the desktop revokes the phone, the app forgets the desktop, deletes its chats
   character is told. There is no home-screen widget yet.
 - **To-do reminders.** When an item is due, a notification shows its title (or its discreet
   title). Switch it off in Settings.
+- **Voice messages.** Hold the mic button in a conversation to record. Let go to send; slide left
+  to cancel. The desktop transcribes it if it has a "Transcribe file" command.
+- **Photos.** The camera button takes a photo with the app's own camera and sends it. There is no
+  gallery: photos are always taken now.
+- **Photo requests.** A character can ask for a photo or a short video (`sdk.phone.capture`). The
+  camera screen shows who asks and their text (for example "hold up three fingers"). You take it,
+  look at it, and send it or cancel. If the app is in the background, a notification asks you to
+  open it. You can switch photo requests off in Settings.
 - **Stop.** The red Stop button in every screen, the Stop action on the "Connected" notification
   and the **Stop** Quick Settings tile all send Stop to the desktop. Offline, Stop is queued and
   delivered as soon as the desktop is reachable.
@@ -209,7 +217,8 @@ Android:
 | Permission | Why |
 |---|---|
 | Notifications (asked after pairing, Android 13+) | To show messages and the "Connected" notification. |
-| Camera (asked when you scan) | Only to read the pairing QR code. |
+| Camera (asked when you scan or take a photo) | To read the pairing QR code, and for photos you take in the app. |
+| Microphone (asked the first time you record) | For voice messages, and the sound of videos you take in the app. |
 | Internet, network state | To reach the desktop. |
 | Foreground service, `remoteMessaging` type | To keep the connection open in the background. |
 | Run at startup | To reconnect after a reboot, if the background connection is on. |
@@ -255,6 +264,12 @@ wrong type (this is not a bounded transfer) and Android 15 limits it to 6 hours 
   kept the same way.
 - Backups and device transfers are switched off for the app.
 - Everything to and from the desktop is end-to-end encrypted (Noise IK), even over plain `ws://`.
+- Photos and voice messages are kept in the app's private storage. Photos from photo requests are
+  deleted once the desktop has them.
+- Each photo is signed with a second key the phone makes once (Ed25519, kept next to the first).
+  The signature covers the file's hash, the time, this phone's id and, when Location is on, the
+  place rounded to about 100 m. The desktop checks it, so a
+  character knows the photo came from this phone's camera at that time.
 
 ## Writing an ability
 
@@ -344,11 +359,12 @@ upload a debug-signed APK as a workflow artifact only.
 |---|---|
 | `lib/main.dart` | Start-up: stores, core, UI. |
 | `lib/src/protocol/` | `outbox.dart` (seq, ack, replay, dedupe), `connection.dart` (WebSocket, Noise, hello/welcome, ping, reconnect), `transport.dart`. |
-| `lib/src/core/` | `companion.dart` (what each frame does), `calls.dart` (desktop calls), `presence.dart`, `settings.dart`, `driving_guard.dart`. |
-| `lib/src/abilities/` | One file per ability (`notifications.dart`, `health.dart`, `audio.dart`), listed in `registry.dart`. |
+| `lib/src/core/` | `companion.dart` (what each frame does, the media queue), `calls.dart` (desktop calls), `presence.dart`, `settings.dart`, `driving_guard.dart`. |
+| `lib/src/abilities/` | One file per ability (`notifications.dart`, `health.dart`, `audio.dart`, `capture.dart`), listed in `registry.dart`. |
 | `lib/src/sensors/` | Driving, calls and headphones: `driving_detector.dart` (the rules), `phone_sensors.dart` (debounce, guard), `sensor_bridge.dart` (Kotlin side), `speed_source.dart` (geolocator). |
 | `lib/src/health/` | Health Connect (the `health` plugin). |
 | `lib/src/audio/` | The audio ability's parts: `audio_play.dart` (fades, playlists, crossfade), `audio_cache.dart` (files by hash), `audio_platform.dart` (just_audio and audio_session). |
+| `lib/src/media/` | `uploader.dart` (resumable uploads), `capture_service.dart` (take, sign, upload), `media.dart` (interfaces), `plugin_recorder.dart` (the `record` plugin). |
 | `lib/src/chat/` | The synced chats and pending sends; the avatar (blob) cache. |
 | `lib/src/todo/` | The to-do lists (`todo_model.dart`: the lists, the rules, reminders) and the set timer (`set_timer.dart`). |
 | `lib/src/notify/` | What becomes a notification (`notices.dart`) and the Android side (`local_notifier.dart`). |
@@ -363,6 +379,7 @@ upload a debug-signed APK as a workflow artifact only.
 | `android/app/src/main/kotlin/` | The foreground service, the Stop tile and receiver, boot restart, the device channel, geofences (`GeofenceChannel.kt` around `GeofencingClient`, `GeofenceReceiver.kt`, `GeofenceQueue.kt`), and the phone actions (`PhoneChannel.kt`, `PhoneAlarms.kt`, `OverlayWindow.kt`). |
 | `ios/Runner/AppDelegate.swift` | The app's own Flutter engine (started at launch, so a push can run Dart with no window), the device channel, APNs registration, push wakes and background refresh. |
 | `ios/Runner/SceneDelegate.swift` | Shows that engine when the app opens. |
+| `lib/src/ui/` | The screens; `camera_screen.dart` is the camera for photos and photo requests. |
 
 The Dart side runs in a Flutter engine that starts with the process (`MainApplication`), not with
 the screen. So the connection keeps going when the app is closed, and a Stop press in the

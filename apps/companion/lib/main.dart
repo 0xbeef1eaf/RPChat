@@ -11,6 +11,7 @@ import 'src/location/geofence_platform.dart';
 import 'src/location/location_platform.dart';
 import 'src/location/location_service.dart';
 import 'src/health/health_source.dart';
+import 'src/media/plugin_recorder.dart';
 import 'src/notify/local_notifier.dart';
 import 'src/sensors/phone_sensors.dart';
 import 'src/sensors/sensor_bridge.dart';
@@ -43,6 +44,8 @@ Future<void> main() async {
     health: Platform.isIOS ? null : HealthConnectSource(),
     // The phone's own calendar is written through an Android channel (CalendarChannel.kt).
     phoneCalendar: Platform.isIOS ? const NoPhoneCalendar() : PlatformPhoneCalendar(),
+    mediaDir: Directory('${support.path}/media'),
+    voiceRecorder: PluginVoiceRecorder(),
   );
   runApp(CompanionApp(core: core));
   await core.init();

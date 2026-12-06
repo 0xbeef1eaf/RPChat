@@ -14,6 +14,7 @@ import '../core/settings.dart';
 import '../device/phone_actions.dart';
 import '../health/health_source.dart';
 import '../location/location_service.dart';
+import '../media/media.dart';
 import '../notify/notices.dart';
 import '../store/store.dart';
 import '../todo/todo_model.dart';
@@ -21,6 +22,7 @@ import 'ability.dart';
 import 'alarm.dart';
 import 'audio.dart';
 import 'calendar.dart';
+import 'capture.dart';
 import 'focus.dart';
 import 'health.dart';
 import 'location.dart';
@@ -52,6 +54,8 @@ class AbilityContext {
     required this.audioCache,
     required this.sendEvent,
     this.headphones,
+    required this.capture,
+    this.cancelCapture,
   });
 
   final Notifier notifier;
@@ -91,6 +95,12 @@ class AbilityContext {
   /// A blob from the desktop (`blob.request`), or null when it did not arrive in time.
   final Future<File?> Function(String id, Duration timeout) fetchBlob;
   final int Function() now;
+
+  /// A trusted capture: camera screen, signature, upload; the `capture.take` result value.
+  final Future<Map<String, Object?>> Function(CaptureRequest request) capture;
+
+  /// Closes the camera screen of a capture in progress (Stop, or photo requests switched off).
+  final void Function()? cancelCapture;
 }
 
 List<Ability> buildAbilities(AbilityContext ctx) => [
@@ -98,6 +108,7 @@ List<Ability> buildAbilities(AbilityContext ctx) => [
       if (ctx.health case final health?) HealthAbility(source: health, on: () => ctx.settings.health, ready: ctx.healthReady ?? () => false),
       CalendarAbility(model: ctx.calendar, phone: ctx.phoneCalendar, on: () => ctx.settings.calendar),
       AlarmAbility(phone: ctx.phone, caps: ctx.phoneCaps, on: () => ctx.settings.phoneAlarms, drivingGuard: ctx.drivingGuard, docs: ctx.docs, now: ctx.now),
+      CaptureAbility(on: () => ctx.settings.cameraCaptures, take: ctx.capture, cancel: ctx.cancelCapture),
       FocusAbility(phone: ctx.phone, caps: ctx.phoneCaps, on: () => ctx.settings.phoneFocus, drivingGuard: ctx.drivingGuard, docs: ctx.docs, now: ctx.now),
       LocationAbility(service: ctx.location),
       NotificationsAbility(notifier: ctx.notifier, on: () => ctx.settings.desktopNotifications, avatarFor: ctx.avatarFor),

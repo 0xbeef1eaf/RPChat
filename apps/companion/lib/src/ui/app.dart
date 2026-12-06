@@ -4,6 +4,7 @@ import 'package:local_auth/local_auth.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/companion.dart';
+import 'camera_screen.dart';
 import 'common.dart';
 import 'home_screen.dart';
 import 'home_tabs.dart';
@@ -37,6 +38,8 @@ class _CompanionAppState extends State<CompanionApp> with WidgetsBindingObserver
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _open = core.openSessionRequests.listen(_openSession);
+    // Trusted captures open the app's own camera screen on this navigator.
+    core.captureUi ??= NavigatorCaptureUi(_nav, newPath: core.newMediaPath, characterName: (ref) => ref == null ? null : core.chat.character(ref)?.name);
     core.setForeground(WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed);
   }
 

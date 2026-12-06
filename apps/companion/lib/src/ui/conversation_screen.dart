@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
 
 import '../chat/chat_model.dart';
+import '../media/media.dart';
 import 'common.dart';
 
 /// The longest message: `send.text` allows 32000 characters, and the whole frame must fit in
@@ -16,6 +19,27 @@ bool sendable(String text) {
   final t = text.trim();
   return t.isNotEmpty && t.length <= maxSendChars && utf8.encode(t).length <= maxSendBytes;
 }
+
+/// A voice message or photo named on the first line of a message (`[voice: companion/…]`).
+class MediaRef {
+  const MediaRef(this.kind, this.path, this.rest);
+  final String kind;
+  final String path;
+
+  /// The rest of the message: the transcript or the caption.
+  final String rest;
+
+  static final _pattern = RegExp(r'^\[(voice|photo): ([^\]\n]+)\]\n?');
+
+  static MediaRef? parse(String content) {
+    final m = _pattern.firstMatch(content);
+    if (m == null) return null;
+    return MediaRef(m.group(1)!, m.group(2)!, content.substring(m.end).trim());
+  }
+}
+
+/// Voice messages shorter than this are dropped (a tap, not a message).
+const minVoiceDuration = Duration(milliseconds: 800);
 
 class ConversationScreen extends StatefulWidget {
   const ConversationScreen({super.key, required this.sessionId});
@@ -29,6 +53,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
   final _text = TextEditingController();
   late final _core = CompanionScope.of(context);
 
+  // Hold-to-record.
+  String? _recordingPath;
+  DateTime? _recordingSince;
+  bool _cancelRecording = false;
+  Timer? _recordTick;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -39,7 +69,66 @@ class _ConversationScreenState extends State<ConversationScreen> {
   void dispose() {
     _core.setVisibleChat(null);
     _text.dispose();
+    _recordTick?.cancel();
+    if (_recordingPath != null) unawaited(_core.voiceRecorder?.cancel());
     super.dispose();
+  }
+
+  Future<void> _takePhoto() async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await _core.sendPhoto(widget.sessionId);
+    } on Object catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('The photo failed: $e')));
+    }
+  }
+
+  Future<void> _startRecording() async {
+    final rec = _core.voiceRecorder;
+    final messenger = ScaffoldMessenger.of(context);
+    if (rec == null || _recordingPath != null) return;
+    if (!await rec.permitted()) {
+      messenger.showSnackBar(const SnackBar(content: Text('Allow the microphone for Companion to send voice messages.')));
+      return;
+    }
+    final path = await _core.newMediaPath('m4a');
+    try {
+      await rec.start(path);
+    } on Object catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('Recording failed: $e')));
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _recordingPath = path;
+      _recordingSince = DateTime.now();
+      _cancelRecording = false;
+    });
+    _recordTick = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      if (!mounted) return;
+      if (DateTime.now().difference(_recordingSince!) >= maxVoiceDuration) unawaited(_stopRecording());
+      setState(() {});
+    });
+  }
+
+  Future<void> _stopRecording() async {
+    final rec = _core.voiceRecorder;
+    final since = _recordingSince;
+    if (rec == null || _recordingPath == null || since == null) return;
+    _recordTick?.cancel();
+    final cancel = _cancelRecording;
+    final duration = DateTime.now().difference(since);
+    setState(() {
+      _recordingPath = null;
+      _recordingSince = null;
+    });
+    if (cancel || duration < minVoiceDuration) {
+      await rec.cancel();
+      return;
+    }
+    final file = await rec.stop();
+    if (file == null) return;
+    await _core.sendVoice(widget.sessionId, file, durationMs: duration.inMilliseconds);
   }
 
   Future<void> _send() async {
@@ -91,6 +180,28 @@ class _ConversationScreenState extends State<ConversationScreen> {
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
                 child: Row(children: [
+                  IconButton(
+                    key: const Key('camera'),
+                    tooltip: 'Take a photo',
+                    onPressed: session != null && _recordingPath == null ? _takePhoto : null,
+                    icon: const Icon(Icons.photo_camera_outlined),
+                  ),
+                  if (_recordingPath != null)
+                    Expanded(
+                      child: Container(
+                        key: const Key('recording'),
+                        height: 48,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          _cancelRecording
+                              ? 'Release to cancel'
+                              : '● ${_fmt(DateTime.now().difference(_recordingSince!))}   ← slide to cancel',
+                          style: TextStyle(color: _cancelRecording ? Theme.of(context).colorScheme.error : Colors.redAccent),
+                        ),
+                      ),
+                    )
+                  else
                   Expanded(
                     child: TextField(
                       key: const Key('composer'),
@@ -105,12 +216,33 @@ class _ConversationScreenState extends State<ConversationScreen> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  IconButton.filled(
-                    key: const Key('send'),
-                    tooltip: 'Send',
-                    onPressed: sendable(_text.text) && session != null ? _send : null,
-                    icon: const Icon(Icons.send),
-                  ),
+                  if (_text.text.trim().isEmpty && _core.voiceRecorder != null && session != null)
+                    GestureDetector(
+                      key: const Key('mic'),
+                      onLongPressStart: (_) => _startRecording(),
+                      onLongPressMoveUpdate: (d) {
+                        final cancel = d.offsetFromOrigin.dx < -80;
+                        if (cancel != _cancelRecording) setState(() => _cancelRecording = cancel);
+                      },
+                      onLongPressEnd: (_) => _stopRecording(),
+                      // Not a Tooltip: its own long press would win over the recording gesture.
+                      child: Semantics(
+                        label: 'Hold to record a voice message',
+                        button: true,
+                        child: CircleAvatar(
+                          radius: 24,
+                          backgroundColor: _recordingPath != null ? Colors.redAccent : Theme.of(context).colorScheme.primary,
+                          child: Icon(Icons.mic, color: Theme.of(context).colorScheme.onPrimary),
+                        ),
+                      ),
+                    )
+                  else
+                    IconButton.filled(
+                      key: const Key('send'),
+                      tooltip: 'Send',
+                      onPressed: sendable(_text.text) && session != null ? _send : null,
+                      icon: const Icon(Icons.send),
+                    ),
                 ]),
               ),
             ),
@@ -118,6 +250,35 @@ class _ConversationScreenState extends State<ConversationScreen> {
         );
       },
     );
+  }
+}
+
+String _fmt(Duration d) => '${d.inMinutes}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
+
+/// A voice message or photo in a bubble: the photo itself when this phone sent it, else an icon.
+class MediaHeader extends StatelessWidget {
+  const MediaHeader({super.key, required this.kind, this.localPath, required this.color});
+  final String kind;
+  final String? localPath;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final path = localPath;
+    if (kind == 'photo' && path != null && File(path).existsSync()) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Image.file(File(path), key: const Key('media-photo'), width: 220, fit: BoxFit.cover, cacheWidth: 440),
+        ),
+      );
+    }
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      Icon(kind == 'voice' ? Icons.mic : Icons.photo_camera, size: 18, color: color, key: Key('media-$kind')),
+      const SizedBox(width: 6),
+      Text(kind == 'voice' ? 'Voice message' : 'Photo', style: TextStyle(color: color, fontWeight: FontWeight.w600)),
+    ]);
   }
 }
 
@@ -191,14 +352,18 @@ class MessageBubble extends StatelessWidget {
     final color = mine ? scheme.onPrimaryContainer : scheme.onSurface;
     final emote = message.kind == MessageKind.emote;
     final buttons = message.buttons ?? const <MessageButton>[];
+    final media = mine ? MediaRef.parse(message.content) : null;
+    final cm = message.clientMessageId;
+    final text = media == null ? message.content : media.rest;
     return _Bubble(
       mine: mine,
       leading: characterRef == null || mine ? null : CharacterAvatar(characterRef: characterRef!, radius: 14),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (media != null) MediaHeader(kind: media.kind, localPath: cm == null ? null : core.localMedia(cm), color: color),
         if (emote)
-          Text(message.content, style: TextStyle(color: color, fontStyle: FontStyle.italic))
-        else
-          MarkdownBody(data: message.content, styleSheet: _markdownStyle(context, color), softLineBreak: true),
+          Text(text, style: TextStyle(color: color, fontStyle: FontStyle.italic))
+        else if (text.isNotEmpty)
+          MarkdownBody(data: text, styleSheet: _markdownStyle(context, color), softLineBreak: true),
         if (message.truncated == true)
           Text('(shortened; the full message is on the desktop)', style: TextStyle(color: color.withValues(alpha: 0.7), fontSize: 12)),
         if (message.error != null) Text(message.error!.message, style: TextStyle(color: scheme.error, fontSize: 12)),
@@ -251,6 +416,7 @@ class PendingBubble extends StatelessWidget {
       child: _Bubble(
         mine: true,
         child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          if (pending.mediaKind != null) MediaHeader(kind: pending.mediaKind!, localPath: pending.mediaPath, color: scheme.onPrimaryContainer),
           Text(pending.text, style: TextStyle(color: scheme.onPrimaryContainer)),
           const SizedBox(height: 2),
           Row(mainAxisSize: MainAxisSize.min, children: [
