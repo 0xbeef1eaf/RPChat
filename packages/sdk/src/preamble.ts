@@ -142,6 +142,14 @@ interface PlayAudioOptions {
    * its end (or forever with loop). Combine with loop to fill the whole time.
    */
   durationMs?: number;
+  /** Fade to silence over the last this-many ms of the sound (on a phone: of durationMs when set). Up to 30000. */
+  fadeOutMs?: number;
+  /**
+   * "phone" (or a paired device's id or name) plays it on the user's phone (the rpchat companion app),
+   * headphones only unless the user allows the speaker. The phone refuses with PERMISSION_DENIED or
+   * CAPABILITY_FAILED (details.reason: "headphones", "silent", "driving", "device-offline", …).
+   */
+  device?: "desktop" | "phone" | string;
 }
 
 /** Live changes to an open overlay, for sdk.media.update(). Only the given fields change. */
@@ -202,6 +210,8 @@ interface MediaHandle {
    * 'media-started'), and close() takes it out of the queue.
    */
   readonly state: 'open' | 'queued';
+  /** The phone's name, when it plays on a phone. */
+  readonly device?: string;
 }
 
 /** A long-term memory as returned by sdk.memory.*. */
@@ -381,10 +391,11 @@ interface CalendarEvent {
  * 'media-clicked' { mediaId, asset, packId, kind } (the user clicked an image/video you showed;
  * filter { mediaId? } or { asset? }); 'media-started' { mediaId, asset, packId, kind } (a call that had to
  * wait its turn reached the front of its queue and opened; filter { mediaId?, asset? });
- * 'media-closed' { mediaId, asset, packId, kind, reason } (an item
- * went away: reason 'click' | 'timeout' | 'ended' | 'api' | 'error'; filter { mediaId?, asset?, reason? });
- * 'media-track' { playlistId, index, asset, mediaId, count } (a track of your sdk.media playlist started;
- * filter { playlistId?, index?, asset? }); 'media-playlist-ended' { playlistId, reason } (your playlist is over:
+ * 'media-closed' { mediaId, asset, packId, kind, reason, device? } (an item
+ * went away: reason 'click' | 'timeout' | 'ended' | 'api' | 'error'; device is the phone's name for audio on a phone,
+ * with cause: 'headphones' when it stopped because the headphones went away; filter { mediaId?, asset?, reason? });
+ * 'media-track' { playlistId, index, asset, mediaId, count, device? } (a track of your sdk.media playlist started;
+ * filter { playlistId?, index?, asset? }); 'media-playlist-ended' { playlistId, reason, device? } (your playlist is over:
  * reason 'ended' | 'stopped' | 'error'; filter { playlistId?, reason? });
  * 'guard-attempt' { kind: 'ipc' | 'config' | 'signal' | 'ptrace' | 'exec', target, command, pid, blocked } (the
  * session guard on Linux saw the user's own terminal, keybind or picker try to reach the compositor/shell IPC,

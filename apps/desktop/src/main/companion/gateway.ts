@@ -16,12 +16,15 @@
  *   delivered once across reconnects and restarts.
  * - Chat sync, live updates, `send` into the chat, ability calls (`notifications.show`) and the
  *   phone's events (`button`, `notify-action`, `safe-stop`, `presence`, `todo-action`,
- *   `calendar-edit`, `calendar-answer`).
+ *   `calendar-edit`, `calendar-answer`). Other events go to
+ *   `onPhoneEvent` listeners (`audio-track`, `audio-ended`: `phone-audio.ts`).
  * - Push (§4): a phone that sent a push token in `hello` and is not connected gets a content-free
  *   push for a new assistant message, or when a notification for it could not be shown
  *   (`push.ts` decides about hush, debounce and credentials).
+ * - Blobs: avatars through `deps.blob`, and any file offered for a while with `offerBlob`.
  */
 import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
@@ -32,6 +35,7 @@ import {
   CLOSE_CODES,
   drivingRefuses,
   FRAME_INFO,
+  MAX_BLOB_BYTES,
   HandshakeState,
   Outbox,
   PAIRING_CODE_TTL_MS,
@@ -199,6 +203,23 @@ interface PendingCall {
   timer: NodeJS.Timeout;
 }
 
+/** A blob a device may fetch with `blob.request` until it expires (`shareBlob`, `offerBlob`). */
+interface SharedBlob {
+  /** Only this device may fetch it, when set. */
+  device?: string;
+  expires: number;
+  read: () => Promise<{ data: Uint8Array; mime?: string } | undefined>;
+}
+
+/** An event from a phone that the gateway does not handle itself (`onPhoneEvent`). */
+export interface PhoneEvent {
+  device: { id: string; name: string };
+  name: string;
+  data: Record<string, unknown>;
+  /** When it happened on the phone (ms). */
+  at: number;
+}
+
 const errorCodes = new Set(['INVALID_ARGUMENT', 'NOT_FOUND', 'PERMISSION_DENIED', 'CAPABILITY_UNKNOWN', 'CAPABILITY_FAILED', 'SANDBOX_TIMEOUT', 'INTERNAL']);
 
 /** One WebSocket from a phone. */
@@ -310,8 +331,12 @@ export class CompanionGateway {
   /** When each device's connection ended (ms), for the routing grace. */
   private readonly droppedAt = new Map<string, number>();
   private readonly calls = new Map<string, PendingCall>();
-  /** Pack assets handed to one device for one call: `asset:<token>` → who may read it, until when. */
-  private readonly shared = new Map<string, { device: string; expires: number; read: () => Promise<{ data: Uint8Array; mime?: string } | undefined> }>();
+  /**
+   * Blobs handed to a device for a while, by id: `asset:<uuid>` (`shareBlob`, a pack image for one
+   * call) and `offer:<uuid>` (`offerBlob`, a file such as phone audio). Who may read it, until when.
+   */
+  private readonly shared = new Map<string, SharedBlob>();
+  private readonly eventListeners = new Set<(event: PhoneEvent) => void>();
   private pairingCode: PairingCode | undefined;
   private key: KeyPair | undefined;
   private tailscale: string | null = null;
@@ -487,6 +512,7 @@ export class CompanionGateway {
       c.reject(new RpError('CAPABILITY_FAILED', 'The companion gateway stopped', { reason: 'device-offline' }));
     }
     this.calls.clear();
+    this.shared.clear();
     this.journal.flush();
     this.wss.close();
   }
@@ -657,6 +683,54 @@ export class CompanionGateway {
     return [...this.live.values()].filter((c) => c.device?.abilities.includes(ability)).map((c) => c.device!.id);
   }
 
+  /** The paired device `device` names (`"phone"`, an id or a name), without calling it. */
+  resolveDevice(device: string): { id: string; name: string } | undefined {
+    const d = this.target(device);
+    return d ? { id: d.id, name: d.name } : undefined;
+  }
+
+  /**
+   * Hears the phone events the gateway does not handle itself, after they passed the schema.
+   * Returns the unsubscribe.
+   */
+  onPhoneEvent(listener: (event: PhoneEvent) => void): () => void {
+    this.eventListeners.add(listener);
+    return () => this.eventListeners.delete(listener);
+  }
+
+  // ---- blob offers --------------------------------------------------------------------
+
+  /**
+   * Lets a phone fetch `file` with `blob.request` for `ttlMs`, under a fresh random blob id
+   * (`offer:<uuid>`). Only that id reaches the file, so a phone can never name a path itself. With
+   * `device` (a device id), only that phone may fetch it. The file is read when asked for, so it
+   * must stay in place until then. Returns the blob id.
+   */
+  offerBlob(file: string, mime: string | undefined, ttlMs: number, device?: string): string {
+    this.pruneShared();
+    const id = `offer:${randomUUID()}`;
+    const ttl = Number.isFinite(ttlMs) ? Math.max(1, Math.round(ttlMs)) : 1;
+    const absolute = path.resolve(file);
+    const read = async (): Promise<{ data: Uint8Array; mime?: string } | undefined> => {
+      const stat = await fs.promises.stat(absolute).catch(() => undefined);
+      if (!stat?.isFile()) return undefined;
+      if (stat.size > MAX_BLOB_BYTES) throw new RpError('INVALID_ARGUMENT', 'blob too large');
+      return { data: new Uint8Array(await fs.promises.readFile(absolute)), ...(mime ? { mime } : {}) };
+    };
+    this.shared.set(id, { ...(device ? { device } : {}), expires: this.now() + ttl, read });
+    return id;
+  }
+
+  /** Ends an offer (or a share) early. True when there was one. */
+  withdrawBlob(id: string): boolean {
+    return this.shared.delete(id);
+  }
+
+  private pruneShared(): void {
+    const now = this.now();
+    for (const [id, s] of this.shared) if (s.expires <= now) this.shared.delete(id);
+  }
+
   /** The device a call goes to: `"phone"` (the most recently seen phone) or a device id or name. */
   private target(device: string): PairedDevice | undefined {
     const all = this.registry.list();
@@ -721,8 +795,9 @@ export class CompanionGateway {
     const d = this.target(device);
     if (!d) throw new RpError('CAPABILITY_FAILED', 'No phone is paired with rpchat (Settings → Companion)', { reason: 'no-device' });
     const now = this.now();
-    for (const [id, s] of this.shared) if (s.expires <= now) this.shared.delete(id);
-    const mine = [...this.shared].filter(([, s]) => s.device === d.id);
+    this.pruneShared();
+    // The cap counts this device's shared pack assets only; offers (audio) have their own lifetime.
+    const mine = [...this.shared].filter(([id, s]) => id.startsWith('asset:') && s.device === d.id);
     for (const [id] of mine.slice(0, Math.max(0, mine.length - SHARED_BLOB_MAX + 1))) this.shared.delete(id);
     const blob = `asset:${randomUUID()}`;
     this.shared.set(blob, { device: d.id, expires: now + ttlMs, read });
@@ -1139,6 +1214,14 @@ export class CompanionGateway {
         });
         return;
       }
+      default:
+        for (const l of this.eventListeners) {
+          try {
+            l({ device: { id: device.id, name: device.name }, name: event.name, data: event.data as unknown as Record<string, unknown>, at: event.at });
+          } catch (err) {
+            this.deps.logger.warn(`[companion] a ${event.name} listener failed`, err);
+          }
+        }
     }
   }
 
@@ -1169,14 +1252,15 @@ export class CompanionGateway {
     const fail = (code: string, message: string): void => conn.send({ t: 'blob.chunk', id, offset, total: 0, data: '', last: true, error: { code, message } });
     let blob: { data: Uint8Array; mime?: string } | undefined;
     try {
-      if (id.startsWith('asset:')) {
-        // Only the device it was shared with, and only while the token lives.
+      if (id.startsWith('asset:') || id.startsWith('offer:')) {
+        // Only the device it was handed to, and only while it lives. Never falls through to deps.blob.
         const s = this.shared.get(id);
-        blob = s && s.device === conn.device?.id && s.expires > this.now() ? await s.read() : undefined;
+        blob = s && (!s.device || s.device === conn.device?.id) && s.expires > this.now() ? await s.read() : undefined;
       } else {
         blob = await this.deps.blob(id);
       }
     } catch (err) {
+      if (err instanceof RpError && err.code === 'INVALID_ARGUMENT') return fail('INVALID_ARGUMENT', 'blob too large');
       this.deps.logger.warn(`[companion] reading blob ${id} failed`, err);
       return fail('INTERNAL', 'the blob could not be read');
     }

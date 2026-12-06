@@ -93,6 +93,26 @@
         "eventId": { "$ref": "defs.json#/$defs/Id" },
         "answerId": { "$ref": "defs.json#/$defs/ButtonId" }
       }
+    },
+    "audio-track": {
+      "description": "A track of an audio.play or audio.playlist call started (index 0 is the first).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["playId", "index"],
+      "properties": {
+        "playId": { "$ref": "defs.json#/$defs/Id" },
+        "index": { "type": "integer", "minimum": 0, "maximum": 199 }
+      }
+    },
+    "audio-ended": {
+      "description": "An audio.play or audio.playlist call is over.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["playId", "reason"],
+      "properties": {
+        "playId": { "$ref": "defs.json#/$defs/Id" },
+        "reason": { "$ref": "defs.json#/$defs/AudioEndReason" }
+      }
     }
   }
 }

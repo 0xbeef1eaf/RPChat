@@ -123,6 +123,8 @@ sealed class EventData {
         EventName.geofence => GeofenceEventData.fromJson(json, path),
         EventName.calendarEdit => CalendarEditEventData.fromJson(json, path),
         EventName.calendarAnswer => CalendarAnswerEventData.fromJson(json, path),
+        EventName.audioTrack => AudioTrackEventData.fromJson(json, path),
+        EventName.audioEnded => AudioEndedEventData.fromJson(json, path),
       };
 }
 
@@ -250,7 +252,9 @@ enum EventName {
   todoAction('todo-action'),
   geofence('geofence'),
   calendarEdit('calendar-edit'),
-  calendarAnswer('calendar-answer');
+  calendarAnswer('calendar-answer'),
+  audioTrack('audio-track'),
+  audioEnded('audio-ended');
 
   const EventName(this.wire);
 
@@ -262,7 +266,7 @@ enum EventName {
     for (final v in values) {
       if (v.wire == s) return v;
     }
-    fail(path, 'must be one of button, notify-action, safe-stop, presence, todo-action, geofence, calendar-edit, calendar-answer');
+    fail(path, 'must be one of button, notify-action, safe-stop, presence, todo-action, geofence, calendar-edit, calendar-answer, audio-track, audio-ended');
   }
 }
 
@@ -340,6 +344,28 @@ enum SafeStopSource {
       if (v.wire == s) return v;
     }
     fail(path, 'must be one of app, notification, tile');
+  }
+}
+
+/// Why phone audio stopped: it ran out, the desktop stopped it, its durationMs ran out, it failed, or the headphones went away.
+enum AudioEndReason {
+  ended('ended'),
+  stopped('stopped'),
+  timeout('timeout'),
+  error('error'),
+  headphones('headphones');
+
+  const AudioEndReason(this.wire);
+
+  /// The value on the wire.
+  final String wire;
+
+  static AudioEndReason fromJson(Object? json, [String path = r'$']) {
+    final s = checkString(json, path);
+    for (final v in values) {
+      if (v.wire == s) return v;
+    }
+    fail(path, 'must be one of ended, stopped, timeout, error, headphones');
   }
 }
 
@@ -1096,6 +1122,64 @@ final class CalendarAnswerEventData extends EventData {
         'characterRef': characterRef,
         'eventId': eventId,
         'answerId': answerId,
+      };
+}
+
+/// A track of an audio.play or audio.playlist call started (index 0 is the first).
+final class AudioTrackEventData extends EventData {
+  const AudioTrackEventData({required this.playId, required this.index});
+
+  final String playId;
+
+  final int index;
+
+  @override
+  EventName get name => EventName.audioTrack;
+
+  static const _keys = <String>{'playId', 'index'};
+  static const _required = <String>{'playId', 'index'};
+
+  factory AudioTrackEventData.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return AudioTrackEventData(
+      playId: checkString(m['playId'], '$path.playId', minLength: 1, maxLength: 128),
+      index: checkInt(m['index'], '$path.index', minimum: 0, maximum: 199),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        'playId': playId,
+        'index': index,
+      };
+}
+
+/// An audio.play or audio.playlist call is over.
+final class AudioEndedEventData extends EventData {
+  const AudioEndedEventData({required this.playId, required this.reason});
+
+  final String playId;
+
+  final AudioEndReason reason;
+
+  @override
+  EventName get name => EventName.audioEnded;
+
+  static const _keys = <String>{'playId', 'reason'};
+  static const _required = <String>{'playId', 'reason'};
+
+  factory AudioEndedEventData.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return AudioEndedEventData(
+      playId: checkString(m['playId'], '$path.playId', minLength: 1, maxLength: 128),
+      reason: AudioEndReason.fromJson(m['reason'], '$path.reason'),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        'playId': playId,
+        'reason': reason.wire,
       };
 }
 

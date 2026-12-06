@@ -273,8 +273,8 @@ next).
 | Geofences (**built**) | `sdk.location.geofence.add/remove/list` | §6.3 |
 | Notifications with buttons | `sdk.ui.notify(..., { device: "phone", actions })` | marked sensitive so the OS hides it on the lock screen per her settings (§6.4); `notify-action` with `by: "phone"` |
 | Presence | `sdk.presence.status().devices[]` | `{ id, kind: 'phone', online, lastSeen, chatVisible, foreground, screenOn, driving, onCall, headphones, battery }` (**built**) |
-| Audio | `sdk.media.playAudio(asset, { device: "phone", fadeOutMs? })`, `playPlaylist` too | headphones-only by default; respects silent mode; volume cap |
-| TTS voice | `sdk.voice.speak(text, { device: "phone" })` | synthesised on the desktop, played on the phone (same rules as audio) |
+| Audio | `sdk.media.playAudio(asset, { device: "phone", fadeOutMs? })`, `playPlaylist` too | **Built (M5, "Audio on the phone" below).** headphones-only by default; respects silent mode; volume cap |
+| TTS voice | `sdk.voice.speak(text, { device: "phone" })` | **Built (M5).** synthesised on the desktop, played on the phone (same rules as audio) |
 | Vibration patterns | `sdk.phone.vibrate(steps, { repeat? })` | **built**; the pulse code; same step format as `sdk.toys.pattern`; capped by the phone |
 | Wallpaper | `sdk.wallpaper.set(asset, { device: "phone", screen: "home" \| "lock" \| "both" })` | **built**; Android only; the lock screen has its own switch, off by default; `restore({ device })` puts the old one back |
 | Alarms | `sdk.phone.alarm({ at, label })`, `cancelAlarm(id)` | **built**; opt-in; the label is discreet |
@@ -743,3 +743,41 @@ Not built yet: iOS region monitoring (20 fences, "Always" permission), and speed
   locally, at once, even while the desktop is offline. Unpairing does the same.
 - **Hush**: the 15-minute window after Stop is now saved in storage, so a desktop restart keeps it.
   `vibrate`, `alarm` and `flash` are hushed with notifications.
+
+## Audio on the phone (built, M5)
+
+Pack audio, playlists and the character's voice play on the phone with `{ device: "phone" }` (or a
+device id or name).
+
+- **API.** `sdk.media.playAudio(asset, { device, volume?, loop?, durationMs?, fadeOutMs? })`,
+  `sdk.media.playPlaylist(assets, { device, crossfadeMs?, loop?, volume? })`, `close`, `closeAll`,
+  `stopPlaylist` and `list` work as on the desktop. `sdk.voice.speak(text, { device })` synthesises
+  here and plays the file on the phone; it returns `{ device }`. Handles and events carry `device`
+  (the phone's name). A phone playlist is one media item, so every `media-track` has its `mediaId`.
+  The desktop's audio caps do not count phone audio.
+- **Getting the file there.** The desktop never sends a path. `CompanionGateway.offerBlob(path, mime,
+  ttlMs, deviceId?)` gives a random `offer:<uuid>` blob id that only that phone can fetch, until it
+  expires (10 minutes for one sound, 3 hours for a playlist) or is withdrawn (`withdrawBlob`, when the
+  play ends). It shares one store and one check with the phone actions' `shareBlob`
+  (`asset:<uuid>`); only the `asset:` ids count toward that one's per-device cap. The call carries `{ blob, sha256, size, mime? }` per track. The phone keeps files by
+  hash (512 MiB, oldest out first), so a file it has is not fetched again.
+- **On the phone** (`apps/companion/lib/src/abilities/audio.dart`): `audio.play`, `audio.playlist`,
+  `audio.stop`, `audio.status`, on just_audio with audio_session. The next track is loaded while one
+  plays; with `crossfadeMs` the two overlap. The rules come first: the user's switch, never while
+  driving (`DrivingGuard`), only with headphones in silent or vibrate mode, headphones only unless the
+  user allows the speaker, and the volume never above the user's cap. Bluetooth audio counts as
+  headphones (Android cannot tell a speaker apart).
+  Headphones come from the phone's sensors (`PhoneSensors`, the same as presence) when they know,
+  else from audio_session. Unplugging is caught by audio_session's "becoming noisy" signal, which is
+  immediate (the sensor stream is debounced).
+- **iOS.** The same code runs, but background audio there needs the `audio` background mode, which
+  the app does not declare yet: on iOS, audio stops when the app leaves the screen.
+- **Events.** The phone sends `audio-track { playId, index }` and `audio-ended { playId, reason }`
+  (`ended`, `stopped`, `timeout`, `error`, `headphones`). The desktop turns them into `media-track`,
+  `media-closed` and `media-playlist-ended`. Unplugged headphones stop everything unless the speaker is
+  allowed (`media-closed` with `cause: 'headphones'`).
+- **Stop.** The phone's Stop button (app, notification, tile) stops all audio on the phone at once,
+  before Stop reaches the desktop. The desktop's own Stop (`closeAll`) stops phone audio too.
+- **Background.** Playback runs in the app's engine, which the "Connected" foreground service keeps
+  alive with the screen off. Its Stop action stops the audio. With the background connection switched
+  off, Android may end playback when it closes the app.

@@ -3,6 +3,10 @@ library;
 
 import 'dart:io';
 
+import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart' show EventData;
+
+import '../audio/audio_cache.dart';
+import '../audio/audio_platform.dart';
 import '../calendar/calendar_model.dart';
 import '../calendar/phone_calendar.dart';
 import '../core/driving_guard.dart';
@@ -15,6 +19,7 @@ import '../store/store.dart';
 import '../todo/todo_model.dart';
 import 'ability.dart';
 import 'alarm.dart';
+import 'audio.dart';
 import 'calendar.dart';
 import 'focus.dart';
 import 'health.dart';
@@ -43,6 +48,10 @@ class AbilityContext {
     required this.docs,
     required this.fetchBlob,
     required this.now,
+    required this.audio,
+    required this.audioCache,
+    required this.sendEvent,
+    this.headphones,
   });
 
   final Notifier notifier;
@@ -51,6 +60,14 @@ class AbilityContext {
 
   /// The characters' to-do lists (`todo`).
   final TodoModel todo;
+  final AudioPlatform audio;
+  final AudioCache audioCache;
+
+  /// Queues a reliable event for the desktop (delivered late when offline).
+  final Future<void> Function(EventData data) sendEvent;
+
+  /// Headphones connected, from the phone's sensors; null when unknown.
+  final bool? Function()? headphones;
   final LocationService location;
 
   /// Abilities that touch, buzz, flash or play call `drivingGuard.check(name)` first.
@@ -77,6 +94,7 @@ class AbilityContext {
 }
 
 List<Ability> buildAbilities(AbilityContext ctx) => [
+      AudioAbility(platform: ctx.audio, cache: ctx.audioCache, rules: AudioRules(on: () => ctx.settings.phoneAudio, speakerAllowed: () => ctx.settings.audioSpeaker, volumeCap: () => ctx.settings.audioVolumeCap), driving: ctx.drivingGuard, sendEvent: ctx.sendEvent, headphonesHint: ctx.headphones),
       if (ctx.health case final health?) HealthAbility(source: health, on: () => ctx.settings.health, ready: ctx.healthReady ?? () => false),
       CalendarAbility(model: ctx.calendar, phone: ctx.phoneCalendar, on: () => ctx.settings.calendar),
       AlarmAbility(phone: ctx.phone, caps: ctx.phoneCaps, on: () => ctx.settings.phoneAlarms, drivingGuard: ctx.drivingGuard, docs: ctx.docs, now: ctx.now),

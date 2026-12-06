@@ -41,6 +41,7 @@ import { createSafeStop } from './companion/safe-stop.js';
 import { CompanionTunnel } from './companion/tunnel.js';
 import { CloudflaredInstaller } from './capabilities/cloudflared-install.js';
 import { LocationHandler } from './capabilities/location.js';
+import { PhoneAudio } from './companion/phone-audio.js';
 import { PresenceHandler } from './capabilities/presence.js';
 import { ScreenHandler } from './capabilities/screen.js';
 import { SYNTH_TIMEOUT_MS, TTS_PACK_ID, VOICES_DIRNAME, VoiceHandler, readVoiceModels } from './capabilities/voice.js';
@@ -344,7 +345,11 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   const emit = (event: Parameters<typeof senses.provider.push>[0]): void => senses.provider.push(event);
   const video = new VideoCompat({ cacheDir: videoCacheDir, logger });
   const remote = new RemoteMediaCache({ dir: remoteMediaDir, locate: (assetPath, context) => engine.mediaSources.locate(assetPath, context), logger });
-  const media = new MediaManager({ backend: () => backend, audioWindow: () => windows.audioWindow(), packs, homes, remote, settings: settingsOf, logger, emit, video });
+  // The phone companion's gateway; created once the engine runs, used through these closures before that.
+  let companion: CompanionGateway | undefined;
+  // Audio on a paired phone: `sdk.media.playAudio`/`playPlaylist` and `sdk.voice.speak` with `{ device }`.
+  const phoneAudio = new PhoneAudio({ gateway: () => companion, logger });
+  const media = new MediaManager({ backend: () => backend, audioWindow: () => windows.audioWindow(), packs, homes, remote, settings: settingsOf, logger, emit, video, phone: phoneAudio });
   const trayMenu = new TrayMenuStore({
     file: path.join(dataDir, 'tray-menu.json'),
     alive: (characterRef) => {
@@ -358,8 +363,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     logger,
   });
   await trayMenu.load();
-  // The phone companion's gateway; created once the engine runs, used through these closures before that.
-  let companion: CompanionGateway | undefined;
   const ui = new UiHandler({
     prompts: uiPrompts,
     emit: (event) => engine.hostEvents.emit(event),
@@ -569,6 +572,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     findSherpa,
     qwen: qwenRunner,
     engine: voiceEngine,
+    phone: phoneAudio,
     logger,
   });
   const voiceModel = new VoiceModelInstaller({ voicesDir, logger });
@@ -1310,6 +1314,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       uiPrompts.rejectAll();
       telegram.stop();
       ui.dispose();
+      phoneAudio.dispose();
       await companion?.dispose().catch((err: unknown) => logger.warn('[companion] dispose failed', err));
       await webCallbacks.dispose().catch((err: unknown) => logger.warn('[web-callbacks] dispose failed', err));
       await senses.dispose().catch((err: unknown) => logger.warn('[senses] dispose failed', err));

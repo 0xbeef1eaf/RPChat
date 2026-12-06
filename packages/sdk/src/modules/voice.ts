@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const voiceModule: CapabilityModuleSpec = {
   id: 'voice',
-  version: '1.1.0',
+  version: '1.2.0',
   title: 'Voice',
   summary: "Speak out loud through the user's speakers and (with approval) listen through the microphone.",
   permission: 'pack',
@@ -16,10 +16,13 @@ interface VoiceApi {
   /**
    * Say text out loud. Resolves when playback starts, unless wait is true.
    * @param text What to say. Keep it short; long text is spoken in full and cannot be interrupted except by stop().
-   * @param opts rate: speed multiplier 0.5..2 (default 1); voice: a different voice model than the character's own, by name; wait: resolve only after playback ends.
+   * @param opts rate: speed multiplier 0.5..2 (default 1); voice: a different voice model than the character's own, by name; wait: resolve only after playback ends;
+   *   device: "phone" (or a paired device's id or name) plays it on the user's phone, under the phone's audio rules (headphones only by default).
+   * @returns Nothing on the desktop; { device } (the phone's name) on a phone.
    * @example await sdk.voice.speak("Dinner is ready!", { rate: 1.1 });
+   * @example await sdk.voice.speak("Good girl.", { device: "phone" });
    */
-  speak(text: string, opts?: { rate?: number; voice?: string; wait?: boolean }): Promise<void>;
+  speak(text: string, opts?: { rate?: number; voice?: string; wait?: boolean; device?: "desktop" | "phone" | string }): Promise<void | { device: string }>;
   /** Stop any speech in progress. */
   stop(): Promise<void>;
   /**
@@ -62,6 +65,7 @@ interface VoiceApi {
 
 - Speak for short, spoken-worthy lines (a greeting when the user comes back, a reminder, a joke) — not your whole reply. Your chat text still appears as usual, so avoid saying and typing the same sentence.
 - You already sound like yourself: the voice comes from the character's own configuration. Leave \`voice\` unset unless you deliberately want to speak as something else.
+- \`speak(text, { device: "phone" })\` makes the voice on this computer and plays it on the user's paired phone. The phone's audio rules apply, as for \`sdk.media.playAudio\` with \`device\`: headphones only unless the user allows the speaker, silent mode and driving refuse it. It needs a voice model or a TTS command that writes a file; the built-in voice cannot go to the phone.
 - Use \`wait: true\` only when the next thing depends on the speech having finished (e.g. before \`listen()\`).
 - \`listen()\` returns plain text, possibly empty; confirm what you understood before acting on it.
 - \`listenFor()\` is for spoken answers you can check without a model: a trigger word, "yes Velvet", counting thank-yous. It runs the same Listen command over and over in short chunks, so a word said right across two chunks can be missed now and then; listen a little longer rather than retrying at once. Stop a background listen with \`stopListening()\` when the game is over.
