@@ -55,6 +55,13 @@ android {
             signingConfig = if (hasReleaseKey) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
         }
     }
+
+    // The release-only "lint vital" pass crashes inside AGP's own lint while it parses a plugin's
+    // Javadoc (camera_android_camerax: NoSuchMethodError in JavaDocParser), failing the release
+    // build for a reason that is not ours. Our Dart is checked by `flutter analyze` in CI.
+    lint {
+        checkReleaseBuilds = false
+    }
 }
 
 kotlin {
