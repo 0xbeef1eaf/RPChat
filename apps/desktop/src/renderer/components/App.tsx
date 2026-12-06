@@ -11,6 +11,7 @@ import { SandboxView } from '../views/SandboxView';
 import { SdkReferenceView } from '../views/SdkReferenceView';
 import { SettingsView } from '../views/SettingsView';
 import { MemoriesPanel } from './memory/MemoriesPanel';
+import { CliInstallModal } from './packs/CliInstallModal';
 import { PermissionModal } from './modals/PermissionModal';
 import { UiPromptModal } from './modals/UiPromptModal';
 import { Sidebar } from './Sidebar';
@@ -79,6 +80,7 @@ export function App() {
       <MemoriesPanel />
       <PermissionModal />
       <UiPromptModal />
+      <CliInstallModal />
       <Toasts />
     </div>
   );

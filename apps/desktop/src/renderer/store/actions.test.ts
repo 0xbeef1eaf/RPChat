@@ -3,9 +3,9 @@
  * changed while the app was running, and with a pack that did.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppSettings, IpcApi, PolicySnapshot } from '@rp/shared';
+import type { AppSettings, IpcApi, PackInspection, PolicySnapshot } from '@rp/shared';
 import { DEFAULT_APP_RESTRICTIONS } from '@rp/shared';
-import { applyPackChange, applyPolicySnapshot } from './actions';
+import { applyCliInstallNotice, applyPackChange, applyPolicySnapshot, cancelCliInstall, confirmCliInstall } from './actions';
 import { initialState } from './state';
 import { appStore } from './store';
 
@@ -76,5 +76,48 @@ describe('applyPolicySnapshot', () => {
     appStore.setState((s) => ({ ...s, route: 'sandbox' }));
     applyPolicySnapshot(snapshot({ allowSandbox: true }));
     expect(appStore.getState().route).toBe('sandbox');
+  });
+});
+
+describe('rpchat --install-pack notices', () => {
+  beforeEach(() => {
+    fakeApi();
+    appStore.setState(initialState());
+  });
+
+  const inspection = { manifest: { id: 'com.example.luna', name: 'Luna', version: '1.1.0' }, characters: [], assetCounts: {}, assetTags: [] } as unknown as PackInspection;
+
+  it('toasts a quiet reinstall, a refusal and a failure', () => {
+    applyCliInstallNotice({ kind: 'installed', name: 'Luna', version: '1.1.0' });
+    applyCliInstallNotice({ kind: 'refused', message: 'refused by policy' });
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    applyCliInstallNotice({ kind: 'error', message: 'bad pack' });
+    expect(appStore.getState().toasts.map((t) => [t.kind, t.text])).toEqual([
+      ['success', 'Reinstalled Luna 1.1.0'],
+      ['error', 'refused by policy'],
+      ['error', 'Install failed: bad pack'],
+    ]);
+    expect(appStore.getState().cliInstall).toBeNull();
+  });
+
+  it('opens the Install dialog for confirm; Install goes through packs.install and closes it', async () => {
+    const install = vi.fn(async () => ({ packId: 'com.example.luna', manifest: { name: 'Luna', version: '1.1.0' } }));
+    (globalThis as { rp?: Partial<IpcApi> }).rp = {
+      ...(globalThis as { rp?: Partial<IpcApi> }).rp,
+      packs: { install, list: async () => [] } as unknown as IpcApi['packs'],
+      characters: { list: async () => [] } as unknown as IpcApi['characters'],
+    };
+    applyCliInstallNotice({ kind: 'confirm', sourcePath: '/dev/luna', inspection });
+    expect(appStore.getState().cliInstall).toEqual({ sourcePath: '/dev/luna', inspection });
+    await confirmCliInstall();
+    expect(install).toHaveBeenCalledWith('/dev/luna');
+    expect(appStore.getState().cliInstall).toBeNull();
+    expect(appStore.getState().toasts.at(-1)?.text).toBe('Installed Luna 1.1.0');
+  });
+
+  it('Cancel closes the dialog without installing', () => {
+    applyCliInstallNotice({ kind: 'confirm', sourcePath: '/dev/luna', inspection });
+    cancelCliInstall();
+    expect(appStore.getState().cliInstall).toBeNull();
   });
 });

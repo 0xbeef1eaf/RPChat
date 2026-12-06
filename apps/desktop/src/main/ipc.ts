@@ -11,6 +11,7 @@ import type {
   BrowserBlock,
   AppSettings,
   CommandTemplate,
+  CliInstallNotice,
   CommandTemplates,
   CompanionPushInput,
   CreateSessionInput,
@@ -86,6 +87,8 @@ export interface RegisterIpcOptions {
   setVisibleSession?: (sessionId: string | null) => void;
   /** Where the main window's UI is, kept by index.ts for session-state.ts. */
   uiState?: { get(): UiSnapshot | null; set(snapshot: UiSnapshot): void };
+  /** `rpchat --install-pack` notices held for the main window (install-pack-flag.ts `CliNoticeQueue.take`). */
+  takeCliNotices?: () => CliInstallNotice[];
 }
 
 const COMMAND_NAMES: ReadonlySet<string> = new Set<keyof CommandTemplates>([
@@ -166,6 +169,8 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
       install: (_e, sourcePath) => engine.packs.install(requireString(sourcePath, 'sourcePath')),
       uninstall: (_e, packId) => engine.packs.uninstall(requireString(packId, 'packId')),
       exportPack: (_e, packId, destinationFile) => engine.packs.exportPack(requireString(packId, 'packId'), requireString(destinationFile, 'destinationFile')),
+      // Only the main window shows these; any other page asking gets nothing and changes nothing.
+      takeCliNotices: async (event) => (windows.kindOf(event.sender) === 'main' ? (opts.takeCliNotices?.() ?? []) : []),
     },
     capabilities: {
       list: async () => engine.capabilities.list(),

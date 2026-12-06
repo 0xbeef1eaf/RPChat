@@ -128,6 +128,31 @@ export interface PackInspection {
 }
 
 /**
+ * What became of an `rpchat --install-pack <path>` request (apps/desktop `install-pack-flag.ts`),
+ * for the main window to show: a toast, or — for a pack that is new or brings different characters
+ * — the same Install dialog Packs → Install shows, whose button installs `sourcePath`.
+ */
+export type CliInstallNotice =
+  | { kind: 'installed'; name: string; version: string }
+  | { kind: 'confirm'; sourcePath: string; inspection: PackInspection }
+  | { kind: 'refused'; message: string }
+  | { kind: 'error'; message: string };
+
+/** The sentence a `CliInstallNotice` is shown as (a toast, or a desktop notification); null for `confirm`, which is a dialog. */
+export function cliInstallNoticeText(notice: CliInstallNotice): string | null {
+  switch (notice.kind) {
+    case 'installed':
+      return `Reinstalled ${notice.name} ${notice.version}`;
+    case 'refused':
+      return notice.message;
+    case 'error':
+      return `Install failed: ${notice.message}`;
+    default:
+      return null;
+  }
+}
+
+/**
  * The API exposed to renderer windows as `window.rp` by the preload script.
  * Main implements each method as an `ipcMain.handle` on the channel
  * `${namespace}:${method}`; event subscriptions use `ipcRenderer.on`.
@@ -200,6 +225,13 @@ export interface IpcApi {
      * so an updated character does not wait for a restart to speak with its new name and persona.
      */
     onChanged(listener: (packId: string) => void): Unsubscribe;
+    /**
+     * `rpchat --install-pack` outcomes that arrived before this window was listening (at startup,
+     * or while the window was being recreated). Calling it also says the window listens from now
+     * on: later ones come through `onCliInstall`.
+     */
+    takeCliNotices(): Promise<CliInstallNotice[]>;
+    onCliInstall(listener: (notice: CliInstallNotice) => void): Unsubscribe;
   };
   capabilities: {
     list(): Promise<CapabilityInfo[]>;
@@ -610,6 +642,7 @@ export const IPC_EVENT_CHANNELS = {
   showSession: 'app:showSession',
   policyChanged: 'app:policyChanged',
   packsChanged: 'packs:changed',
+  cliInstall: 'packs:cliInstall',
   updateStatus: 'updates:status',
   browserStatus: 'browser:status',
   todoChanged: 'todo:changed',

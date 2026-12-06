@@ -483,6 +483,7 @@ with `pkexec` for the current user.
   which engine.ts feeds from the keepalive link's events. `install()` adds `--guard` when the
   policy's `guard.mode` is not `off`.
 - App flag `--hidden`: start minimized to tray (add a tray icon with Show/Quit) so autostart is quiet.
+- App flag `--install-pack <dir|.rppack>`: reinstall a pack into the running app (docs/spec/desktop.md); a development switch, refused under `dev.allow: false` (below).
 - **`app.allowQuit: false`** (`src/main/quit-guard.ts`, pure + tested; wired in `index.ts`):
   `trayMenuTemplate(allowQuit)` omits Quit; the window `close` handler always hides (tray or
   not); `window-all-closed` does not quit; `before-quit` is cancelled unless `QuitGuard.allowQuitOnce()`
@@ -515,6 +516,9 @@ with `pkexec` for the current user.
   covered by the prefix — and reports `refusedDevFlags(argv)` (`DEV_ARGV_FLAGS`: `--inspect*`,
   `--remote-debugging-port`/`-pipe`, `--remote-allow-origins`, `--js-flags`; `--no-sandbox`
   deliberately not), on which `index.ts` prints `refusalMessage()` and `app.exit(1)`.
+  `--install-pack` is not in that list — it opens no debugging channel, so the launch goes on —
+  but the running instance refuses the request itself from the same boot decision
+  (`installPackRefusal(devGuard.rules)`): logged, and a toast says it is refused by policy.
   `WindowManagerOptions.devTools` (`false` → `webPreferences.devTools: false` in every window it
   makes) carries `rules.devTools`; `CreateAppOptions.dev` carries the decision to
   `SystemIntegrationDeps.dev`, which `status().policy.dev` reports — the boot decision, not the

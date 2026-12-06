@@ -393,6 +393,15 @@ debugging channel:
 [dev-guard] refusing to start: --remote-debugging-port=9222 would open a debugging channel, and the system policy locks development switches off
 ```
 
+The pack developers' `rpchat --install-pack <folder>` (reinstall a pack into the running app) is a
+development switch too. It does not stop the app from starting, but the app will not act on it:
+
+```
+[install-pack] --install-pack is refused: the system policy locks development switches off (asked for /home/kid/luna)
+```
+
+and the running app shows the same sentence as a toast.
+
 DevTools follow `allow` unless you say otherwise: `"dev": { "allow": false, "devTools": true }`
 keeps the inspector (for support on a machine you manage), `"dev": { "devTools": false }` closes
 the inspector and leaves the rest alone. Settings → System shows what the running app started with,
