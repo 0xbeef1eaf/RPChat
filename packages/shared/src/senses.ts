@@ -111,7 +111,8 @@ export type HostEventName =
   | 'screen-share-started' // data: { apps }            another app started sharing or recording the screen
   | 'screen-share-ended' // data: { durationMs? }        the screen share stopped
   | 'camera-started'     // data: { app }                another app started using the camera (again when it moves to a different app)
-  | 'camera-ended';      // data: { app, durationMs? }   the camera is free again
+  | 'camera-ended'      // data: { app, durationMs? }   the camera is free again
+  | 'web-callback';      // data: { characterRef, id, method, path, query, headers, body }  something on the internet called the URL from sdk.web.callbackUrl(id); only that character gets it
 
 /** Subscribable event names: host events plus character-raised `custom:<name>` events. */
 export type EventName = HostEventName | `custom:${string}`;

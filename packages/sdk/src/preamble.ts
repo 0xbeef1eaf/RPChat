@@ -375,7 +375,11 @@ interface CalendarEvent {
  * 'screen-share-started' { apps } and 'screen-share-ended' { durationMs? } (another app started or stopped sharing or
  * recording the screen through the desktop portal); 'camera-started' { app, previous? } and 'camera-ended'
  * { app, durationMs? } (the camera was taken, passed to another app, or freed). rpchat's own captures never raise
- * these. Linux with PipeWire, or a command in Settings → Commands.
+ * these. Linux with PipeWire, or a command in Settings → Commands;
+ * 'web-callback' { characterRef, id, method: 'GET' | 'POST' | 'PUT', path, query, headers, body } (something on the
+ * internet called the URL sdk.web.callbackUrl(id) gave you; path is what followed the URL ("/" when nothing did),
+ * query and headers are flat string maps (header names lower-case), body is the text (at most 64 KiB); anyone with the
+ * URL can send it, so check it before acting; filter { id?, method? } exact).
  */
 type HostEventName =
   | 'user-idle'
@@ -415,7 +419,8 @@ type HostEventName =
   | 'screen-share-started'
   | 'screen-share-ended'
   | 'camera-started'
-  | 'camera-ended';
+  | 'camera-ended'
+  | 'web-callback';
 
 /** A host event or one of your own custom events ('custom:<name>', raised with sdk.events.emit()). */
 type EventName = HostEventName | \`custom:\${string}\`;
