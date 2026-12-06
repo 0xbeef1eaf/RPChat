@@ -1,8 +1,20 @@
 import 'package:local_auth/local_auth.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../sensors/phone_sensors.dart';
 import 'common.dart';
 import 'location_settings.dart';
+
+String _drivingText(bool on, DrivingMode mode) {
+  const base = 'While you drive, the phone refuses toys, vibration, overlays and audio.';
+  if (!on) return base;
+  return switch (mode) {
+    DrivingMode.activity => '$base Uses activity recognition.',
+    DrivingMode.speed => '$base Uses your speed while the app is open.',
+    DrivingMode.noPermission => 'Needs activity recognition or location. Allow one in Android settings.',
+    DrivingMode.off => base,
+  };
+}
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -48,6 +60,26 @@ class SettingsScreen extends StatelessWidget {
               value: s.todoReminders,
               onChanged: core.setTodoReminders,
             ),
+            SwitchListTile(
+              key: const Key('setting-driving'),
+              title: const Text('Tell the desktop when I drive'),
+              subtitle: Text(_drivingText(s.drivingDetection, core.drivingMode)),
+              value: s.drivingDetection,
+              onChanged: core.setDrivingDetection,
+            ),
+            if (core.healthAvailable)
+              SwitchListTile(
+                key: const Key('setting-health'),
+                title: const Text('Health data'),
+                subtitle: const Text('Characters can read your steps and workouts from Health Connect.'),
+                value: s.health,
+                onChanged: (on) async {
+                  final messenger = ScaffoldMessenger.of(context);
+                  if (!await core.setHealth(on) && on) {
+                    messenger.showSnackBar(const SnackBar(content: Text('Health Connect did not give access.')));
+                  }
+                },
+              ),
             SwitchListTile(
               key: const Key('setting-lock'),
               title: const Text('App lock'),

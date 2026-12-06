@@ -61,6 +61,22 @@
         "at": 1765044090000
       },
       "at": 1765044090000
+    },
+    {
+      "t": "event",
+      "seq": 13,
+      "id": "ev-5",
+      "name": "presence",
+      "data": {
+        "foreground": false,
+        "chatVisible": null,
+        "screenOn": true,
+        "driving": true,
+        "onCall": false,
+        "headphones": false,
+        "drivingSource": "speed"
+      },
+      "at": 1765044050000
     }
   ],
   "invalid": [

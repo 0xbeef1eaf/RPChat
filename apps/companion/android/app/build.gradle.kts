@@ -65,8 +65,9 @@ kotlin {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
-    // GeofencingClient for real OS geofences (GeofenceChannel.kt); the same library geolocator uses.
-    implementation("com.google.android.gms:play-services-location:21.2.0")
+    // GeofencingClient for real OS geofences (GeofenceChannel.kt) and Activity Recognition
+    // transitions (driving detection, SensorsChannel.kt); the same library geolocator uses.
+    implementation("com.google.android.gms:play-services-location:21.3.0")
 }
 
 flutter {

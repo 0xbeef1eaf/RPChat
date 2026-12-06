@@ -736,18 +736,106 @@ describe('presence and routing', () => {
     await until(() => r.gw.chatVisible('s1'));
     expect(r.gw.chatVisible('s2')).toBe(false);
     expect(r.gw.presenceDevices('s2')).toEqual([
-      { id: 'dev-Pixel9', kind: 'phone', name: 'Pixel 9', online: true, lastSeen: expect.any(String), chatVisible: false, foreground: true, battery: { level: 0.8, charging: true } },
+      { id: 'dev-Pixel9', kind: 'phone', name: 'Pixel 9', online: true, lastSeen: expect.any(String), chatVisible: false, foreground: true, screenOn: true, driving: null, onCall: null, headphones: null, battery: { level: 0.8, charging: true } },
     ]);
     expect(r.gw.reachableDevice()?.name).toBe('Pixel 9');
 
     phone.terminate();
     await until(() => r.gw.presenceDevices().every((d) => !d.online));
-    expect(r.gw.presenceDevices('s1')[0]).toMatchObject({ online: false, chatVisible: null, foreground: null });
+    expect(r.gw.presenceDevices('s1')[0]).toMatchObject({ online: false, chatVisible: null, foreground: null, screenOn: null, driving: null, onCall: null, headphones: null });
     // Just dropped off: still the place to send replies (it syncs when back).
     expect(r.gw.reachableDevice()?.name).toBe('Pixel 9');
     const later = Date.now() + 3 * 60_000;
     r.deps.now = () => later;
     expect(r.gw.reachableDevice()).toBeUndefined();
+  });
+});
+
+describe('phone sensors', () => {
+  const driving = (r: Rig) => r.emitted.filter((e) => e.name === 'phone-driving-started' || e.name === 'phone-driving-ended');
+
+  it('lists driving, call, headphones and screen in presence.devices, and raises the driving events', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    phone.send({ t: 'presence', foreground: false, chatVisible: null, screenOn: false, driving: true, drivingSource: 'activity', onCall: false, headphones: true });
+    await until(() => r.gw.presenceDevices()[0]?.driving === true);
+    expect(r.gw.presenceDevices()[0]).toMatchObject({ screenOn: false, driving: true, onCall: false, headphones: true });
+    expect(driving(r)).toEqual([{ name: 'phone-driving-started', data: { device: 'Pixel 9', source: 'activity' }, at: expect.any(String) }]);
+
+    // The same state again raises nothing; a battery-only change keeps the sensors.
+    phone.send({ t: 'presence', foreground: true, chatVisible: null, screenOn: true, driving: true, drivingSource: 'activity', onCall: true, headphones: true });
+    await until(() => r.gw.presenceDevices()[0]?.onCall === true);
+    expect(driving(r)).toHaveLength(1);
+
+    phone.send({ t: 'presence', foreground: true, chatVisible: null, screenOn: true, driving: false, drivingSource: 'activity' });
+    await until(() => r.gw.presenceDevices()[0]?.driving === false);
+    expect(driving(r)[1]).toMatchObject({ name: 'phone-driving-ended', data: { device: 'Pixel 9', source: 'activity' } });
+    // A phone that stops saying (switched off, or an older app): unknown again.
+    expect(r.gw.presenceDevices()[0]).toMatchObject({ onCall: null, headphones: null });
+  });
+
+  it('counts "unknown" after driving as the end, with the source it started from', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    phone.send({ t: 'presence', foreground: false, chatVisible: null, screenOn: true, driving: true, drivingSource: 'speed' });
+    await until(() => driving(r).length === 1);
+    phone.send({ t: 'presence', foreground: false, chatVisible: null, screenOn: true });
+    await until(() => driving(r).length === 2);
+    expect(driving(r).map((e) => [e.name, (e.data as { source: string }).source])).toEqual([['phone-driving-started', 'speed'], ['phone-driving-ended', 'speed']]);
+    expect(r.gw.presenceDevices()[0]?.driving).toBeNull();
+  });
+
+  it('a late presence event carries the sensors too, and an older one never wins', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    phone.send({ t: 'event', id: 'e1', name: 'presence', data: { foreground: false, chatVisible: null, screenOn: true, driving: true, drivingSource: 'speed' }, at: Date.now() - 60_000 });
+    await until(() => driving(r).length === 1);
+    expect(driving(r)[0]).toMatchObject({ name: 'phone-driving-started', data: { source: 'speed' } });
+    phone.send({ t: 'presence', foreground: true, chatVisible: null, screenOn: true, driving: false, drivingSource: 'speed' });
+    await until(() => driving(r).length === 2);
+    phone.send({ t: 'event', id: 'e2', name: 'presence', data: { foreground: false, chatVisible: null, screenOn: true, driving: true, drivingSource: 'speed' }, at: Date.now() - 30_000 });
+    await new Promise((res) => setTimeout(res, 100));
+    expect(r.gw.presenceDevices()[0]?.driving).toBe(false);
+    expect(driving(r)).toHaveLength(2);
+  });
+
+  it('refuses toy, vibration, overlay and audio calls without sending them while the phone is driving', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    expect(await phone.pair(r)).toBe('open');
+    phone.hello({ abilities: ['audio', 'notifications', 'overlay', 'toys', 'vibrate'] });
+    await phone.next('welcome');
+    phone.send({ t: 'presence', foreground: false, chatVisible: null, screenOn: true, driving: true, drivingSource: 'activity' });
+    await until(() => r.gw.presenceDevices()[0]?.driving === true);
+    for (const ability of ['audio', 'overlay', 'toys', 'vibrate']) {
+      await expect(r.gw.call('phone', ability, 'play', {})).rejects.toMatchObject({ code: 'PERMISSION_DENIED', details: { reason: 'driving', device: 'dev-Pixel9' } });
+    }
+    await expect(phone.next('call', () => true, 200)).rejects.toThrow(/no call frame/);
+
+    // Turning something off is always allowed: a buzz or an overlay can be stopped while driving.
+    const stopped = r.gw.call('phone', 'vibrate', 'stop', {});
+    const stopCall = await phone.next('call');
+    expect([stopCall.ability, stopCall.method]).toEqual(['vibrate', 'stop']);
+    phone.send({ t: 'result', id: stopCall.id, ok: true, value: { stopped: true } });
+    await expect(stopped).resolves.toEqual({ stopped: true });
+
+    // Notifications still go: they are words, not touch or sound.
+    const shown = r.gw.call('phone', 'notifications', 'show', { id: 'n', title: 't', body: '', characterRef: 'p/velvet' });
+    const call = await phone.next('call');
+    expect(call.ability).toBe('notifications');
+    phone.send({ t: 'result', id: call.id, ok: true, value: { shown: true } });
+    await expect(shown).resolves.toEqual({ shown: true });
+
+    phone.send({ t: 'presence', foreground: false, chatVisible: null, screenOn: true, driving: false, drivingSource: 'activity' });
+    await until(() => r.gw.presenceDevices()[0]?.driving === false);
+    const buzz = r.gw.call('phone', 'vibrate', 'pattern', {});
+    const sent = await phone.next('call');
+    expect(sent.ability).toBe('vibrate');
+    phone.send({ t: 'result', id: sent.id, ok: true, value: null });
+    await expect(buzz).resolves.toBeNull();
   });
 });
 

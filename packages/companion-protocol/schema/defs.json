@@ -40,6 +40,7 @@
     },
     "GeofenceTransition": { "type": "string", "enum": ["enter", "exit", "dwell"] },
     "SafeStopSource": { "type": "string", "enum": ["app", "notification", "tile"] },
+    "DrivingSource": { "description": "What told the phone it is driving: activity recognition, or speed from location.", "type": "string", "enum": ["activity", "speed"] },
     "ByeReason": {
       "type": "string",
       "enum": ["shutdown", "revoked", "rejected", "replaced", "protocol-error", "unsupported-version", "idle"]

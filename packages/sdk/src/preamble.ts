@@ -303,6 +303,18 @@ interface PresenceSnapshot {
     chatVisible: boolean | null;
     /** The companion app is in the foreground. null when unknown. */
     foreground: boolean | null;
+    /** The phone's screen is on. null when unknown. */
+    screenOn: boolean | null;
+    /**
+     * In a car, on a bus or on a bike. null when unknown (the user did not switch driving detection
+     * on): treat that as not driving. While true the phone refuses toys, vibration, overlays and
+     * audio (PERMISSION_DENIED, details { reason: "driving" }).
+     */
+    driving: boolean | null;
+    /** On a phone or VoIP call. null when unknown. */
+    onCall: boolean | null;
+    /** Audio goes to headphones (wired, USB or Bluetooth). null when unknown. */
+    headphones: boolean | null;
     /** Charge 0..1. */
     battery?: { level: number; charging: boolean };
   }>;
@@ -410,6 +422,9 @@ interface CalendarEvent {
  * 'geofence' { characterRef, id, transition: 'enter' | 'exit' | 'dwell', at, device } (the phone crossed one of your
  * geofences from sdk.location.geofence.add; id is your own id; no coordinates; late when the phone was offline, at is
  * when it happened; only you get it; filter { id?, transition? } exact);
+ * 'phone-driving-started' { device, source: 'activity' | 'speed' } and 'phone-driving-ended' { device, source } (a paired
+ * phone says the user started or stopped driving, riding a bus or a bike; every character gets them. While driving,
+ * phone toys, vibration, overlays and audio are refused, so keep it to words);
  * 'safe-stop' { by: 'phone', at, source?, device? } (the user pressed Stop on their phone; every character gets it, even
  * late. The host already stopped toys and media. For 15 minutes your notifications are dropped and your wakes paused,
  * except one priority: "high" wake for aftercare. Run your own safe stop: cancel game timers, end the scene).
@@ -461,6 +476,8 @@ type HostEventName =
   | 'toy-connected'
   | 'toy-disconnected'
   | 'geofence'
+  | 'phone-driving-started'
+  | 'phone-driving-ended'
   | 'safe-stop';
 
 /** A host event or one of your own custom events ('custom:<name>', raised with sdk.events.emit()). */

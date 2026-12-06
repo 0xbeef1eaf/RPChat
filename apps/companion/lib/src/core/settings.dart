@@ -21,6 +21,11 @@ class Settings extends ChangeNotifier {
   /// Let characters use this phone's location and geofences (the `location` ability). Off until
   /// the user turns it on and grants the permission.
   bool location = false;
+  /// Tell the desktop when you are driving (activity recognition, or speed). Off by default.
+  bool drivingDetection = false;
+
+  /// Let characters read steps and workouts from Health Connect (the `health` ability). Off by default.
+  bool health = false;
 
   Future<void> load() async {
     final j = await _store.read('settings');
@@ -30,22 +35,36 @@ class Settings extends ChangeNotifier {
       desktopNotifications = j['desktopNotifications'] as bool? ?? true;
       todoReminders = j['todoReminders'] as bool? ?? true;
       location = j['location'] as bool? ?? false;
+      drivingDetection = j['drivingDetection'] as bool? ?? false;
+      health = j['health'] as bool? ?? false;
     }
     notifyListeners();
   }
 
-  Future<void> update({bool? serviceEnabled, bool? appLock, bool? desktopNotifications, bool? todoReminders, bool? location}) async {
+  Future<void> update({
+    bool? serviceEnabled,
+    bool? appLock,
+    bool? desktopNotifications,
+    bool? todoReminders,
+    bool? location,
+    bool? drivingDetection,
+    bool? health,
+  }) async {
     this.serviceEnabled = serviceEnabled ?? this.serviceEnabled;
     this.appLock = appLock ?? this.appLock;
     this.desktopNotifications = desktopNotifications ?? this.desktopNotifications;
     this.todoReminders = todoReminders ?? this.todoReminders;
     this.location = location ?? this.location;
+    this.drivingDetection = drivingDetection ?? this.drivingDetection;
+    this.health = health ?? this.health;
     await _store.write('settings', {
       'serviceEnabled': this.serviceEnabled,
       'appLock': this.appLock,
       'desktopNotifications': this.desktopNotifications,
       'todoReminders': this.todoReminders,
       'location': this.location,
+      'drivingDetection': this.drivingDetection,
+      'health': this.health,
     });
     notifyListeners();
   }

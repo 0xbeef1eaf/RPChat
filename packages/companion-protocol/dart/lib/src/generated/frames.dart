@@ -321,6 +321,25 @@ enum SafeStopSource {
   }
 }
 
+/// What told the phone it is driving: activity recognition, or speed from location.
+enum DrivingSource {
+  activity('activity'),
+  speed('speed');
+
+  const DrivingSource(this.wire);
+
+  /// The value on the wire.
+  final String wire;
+
+  static DrivingSource fromJson(Object? json, [String path = r'$']) {
+    final s = checkString(json, path);
+    for (final v in values) {
+      if (v.wire == s) return v;
+    }
+    fail(path, 'must be one of activity, speed');
+  }
+}
+
 enum ByeReason {
   shutdown('shutdown'),
   revoked('revoked'),
@@ -812,7 +831,7 @@ final class SafeStopEventData extends EventData {
 
 /// A presence change that must reach the desktop even if it happened offline.
 final class PresenceEventData extends EventData {
-  const PresenceEventData({required this.foreground, required this.chatVisible, required this.screenOn, this.battery});
+  const PresenceEventData({required this.foreground, required this.chatVisible, required this.screenOn, this.battery, this.driving, this.drivingSource, this.onCall, this.headphones});
 
   final bool foreground;
 
@@ -823,10 +842,21 @@ final class PresenceEventData extends EventData {
 
   final Battery? battery;
 
+  /// Absent when unknown.
+  final bool? driving;
+
+  final DrivingSource? drivingSource;
+
+  /// Absent when unknown.
+  final bool? onCall;
+
+  /// Absent when unknown.
+  final bool? headphones;
+
   @override
   EventName get name => EventName.presence;
 
-  static const _keys = <String>{'foreground', 'chatVisible', 'screenOn', 'battery'};
+  static const _keys = <String>{'foreground', 'chatVisible', 'screenOn', 'battery', 'driving', 'drivingSource', 'onCall', 'headphones'};
   static const _required = <String>{'foreground', 'chatVisible', 'screenOn'};
 
   factory PresenceEventData.fromJson(Object? json, [String path = r'$']) {
@@ -836,6 +866,10 @@ final class PresenceEventData extends EventData {
       chatVisible: (m['chatVisible'] == null ? null : checkString(m['chatVisible'], '$path.chatVisible', minLength: 1, maxLength: 128)),
       screenOn: checkBool(m['screenOn'], '$path.screenOn'),
       battery: m.containsKey('battery') ? Battery.fromJson(m['battery'], '$path.battery') : null,
+      driving: m.containsKey('driving') ? checkBool(m['driving'], '$path.driving') : null,
+      drivingSource: m.containsKey('drivingSource') ? DrivingSource.fromJson(m['drivingSource'], '$path.drivingSource') : null,
+      onCall: m.containsKey('onCall') ? checkBool(m['onCall'], '$path.onCall') : null,
+      headphones: m.containsKey('headphones') ? checkBool(m['headphones'], '$path.headphones') : null,
     );
   }
 
@@ -845,6 +879,10 @@ final class PresenceEventData extends EventData {
         'chatVisible': chatVisible,
         'screenOn': screenOn,
         if (battery != null) 'battery': battery!.toJson(),
+        if (driving != null) 'driving': driving!,
+        if (drivingSource != null) 'drivingSource': drivingSource!.wire,
+        if (onCall != null) 'onCall': onCall!,
+        if (headphones != null) 'headphones': headphones!,
       };
 }
 
@@ -1521,7 +1559,7 @@ final class EventFrame extends Frame {
 
 /// The phone's current state. The latest one wins.
 final class PresenceFrame extends Frame {
-  const PresenceFrame({required this.seq, this.ack, required this.foreground, required this.chatVisible, required this.screenOn, this.battery});
+  const PresenceFrame({required this.seq, this.ack, required this.foreground, required this.chatVisible, required this.screenOn, this.battery, this.driving, this.drivingSource, this.onCall, this.headphones});
 
   static const type = 'presence';
 
@@ -1543,11 +1581,23 @@ final class PresenceFrame extends Frame {
 
   final Battery? battery;
 
+  /// In a car, on a bus or on a bike (activity recognition, or speed). Absent when unknown.
+  final bool? driving;
+
+  /// Where driving came from. Sent with driving.
+  final DrivingSource? drivingSource;
+
+  /// On a phone or VoIP call (the audio mode). Absent when unknown.
+  final bool? onCall;
+
+  /// Audio goes to wired, USB or Bluetooth headphones. Absent when unknown.
+  final bool? headphones;
+
   @override
   PresenceFrame withHeader({required int seq, int? ack}) =>
-      PresenceFrame(seq: seq, ack: ack, foreground: foreground, chatVisible: chatVisible, screenOn: screenOn, battery: battery);
+      PresenceFrame(seq: seq, ack: ack, foreground: foreground, chatVisible: chatVisible, screenOn: screenOn, battery: battery, driving: driving, drivingSource: drivingSource, onCall: onCall, headphones: headphones);
 
-  static const _keys = <String>{'t', 'seq', 'ack', 'foreground', 'chatVisible', 'screenOn', 'battery'};
+  static const _keys = <String>{'t', 'seq', 'ack', 'foreground', 'chatVisible', 'screenOn', 'battery', 'driving', 'drivingSource', 'onCall', 'headphones'};
   static const _required = <String>{'t', 'seq', 'foreground', 'chatVisible', 'screenOn'};
 
   factory PresenceFrame.fromJson(Object? json, [String path = r'$']) {
@@ -1560,6 +1610,10 @@ final class PresenceFrame extends Frame {
       chatVisible: (m['chatVisible'] == null ? null : checkString(m['chatVisible'], '$path.chatVisible', minLength: 1, maxLength: 128)),
       screenOn: checkBool(m['screenOn'], '$path.screenOn'),
       battery: m.containsKey('battery') ? Battery.fromJson(m['battery'], '$path.battery') : null,
+      driving: m.containsKey('driving') ? checkBool(m['driving'], '$path.driving') : null,
+      drivingSource: m.containsKey('drivingSource') ? DrivingSource.fromJson(m['drivingSource'], '$path.drivingSource') : null,
+      onCall: m.containsKey('onCall') ? checkBool(m['onCall'], '$path.onCall') : null,
+      headphones: m.containsKey('headphones') ? checkBool(m['headphones'], '$path.headphones') : null,
     );
   }
 
@@ -1572,6 +1626,10 @@ final class PresenceFrame extends Frame {
         'chatVisible': chatVisible,
         'screenOn': screenOn,
         if (battery != null) 'battery': battery!.toJson(),
+        if (driving != null) 'driving': driving!,
+        if (drivingSource != null) 'drivingSource': drivingSource!.wire,
+        if (onCall != null) 'onCall': onCall!,
+        if (headphones != null) 'headphones': headphones!,
       };
 }
 

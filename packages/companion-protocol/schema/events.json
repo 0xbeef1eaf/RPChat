@@ -42,7 +42,11 @@
         "foreground": { "type": "boolean" },
         "chatVisible": { "description": "The session shown on screen, or null.", "type": ["string", "null"], "minLength": 1, "maxLength": 128 },
         "screenOn": { "type": "boolean" },
-        "battery": { "$ref": "defs.json#/$defs/Battery" }
+        "battery": { "$ref": "defs.json#/$defs/Battery" },
+        "driving": { "description": "Absent when unknown.", "type": "boolean" },
+        "drivingSource": { "$ref": "defs.json#/$defs/DrivingSource" },
+        "onCall": { "description": "Absent when unknown.", "type": "boolean" },
+        "headphones": { "description": "Absent when unknown.", "type": "boolean" }
       }
     },
     "todo-action": {

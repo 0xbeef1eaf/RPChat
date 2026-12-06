@@ -9,7 +9,11 @@ import 'src/device/device_bridge.dart';
 import 'src/location/geofence_platform.dart';
 import 'src/location/location_platform.dart';
 import 'src/location/location_service.dart';
+import 'src/health/health_source.dart';
 import 'src/notify/local_notifier.dart';
+import 'src/sensors/phone_sensors.dart';
+import 'src/sensors/sensor_bridge.dart';
+import 'src/sensors/speed_source.dart';
 import 'src/store/secure_secret_store.dart';
 import 'src/store/store.dart';
 import 'src/ui/app.dart';
@@ -33,6 +37,9 @@ Future<void> main() async {
       // OS geofences are Android only for now (GeofenceChannel.kt); iOS region monitoring is not built.
       geofences: Platform.isIOS ? const NoGeofencePlatform() : AndroidGeofencePlatform(),
     ),
+    // Activity recognition, the audio mode and Health Connect are Android channels; iOS has none yet.
+    sensors: Platform.isIOS ? null : PhoneSensors(bridge: PlatformSensorBridge(), speed: const GeolocatorSpeedSource()),
+    health: Platform.isIOS ? null : HealthConnectSource(),
   );
   runApp(CompanionApp(core: core));
   await core.init();
