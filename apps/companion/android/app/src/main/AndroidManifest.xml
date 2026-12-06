@@ -8,6 +8,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <!-- Start the service again after a reboot, if it was on. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- The location ability (off until switched on in Settings): sdk.location.current and
+         geofences. Background location ("Allow all the time") is asked separately, for geofences
+         only. No location foreground service: the OS watches geofences itself. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <!-- Merged from plugins: CAMERA (mobile_scanner, QR pairing only) and USE_BIOMETRIC
          (local_auth, the optional app lock). -->
 
@@ -55,6 +61,9 @@
         </service>
 
         <receiver android:name=".StopReceiver" android:exported="false" />
+
+        <!-- Geofence crossings from the Geofencing API (a PendingIntent of this app only). -->
+        <receiver android:name=".GeofenceReceiver" android:exported="false" />
 
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>

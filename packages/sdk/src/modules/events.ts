@@ -33,6 +33,7 @@ interface EventsApi {
    *   under a messaging notify()/send()), { id } or { notificationId } for 'notify-action' (data: { id, label, notificationId };
    *   a click on a ui.notify() action), { id } for 'tray-action' (data: { id, label }; one of your ui.tray.setMenu() items);
    *   { id } for 'web-callback' (data: { id, method, path, query, headers, body }; requests to a sdk.web.callbackUrl(id) URL);
+   *   { id } or { transition } for 'geofence' (data: { id, transition, at, device }; the phone crossed one of your sdk.location fences);
    *   input: extra Json merged into input; once: remove after the first firing; label: shown in the UI.
    * @returns The subscription (keep the id if you want to remove it later).
    * @example await sdk.events.on("user-back", async (input) => {

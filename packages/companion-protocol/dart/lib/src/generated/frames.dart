@@ -120,6 +120,7 @@ sealed class EventData {
         EventName.safeStop => SafeStopEventData.fromJson(json, path),
         EventName.presence => PresenceEventData.fromJson(json, path),
         EventName.todoAction => TodoActionEventData.fromJson(json, path),
+        EventName.geofence => GeofenceEventData.fromJson(json, path),
       };
 }
 
@@ -226,7 +227,8 @@ enum EventName {
   notifyAction('notify-action'),
   safeStop('safe-stop'),
   presence('presence'),
-  todoAction('todo-action');
+  todoAction('todo-action'),
+  geofence('geofence');
 
   const EventName(this.wire);
 
@@ -238,7 +240,7 @@ enum EventName {
     for (final v in values) {
       if (v.wire == s) return v;
     }
-    fail(path, 'must be one of button, notify-action, safe-stop, presence, todo-action');
+    fail(path, 'must be one of button, notify-action, safe-stop, presence, todo-action, geofence');
   }
 }
 
@@ -260,6 +262,25 @@ enum TodoActionKind {
       if (v.wire == s) return v;
     }
     fail(path, 'must be one of done, snooze, decline, open');
+  }
+}
+
+enum GeofenceTransition {
+  enter('enter'),
+  exit('exit'),
+  dwell('dwell');
+
+  const GeofenceTransition(this.wire);
+
+  /// The value on the wire.
+  final String wire;
+
+  static GeofenceTransition fromJson(Object? json, [String path = r'$']) {
+    final s = checkString(json, path);
+    for (final v in values) {
+      if (v.wire == s) return v;
+    }
+    fail(path, 'must be one of enter, exit, dwell');
   }
 }
 
@@ -759,6 +780,39 @@ final class TodoActionEventData extends EventData {
         'characterRef': characterRef,
         'id': id,
         'action': action.wire,
+      };
+}
+
+/// The phone crossed one of a character's geofences. No coordinates, ever.
+final class GeofenceEventData extends EventData {
+  const GeofenceEventData({required this.id, required this.transition, required this.at});
+
+  final String id;
+
+  final GeofenceTransition transition;
+
+  final int at;
+
+  @override
+  EventName get name => EventName.geofence;
+
+  static const _keys = <String>{'id', 'transition', 'at'};
+  static const _required = <String>{'id', 'transition', 'at'};
+
+  factory GeofenceEventData.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return GeofenceEventData(
+      id: checkString(m['id'], '$path.id', pattern: r'^[A-Za-z0-9_./-]{1,50}:[A-Za-z0-9_.-]{1,48}$'),
+      transition: GeofenceTransition.fromJson(m['transition'], '$path.transition'),
+      at: checkInt(m['at'], '$path.at', minimum: 0, maximum: 9007199254740991),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        'id': id,
+        'transition': transition.wire,
+        'at': at,
       };
 }
 

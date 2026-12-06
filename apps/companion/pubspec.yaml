@@ -19,9 +19,11 @@ dependencies:
   flutter_local_notifications: ^23.0.4
   flutter_markdown_plus: ^1.0.12
   flutter_secure_storage: ^11.2.0
+  geolocator: ^14.1.2
   local_auth: ^3.0.2
   mobile_scanner: ^7.5.0
   path_provider: ^2.1.6
+  permission_handler: ^13.0.2
   web_socket_channel: ^3.0.3
 
 dev_dependencies:

@@ -2,6 +2,7 @@ import 'package:local_auth/local_auth.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'common.dart';
+import 'location_settings.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -30,6 +31,7 @@ class SettingsScreen extends StatelessWidget {
               value: s.desktopNotifications,
               onChanged: core.setDesktopNotifications,
             ),
+            const LocationSettings(),
             SwitchListTile(
               key: const Key('setting-todo-reminders'),
               title: const Text('To-do reminders'),

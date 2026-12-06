@@ -44,12 +44,18 @@ export const MESSAGE_KIND_VALUES: readonly MessageKind[] = ['text', 'emote'];
 export type MessageOrigin = 'llm' | 'behaviour' | 'timer' | 'event' | 'routine' | 'greeting';
 export const MESSAGE_ORIGIN_VALUES: readonly MessageOrigin[] = ['llm', 'behaviour', 'timer', 'event', 'routine', 'greeting'];
 
-export type EventName = 'button' | 'notify-action' | 'safe-stop' | 'presence' | 'todo-action';
-export const EVENT_NAME_VALUES: readonly EventName[] = ['button', 'notify-action', 'safe-stop', 'presence', 'todo-action'];
+export type EventName = 'button' | 'notify-action' | 'safe-stop' | 'presence' | 'todo-action' | 'geofence';
+export const EVENT_NAME_VALUES: readonly EventName[] = ['button', 'notify-action', 'safe-stop', 'presence', 'todo-action', 'geofence'];
 
 /** What the user did with a to-do item (sdk.todo). */
 export type TodoActionKind = 'done' | 'snooze' | 'decline' | 'open';
 export const TODO_ACTION_KIND_VALUES: readonly TodoActionKind[] = ['done', 'snooze', 'decline', 'open'];
+
+/** A geofence on the phone: the character ref, a colon, then the pack's own id (location ability). */
+export type GeofenceId = string;
+
+export type GeofenceTransition = 'enter' | 'exit' | 'dwell';
+export const GEOFENCE_TRANSITION_VALUES: readonly GeofenceTransition[] = ['enter', 'exit', 'dwell'];
 
 export type SafeStopSource = 'app' | 'notification' | 'tile';
 export const SAFE_STOP_SOURCE_VALUES: readonly SafeStopSource[] = ['app', 'notification', 'tile'];
@@ -166,6 +172,13 @@ export interface TodoActionEventData {
   /** The item id. */
   id: string;
   action: TodoActionKind;
+}
+
+/** The phone crossed one of a character's geofences. No coordinates, ever. */
+export interface GeofenceEventData {
+  id: GeofenceId;
+  transition: GeofenceTransition;
+  at: Timestamp;
 }
 
 /** The JSON inside the pairing QR code. */
@@ -383,6 +396,7 @@ export interface EventDataMap {
   'safe-stop': SafeStopEventData;
   'presence': PresenceEventData;
   'todo-action': TodoActionEventData;
+  'geofence': GeofenceEventData;
 }
 
 /** Any frame. Switch on `t`. */
@@ -535,7 +549,8 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           "notify-action",
           "safe-stop",
           "presence",
-          "todo-action"
+          "todo-action",
+          "geofence"
         ]
       },
       TodoActionKind: {
@@ -546,6 +561,19 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           "snooze",
           "decline",
           "open"
+        ]
+      },
+      GeofenceId: {
+        description: "A geofence on the phone: the character ref, a colon, then the pack's own id (location ability).",
+        type: "string",
+        pattern: "^[A-Za-z0-9_./-]{1,50}:[A-Za-z0-9_.-]{1,48}$"
+      },
+      GeofenceTransition: {
+        type: "string",
+        enum: [
+          "enter",
+          "exit",
+          "dwell"
         ]
       },
       SafeStopSource: {
@@ -915,6 +943,27 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           },
           action: {
             $ref: "defs.json#/$defs/TodoActionKind"
+          }
+        }
+      },
+      geofence: {
+        description: "The phone crossed one of a character's geofences. No coordinates, ever.",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "id",
+          "transition",
+          "at"
+        ],
+        properties: {
+          id: {
+            $ref: "defs.json#/$defs/GeofenceId"
+          },
+          transition: {
+            $ref: "defs.json#/$defs/GeofenceTransition"
+          },
+          at: {
+            $ref: "defs.json#/$defs/Timestamp"
           }
         }
       }
