@@ -36,6 +36,17 @@ void _hooksExhaustive;
 /** Extensions allowed for `avatarSet.expressions` (still images or short looping video). */
 export const EXPRESSION_EXTENSIONS = ['png', 'gif', 'webp', 'apng', 'webm'] as const;
 
+/**
+ * Video extensions an avatar may be: drawn as a muted, looping animation wherever the avatar is
+ * shown. WebM because it carries an alpha channel (VP8/VP9), so a cut-out character stays cut out.
+ */
+export const AVATAR_VIDEO_EXTENSIONS = ['webm'] as const;
+
+/** Whether `filePath` can be a character's `avatar`: any image, or an animated WebM. */
+export function isAvatarFile(filePath: string): boolean {
+  return assetKindFor(filePath) === 'image' || (AVATAR_VIDEO_EXTENSIONS as readonly string[]).includes(extensionOf(filePath));
+}
+
 export const BEHAVIOUR_SCRIPT_EXTENSIONS = ['ts', 'js'] as const;
 
 const behaviourPathSchema = relativePathSchema.check((ctx) => {
@@ -50,8 +61,8 @@ const behaviourPathSchema = relativePathSchema.check((ctx) => {
 });
 
 const avatarPathSchema = relativePathSchema.check((ctx) => {
-  if (assetKindFor(ctx.value) !== 'image') {
-    ctx.issues.push({ code: 'custom', message: `avatar "${ctx.value}" is not an image file`, input: ctx.value });
+  if (!isAvatarFile(ctx.value)) {
+    ctx.issues.push({ code: 'custom', message: `avatar "${ctx.value}" is not an image or webm file`, input: ctx.value });
   }
 });
 

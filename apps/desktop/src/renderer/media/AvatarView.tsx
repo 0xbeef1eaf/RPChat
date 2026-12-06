@@ -1,20 +1,37 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { bubbleRemainingMs, lookTransform, type AvatarPageState } from './avatar';
+import { bubbleRemainingMs, isVideoAvatarUrl, lookTransform, type AvatarPageState } from './avatar';
 import { fitMedia, type NaturalSize } from './fit';
 import { effectiveOpacity, type MediaLocalEvent } from './mediaState';
+import { startPlayback } from './playback';
 
 interface AvatarViewProps {
   avatar: AvatarPageState;
   onEvent: (event: MediaLocalEvent) => void;
 }
 
-/** `avatar` page: expression image, one-shot CSS animations, speech bubble, cursor tracking. */
+/**
+ * `avatar` page: expression image (or a webm animation, played muted on a loop), one-shot CSS
+ * animations, speech bubble, cursor tracking.
+ */
 export function AvatarView({ avatar, onEvent }: AvatarViewProps) {
   const { id, state, animation, opacity, clickThrough } = avatar;
   const ref = useRef<HTMLDivElement>(null);
   // Natural pixel size of the expression image once known; drives the aspect-preserving fit into `size`.
   const [natural, setNatural] = useState<NaturalSize | undefined>(undefined);
   const [look, setLook] = useState({ rotate: 0, dx: 0, dy: 0 });
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const isVideo = isVideoAvatarUrl(state.imageUrl);
+
+  // A webm expression loops silently for as long as it is shown. `autoPlay` is not enough on its
+  // own: the helper's WebKit pages refuse to start a video until they have seen a gesture, so the
+  // start is retried (playback.ts) rather than left to the attribute.
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!isVideo || !el) return;
+    const attempt = startPlayback(el, (message) => onEvent({ type: 'error', id, message: `Avatar animation failed to play (${state.expression}): ${message}` }));
+    return () => attempt.cancel();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, isVideo, state.imageUrl]);
 
   // Cursor tracking: subtle tilt toward the pointer (only while the window receives mouse events).
   useEffect(() => {
@@ -99,14 +116,32 @@ export function AvatarView({ avatar, onEvent }: AvatarViewProps) {
         onClick={clickThrough ? undefined : () => onEvent({ type: 'avatar-click', id })}
         title={clickThrough ? undefined : state.expression}
       >
-        <img
-          src={state.imageUrl}
-          alt={state.expression}
-          draggable={false}
-          style={imgStyle}
-          onLoad={(e) => setNatural({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })}
-          onError={() => onEvent({ type: 'error', id, message: `Avatar image failed to load (${state.expression})` })}
-        />
+        {isVideo ? (
+          <video
+            ref={videoRef}
+            src={state.imageUrl}
+            aria-label={state.expression}
+            autoPlay
+            loop
+            muted
+            playsInline
+            disablePictureInPicture
+            preload="auto"
+            draggable={false}
+            style={imgStyle}
+            onLoadedMetadata={(e) => setNatural({ width: e.currentTarget.videoWidth, height: e.currentTarget.videoHeight })}
+            onError={() => onEvent({ type: 'error', id, message: `Avatar animation failed to load (${state.expression})` })}
+          />
+        ) : (
+          <img
+            src={state.imageUrl}
+            alt={state.expression}
+            draggable={false}
+            style={imgStyle}
+            onLoad={(e) => setNatural({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })}
+            onError={() => onEvent({ type: 'error', id, message: `Avatar image failed to load (${state.expression})` })}
+          />
+        )}
       </div>
     </div>
   );

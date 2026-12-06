@@ -9,12 +9,12 @@ import type {
   PackManifest,
 } from '@rp/shared';
 import { CHARACTER_MANIFEST_FILENAME, MEDIA_MANIFEST_FILENAME, PACK_MANIFEST_FILENAME, RpError } from '@rp/shared';
-import { DEFAULT_MEDIA_ROOT, assetKindFor, indexAssets } from './assets.js';
+import { DEFAULT_MEDIA_ROOT, indexAssets } from './assets.js';
 import { globToRegExp } from './glob.js';
 import { validateMediaManifest } from './media-manifest.js';
 import { joinRelative, normalizeRelativePath, resolveAssetPath } from './paths.js';
 import { readCharacterLibrary } from './library.js';
-import { BEHAVIOUR_HOOKS, IGNORED_CAPABILITIES_KEY, validateCharacter, validateManifest } from './schema.js';
+import { BEHAVIOUR_HOOKS, IGNORED_CAPABILITIES_KEY, isAvatarFile, validateCharacter, validateManifest } from './schema.js';
 import { MAX_TAGS_PER_ASSET } from './tags.js';
 
 /** Directory that holds the pack's character directory (`characters/<id>/`). */
@@ -136,7 +136,7 @@ async function loadCharacter(
     }
   }
 
-  // avatar (optional; must exist and be an image)
+  // avatar (optional; must exist and be an image or an animated webm)
   let avatarPath: string | undefined;
   if (definition.avatar !== undefined) {
     const rel = joinRelative(dir, definition.avatar);
@@ -144,8 +144,8 @@ async function loadCharacter(
     if (avatarAbs) {
       if ((await kindOf(avatarAbs)) !== 'file') {
         problems.push(`${defRel}: avatar "${definition.avatar}" not found`);
-      } else if (assetKindFor(rel) !== 'image') {
-        problems.push(`${defRel}: avatar "${definition.avatar}" is not an image`);
+      } else if (!isAvatarFile(rel)) {
+        problems.push(`${defRel}: avatar "${definition.avatar}" is not an image or webm video`);
       } else {
         avatarPath = rel;
       }

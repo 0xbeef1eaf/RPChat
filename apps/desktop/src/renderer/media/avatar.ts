@@ -54,6 +54,25 @@ export function applyAvatarCommand(current: AvatarPageState | null, command: Ava
   }
 }
 
+/**
+ * Extensions an avatar is played from as a muted, looping video instead of drawn as an image —
+ * the pack schema's `AVATAR_VIDEO_EXTENSIONS` (WebM, for its alpha channel).
+ */
+export const AVATAR_VIDEO_EXTENSIONS: ReadonlySet<string> = new Set(['webm']);
+
+/**
+ * Whether an avatar URL is an animation to play as video. Judged by the extension of the URL's
+ * path, which every form of it keeps: `rp-asset://<pack>/<path>` and the helper's loopback
+ * `http://127.0.0.1:<port>/t/<token>/asset/<pack>/<path>` alike.
+ */
+export function isVideoAvatarUrl(url: string | undefined): boolean {
+  if (!url) return false;
+  const path = url.split(/[?#]/, 1)[0] ?? '';
+  const base = path.slice(path.lastIndexOf('/') + 1);
+  const dot = base.lastIndexOf('.');
+  return dot > 0 && AVATAR_VIDEO_EXTENSIONS.has(base.slice(dot + 1).toLowerCase());
+}
+
 /** Milliseconds until a speech bubble expires (null = no bubble or no expiry). */
 export function bubbleRemainingMs(bubble: AvatarState['bubble'], now: number): number | null {
   if (!bubble || !bubble.until) return null;

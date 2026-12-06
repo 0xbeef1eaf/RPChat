@@ -37,11 +37,15 @@ import {
   IGNORED_CAPABILITIES_KEY,
   PACK_ID_PATTERN,
   PACK_README_FILENAME,
+  AVATAR_VIDEO_EXTENSIONS,
+  EXPRESSION_EXTENSIONS,
   assetKindFor,
+  extensionOf,
   folderTagsFor,
   globToRegExp,
   indexAssets,
   inspectPack,
+  isAvatarFile,
   isVoiceProfile,
   joinRelative,
   libraryFileTemplate as packLibraryFileTemplate,
@@ -122,7 +126,10 @@ export function voicePickTitle(engine?: string): string {
 }
 
 const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'apng'];
-const EXPRESSION_EXT = [...IMAGE_EXT, 'webm', 'mp4'];
+/** A character's `avatar`: any image, or an animated webm (the schema's `isAvatarFile`). */
+const AVATAR_EXT = [...IMAGE_EXT, ...AVATAR_VIDEO_EXTENSIONS];
+/** Exactly what the schema accepts for an expression, so a picked file can never fail validation. */
+const EXPRESSION_EXT: string[] = [...EXPRESSION_EXTENSIONS];
 const MEDIA_KINDS = ['image', 'video', 'audio'] as const;
 type MediaKind = (typeof MEDIA_KINDS)[number];
 
@@ -537,9 +544,9 @@ export class EditorService {
   async pickAvatar(key: string, charDir: string): Promise<EditorProject> {
     const { dir } = this.entry(key);
     const ch = await this.characterOf(dir, charDir, key);
-    const [file] = await this.deps.dialogs.openFiles('Choose an avatar image', [{ name: 'Images', extensions: IMAGE_EXT }], false);
+    const [file] = await this.deps.dialogs.openFiles('Choose an avatar image or animation', [{ name: 'Images and webm animations', extensions: AVATAR_EXT }], false);
     if (!file) return this.read(key);
-    if (assetKindFor(file) !== 'image') throw new RpError('INVALID_ARGUMENT', 'The avatar must be an image');
+    if (!isAvatarFile(file)) throw new RpError('INVALID_ARGUMENT', 'The avatar must be an image or a webm animation');
     const rel = await this.copyIntoCharacter(dir, ch.dir, file);
     await this.writers.writeCharacter(dir, ch.dir, { ...ch.definition, avatar: rel }, ch.personaText, ch.behaviours);
     return this.read(key);
@@ -552,8 +559,7 @@ export class EditorService {
     const ch = await this.characterOf(dir, charDir, key);
     const [file] = await this.deps.dialogs.openFiles(`Choose the "${expression}" expression`, [{ name: 'Images and short videos', extensions: EXPRESSION_EXT }], false);
     if (!file) return this.read(key);
-    const kind = assetKindFor(file);
-    if (kind !== 'image' && kind !== 'video') throw new RpError('INVALID_ARGUMENT', 'An expression must be an image or a short video');
+    if (!EXPRESSION_EXT.includes(extensionOf(file))) throw new RpError('INVALID_ARGUMENT', `An expression must be a ${EXPRESSION_EXT.join('/')} file`);
     const rel = await this.copyIntoCharacter(dir, ch.dir, file);
     const set = { ...(ch.definition.avatarSet ?? { expressions: {} }), expressions: { ...(ch.definition.avatarSet?.expressions ?? {}), [expression]: rel } };
     await this.writers.writeCharacter(dir, ch.dir, { ...ch.definition, avatarSet: set }, ch.personaText, ch.behaviours);

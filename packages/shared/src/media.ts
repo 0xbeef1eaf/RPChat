@@ -169,7 +169,7 @@ export type AvatarAnimation = 'bounce' | 'shake' | 'nod' | 'wave' | 'pulse' | 's
 export interface AvatarState {
   visible: boolean;
   expression: string;
-  /** rp-asset:// or loopback URL of the current expression image. */
+  /** rp-asset:// or loopback URL of the current expression: an image, or a `.webm` the page loops muted. */
   imageUrl: string;
   size: number;
   lookAtCursor: boolean;

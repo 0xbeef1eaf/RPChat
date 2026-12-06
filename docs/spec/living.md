@@ -253,7 +253,7 @@ transitions + wake, mood decay/nudge/prompt words, senses line rendering.
   allowlisted; http(s) only; timeout 20 s; `maxBytes`; `rss` via a small RSS/Atom parser; `weather`
   via open-meteo geocoding + forecast), `avatar` (one overlay per character, kind `avatar`, loads
   `media.html` with `avatar-*` commands; expressions from `avatarSet` (fallback: the `avatar` image as
-  `neutral`); `moveTo` animates by re-placing through the backend in steps or via CSS when on the same
+  `neutral`; either may be a `.webm`, played as a muted loop); `moveTo` animates by re-placing through the backend in steps or via CSS when on the same
   monitor; keeps the last state per character in main memory, so `state()` still answers after
   `hide()`, and remembers the avatars that are on screen in `<userData>/data/avatars.json`
   (`AvatarRecord`: character ref, expression, size, `lookAtCursor`, overlay placement — written on
@@ -349,7 +349,9 @@ that voice bugs must be reproduced under Electron, because the addon behaves dif
 
 ## 5. Renderer
 
-- **media.html** gains three page kinds driven by the command type: `avatar` (image with expression
+- **media.html** gains three page kinds driven by the command type: `avatar` (image — or, for a `.webm`
+  expression (`isVideoAvatarUrl`), a muted looping `<video>` started through `startPlayback` so the
+  helper's WebKit gesture refusal is retried, sized from its `videoWidth`/`videoHeight` — with expression
   swap + CSS animations, optional cursor tracking of an `eyes` layer if the image has none: just a
   subtle tilt toward the cursor; speech bubble; click → `avatar-clicked`), `widget` (title bar +
   sandboxed iframe `sandbox="allow-scripts"` with `srcdoc`; parent↔iframe `postMessage`; iframe messages

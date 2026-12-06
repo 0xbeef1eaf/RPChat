@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BehaviourHook, BehaviourTemplate, CharacterDefinition, EditorCharacter, ExampleDialogueTurn, ScriptProblem } from '@rp/shared';
 import { api } from '../../api';
+import { AvatarMedia } from '../../components/common/Avatar';
 import { CodeEditor } from '../../components/common/CodeEditor';
 import { Markdown } from '../../components/common/Markdown';
 import { isValidCharacterId, wordCount } from '../../lib/editor';
@@ -206,12 +207,12 @@ export function CharacterSection({ dir }: CharacterSectionProps) {
       <div className="field" style={{ marginTop: 16 }}>
         <span className="field-label">Avatar</span>
         <div className="avatar-pick">
-          {character.avatarUrl ? <img src={character.avatarUrl} alt="" /> : <span className="expr-thumb row" style={{ justifyContent: 'center' }}>—</span>}
+          {character.avatarUrl ? <AvatarMedia url={character.avatarUrl} /> : <span className="expr-thumb row" style={{ justifyContent: 'center' }}>—</span>}
           <div className="stack" style={{ gap: 4 }}>
             <span className="muted small mono">{def.avatar ?? 'no avatar'}</span>
             <div className="row">
               <button type="button" className="btn btn-sm" onClick={() => pick('avatar')} disabled={busy !== null}>
-                {busy === 'avatar' ? 'Picking…' : 'Pick image…'}
+                {busy === 'avatar' ? 'Picking…' : 'Pick image or webm…'}
               </button>
               {def.avatar ? (
                 <button type="button" className="btn btn-sm btn-ghost" onClick={() => setDef({ avatar: undefined })}>
@@ -340,7 +341,7 @@ export function CharacterSection({ dir }: CharacterSectionProps) {
         <div className="stack" style={{ gap: 6, marginTop: 4 }}>
           {expressions.map(([name, path]) => (
             <div key={name} className="expr-row">
-              {character.expressionUrls?.[name] ? <img className="expr-thumb" src={character.expressionUrls[name]} alt="" style={{ width: 40, height: 40 }} /> : null}
+              {character.expressionUrls?.[name] ? <AvatarMedia className="expr-thumb" url={character.expressionUrls[name]} style={{ width: 40, height: 40 }} /> : null}
               <div className="item-text">
                 <span className="item-title">{name}</span>
                 <span className="item-sub mono">{path}</span>
