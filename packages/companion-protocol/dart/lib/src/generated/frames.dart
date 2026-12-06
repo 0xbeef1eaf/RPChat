@@ -143,6 +143,8 @@ sealed class EventData {
         EventName.calendarAnswer => CalendarAnswerEventData.fromJson(json, path),
         EventName.audioTrack => AudioTrackEventData.fromJson(json, path),
         EventName.audioEnded => AudioEndedEventData.fromJson(json, path),
+        EventName.toyConnected => ToyConnectedEventData.fromJson(json, path),
+        EventName.toyDisconnected => ToyDisconnectedEventData.fromJson(json, path),
       };
 }
 
@@ -272,7 +274,9 @@ enum EventName {
   calendarEdit('calendar-edit'),
   calendarAnswer('calendar-answer'),
   audioTrack('audio-track'),
-  audioEnded('audio-ended');
+  audioEnded('audio-ended'),
+  toyConnected('toy-connected'),
+  toyDisconnected('toy-disconnected');
 
   const EventName(this.wire);
 
@@ -284,7 +288,7 @@ enum EventName {
     for (final v in values) {
       if (v.wire == s) return v;
     }
-    fail(path, 'must be one of button, notify-action, safe-stop, presence, todo-action, geofence, calendar-edit, calendar-answer, audio-track, audio-ended');
+    fail(path, 'must be one of button, notify-action, safe-stop, presence, todo-action, geofence, calendar-edit, calendar-answer, audio-track, audio-ended, toy-connected, toy-disconnected');
   }
 }
 
@@ -384,6 +388,50 @@ enum AudioEndReason {
       if (v.wire == s) return v;
     }
     fail(path, 'must be one of ended, stopped, timeout, error, headphones');
+  }
+}
+
+/// What a phone toy can do (lower-case, like the desktop's Buttplug actuator types).
+enum ToyFeature {
+  vibrate('vibrate'),
+  rotate('rotate'),
+  oscillate('oscillate'),
+  constrict('constrict'),
+  inflate('inflate'),
+  position('position');
+
+  const ToyFeature(this.wire);
+
+  /// The value on the wire.
+  final String wire;
+
+  static ToyFeature fromJson(Object? json, [String path = r'$']) {
+    final s = checkString(json, path);
+    for (final v in values) {
+      if (v.wire == s) return v;
+    }
+    fail(path, 'must be one of vibrate, rotate, oscillate, constrict, inflate, position');
+  }
+}
+
+/// Why a phone toy went away: Bluetooth lost it, the user forgot it or turned it off, Bluetooth is off, or the user switched desktop control off.
+enum ToyLostReason {
+  lost('lost'),
+  forgotten('forgotten'),
+  bluetoothOff('bluetooth-off'),
+  switchedOff('switched-off');
+
+  const ToyLostReason(this.wire);
+
+  /// The value on the wire.
+  final String wire;
+
+  static ToyLostReason fromJson(Object? json, [String path = r'$']) {
+    final s = checkString(json, path);
+    for (final v in values) {
+      if (v.wire == s) return v;
+    }
+    fail(path, 'must be one of lost, forgotten, bluetooth-off, switched-off');
   }
 }
 
@@ -1300,6 +1348,78 @@ final class AudioEndedEventData extends EventData {
   @override
   Map<String, Object?> toJson() => <String, Object?>{
         'playId': playId,
+        'reason': reason.wire,
+      };
+}
+
+/// A paired toy is connected to the phone over Bluetooth and the desktop may use it. Also sent for each connected toy when the phone connects to the desktop.
+final class ToyConnectedEventData extends EventData {
+  const ToyConnectedEventData({required this.id, required this.label, required this.features, this.battery});
+
+  final String id;
+
+  /// The toy's name as the phone shows it, e.g. Lovense Lush.
+  final String label;
+
+  final List<ToyFeature> features;
+
+  final int? battery;
+
+  @override
+  EventName get name => EventName.toyConnected;
+
+  static const _keys = <String>{'id', 'label', 'features', 'battery'};
+  static const _required = <String>{'id', 'label', 'features'};
+
+  factory ToyConnectedEventData.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return ToyConnectedEventData(
+      id: checkString(m['id'], '$path.id', pattern: r'^[a-z0-9-]{1,32}$'),
+      label: checkString(m['label'], '$path.label', minLength: 1, maxLength: 64),
+      features: checkList(m['features'], '$path.features', (e, ep) => ToyFeature.fromJson(e, ep), maxItems: 6),
+      battery: m.containsKey('battery') ? checkInt(m['battery'], '$path.battery', minimum: 0, maximum: 100) : null,
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        'id': id,
+        'label': label,
+        'features': features.map((e) => e.wire).toList(),
+        if (battery != null) 'battery': battery!,
+      };
+}
+
+/// A phone toy the desktop could use went away. Whatever it was playing stopped.
+final class ToyDisconnectedEventData extends EventData {
+  const ToyDisconnectedEventData({required this.id, required this.label, required this.reason});
+
+  final String id;
+
+  /// The toy's name as the phone shows it.
+  final String label;
+
+  final ToyLostReason reason;
+
+  @override
+  EventName get name => EventName.toyDisconnected;
+
+  static const _keys = <String>{'id', 'label', 'reason'};
+  static const _required = <String>{'id', 'label', 'reason'};
+
+  factory ToyDisconnectedEventData.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return ToyDisconnectedEventData(
+      id: checkString(m['id'], '$path.id', pattern: r'^[a-z0-9-]{1,32}$'),
+      label: checkString(m['label'], '$path.label', minLength: 1, maxLength: 64),
+      reason: ToyLostReason.fromJson(m['reason'], '$path.reason'),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        'id': id,
+        'label': label,
         'reason': reason.wire,
       };
 }

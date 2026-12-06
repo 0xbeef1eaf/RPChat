@@ -28,11 +28,14 @@ import '../protocol/transport.dart';
 import '../sensors/phone_sensors.dart';
 import '../store/store.dart';
 import '../todo/todo_model.dart';
+import '../toys/ble.dart';
+import '../toys/toy_manager.dart';
 import '../abilities/audio.dart';
 import '../abilities/capture.dart';
 import '../abilities/focus.dart';
 import '../abilities/overlay.dart';
 import '../abilities/registry.dart';
+import '../abilities/toys.dart';
 import '../abilities/vibrate.dart';
 import '../audio/audio_cache.dart';
 import '../audio/audio_platform.dart';
@@ -136,7 +139,9 @@ class Companion extends ChangeNotifier {
     this.voiceRecorder,
     int Function()? now,
     LocationService? location,
+    BleTransport? ble,
   })  : audio = audio ?? JustAudioPlatform(),
+        toys = ToyManager(ble: ble ?? UniversalBleTransport(), docs: docs),
         chat = ChatModel(docs),
         settings = Settings(docs),
         todo = TodoModel(docs),
@@ -147,6 +152,9 @@ class Companion extends ChangeNotifier {
 
   final SecretStore secrets;
   final DocStore docs;
+
+  /// The toys paired over Bluetooth (Toys screen; the `toys` ability).
+  final ToyManager toys;
   final BlobCache blobs;
   final Notifier notifier;
   final DeviceBridge device;
@@ -225,6 +233,9 @@ class Companion extends ChangeNotifier {
       now: _now,
       capture: captures.take,
       cancelCapture: () => captureUi?.cancel(),
+      toys: toys,
+      // While a toy plays, check the desktop link every few seconds: the toys stop when it drops.
+      onToysPlaying: (playing) => _conn?.fastKeepAlive = playing,
     )),
     guard: drivingGuard,
   );
@@ -290,6 +301,7 @@ class Companion extends ChangeNotifier {
   Future<void> init() async {
     identity = await Identity.load(secrets);
     await settings.load();
+    await _safe(toys.load, null);
     location.enabled = () => settings.location;
     location.onCrossing = _onCrossing;
     await _safe(location.load, null);
@@ -310,6 +322,8 @@ class Companion extends ChangeNotifier {
     blobs.request = _requestBlob;
     await refreshPhoneCaps();
     await calls.start();
+    // Remembered toys connect only while the desktop may use them (else other apps can have them).
+    await _safe(() => toys.setWanted(settings.phoneToys), null);
     await notifier.init(_onTap);
     _subs.add(device.events.listen(_onDeviceEvent, onError: (_) {}));
     _reminders = Timer.periodic(todoReminderCheck, (_) => unawaited(checkTodoReminders()));
@@ -451,6 +465,7 @@ class Companion extends ChangeNotifier {
 
   void _attach(Connection conn) {
     _conn = conn;
+    conn.fastKeepAlive = calls.find<ToysAbility>()?.playing ?? false;
     _subs.add(conn.frames.listen((f) => unawaited(_onFrame(f))));
     _subs.add(conn.phases.listen((ph) => unawaited(_onPhase(conn, ph))));
     _phase = conn.phase;
@@ -465,6 +480,8 @@ class Companion extends ChangeNotifier {
     chat.clearStreams();
     _sentPresence = null;
     _syncRequestId = null;
+    // No desktop, no toys: the dead-man stop.
+    await _safe(() async => calls.find<ToysAbility>()?.linkChanged(false), null);
     notifyListeners();
     await c.stop();
   }
@@ -544,6 +561,8 @@ class Companion extends ChangeNotifier {
   Future<void> _onPhase(Connection conn, ConnectionPhase ph) async {
     if (!identical(conn, _conn)) return;
     _phase = ph;
+    // Down: every toy stops at once (the dead-man stop). Up: the desktop hears which toys are here.
+    await _safe(() async => calls.find<ToysAbility>()?.linkChanged(ph == ConnectionPhase.online), null);
     if (ph != ConnectionPhase.online) {
       uploads.failAll();
       chat.clearStreams();
@@ -1183,6 +1202,22 @@ class Companion extends ChangeNotifier {
     _connect();
   }
 
+  /// Lets the desktop use the toys paired here (off by default). Off stops them and lets them go;
+  /// on connects the remembered ones. The desktop learns the new ability list at once.
+  Future<void> setPhoneToys(bool on) async {
+    await settings.update(phoneToys: on);
+    if (!on) await _safe(() async => calls.find<ToysAbility>()?.stopAll(), null);
+    await _safe(() => toys.setWanted(on), null);
+    await _offerAbilitiesAgain();
+  }
+
+  /// The phone's own toy caps. Lower ones stop what plays (it was started under the old ones).
+  Future<void> setToyCaps({double? maxStrength, int? maxMs}) async {
+    final tighter = (maxStrength != null && maxStrength < settings.toysMaxStrength) || (maxMs != null && maxMs < settings.toysMaxMs);
+    await settings.update(toysMaxStrength: maxStrength, toysMaxMs: maxMs);
+    if (tighter) await _safe(() async => calls.find<ToysAbility>()?.stopAll(), null);
+  }
+
   /// Audio from the desktop. Switching it off stops what plays.
   Future<void> setPhoneAudio(bool on) async {
     await settings.update(phoneAudio: on);
@@ -1216,6 +1251,7 @@ class Companion extends ChangeNotifier {
     unawaited(_navigation.close());
     location.dispose();
     unawaited(blobs.close());
+    toys.dispose();
     super.dispose();
   }
 }

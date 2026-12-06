@@ -5,6 +5,7 @@ import '../sensors/phone_sensors.dart';
 import 'common.dart';
 import 'location_settings.dart';
 import 'phone_actions_settings.dart';
+import 'toys_screen.dart';
 
 String _drivingText(bool on, DrivingMode mode) {
   const base = 'While you drive, the phone refuses toys, vibration, overlays and audio.';
@@ -141,6 +142,7 @@ class SettingsScreen extends StatelessWidget {
             ),
             const Divider(),
             PhoneActionsSettings(core: core),
+            ToysSettingsTile(core: core),
             const Divider(),
             ListTile(
               title: const Text('Desktop'),

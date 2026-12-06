@@ -27,6 +27,7 @@ import { CryptoHandler, CryptoService } from './capabilities/crypto.js';
 import { WebcamHandler } from './capabilities/webcam.js';
 import { ToysHandler } from './capabilities/toys.js';
 import { ToyEngine, findToyEngineBinary } from './capabilities/toy-engine.js';
+import { ToysRouter, tagDesktopToyEvent } from './capabilities/toys-router.js';
 import { TodoHandler, TodoStore } from './capabilities/todo.js';
 import { TodoPhoneSync } from './companion/todo-sync.js';
 import { MessagingHandler, fetchTelegramChats } from './capabilities/messaging.js';
@@ -143,8 +144,8 @@ export interface AppServices {
   ownCalendars: OwnCalendarStore;
   /** The http URL the loopback server serves an own calendar at. */
   ownCalendarUrl(token: string): string;
-  /** `sdk.toys` (built-in engine or Intiface): `stopAll()` is the global stop (tray, Settings, quit, resets, uninstall). */
-  toys: ToysHandler;
+  /** `sdk.toys` (built-in engine or Intiface on the desktop, and the phone's Bluetooth toys): `stopAll()` is the global stop (tray, Settings, quit, resets, uninstall, the phone's Stop). */
+  toys: ToysRouter;
   /** Replies from the user's phone in each character's own Telegram thread (telegram-inbox.ts). */
   telegram: TelegramInbox;
   /** `sdk.todo`: each character's to-do list (userData/todo); cleared on reset and uninstall like `secrets`. */
@@ -623,12 +624,14 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   // If the app goes down without dispose() (a crash in main), do not leave the engine holding the
   // toy's Bluetooth link; the pid file catches what this cannot (SIGKILL of the app).
   process.once('exit', () => toyEngine.killNow());
-  const toys = new ToysHandler({
+  const intiface = new ToysHandler({
     settings: async () => (await settingsOf()).toys,
     engine: toyEngine,
-    emit,
+    emit: (event) => emit(tagDesktopToyEvent(event)),
     logger,
   });
+  // `sdk.toys` with `{ device }`: the Intiface toys above and the toys paired with the phone companion.
+  const toys = new ToysRouter({ desktop: intiface, settings: async () => (await settingsOf()).toys, gateway: () => companion, emit, logger });
   // `sdk.location`: the phone's location and geofences, through the companion's `location` ability.
   const location = new LocationHandler({
     call: (device, ability, method, args, timeoutMs) => {
@@ -1210,6 +1213,8 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     },
     logger,
   });
+  // Phone toys: "toy-connected"/"toy-disconnected" from the phones, and "phone toy lost" when one drops.
+  toys.attach(companion);
   calendarSync = new CalendarSync({
     store: ownCalendars,
     devices: () => companion?.onlineWith(CALENDAR_ABILITY) ?? [],

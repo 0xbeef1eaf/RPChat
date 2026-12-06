@@ -18,6 +18,7 @@ import '../media/media.dart';
 import '../notify/notices.dart';
 import '../store/store.dart';
 import '../todo/todo_model.dart';
+import '../toys/toy_manager.dart';
 import 'ability.dart';
 import 'alarm.dart';
 import 'audio.dart';
@@ -29,6 +30,7 @@ import 'location.dart';
 import 'notifications.dart';
 import 'overlay.dart';
 import 'todo.dart';
+import 'toys.dart';
 import 'vibrate.dart';
 import 'wallpaper.dart';
 
@@ -56,6 +58,8 @@ class AbilityContext {
     this.headphones,
     required this.capture,
     this.cancelCapture,
+    this.toys,
+    this.onToysPlaying,
   });
 
   final Notifier notifier;
@@ -101,6 +105,12 @@ class AbilityContext {
 
   /// Closes the camera screen of a capture in progress (Stop, or photo requests switched off).
   final void Function()? cancelCapture;
+
+  /// The toys paired over Bluetooth. Null: no `toys` ability.
+  final ToyManager? toys;
+
+  /// A toy started playing (true) or everything stopped (false).
+  final void Function(bool playing)? onToysPlaying;
 }
 
 List<Ability> buildAbilities(AbilityContext ctx) => [
@@ -114,6 +124,16 @@ List<Ability> buildAbilities(AbilityContext ctx) => [
       NotificationsAbility(notifier: ctx.notifier, on: () => ctx.settings.desktopNotifications, avatarFor: ctx.avatarFor),
       OverlayAbility(phone: ctx.phone, caps: ctx.phoneCaps, on: () => ctx.settings.phoneOverlay, drivingGuard: ctx.drivingGuard, fetchBlob: ctx.fetchBlob),
       TodoAbility(model: ctx.todo),
+      if (ctx.toys case final toys?)
+        ToysAbility(
+          toys: toys,
+          on: () => ctx.settings.phoneToys,
+          caps: () => ToyCaps(ctx.settings.toysMaxStrength, ctx.settings.toysMaxMs),
+          drivingGuard: ctx.drivingGuard,
+          sendEvent: ctx.sendEvent,
+          onPlayingChanged: ctx.onToysPlaying,
+          now: ctx.now,
+        ),
       VibrateAbility(phone: ctx.phone, caps: ctx.phoneCaps, on: () => ctx.settings.phoneVibrate, maxMs: () => ctx.settings.vibrateMaxMs, drivingGuard: ctx.drivingGuard),
       WallpaperAbility(
           phone: ctx.phone,

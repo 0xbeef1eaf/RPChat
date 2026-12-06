@@ -346,6 +346,7 @@ export class CompanionGateway {
    */
   private readonly shared = new Map<string, SharedBlob>();
   private readonly eventListeners = new Set<(event: PhoneEvent) => void>();
+  private readonly connectionListeners = new Set<(device: { id: string; name: string }, online: boolean) => void>();
   private pairingCode: PairingCode | undefined;
   private key: KeyPair | undefined;
   private tailscale: string | null = null;
@@ -723,6 +724,25 @@ export class CompanionGateway {
     return () => this.eventListeners.delete(listener);
   }
 
+  /**
+   * Hears a phone come online (after its hello) and drop off. Returns the unsubscribe. The phone
+   * toys use it to report "phone toy lost" the moment the phone goes away.
+   */
+  onConnectionChange(listener: (device: { id: string; name: string }, online: boolean) => void): () => void {
+    this.connectionListeners.add(listener);
+    return () => this.connectionListeners.delete(listener);
+  }
+
+  private connectionChanged(device: { id: string; name: string }, online: boolean): void {
+    for (const l of this.connectionListeners) {
+      try {
+        l({ id: device.id, name: device.name }, online);
+      } catch (err) {
+        this.deps.logger.warn('[companion] a connection listener failed', err);
+      }
+    }
+  }
+
   // ---- blob offers --------------------------------------------------------------------
 
   /**
@@ -928,6 +948,7 @@ export class CompanionGateway {
         call.reject(new RpError('CAPABILITY_FAILED', `${conn.device!.name} went offline before answering`, { reason: 'device-offline', lastSeen: new Date(this.now()).toISOString() }));
       }
       this.changed();
+      this.connectionChanged(conn.device!, false);
     }
   }
 
@@ -1105,6 +1126,7 @@ export class CompanionGateway {
       if (this.now() - conn.lastFrameAt >= this.timing.idleMs) conn.bye('idle', CLOSE_CODES.normal);
     });
     this.changed();
+    this.connectionChanged(conn.device!, true);
     try {
       this.deps.onDeviceReady?.(device.id);
     } catch (err) {

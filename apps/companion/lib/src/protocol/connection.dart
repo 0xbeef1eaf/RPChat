@@ -79,6 +79,8 @@ class ConnectionTimings {
     this.pingInterval = const Duration(seconds: 25),
     this.pongTimeout = const Duration(seconds: 10),
     this.slowRetry = const Duration(seconds: 60),
+    this.fastPingInterval = const Duration(seconds: 5),
+    this.fastPongTimeout = const Duration(seconds: 5),
   });
   final Duration connectTimeout;
   final Duration handshakeTimeout;
@@ -87,6 +89,11 @@ class ConnectionTimings {
   final Duration pingInterval;
   final Duration pongTimeout;
   final Duration slowRetry;
+
+  /// While [Connection.fastKeepAlive] is on (a toy plays): ping this often, and give up on the
+  /// link after this long without an answer, so a silent drop stops the toys within seconds.
+  final Duration fastPingInterval;
+  final Duration fastPongTimeout;
 }
 
 /// Where to connect: the desktop's static key and its endpoints, best first.
@@ -189,6 +196,17 @@ class Connection {
 
   /// Reconnects now if waiting in backoff (the app came to the front, the network changed).
   void kick() => _wake?.complete();
+
+  bool _fast = false;
+
+  /// Check the link every few seconds instead of every 25 (`ConnectionTimings.fastPingInterval`).
+  /// On while a toy plays: the toys stop when the link drops, so the drop must be noticed fast.
+  bool get fastKeepAlive => _fast;
+  set fastKeepAlive(bool on) {
+    if (_fast == on) return;
+    _fast = on;
+    _session?.rearmPing();
+  }
 
   /// Closes the connection. With [bye], tells the desktop first.
   Future<void> stop({ByeReason? bye}) async {
@@ -411,16 +429,22 @@ class _Session {
     return _RunResult(bye: _bye, closeCode: sock!.closeCode, wasOnline: _wasOnline);
   }
 
+  /// The keep-alive speed changed: re-arm the next ping (a pong already awaited keeps its timer).
+  void rearmPing() {
+    if (_wasOnline && !_closing && !(_pongTimer?.isActive ?? false)) _armPing();
+  }
+
   void _armPing() {
     _pingTimer?.cancel();
-    _pingTimer = Timer(c.timings.pingInterval, () async {
+    final t = c.timings;
+    _pingTimer = Timer(c._fast && t.fastPingInterval < t.pingInterval ? t.fastPingInterval : t.pingInterval, () async {
       try {
         await transmit(c.outbox.send(PingFrame(seq: 0, time: c._now())), c.outbox.state());
       } on Object {
         return;
       }
       _pongTimer?.cancel();
-      _pongTimer = Timer(c.timings.pongTimeout, () => close(CloseCodes.normal));
+      _pongTimer = Timer(c._fast && t.fastPongTimeout < t.pongTimeout ? t.fastPongTimeout : t.pongTimeout, () => close(CloseCodes.normal));
     });
   }
 

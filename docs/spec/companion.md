@@ -4,7 +4,8 @@ Status: **M1 desktop side built** (the gateway, pairing, chat sync, routing, `pr
 notifications on the phone, `safe-stop`; see "What M1 built" at the end). **Location built** (M2:
 `sdk.location`, geofences; see "What M2 built: location"). **Phone sensors built**
 (presence driving / on a call / headphones / screen, the driving guard, health; see "What the phone
-sensors built"). The rest is design. Covers
+sensors built"). **Phone toys built** (`sdk.toys` with `{ device: "phone" }`, Lovense over BLE in
+the app; see "Toys on the phone"). The rest is design. Covers
 requests 35 (the companion), 36 (character threads) and 37
 (`sdk.todo`) from the Velvet pack's `docs/sandbox-requests.md`. Round 2 (PRs #144–#151) shaped
 its APIs so this can be added without changing pack code; the "Round 2 hooks" section lists where.
@@ -277,7 +278,7 @@ next).
 
 | Ability | API | Notes |
 |---|---|---|
-| Toys over the phone's Bluetooth | `sdk.toys.*({ device: "phone" })` | the companion embeds a Buttplug client and enforces its own caps. **Desktop toys no longer need this:** the desktop pairs Bluetooth toys itself (built-in engine, Settings → Toys); Intiface Central's mobile app as an external server over Tailscale remains possible under Advanced. |
+| Toys over the phone's Bluetooth | `sdk.toys.*({ device: "phone" })` | **built** ("Toys on the phone" below); the companion talks to the toys itself over BLE (Lovense first, one class per brand), no Intiface on the phone; the desktop's caps go with every call and the phone enforces its own on top; patterns stop when the desktop link drops. **Desktop toys no longer need Intiface either:** the desktop pairs Bluetooth toys itself (built-in engine, Settings → Toys); an external Intiface server remains possible under Advanced. |
 | Camera with trusted time and place | `sdk.phone.capture({ kind: "photo" \| "video", seconds?, facing?: "front" \| "back", overlay? })` | **Built (M2).** Taken in-app only, never from the gallery; `overlay` is text shown in the viewfinder (§6.2); returns a home asset plus `{ takenAt, location?, device, verified: true }` |
 | Location now (**built**) | `sdk.location.current({ device: "phone", round? })` | `round: 3` (the default) rounds to about 100 m **on the phone**, before anything leaves it; coordinates go to the calling code only, never into the transcript |
 | Distance (**built**) | `sdk.location.distanceFrom("home" \| "here" \| geofenceId)` | km rounded to 0.1, computed on the phone; no coordinates leave it |
@@ -818,3 +819,48 @@ device id or name).
 - **Background.** Playback runs in the app's engine, which the "Connected" foreground service keeps
   alive with the screen off. Its Stop action stops the audio. With the background connection switched
   off, Android may end playback when it closes the app.
+
+## Toys on the phone (built)
+
+Toys paired with the phone over Bluetooth, driven by the same `sdk.toys` as the desktop's Intiface
+toys. No Intiface, Buttplug engine or other app runs on the phone.
+
+- **API** (`sdk.toys` 1.1.0). `list`, `vibrate`, `pattern`, `stop` and `status` take `device`:
+  left out, every toy in both places; `"desktop"` or a `bp:` id, Intiface only; `"phone"`, a paired
+  phone's id or name, or a `phone:<id>` id, the phone only; any other text, toys whose name contains
+  it, in both places. Every toy carries `transport: 'desktop' | 'phone'` (phone toys also `device`,
+  the phone's name, and `battery?`). `stop("bp:0")` still works; `stop({ device })` is new.
+  Without a device, a part that fails while another plays is reported in `skipped` (`{ transport,
+  device?, reason, message }`), e.g. the phone while driving; when every part fails, the call throws.
+  `status()` merges both: `connected` is true when either can play, plus `desktop` and `phones[]`
+  (each with the caps that really apply there: the stricter of both).
+- **Desktop** (`apps/desktop/src/main/capabilities/toys-router.ts`): `ToysRouter` is the `toys`
+  module. It wraps `ToysHandler` (Intiface, unchanged) and calls the phone's `toys` ability through
+  `CompanionGateway.call`. The Settings caps go with every phone `vibrate`/`pattern`. `stopAll()`
+  (tray "Stop all toys", Settings, quit, resets, uninstall, the phone's Stop) stops the phones' toys
+  too; tighter caps in Settings stop what the phones play. The gateway refuses `toys.vibrate` and
+  `toys.pattern` while the phone reports driving; `list`, `status` and `stop` stay allowed
+  (`DRIVING_ALLOWED_METHODS` now includes `list`).
+- **Events.** `toy-connected` / `toy-disconnected` gain `transport`; Intiface's keep their fields.
+  Phone ones carry `device` and `devices` (with `phone:` ids). The phone sends `toy-connected` and
+  `toy-disconnected` events (protocol README); the desktop drops ones older than 2 minutes, and raises
+  one `toy-disconnected` with `reason: 'phone-offline'` when a phone with toys drops off.
+  `CompanionGateway.onConnectionChange` tells it.
+- **Phone** (`apps/companion/lib/src/toys/`, `abilities/toys.dart`, `ui/toys_screen.dart`):
+  - The Toys screen scans, pairs, remembers (encrypted documents), tries and forgets toys, and holds
+    the switch **Let the desktop use these toys** (off by default; `hello` offers `toys` only while it
+    is on, and only then does the phone keep the toys connected) and the phone's caps (strength
+    5–100 %, longest run 30 s – 60 min, default 100 % and 10 min).
+  - `ToyProtocol` is one class per brand. `LovenseProtocol`: names `LVS-…`, the Nordic UART service
+    or `xx300001-00yy-4bd4-bbd5-a6920e4c5653`; `Vibrate:N;` (N = 0..20), `Battery;`, `DeviceType;`.
+  - BLE is `universal_ble` 3.1.0 (BSD-3), pinned, behind `BleTransport`. flutter_blue_plus was not
+    used: it moved to a non-OSI licence that needs a paid licence for companies. 3.1.0 is the newest
+    version whose Linux dependency (`bluez` → `dbus ^0.7`) agrees with `geolocator_linux`.
+  - The ability plays patterns on timers, under the stricter caps, and stops on Stop, on switching
+    off, on lower phone caps, and at once when the connection leaves `online` (the dead-man stop).
+    While a toy plays, the connection pings every 5 s with a 5 s pong timeout
+    (`Connection.fastKeepAlive`), so a silent drop stops the toys within about 10 s instead of 35.
+  - Android 12+: `BLUETOOTH_SCAN` (`neverForLocation`) and `BLUETOOTH_CONNECT`, asked on the first
+    scan; iOS: `NSBluetoothAlwaysUsageDescription`.
+- **Not built:** other brands, rotation and other Lovense features (Nora's rotate, Max's air), and
+  toys from the background on iOS (BLE stops when the app leaves the screen there).
