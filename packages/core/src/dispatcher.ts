@@ -46,10 +46,16 @@ const ASSET_ARG_METHODS: Record<string, { kinds: readonly AssetKind[]; home: boo
   'media.playVideo': { kinds: ['video'], home: true, remote: true },
   'media.playAudio': { kinds: ['audio'], home: true, remote: true },
   'media.overlay': { kinds: ['image', 'video'], home: true, remote: true },
+  'media.analyze': { kinds: ['audio', 'video'], home: true, remote: true },
   'wallpaper.set': { kinds: ['image'], home: false, remote: false },
   // A plain path that is not in the pack is looked for in the character home (a photo the user dropped there).
   'vision.look': { kinds: ['image', 'video'], home: true, remote: true, homeFallback: true },
   'vision.meta': { kinds: ['image'], home: true, remote: true, homeFallback: true },
+};
+
+/** Calls whose first argument is a list of assets, each normalised like an `ASSET_ARG_METHODS` argument. */
+const ASSET_LIST_ARG_METHODS: Record<string, { kinds: readonly AssetKind[]; home: boolean; remote: boolean; max: number }> = {
+  'media.playPlaylist': { kinds: ['audio'], home: true, remote: true, max: 200 },
 };
 
 /** "an image", "an image or video" — for the message naming what a method accepts. */
@@ -266,38 +272,26 @@ export class CapabilityDispatcher implements CapabilityInvoker {
   }
 
   /**
-   * Asset arguments (`media.showImage/playVideo/playAudio/overlay`, `wallpaper.set`) become validated
+   * Asset arguments (`media.showImage/playVideo/playAudio/overlay/analyze`, each item of `media.playPlaylist`, `wallpaper.set`) become validated
    * path strings of one of the kinds the method takes: pack-root-relative, or `home:<path>` for a file
    * in the character's home directory where the method takes one. Handle arguments (`media.close/update`)
    * become the handle's id string. Everything else passes through unchanged.
    */
   private normaliseArgs(context: ActionContext, module: string, method: string, args: Json[]): Json[] {
     const key = `${module}.${method}`;
+    const list = ASSET_LIST_ARG_METHODS[key];
+    if (list) {
+      const items = args[0];
+      if (!Array.isArray(items) || items.length === 0) throw new RpError('INVALID_ARGUMENT', `sdk.${key} needs a non-empty array of assets`);
+      if (items.length > list.max) throw new RpError('INVALID_ARGUMENT', `sdk.${key} takes at most ${list.max} assets (got ${items.length})`);
+      const out = [...args];
+      out[0] = items.map((item) => this.normaliseAsset(context, key, list, item));
+      return out;
+    }
     const wanted = ASSET_ARG_METHODS[key];
     if (wanted) {
-      const pack = this.packs?.tryGetLoaded(context.packId);
-      if (!pack) throw new RpError('NOT_FOUND', `Pack "${context.packId}" is not installed`, { packId: context.packId });
-      const coerce = (arg: unknown) => coerceAssetArg(pack, arg, { home: wanted.home, ...(wanted.remote && this.remote ? { remote: this.remote } : {}), call: `sdk.${key}` });
-      let ref: ReturnType<typeof coerceAssetArg>;
-      try {
-        ref = coerce(args[0]);
-      } catch (err) {
-        const plain = typeof args[0] === 'string' && parseAssetSource(args[0]).source === 'pack';
-        if (!wanted.homeFallback || !plain || !(err instanceof RpError) || err.code !== 'NOT_FOUND') throw err;
-        ref = coerce(homeAsset(args[0] as string));
-      }
-      if (!wanted.kinds.includes(ref.kind)) {
-        throw new RpError('INVALID_ARGUMENT', `sdk.${key} needs ${kindPhrase(wanted.kinds)} asset; "${ref.path}" is ${ref.kind}`, {
-          path: ref.path,
-          kind: ref.kind,
-        });
-      }
-      // The handler tells the roots apart by the `home:`/`remote:` prefix, so a pack path may not wear one.
-      if (ref.source !== 'home' && ref.source !== 'remote' && (ref.path.startsWith(HOME_ASSET_PREFIX) || ref.path.startsWith(REMOTE_ASSET_PREFIX))) {
-        throw new RpError('INVALID_ARGUMENT', `sdk.${key} cannot take "${ref.path}": a pack path may not start with "${HOME_ASSET_PREFIX}" or "${REMOTE_ASSET_PREFIX}", which name a file in the character home and a remote media item`, { path: ref.path });
-      }
       const out = [...args];
-      out[0] = ref.source === 'home' ? homeAsset(ref.path) : ref.source === 'remote' ? `${REMOTE_ASSET_PREFIX}${ref.path}` : ref.path;
+      out[0] = this.normaliseAsset(context, key, wanted, args[0]);
       return out;
     }
     if (HANDLE_ARG_METHODS.has(key)) {
@@ -316,5 +310,31 @@ export class CapabilityDispatcher implements CapabilityInvoker {
       return out;
     }
     return args;
+  }
+
+  /** One asset argument as the handler takes it: a pack path, `home:<path>` or `remote:<path>`, of a kind `wanted` allows. */
+  private normaliseAsset(context: ActionContext, key: string, wanted: { kinds: readonly AssetKind[]; home: boolean; remote: boolean; homeFallback?: boolean }, arg: unknown): string {
+    const pack = this.packs?.tryGetLoaded(context.packId);
+    if (!pack) throw new RpError('NOT_FOUND', `Pack "${context.packId}" is not installed`, { packId: context.packId });
+    const coerce = (value: unknown) => coerceAssetArg(pack, value, { home: wanted.home, ...(wanted.remote && this.remote ? { remote: this.remote } : {}), call: `sdk.${key}` });
+    let ref: ReturnType<typeof coerceAssetArg>;
+    try {
+      ref = coerce(arg);
+    } catch (err) {
+      const plain = typeof arg === 'string' && parseAssetSource(arg).source === 'pack';
+      if (!wanted.homeFallback || !plain || !(err instanceof RpError) || err.code !== 'NOT_FOUND') throw err;
+      ref = coerce(homeAsset(arg as string));
+    }
+    if (!wanted.kinds.includes(ref.kind)) {
+      throw new RpError('INVALID_ARGUMENT', `sdk.${key} needs ${kindPhrase(wanted.kinds)} asset; "${ref.path}" is ${ref.kind}`, {
+        path: ref.path,
+        kind: ref.kind,
+      });
+    }
+    // The handler tells the roots apart by the `home:`/`remote:` prefix, so a pack path may not wear one.
+    if (ref.source !== 'home' && ref.source !== 'remote' && (ref.path.startsWith(HOME_ASSET_PREFIX) || ref.path.startsWith(REMOTE_ASSET_PREFIX))) {
+      throw new RpError('INVALID_ARGUMENT', `sdk.${key} cannot take "${ref.path}": a pack path may not start with "${HOME_ASSET_PREFIX}" or "${REMOTE_ASSET_PREFIX}", which name a file in the character home and a remote media item`, { path: ref.path });
+    }
+    return ref.source === 'home' ? homeAsset(ref.path) : ref.source === 'remote' ? `${REMOTE_ASSET_PREFIX}${ref.path}` : ref.path;
   }
 }

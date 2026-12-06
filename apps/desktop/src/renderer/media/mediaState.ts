@@ -13,7 +13,7 @@ import type {
   MediaWindowEvent,
   OverlayOptions,
   OverlayUpdate,
-  PlayAudioOptions,
+  AudioPageOptions,
   PlayVideoOptions,
   ShowImageOptions,
 } from '@rp/shared';
@@ -23,7 +23,7 @@ import { applyWidgetCommand, drainWidgetOutbox, isWidgetCommand, validateWidgetM
 export type MediaEntry =
   | { id: MediaItemId; kind: 'image'; url: string; options: ShowImageOptions }
   | { id: MediaItemId; kind: 'video'; url: string; options: PlayVideoOptions }
-  | { id: MediaItemId; kind: 'audio'; url: string; options: PlayAudioOptions };
+  | { id: MediaItemId; kind: 'audio'; url: string; options: AudioPageOptions };
 
 /** A screen-filling, click-through image/video surface (`sdk.media.overlay`). */
 export interface FullscreenEntry {

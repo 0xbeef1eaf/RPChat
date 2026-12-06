@@ -33,6 +33,8 @@ interface AssetRef {
   readonly tags: readonly string[];
   /** The pack author's (or the remote source's) one-line description of this asset, if any. */
   readonly description?: string;
+  /** Tempo in beats per minute, when the pack author set one in media.json (pack audio/video only). */
+  readonly bpm?: number;
 }
 
 /** A tag in use in the pack, with how many assets carry it and what the author says it means. */
@@ -342,6 +344,9 @@ interface CalendarEvent {
  * wait its turn reached the front of its queue and opened; filter { mediaId?, asset? });
  * 'media-closed' { mediaId, asset, packId, kind, reason } (an item
  * went away: reason 'click' | 'timeout' | 'ended' | 'api' | 'error'; filter { mediaId?, asset?, reason? });
+ * 'media-track' { playlistId, index, asset, mediaId, count } (a track of your sdk.media playlist started;
+ * filter { playlistId?, index?, asset? }); 'media-playlist-ended' { playlistId, reason } (your playlist is over:
+ * reason 'ended' | 'stopped' | 'error'; filter { playlistId?, reason? });
  * 'guard-attempt' { kind: 'ipc' | 'config' | 'signal' | 'ptrace' | 'exec', target, command, pid, blocked } (the
  * session guard on Linux saw the user's own terminal, keybind or picker try to reach the compositor/shell IPC,
  * edit the wallpaper config or kill/trace rpchat; blocked only in enforce mode; filter { kind?, target?, command?, blocked? });
@@ -395,6 +400,8 @@ type HostEventName =
   | 'media-clicked'
   | 'media-started'
   | 'media-closed'
+  | 'media-track'
+  | 'media-playlist-ended'
   | 'guard-attempt'
   | 'vt-changed'
   | 'message-received'

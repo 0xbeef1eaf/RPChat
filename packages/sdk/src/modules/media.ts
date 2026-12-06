@@ -2,12 +2,49 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const mediaModule: CapabilityModuleSpec = {
   id: 'media',
-  version: '1.7.0',
+  version: '1.8.0',
   title: 'Media playback',
-  summary: 'Show images and play video/audio from the pack or your own home folder in an overlay window on the user\'s screen, or wash one over whole screens.',
+  summary: 'Show images and play video/audio from the pack or your own home folder in an overlay window on the user\'s screen, or wash one over whole screens; play pack audio as a playlist; control the user\'s own media player.',
   permission: 'pack',
   apiTypeName: 'MediaApi',
-  typings: `/**
+  typings: `/** A command for the user's own media player (sdk.media.control). */
+interface MediaControlRequest {
+  /** play, pause, toggle (play/pause), next, previous, or volume (needs value). */
+  action: "play" | "pause" | "toggle" | "next" | "previous" | "volume";
+  /** Only for volume: the player's volume from 0 to 1. */
+  value?: number;
+}
+
+/** Options for sdk.media.playPlaylist. */
+interface PlaylistOptions {
+  /** Overlap this many ms between tracks: the next fades in while the current one fades out (0..12000, default 0: back to back). */
+  crossfadeMs?: number;
+  /** Start again at the first track after the last (default false). */
+  loop?: boolean;
+  /** Volume of every track, 0..1. */
+  volume?: number;
+}
+
+/** A playing playlist. Its tracks are ordinary audio items: sdk.media.list() shows the current one. */
+interface PlaylistHandle {
+  id: string;
+  /** How many tracks it has. */
+  count: number;
+  /** The media id of the first track. */
+  mediaId?: string;
+}
+
+/** What sdk.media.analyze knows about an audio or video asset. */
+interface MediaAnalysis {
+  asset: string;
+  kind: "audio" | "video";
+  /** Length in ms, read from the file; null when it cannot be read. */
+  durationMs: number | null;
+  /** Beats per minute from the pack's media.json; null when the author set none. Never guessed from the sound. */
+  bpm: number | null;
+}
+
+/**
  * Show your media on the user's screen. Images and videos open in a frameless overlay
  * window whose monitor, placement, stacking layer, opacity and click-through you control
  * through OverlayOptions; audio plays without a window. What you may show is a pack asset or a
@@ -92,24 +129,62 @@ interface MediaApi {
   closeAll(): Promise<void>;
   /** Media items this character has open/playing, then the ones still waiting their turn. */
   list(): Promise<MediaHandle[]>;
+  /**
+   * Play audio assets one after another. Resolves once the first track starts. You have one playlist
+   * at a time: a new one stops the old one. Each track that starts raises 'media-track'
+   * { playlistId, index, asset, mediaId, count }; the end raises 'media-playlist-ended' { playlistId, reason }.
+   * @param assets Up to 200 audio assets (AssetRefs, pack paths or "home:<path>").
+   * @param options crossfadeMs, loop, volume.
+   * @returns The playlist; pass its id to stopPlaylist.
+   * @example const songs = await sdk.pack.findAssets({ tags: ["dance"] }); await sdk.media.playPlaylist(songs, { crossfadeMs: 3000, loop: true });
+   */
+  playPlaylist(assets: Array<AssetRef | string>, options?: PlaylistOptions): Promise<PlaylistHandle>;
+  /**
+   * Stop your playlist and the track it is playing.
+   * @param playlist Only stop it if it is this one (a PlaylistHandle or its id).
+   * @returns true when a playlist was stopped.
+   */
+  stopPlaylist(playlist?: PlaylistHandle | string): Promise<boolean>;
+  /**
+   * Length and tempo of an audio or video asset. The length is read from the file; the bpm only comes
+   * from the pack's media.json (the "bpm" field of an entry) — nothing listens to the beat.
+   * @example const a = await sdk.media.analyze("media/audio/drill.mp3"); const beatMs = a.bpm ? 60000 / a.bpm : 500;
+   */
+  analyze(asset: AssetRef | string): Promise<MediaAnalysis>;
+  /**
+   * Control the user's own media player (Spotify, a browser tab, mpv… — whatever plays; MPRIS through
+   * playerctl on Linux). Resolves with what plays afterwards, or null when that is unknown.
+   * Throws NOT_FOUND when no player is running.
+   * @example await sdk.media.control({ action: "pause" });
+   * @example const np = await sdk.media.control({ action: "next" }); // np?.title is the new song
+   * @example await sdk.media.control({ action: "volume", value: 0.3 });
+   */
+  control(request: MediaControlRequest): Promise<NowPlaying | null>;
+  /**
+   * Open a media link in the app that handles it: a "spotify:" URI (spotify:playlist:…, spotify:track:…)
+   * or an https link to Spotify, Apple Music, YouTube Music, SoundCloud, Tidal, Deezer, Amazon Music or
+   * Bandcamp. Nothing else is opened (use sdk.browser.open for web pages).
+   * @example await sdk.media.openUri("spotify:playlist:37i9dQZF1DX4sWSpwq3LiO");
+   */
+  openUri(uri: string): Promise<void>;
 }`,
   docs: `Show pictures, play video or audio from the pack (or your home folder) in a small overlay on the user's screen. Available unless the user switched \`media\` off under Settings → Permissions.
 
 - Pass a pack-relative path (or an \`AssetRef\`); files must exist in the pack — check the asset list in your prompt or use \`sdk.pack.listAssets\`.
 - Your own home folder works the same way: \`"home:<path>"\` (\`sdk.files.list\` names what is in there) or an \`AssetRef\` with \`source: 'home'\`, so an \`sdk.webcam\` capture goes on screen without a detour through the pack. A home file that is not there throws NOT_FOUND. Nothing else on the disk can be shown, and \`sdk.wallpaper.set\` still takes pack assets only. The \`source: 'remote'\` refs \`sdk.mediaSources.search\` returns (where that module exists) work too; the first show of one waits for its download.
 - Images stay open until \`durationMs\` elapses or you \`close()\` them; videos close on end by default. \`playVideo\` and \`playAudio\` take a \`durationMs\` too: the item stops after that long even mid-playback (reported as \`timeout\`), and with \`loop: true\` it fills exactly that time. Without \`durationMs\` the user can click an overlay away; with one it is theirs for that long, so keep timed overlays short and out of the way. Do not open many overlays at once — \`closeAll()\` before showing something new if the screen is getting busy.
-- Playback calls resolve when playback starts, not when it finishes; do not wait for the end inside an action (schedule a timer instead if you need to react later).
+- Playback calls resolve when playback starts, not when it finishes; do not wait for the end inside an action (schedule a timer instead if you need to react later). Keep a handle in session state if you want to close it in a later action: \`await sdk.state.session.set("song", handle.id)\`.
 - The user can limit how many images, videos and sounds may run at once, each kind separately. Asking for more does not fail and does not block: the call returns a handle with \`state: 'queued'\` and that item opens by itself the moment one of its kind goes away, raising \`media-started\` \`{ mediaId, asset, packId, kind }\`. So three videos with a limit of one play one after another, in the order you asked for them. \`close()\` on a queued handle takes it out of the queue (reported as \`media-closed\`), and \`update()\` on one changes how it will open. Only when the queue is full as well is the call refused, with CAPABILITY_FAILED.
-- Keep a handle in session state if you want to close it in a later action: \`await sdk.state.session.set("song", handle.id)\`.
 - Placement: \`monitor\` ('primary', 'cursor', an index or a name from \`sdk.display.monitors()\`), an anchor \`position\`, or exact \`x\`/\`y\` (fractions 0..1 or px). With none of these each window lands on a random monitor at a random spot that stays fully on it, so you do not need to place things unless it matters ('primary' or 'cursor' pin the monitor). Size works the same way: without \`width\`/\`height\` each image or video is drawn a random size between 5% and 50% of the monitor, keeping its aspect ratio; give \`width\` (and optionally \`height\` as a cap) when the size matters. \`layer\` picks stacking: 'top' (default) or 'overlay' float above windows; 'bottom' sits behind windows but above the wallpaper (use it for ambient art); 'background' shares the wallpaper's layer and is usually hidden by the wallpaper daemon. \`opacity\` fades; \`clickThrough: true\` lets the user keep working through the overlay — combine it with a background layer for decorations, never for things they must click.
 - \`overlay(asset, { monitor, opacity, durationMs, volume, loop, muted })\` is the whole-screen version: an image or video covering every screen (\`monitor: 'all'\`, the default) or one of them, on the \`overlay\` layer, always click-through so the user keeps working through it. Its shape does not have to match the screen's — the picture is fitted in keeping its aspect ratio and copies repeat outwards from the centred one. Keep \`opacity\` under 0.5 (default 0.25): this covers everything the user is doing, and higher values are for when they asked for them. A video starts at volume 0.5, loops while a \`durationMs\` runs, and only one screen plays sound. \`update()\` on it only fades it; \`close()\` takes it off every screen at once.
 - Clicks and closes are events: a click on an image/video raises \`media-clicked\` \`{ mediaId, asset, packId, kind }\` and every item that goes away raises \`media-closed\` \`{ mediaId, asset, packId, kind, reason: 'click' | 'timeout' | 'ended' | 'api' | 'error' }\`; subscribe with \`sdk.events.on\` (filter \`{ mediaId }\` or \`{ asset }\`) to build clickable things — targets, choices, mini games. \`closeOnClick: false\` keeps an image up after a click.
+- **Playlists.** \`playPlaylist(assets, { crossfadeMs, loop, volume })\` plays audio assets in order, each as a normal audio item. Every track that starts raises \`media-track\` \`{ playlistId, index, asset, mediaId, count }\`, so you can react to song changes. The list ends (\`media-playlist-ended\` \`{ playlistId, reason: 'ended' | 'stopped' | 'error' }\`) after the last track, unless \`loop\` is on. A track that fails is skipped. Closing the current track (\`close\`, \`closeAll\`) stops the whole list, and so does \`stopPlaylist()\`. You have one playlist at a time. With \`crossfadeMs\` the next track fades in while the current one fades out; tracks shorter than twice the fade just play back to back. If the user capped audio to one sound at a time, tracks still play in order but without the overlap. Playlists do not come back after an app restart. **Tempo:** A pack author can give media a \`bpm\` in \`media.json\`; it shows up on the AssetRefs from \`sdk.pack.listAssets\`/\`findAssets\`. \`analyze(asset)\` returns \`{ durationMs, bpm }\`: the length is read from the file (mp3, ogg, opus, wav, flac, m4a; other formats need ffprobe installed), the bpm only from \`media.json\`. Nothing detects the beat from the sound.
+- **The user's own player.** \`control({ action, value? })\` plays, pauses, toggles, skips (\`next\`/\`previous\`) or sets the volume (\`value\` 0..1) of the media player the user has running, and resolves with what plays afterwards (\`NowPlaying\` or null). It runs the Media control command in Settings → Commands (playerctl by default on Linux); without one it throws CAPABILITY_FAILED, and with no player running NOT_FOUND. \`openUri(uri)\` opens a \`spotify:\` URI or an https link to a known music service in the app that handles it; it refuses anything else. Both act on the user's own music, so use them when it fits the moment and say what you did.
 - Check \`sdk.display.backend()\` once per session to learn which of these the desktop honours; unsupported options degrade gracefully instead of failing. Only a display backend that cannot open an overlay at all throws CAPABILITY_FAILED (the message says why).
 
 \`\`\`ts
 const pic = await sdk.pack.asset("media/images/luna-smile.png");
 await sdk.media.showImage(pic, { durationMs: 8000, position: "bottom-right", caption: "me today" });
-
 const shot = await sdk.webcam.takeImage();                 // an AssetRef with source: 'home'
 await sdk.media.showImage(shot, { durationMs: 5000 });     // or showImage("home:" + shot.path)
 \`\`\``,
@@ -122,5 +197,10 @@ await sdk.media.showImage(shot, { durationMs: 5000 });     // or showImage("home
     close: { description: 'Close one media item.' },
     closeAll: { description: "Close all of the character's media items." },
     list: { description: 'List open and queued media items.' },
+    playPlaylist: { description: 'Play pack audio assets one after another, optionally crossfaded.' },
+    stopPlaylist: { description: "Stop the character's playlist." },
+    analyze: { description: 'Read the length (and media.json bpm) of an audio or video asset.' },
+    control: { description: "Play, pause, skip or set the volume of the user's media player." },
+    openUri: { description: 'Open a Spotify URI or music-service link in the app that handles it.', dangerous: true },
   },
 };

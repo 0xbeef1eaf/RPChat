@@ -159,6 +159,14 @@ export interface PlayAudioOptions {
   durationMs?: number;
 }
 
+/** What the audio page plays with: the sdk options plus the fades of a `sdk.media.playPlaylist` crossfade (host only). */
+export interface AudioPageOptions extends PlayAudioOptions {
+  /** Ramp the volume up from silence over this many ms. */
+  fadeInMs?: number;
+  /** Ramp the volume down to silence over the last this-many ms of the sound. */
+  fadeOutMs?: number;
+}
+
 export type MediaKind = 'image' | 'video' | 'audio';
 
 /** Everything the display backend can put on screen. `image`/`video`/`fullscreen` come from `sdk.media`. */
@@ -239,7 +247,7 @@ export interface MediaItem {
 export type MediaCommand =
   | { type: 'show-image'; id: MediaItemId; url: string; options: ShowImageOptions }
   | { type: 'play-video'; id: MediaItemId; url: string; options: PlayVideoOptions }
-  | { type: 'play-audio'; id: MediaItemId; url: string; options: PlayAudioOptions }
+  | { type: 'play-audio'; id: MediaItemId; url: string; options: AudioPageOptions }
   /** One screen-filling, click-through image/video surface (`sdk.media.overlay`). */
   | { type: 'show-fullscreen'; id: MediaItemId; url: string; options: FullscreenOverlayOptions }
   | { type: 'update'; id: MediaItemId; options: OverlayUpdate }

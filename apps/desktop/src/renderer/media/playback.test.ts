@@ -8,6 +8,7 @@ import {
   KEEP_PLAYING_FROZEN_CHECKS,
   PLAY_RETRY_LIMIT,
   PLAY_RETRY_MS,
+  fadedVolume,
   isPlaybackRefusal,
   keepPlaying,
   startPlayback,
@@ -330,5 +331,22 @@ describe('keepPlaying', () => {
     v.paused = true;
     await timers.tick();
     expect(v.plays).toBe(1);
+  });
+});
+
+describe('fadedVolume', () => {
+  it('ramps up over the fade in and down over the fade out', () => {
+    expect(fadedVolume(0.8, 0, 60, 2000, 0)).toBe(0);
+    expect(fadedVolume(0.8, 1, 60, 2000, 0)).toBeCloseTo(0.4);
+    expect(fadedVolume(0.8, 30, 60, 2000, 2000)).toBeCloseTo(0.8);
+    expect(fadedVolume(0.8, 59, 60, 2000, 2000)).toBeCloseTo(0.4);
+    expect(fadedVolume(0.8, 60, 60, 2000, 2000)).toBe(0);
+  });
+
+  it('skips the fade out while the length is unknown, and never leaves 0..1', () => {
+    expect(fadedVolume(1, 10, Number.NaN, 0, 2000)).toBe(1);
+    expect(fadedVolume(1, 10, Number.POSITIVE_INFINITY, 0, 2000)).toBe(1);
+    expect(fadedVolume(2, 10, 60)).toBe(1);
+    expect(fadedVolume(1, Number.NaN, 60, 1000)).toBe(0);
   });
 });

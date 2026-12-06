@@ -47,6 +47,8 @@ export function isGlobMatch(match: string): boolean {
 export interface AssetEdit {
   tags: string[];
   description: string;
+  /** Beats per minute from media.json; not edited here, but kept so a save does not drop it. */
+  bpm?: number;
 }
 
 /** Edit model for `media.json`: one exact entry per asset path, glob rules, vocabulary. */
@@ -79,12 +81,19 @@ export function toEditModel(manifest: MediaManifest | undefined, assetPaths: str
     const match = entry.match.replace(/^\.?\//, '');
     if (!isGlobMatch(match) && known.has(match)) {
       const cur = perAsset[match] ?? { tags: [], description: '' };
+      const bpm = entry.bpm ?? cur.bpm;
       perAsset[match] = {
         tags: normTags([...cur.tags, ...(entry.tags ?? [])]),
         description: entry.description?.trim() || cur.description,
+        ...(bpm !== undefined ? { bpm } : {}),
       };
     } else {
-      rules.push({ match: entry.match, tags: normTags(entry.tags), ...(entry.description ? { description: entry.description } : {}) });
+      rules.push({
+        match: entry.match,
+        tags: normTags(entry.tags),
+        ...(entry.description ? { description: entry.description } : {}),
+        ...(entry.bpm !== undefined ? { bpm: entry.bpm } : {}),
+      });
     }
   }
   for (const p of assetPaths) if (!perAsset[p]) perAsset[p] = { tags: [], description: '' };
@@ -100,16 +109,18 @@ export function fromEditModel(model: MediaEditModel): MediaManifest {
       const tags = normTags(r.tags);
       if (tags.length) e.tags = tags;
       if (r.description?.trim()) e.description = r.description.trim();
+      if (r.bpm !== undefined) e.bpm = r.bpm;
       return e;
     });
   for (const path of Object.keys(model.perAsset).sort()) {
     const edit = model.perAsset[path]!;
     const tags = normTags(edit.tags);
     const description = edit.description.trim();
-    if (tags.length === 0 && !description) continue;
+    if (tags.length === 0 && !description && edit.bpm === undefined) continue;
     const e: MediaManifestEntry = { match: path };
     if (tags.length) e.tags = tags;
     if (description) e.description = description;
+    if (edit.bpm !== undefined) e.bpm = edit.bpm;
     entries.push(e);
   }
   const out: MediaManifest = { entries };

@@ -123,6 +123,8 @@ export interface CommandTemplates {
    * a missing key is unknown. Empty: built in on Linux (PipeWire and `/proc`).
    */
   callState: CommandTemplate;
+  /** Control the system media player: `{action}` (play, pause, play-pause, next, previous, volume) and `{value}` (volume 0.0..1.0, else empty). Default: playerctl. */
+  mediaControl: CommandTemplate;
   /** Screenshot to `{file}` (png). Hyprland default: grim. Optional `{monitor}`. */
   screenshot: CommandTemplate;
   /** Text to speech. `{text}`; may write audio to `{file}` (wav) instead of playing. */
@@ -166,6 +168,7 @@ export const COMMAND_TEMPLATE_INFO: Record<keyof CommandTemplates, CommandTempla
   activeWindow: { label: 'Active window', usedBy: 'sdk.presence.activeWindow / status and the <senses> prompt line', defaults: 'none (Hyprland IPC is used directly; elsewhere the window is unknown until you set a command)' },
   nowPlaying: { label: 'Now playing', usedBy: 'sdk.presence.nowPlaying / status and the <senses> prompt line', defaults: 'playerctl when installed' },
   callState: { label: 'Calls and screen sharing', usedBy: 'sdk.presence.status (inCall, screenSharing, cameraInUseBy), the call-*/screen-share-*/camera-* events and the <senses> prompt line', defaults: 'built in on Linux: PipeWire (pw-dump) and the processes holding /dev/video*; elsewhere unknown until you set a command' },
+  mediaControl: { label: 'Media control', usedBy: 'sdk.media.control', defaults: 'playerctl when installed' },
   screenshot: { label: 'Screenshot', usedBy: 'sdk.screen.look', defaults: 'grim on Hyprland/Wayland, grim/scrot/import on other Linux desktops, screencapture on macOS; not needed where Electron can capture the screen' },
   tts: { label: 'Speak', usedBy: 'sdk.voice.speak', defaults: 'espeak-ng, espeak or spd-say on Linux, say on macOS, PowerShell speech on Windows; otherwise the built-in speech synthesis' },
   stt: { label: 'Listen', usedBy: 'sdk.voice.listen', defaults: 'none (no platform default; a recorder/transcriber command is required)' },
@@ -423,6 +426,7 @@ export const DEFAULT_SETTINGS: Omit<AppSettings, 'runLimits'> & { runLimits?: Ru
     activeWindow: { command: '' },
     nowPlaying: { command: '' },
     callState: { command: '' },
+    mediaControl: { command: '' },
     screenshot: { command: '' },
     tts: { command: '' },
     stt: { command: '' },

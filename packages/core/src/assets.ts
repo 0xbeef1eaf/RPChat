@@ -17,6 +17,8 @@ export interface AssetRef {
   bytes: number;
   tags: string[];
   description?: string;
+  /** Beats per minute from the pack's `media.json`, when the author gave one. */
+  bpm?: number;
 }
 
 /** Tags of an entry (older indexes may lack the field). */
@@ -32,6 +34,7 @@ export function showableAssets<T extends Pick<AssetEntry, 'role'>>(assets: reado
 export function toAssetRef(entry: AssetEntry): AssetRef {
   const ref: AssetRef = { path: entry.path, kind: entry.kind, mime: entry.mime, bytes: entry.bytes, tags: tagsOf(entry) };
   if (entry.description !== undefined) ref.description = entry.description;
+  if (typeof entry.bpm === 'number') ref.bpm = entry.bpm;
   return ref;
 }
 

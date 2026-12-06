@@ -123,7 +123,7 @@ function make(
     ...(video ? { video } : {}),
     ...(remote ? { remote } : {}),
   });
-  return { media: manager, specs, handles, events, audio, homes };
+  return { media: manager, specs, handles, events, audio, homes, pack };
 }
 
 /** Let the admission chain and the fire-and-forget queue pump settle. */
@@ -583,5 +583,69 @@ describe('MediaManager across a restart', () => {
     expect(after.media.list().map((h) => h.id)).toEqual([shown.id, overlay.id]);
     expect(after.specs[0]?.page).toEqual({ caption: 'hi' });
     expect(after.specs[1]).toMatchObject({ kind: 'fullscreen', options: { opacity: 0.4 } });
+  });
+});
+
+/** A silent mono 8 kHz PCM WAV this many seconds long. */
+function silentWav(seconds: number): Buffer {
+  const data = Buffer.alloc(seconds * 8000 * 2);
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0, 'latin1');
+  h.writeUInt32LE(36 + data.length, 4);
+  h.write('WAVEfmt ', 8, 'latin1');
+  h.writeUInt32LE(16, 16);
+  h.writeUInt16LE(1, 20);
+  h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(8000, 24);
+  h.writeUInt32LE(16000, 28);
+  h.writeUInt16LE(2, 32);
+  h.writeUInt16LE(16, 34);
+  h.write('data', 36, 'latin1');
+  h.writeUInt32LE(data.length, 40);
+  return Buffer.concat([h, data]);
+}
+
+describe('MediaManager playlists and analyze', () => {
+  beforeAll(() => {
+    fs.writeFileSync(path.join(root, 'media', 'one.wav'), silentWav(2));
+    fs.writeFileSync(path.join(root, 'media', 'two.wav'), silentWav(1));
+  });
+
+  it('plays tracks in order as audio items, raising media-track, and ends with media-playlist-ended', async () => {
+    const { media, audio, events } = make();
+    const list = await media.playPlaylist(ctx, ['media/one.wav', 'media/two.wav'], { volume: 0.3 });
+    expect(list).toMatchObject({ count: 2 });
+    expect(audio.sent).toHaveLength(1);
+    expect(audio.sent[0]).toMatchObject({ type: 'play-audio', options: { volume: 0.3 } });
+    audio.end(list.mediaId!);
+    await settle();
+    expect(audio.sent).toHaveLength(2);
+    const second = (audio.sent[1] as { id: string }).id;
+    audio.end(second);
+    await settle();
+    const names = events.map((e) => e.name);
+    expect(names).toEqual(['media-track', 'media-closed', 'media-track', 'media-closed', 'media-playlist-ended']);
+    expect(events[0]?.data).toMatchObject({ index: 0, asset: 'media/one.wav', mediaId: list.mediaId, count: 2, packId: 'com.x.p', characterRef: 'com.x.p/c' });
+    expect(events.at(-1)?.data).toMatchObject({ playlistId: list.id, reason: 'ended', characterRef: 'com.x.p/c' });
+  });
+
+  it('crossfades with fade options on the page, and a new playlist or closeAll stops the old one', async () => {
+    const { media, audio, events } = make();
+    const first = await media.playPlaylist(ctx, ['media/one.wav', 'media/two.wav'], { crossfadeMs: 500, loop: true });
+    expect(audio.sent[0]).toMatchObject({ options: { fadeOutMs: 500 } });
+    const second = await media.playPlaylist(ctx, ['media/two.wav'], {});
+    expect(events.find((e) => e.name === 'media-playlist-ended')?.data).toMatchObject({ playlistId: first.id, reason: 'stopped' });
+    expect(media.list().map((h) => h.id)).toEqual([second.mediaId]);
+    expect(await media.stopPlaylist('com.x.p/c', 'not-this-one')).toBe(false);
+    await media.closeAll('com.x.p/c');
+    expect(events.filter((e) => e.name === 'media-playlist-ended').map((e) => (e.data as { playlistId: string }).playlistId)).toEqual([first.id, second.id]);
+    expect(media.list()).toEqual([]);
+  });
+
+  it('analyze reads the length from the file and the bpm from the pack index', async () => {
+    const { media, pack } = make();
+    pack.assets.push({ path: 'media/one.wav', kind: 'audio', bytes: 1, mime: 'audio/wav', tags: [], bpm: 128 });
+    await expect(media.analyze(ctx, 'media/one.wav')).resolves.toEqual({ asset: 'media/one.wav', kind: 'audio', durationMs: 2000, bpm: 128 });
+    await expect(media.analyze(ctx, 'media/two.wav')).resolves.toMatchObject({ durationMs: 1000, bpm: null });
   });
 });

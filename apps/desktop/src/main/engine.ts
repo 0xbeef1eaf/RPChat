@@ -72,6 +72,8 @@ import { createSenses } from './senses/index.js';
 import { classifyWindow } from './senses/window-owner.js';
 import type { Senses } from './senses/index.js';
 import { CommandRunner } from './capabilities/commands-runner.js';
+import { MediaControl } from './capabilities/media-control.js';
+import { nowPlayingSource } from './senses/samplers.js';
 import { DisplayHandler } from './capabilities/display.js';
 import { InputHandler } from './capabilities/input.js';
 import { MediaHandler, MediaManager } from './capabilities/media.js';
@@ -589,7 +591,14 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     packsDir,
     providerFactory,
     hostHandlers: [
-      new MediaHandler(media),
+      new MediaHandler(
+        media,
+        new MediaControl({
+          commands,
+          nowPlaying: nowPlayingSource(commands),
+          openExternal: (uri) => shell.openExternal(uri),
+        }),
+      ),
       ui,
       new SystemHandler({ home: os.homedir(), logger, ...(process.platform === 'linux' ? { daemon } : {}) }),
       new CryptoHandler(cryptoManager),

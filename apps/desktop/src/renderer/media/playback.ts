@@ -211,3 +211,19 @@ export function keepPlaying(element: KeepPlayingElement, onFailure: (message: st
   resume();
   return { cancel: stop };
 }
+
+/** How often a fading sound has its volume recomputed. */
+export const FADE_TICK_MS = 50;
+
+/**
+ * The volume a sound with a fade in and/or a fade out should have at `currentTimeS` of
+ * `durationS` (seconds, as the media element reports them): `base` scaled down near the start
+ * over `fadeInMs` and near the end over `fadeOutMs`. An unknown duration skips the fade out.
+ */
+export function fadedVolume(base: number, currentTimeS: number, durationS: number, fadeInMs = 0, fadeOutMs = 0): number {
+  let factor = 1;
+  const t = Number.isFinite(currentTimeS) && currentTimeS > 0 ? currentTimeS * 1000 : 0;
+  if (fadeInMs > 0) factor = Math.min(factor, t / fadeInMs);
+  if (fadeOutMs > 0 && Number.isFinite(durationS) && durationS > 0) factor = Math.min(factor, (durationS * 1000 - t) / fadeOutMs);
+  return Math.min(1, Math.max(0, base * Math.min(1, Math.max(0, factor))));
+}
