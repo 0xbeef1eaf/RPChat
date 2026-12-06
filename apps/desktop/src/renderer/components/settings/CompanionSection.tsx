@@ -1,10 +1,29 @@
 import { useCallback, useEffect, useState } from 'react';
-import { DEFAULT_COMPANION_SETTINGS, type AppSettings, type CompanionPairing, type CompanionPushInput, type CompanionStatus } from '@rp/shared';
+import { COMPANION_CONNECTIONS, DEFAULT_COMPANION_SETTINGS, tunnelLabelFrom, type AppSettings, type CompanionActiveConnection, type CompanionConnection, type CompanionPairing, type CompanionPushInput, type CompanionStatus } from '@rp/shared';
 import { api, errorMessage } from '../../api';
 import { formatRelative } from '../../lib/format';
 import { toast } from '../../store/actions';
 import { Modal } from '../common/Modal';
 import { QrCode } from '../common/QrCode';
+
+const CONNECTION_LABELS: Record<CompanionConnection, string> = {
+  auto: 'Automatic: Cloudflare when cloudflared is set up, else Tailscale',
+  tailscale: 'Tailscale',
+  cloudflare: 'Cloudflare tunnel (named)',
+  'quick-tunnel': 'Cloudflare quick tunnel (temporary)',
+  'own-url': 'My own tunnel URL',
+};
+
+const ACTIVE_LABELS: Record<CompanionActiveConnection, string> = {
+  tailscale: 'Tailscale',
+  cloudflare: 'Cloudflare tunnel',
+  'quick-tunnel': 'Cloudflare quick tunnel',
+  'own-url': 'Your own tunnel URL',
+};
+
+function randomLabel(): string {
+  return tunnelLabelFrom(crypto.getRandomValues(new Uint8Array(8)));
+}
 
 interface CompanionSectionProps {
   settings: AppSettings;
@@ -19,8 +38,33 @@ export function CompanionSection({ settings, onPatch }: CompanionSectionProps) {
   const [pairing, setPairing] = useState<CompanionPairing | null>(null);
   const [now, setNow] = useState(Date.now());
   const [publicUrl, setPublicUrl] = useState(companion.publicUrl);
+  const [hostname, setHostname] = useState(companion.cloudflareHostname ?? '');
+  const [token, setToken] = useState('');
+  const [domain, setDomain] = useState('');
+  const [busy, setBusy] = useState<string | null>(null);
+  const [suggested] = useState(randomLabel);
 
   useEffect(() => setPublicUrl(companion.publicUrl), [companion.publicUrl]);
+  useEffect(() => setHostname(companion.cloudflareHostname ?? ''), [companion.cloudflareHostname]);
+
+  /** Runs one of the Cloudflare actions, showing its error (cloudflared's own words) as a toast. */
+  const act = async (name: string, fn: () => Promise<CompanionStatus>, done?: string) => {
+    setBusy(name);
+    try {
+      setStatus(await fn());
+      if (done) toast('info', done);
+      return true;
+    } catch (err) {
+      toast('error', errorMessage(err));
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  };
+  const tunnel = status?.tunnel;
+  const mode = companion.connection ?? 'auto';
+  const showCloudflare = mode === 'cloudflare' || (mode === 'auto' && tunnel?.active === 'cloudflare');
+  const loginFlavour = Boolean(tunnel?.originCert) && !tunnel?.tokenSet;
 
   const load = useCallback(async () => {
     try {
@@ -34,7 +78,7 @@ export function CompanionSection({ settings, onPatch }: CompanionSectionProps) {
     void load();
     const t = window.setInterval(() => void load(), 3000);
     return () => window.clearInterval(t);
-  }, [load, companion.enabled, companion.port, companion.publicUrl]);
+  }, [load, companion.enabled, companion.port, companion.publicUrl, companion.connection, companion.cloudflareHostname]);
 
   // The countdown, and closing the dialog once the phone has paired or the code ran out.
   useEffect(() => {
@@ -87,7 +131,7 @@ export function CompanionSection({ settings, onPatch }: CompanionSectionProps) {
   return (
     <div className="stack" style={{ gap: 16 }}>
       <p className="muted small">
-        The rpchat companion app shows your chats on your phone, lets you write from there, shows notifications from characters and has a Stop button. Your phone talks to this computer directly, end-to-end encrypted, over Tailscale or your own tunnel. Every character is available on a paired phone.
+        The rpchat companion app shows your chats on your phone, lets you write from there, shows notifications from characters and has a Stop button. Your phone talks to this computer end-to-end encrypted, through a Cloudflare tunnel, Tailscale or your own tunnel. Every character is available on a paired phone.
       </p>
 
       <div className="field-grid">
@@ -117,7 +161,25 @@ export function CompanionSection({ settings, onPatch }: CompanionSectionProps) {
               if (v !== companion.port) void patch({ port: v });
             }}
           />
-          <span className="field-hint">Default {DEFAULT_COMPANION_SETTINGS.port}. It listens on your Tailscale address, or on 127.0.0.1 for a tunnel.</span>
+          <span className="field-hint">Default {DEFAULT_COMPANION_SETTINGS.port}. It listens on your Tailscale address, and on 127.0.0.1 for a tunnel.</span>
+        </div>
+        <div className="field">
+          <label htmlFor="companion-connection">Connection</label>
+          <select id="companion-connection" value={mode} onChange={(e) => void patch({ connection: e.target.value as CompanionConnection })}>
+            {COMPANION_CONNECTIONS.map((c) => (
+              <option key={c} value={c}>
+                {CONNECTION_LABELS[c]}
+              </option>
+            ))}
+          </select>
+          <span className="field-hint">
+            {tunnel ? (
+              <>
+                In use: {ACTIVE_LABELS[tunnel.active]} ({tunnel.reason}).
+              </>
+            ) : null}{' '}
+            Tailscale is listed as a fallback whenever it is running.
+          </span>
         </div>
         <div className="field">
           <label htmlFor="companion-url">Tunnel URL (optional)</label>
@@ -159,6 +221,132 @@ export function CompanionSection({ settings, onPatch }: CompanionSectionProps) {
         </div>
       </div>
 
+      {tunnel ? (
+        <div className="card" style={{ padding: '10px 14px' }}>
+          <div className="row" style={{ marginBottom: 6 }}>
+            <h3 className="grow">cloudflared</h3>
+            {tunnel.cloudflared.source !== 'managed' && tunnel.cloudflared.install.state !== 'unsupported' ? (
+              <button type="button" className="btn btn-sm" disabled={busy !== null || tunnel.cloudflared.install.state === 'downloading'} onClick={() => void act('install', () => api().companion.installCloudflared(), 'cloudflared is installed.')}>
+                {tunnel.cloudflared.install.state === 'downloading' ? 'Downloading…' : `Install cloudflared ${tunnel.cloudflared.pinned}`}
+              </button>
+            ) : null}
+          </div>
+          <p className="small">
+            {tunnel.cloudflared.source === 'none'
+              ? 'Not installed. Install it here (a pinned, checksum-verified download) or with your package manager.'
+              : `${tunnel.cloudflared.version ? `Version ${tunnel.cloudflared.version}` : 'Installed'} (${tunnel.cloudflared.source === 'managed' ? "the app's own copy" : 'from your PATH'}: ${tunnel.cloudflared.path}).`}
+            {tunnel.cloudflared.install.state === 'downloading' && tunnel.cloudflared.install.total
+              ? ` Downloading ${Math.round(((tunnel.cloudflared.install.received ?? 0) / tunnel.cloudflared.install.total) * 100)}%.`
+              : ''}
+            {tunnel.cloudflared.install.state === 'failed' ? ` The last download failed: ${tunnel.cloudflared.install.error}` : ''}
+          </p>
+
+          {showCloudflare ? (
+            <div className="stack" style={{ gap: 10, marginTop: 8 }}>
+              {loginFlavour ? (
+                <>
+                  <p className="small">
+                    cloudflared is logged in ({tunnel.originCert}). The app makes a tunnel called rpchat-companion and gives it a random address that stays the same.
+                  </p>
+                  {!tunnel.zone && !tunnel.hostname ? (
+                    <div className="field">
+                      <label htmlFor="companion-cf-domain">Domain (only if asked)</label>
+                      <input id="companion-cf-domain" type="text" value={domain} placeholder="example.com" onChange={(e) => setDomain(e.target.value)} />
+                      <span className="field-hint">The domain you picked when you ran cloudflared tunnel login. The app tries to look it up first.</span>
+                    </div>
+                  ) : null}
+                  <div className="row" style={{ gap: 8 }}>
+                    <span className="grow small">{tunnel.hostname ? <span className="mono">{tunnel.hostname}</span> : <span className="muted">Not set up yet.</span>}</span>
+                    <button type="button" className="btn btn-sm btn-primary" disabled={busy !== null} onClick={() => void act('setup', () => api().companion.setupCloudflare(domain.trim() || undefined), 'The Cloudflare tunnel is set up.')}>
+                      {busy === 'setup' ? 'Setting up…' : tunnel.hostname ? 'Set up again' : 'Set up tunnel'}
+                    </button>
+                    {tunnel.hostname ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={busy !== null}
+                        onClick={() => {
+                          if (!window.confirm('Make a new random address? Paired phones will not find this computer any more and must be paired again.')) return;
+                          void act('new', () => api().companion.newCloudflareAddress(), 'New address set. Pair your phones again.');
+                        }}
+                      >
+                        New address
+                      </button>
+                    ) : null}
+                  </div>
+                </>
+              ) : null}
+
+              <div className="field-grid">
+                <div className="field">
+                  <label htmlFor="companion-cf-token">Tunnel token{tunnel.tokenSet ? ' (saved)' : ''}</label>
+                  <div className="row" style={{ gap: 8 }}>
+                    <input
+                      id="companion-cf-token"
+                      className="grow"
+                      type="password"
+                      autoComplete="off"
+                      value={token}
+                      placeholder={tunnel.tokenSet ? '•••••••• saved' : 'eyJ…'}
+                      onChange={(e) => setToken(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={busy !== null || !token.trim()}
+                      onClick={() =>
+                        void act('token', () => api().companion.setCloudflareToken(token), 'Tunnel token saved.').then((ok) => {
+                          if (ok) setToken('');
+                        })
+                      }
+                    >
+                      Save
+                    </button>
+                    {tunnel.tokenSet ? (
+                      <button type="button" className="btn btn-sm btn-danger" disabled={busy !== null} onClick={() => void act('token', () => api().companion.setCloudflareToken(null), 'Tunnel token removed.')}>
+                        Remove
+                      </button>
+                    ) : null}
+                  </div>
+                  <span className="field-hint">
+                    {loginFlavour ? 'Not needed while cloudflared is logged in. ' : ''}From the Cloudflare Zero Trust dashboard (Networks → Tunnels). You can paste the whole install command. It is kept encrypted on this computer.
+                  </span>
+                </div>
+                {tunnel.tokenSet || !loginFlavour ? (
+                  <div className="field">
+                    <label htmlFor="companion-cf-host">Public hostname</label>
+                    <input
+                      id="companion-cf-host"
+                      type="text"
+                      value={hostname}
+                      placeholder={`${suggested}.example.com`}
+                      onChange={(e) => setHostname(e.target.value)}
+                      onBlur={() => {
+                        const next = hostname.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+                        if (next !== (companion.cloudflareHostname ?? '')) void patch({ cloudflareHostname: next });
+                      }}
+                    />
+                    <span className="field-hint">
+                      The hostname you gave the tunnel in the dashboard, with service http://127.0.0.1:{status?.port ?? companion.port}. A hard-to-guess name is best, for example{' '}
+                      <button type="button" className="btn btn-sm btn-ghost mono" onClick={() => void navigator.clipboard?.writeText(suggested).then(() => toast('info', 'Copied.'))}>
+                        {suggested}
+                      </button>
+                      .
+                    </span>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          {mode === 'quick-tunnel' ? (
+            <p className="small" style={{ marginTop: 8 }}>
+              A quick tunnel needs no account, but its address changes every time the app starts. After a restart, pair your phone again. Use it for testing; for every day, use a named tunnel.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
       <div className="card" style={{ padding: '10px 14px' }}>
         <div className="row" style={{ marginBottom: 6 }}>
           <h3 className="grow">Status</h3>
@@ -174,6 +362,22 @@ export function CompanionSection({ settings, onPatch }: CompanionSectionProps) {
               <>
                 <dt>Error</dt>
                 <dd>{status.error}</dd>
+              </>
+            ) : null}
+            {tunnel ? (
+              <>
+                <dt>Connection</dt>
+                <dd>
+                  {ACTIVE_LABELS[tunnel.active]} ({tunnel.reason})
+                  {tunnel.state !== 'off' ? ` · ${tunnel.state === 'connected' ? 'connected' : tunnel.state === 'starting' ? 'starting…' : 'error'}` : ''}
+                  {tunnel.quickUrl ? <span className="mono"> · {tunnel.quickUrl}</span> : null}
+                </dd>
+                {tunnel.error ? (
+                  <>
+                    <dt>Tunnel</dt>
+                    <dd>{tunnel.error}</dd>
+                  </>
+                ) : null}
               </>
             ) : null}
             <dt>Tailscale</dt>

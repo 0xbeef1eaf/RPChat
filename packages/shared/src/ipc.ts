@@ -239,6 +239,17 @@ export interface IpcApi {
     revoke(deviceId: string): Promise<CompanionStatus>;
     /** Store or delete push credentials (APNs, FCM), checked first; kept in the secret store and never shown again. */
     setPush(input: CompanionPushInput): Promise<CompanionStatus>;
+    /** Store (or, with null, delete) the Cloudflare named-tunnel token; it never comes back to the renderer. */
+    setCloudflareToken(token: string | null): Promise<CompanionStatus>;
+    /**
+     * Logged-in cloudflared: create or reuse the `rpchat-companion` tunnel and route its random,
+     * stable name. `domain` only when the zone could not be looked up.
+     */
+    setupCloudflare(domain?: string): Promise<CompanionStatus>;
+    /** Logged-in cloudflared: a fresh random name (paired phones must pair again). */
+    newCloudflareAddress(): Promise<CompanionStatus>;
+    /** Download the pinned cloudflared into userData/bin (sha256 checked). */
+    installCloudflared(): Promise<CompanionStatus>;
   };
   /** Settings → Toys (`sdk.toys`, Intiface). */
   toys: {

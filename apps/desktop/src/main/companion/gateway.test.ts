@@ -18,7 +18,7 @@ import {
 import type { Frame, FrameOf, FrameType, KeyPair, OutboxState, OutgoingFrame, Transport } from '@rp/companion-protocol';
 import { RpError } from '@rp/shared';
 import type { ChatEvent, ChatMessage, HostEvent, MessageVia, Session } from '@rp/shared';
-import { CompanionGateway, bindHosts, tunnelEndpoint } from './gateway.js';
+import { CompanionGateway, bindHosts, companionEndpoints, tunnelEndpoint } from './gateway.js';
 import { LocationHandler } from '../capabilities/location.js';
 import type { GatewayDeps } from './gateway.js';
 import { decodeCursor } from './sync.js';
@@ -733,6 +733,77 @@ describe('endpoints', () => {
     r.deps.settings = async () => ({ companion: { enabled: true, port: 0, publicUrl: '', pairingExpiryDays: 30 }, callbackBaseUrl: 'https://cb.example' });
     await r.gw.refresh();
     expect(await r.gw.endpoints()).toEqual([`ws://100.100.1.2:${r.gw.listeningPort}`, 'wss://cb.example/companion']);
+  });
+});
+
+describe('connection modes', () => {
+  it('orders endpoints: the connection in use first, Tailscale as the fallback', () => {
+    const base = { tailscale: '100.100.1.2', port: 47841, named: 'wss://rp-abc.example.com/companion', quick: 'wss://a-b.trycloudflare.com/companion', own: 'wss://own.example/companion' };
+    const ts = 'ws://100.100.1.2:47841';
+    expect(companionEndpoints({ ...base, active: 'cloudflare' })).toEqual([base.named, ts, base.own]);
+    expect(companionEndpoints({ ...base, active: 'tailscale' })).toEqual([ts, base.own]);
+    expect(companionEndpoints({ ...base, active: 'quick-tunnel' })).toEqual([base.quick, ts, base.own]);
+    expect(companionEndpoints({ ...base, active: 'own-url' })).toEqual([base.own, ts]);
+    // Cloudflare chosen but not set up yet: Tailscale alone; nothing at all: loopback.
+    expect(companionEndpoints({ active: 'cloudflare', tailscale: '100.100.1.2', port: 1 })).toEqual(['ws://100.100.1.2:1']);
+    expect(companionEndpoints({ active: 'cloudflare', tailscale: null, port: 1 })).toEqual(['ws://127.0.0.1:1']);
+  });
+
+  it('listens on loopback too in a tunnel mode, and advertises the tunnel first', async () => {
+    const r = await rig();
+    const applied: Array<{ active: string | null; port: number | null }> = [];
+    let stopped = 0;
+    r.deps.hosts = undefined;
+    r.deps.tailscaleIp = async () => '127.0.0.3';
+    r.deps.tunnel = {
+      resolve: async () => ({ active: 'cloudflare' }),
+      apply: async (res, port) => {
+        applied.push({ active: res?.active ?? null, port });
+      },
+      endpoints: () => ({ named: 'wss://rp-abcdefghijkl.example.com/companion' }),
+      status: async () => ({ active: 'cloudflare', reason: 'cloudflared is logged in' }) as never,
+      settled: async () => undefined,
+      stop: () => {
+        stopped += 1;
+      },
+    };
+    const gw = new CompanionGateway(r.deps);
+    try {
+      await gw.refresh();
+      const st = await gw.status();
+      expect(st.hosts.sort()).toEqual(['127.0.0.1', '127.0.0.3']);
+      expect(st.endpoints).toEqual(['wss://rp-abcdefghijkl.example.com/companion', `ws://127.0.0.3:${gw.listeningPort}`]);
+      expect(st.tunnel).toMatchObject({ active: 'cloudflare' });
+      expect(applied.at(-1)).toEqual({ active: 'cloudflare', port: gw.listeningPort });
+    } finally {
+      await gw.dispose();
+    }
+    expect(stopped).toBe(1);
+  });
+
+  it('falls back to loopback when the Tailscale address cannot be bound, and rebinds when it can', async () => {
+    const r = await rig();
+    r.deps.hosts = undefined;
+    r.deps.timing = { tailscaleCheckMs: 20 };
+    // 192.0.2.1 (TEST-NET-1) is on no interface here: listen fails with EADDRNOTAVAIL.
+    let ip: string | null = '192.0.2.1';
+    r.deps.tailscaleIp = async () => ip;
+    const gw = new CompanionGateway(r.deps);
+    try {
+      await gw.refresh();
+      let st = await gw.status();
+      expect(st.running).toBe(true);
+      expect(st.hosts).toEqual(['127.0.0.1']);
+      expect(st.error).toMatch(/Could not listen on 192\.0\.2\.1 \(EADDRNOTAVAIL\)/);
+      // The address shows up (127.0.0.4 stands in for it): the periodic check binds it.
+      ip = '127.0.0.4';
+      for (let i = 0; i < 100 && !(await gw.status()).hosts.includes('127.0.0.4'); i++) await new Promise((res) => setTimeout(res, 10));
+      st = await gw.status();
+      expect(st.hosts).toEqual(['127.0.0.4']);
+      expect(st.error).toBeUndefined();
+    } finally {
+      await gw.dispose();
+    }
   });
 });
 

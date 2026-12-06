@@ -13,8 +13,52 @@ connection.
 2. On the phone, open Companion and tap **Scan the code**.
 3. Confirm the pairing on the desktop.
 
-The phone and the desktop must reach each other: the same Tailscale tailnet, or a tunnel to the
-desktop. The QR code lists the addresses to try. A code works once, for 10 minutes.
+The phone and the desktop must reach each other. The QR code lists the addresses to try, best
+first. A code works once, for 10 minutes.
+
+### How the phone reaches the desktop
+
+Pick it in **Settings → Companion → Connection**. The default is **Automatic**: a Cloudflare tunnel
+when cloudflared is set up on the computer, else Tailscale. Settings says which one is in use and
+why. Tailscale is always listed as a fallback while it runs.
+
+First, the computer needs cloudflared. Press **Install cloudflared** in Settings → Companion, or
+install it with your package manager.
+
+**Cloudflare tunnel, the easy way (cloudflared logged in).** You need a domain on Cloudflare.
+
+1. In a terminal, run `cloudflared tunnel login`. A browser opens.
+2. Log in and pick your domain.
+3. In Settings → Companion, press **Set up tunnel**.
+
+The app makes a tunnel called `rpchat-companion`. It gives it a random name on your domain, like
+`rp-k3j9x2m4p7qa.example.com`. The name stays the same across restarts and updates, so paired
+phones keep working. If the app can't look your domain up, it asks for it once.
+**New address** makes a new random name. Paired phones must then be paired again.
+
+**Cloudflare tunnel with a token (from the dashboard).**
+
+1. Open the Cloudflare dashboard and go to **Zero Trust → Networks → Tunnels**.
+2. Press **Create a tunnel**. Pick **Cloudflared**. Give it a name, for example `rpchat`.
+3. Copy the token. It is the long text starting with `eyJ` in the install command.
+4. Skip the install step: the app runs cloudflared itself.
+5. Add a **public hostname**. Pick your domain. As the subdomain, use a hard-to-guess name.
+   Settings suggests one, like `rp-k3j9x2m4p7qa`.
+6. Set the service to **HTTP** and the URL to `127.0.0.1:47841`. Use your port if you changed it.
+7. Save the tunnel.
+8. In Settings → Companion, paste the token and press **Save**. You can paste the whole install
+   command.
+9. Type the public hostname, for example `rp-k3j9x2m4p7qa.example.com`.
+10. Pair the phone.
+
+The token is stored encrypted on the computer. It is never shown again.
+
+**Cloudflare quick tunnel (for testing).** No account needed. But the address changes every time
+the desktop app starts. After a restart, pair the phone again.
+
+**Tailscale.** Install Tailscale on the computer and the phone, on the same tailnet.
+
+**My own tunnel URL.** Any https tunnel that forwards to the companion port on 127.0.0.1.
 
 If the desktop revokes the phone, the app forgets the desktop, deletes its chats and says so.
 

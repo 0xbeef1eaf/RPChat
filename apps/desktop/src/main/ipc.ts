@@ -246,6 +246,25 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         if (!input || typeof input !== 'object') throw new RpError('INVALID_ARGUMENT', 'push credentials must be an object');
         return services.companion.setPush(input);
       },
+      // The token goes into the secret store and is never sent back: the status only says whether one is set.
+      setCloudflareToken: async (_e, token) => {
+        if (token !== null && typeof token !== 'string') throw new RpError('INVALID_ARGUMENT', 'token must be a string or null');
+        await services.companionTunnel.setToken(token);
+        return services.companion.status();
+      },
+      setupCloudflare: async (_e, domain) => {
+        if (domain !== undefined && domain !== null && typeof domain !== 'string') throw new RpError('INVALID_ARGUMENT', 'domain must be a string');
+        await services.companionTunnel.setup(domain || undefined);
+        return services.companion.status();
+      },
+      newCloudflareAddress: async () => {
+        await services.companionTunnel.newAddress();
+        return services.companion.status();
+      },
+      installCloudflared: async () => {
+        await services.companionTunnel.install();
+        return services.companion.status();
+      },
     },
     toys: {
       status: () => services.toys.status(),

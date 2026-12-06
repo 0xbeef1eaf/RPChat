@@ -1,5 +1,6 @@
 /** The gateway's ties to the machine: its static key in the secret store, and the Tailscale address. */
 import { execFile } from 'node:child_process';
+import * as os from 'node:os';
 import { generateKeyPair, keyPairFromPrivate, fromBase64Url, toBase64Url } from '@rp/companion-protocol';
 import type { KeyPair } from '@rp/companion-protocol';
 
@@ -41,11 +42,38 @@ export function isTailscaleIp(ip: string): boolean {
   return a === 100 && b >= 64 && b <= 127 && m.slice(1).every((x) => Number(x) <= 255);
 }
 
-/** `tailscale ip -4`: the first address in the tailnet range, or null (not installed, logged out, stopped). */
-export function tailscaleIp(run: (cmd: string, args: string[]) => Promise<string> = execText): Promise<string | null> {
-  return run('tailscale', ['ip', '-4'])
-    .then((out) => out.split(/\s+/).map((s) => s.trim()).find(isTailscaleIp) ?? null)
-    .catch(() => null);
+/** The IPv4 addresses assigned to this machine's interfaces right now. */
+export function localIpv4s(interfaces: () => NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces): Set<string> {
+  const out = new Set<string>();
+  try {
+    for (const list of Object.values(interfaces())) {
+      for (const a of list ?? []) if (a.family === 'IPv4' || (a.family as unknown) === 4) out.add(a.address);
+    }
+  } catch {
+    /* no interface list: nothing counts */
+  }
+  return out;
+}
+
+export interface TailscaleIpOptions {
+  run?: (cmd: string, args: string[]) => Promise<string>;
+  /** `os.networkInterfaces`, injectable for tests. */
+  interfaces?: () => NodeJS.Dict<os.NetworkInterfaceInfo[]>;
+}
+
+/**
+ * `tailscale ip -4`: the first address in the tailnet range that is also assigned to a local
+ * interface, or null (not installed, logged out, stopped). A stopped Tailscale still prints its last
+ * address, and binding to it fails with EADDRNOTAVAIL: the interface check is what tells.
+ */
+export async function tailscaleIp(opts: TailscaleIpOptions | ((cmd: string, args: string[]) => Promise<string>) = {}): Promise<string | null> {
+  const o: TailscaleIpOptions = typeof opts === 'function' ? { run: opts } : opts;
+  const run = o.run ?? execText;
+  const out = await run('tailscale', ['ip', '-4']).catch(() => '');
+  const candidates = out.split(/\s+/).map((s) => s.trim()).filter(isTailscaleIp);
+  if (candidates.length === 0) return null;
+  const local = localIpv4s(o.interfaces);
+  return candidates.find((ip) => local.has(ip)) ?? null;
 }
 
 function execText(cmd: string, args: string[]): Promise<string> {
