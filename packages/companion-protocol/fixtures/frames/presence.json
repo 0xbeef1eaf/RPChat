@@ -1,0 +1,44 @@
+{
+  "type": "presence",
+  "valid": [
+    {
+      "t": "presence",
+      "seq": 11,
+      "foreground": true,
+      "chatVisible": "s-1",
+      "screenOn": true,
+      "battery": {
+        "level": 0.4,
+        "charging": false
+      }
+    },
+    {
+      "t": "presence",
+      "seq": 12,
+      "foreground": false,
+      "chatVisible": null,
+      "screenOn": false
+    }
+  ],
+  "invalid": [
+    {
+      "why": "chatVisible is missing (null is allowed, absent is not)",
+      "frame": {
+        "t": "presence",
+        "seq": 11,
+        "foreground": true,
+        "screenOn": true
+      }
+    },
+    {
+      "why": "chatVisible is an empty string",
+      "frame": {
+        "t": "presence",
+        "seq": 11,
+        "foreground": true,
+        "chatVisible": "",
+        "screenOn": true
+      }
+    }
+  ]
+}

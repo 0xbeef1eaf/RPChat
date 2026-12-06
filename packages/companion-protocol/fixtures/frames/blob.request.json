@@ -1,0 +1,26 @@
+{
+  "type": "blob.request",
+  "valid": [
+    {
+      "t": "blob.request",
+      "seq": 15,
+      "id": "avatar:com.example.luna/luna:default"
+    },
+    {
+      "t": "blob.request",
+      "seq": 16,
+      "id": "avatar:x",
+      "offset": 32768
+    }
+  ],
+  "invalid": [
+    {
+      "why": "blob id has a space",
+      "frame": {
+        "t": "blob.request",
+        "seq": 15,
+        "id": "my avatar"
+      }
+    }
+  ]
+}

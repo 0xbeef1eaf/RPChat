@@ -1,0 +1,26 @@
+{
+  "description": "Pairing MAC = HMAC-SHA256(key = the 16 code bytes, phoneStaticPub || desktopStaticPub). Keys and MAC in hex and base64url.",
+  "code": "OqRvhtcBKUhZ8mvKvtnGXQ",
+  "codeHex": "3aa46f86d701294859f26bcabed9c65d",
+  "phoneStaticPublic": "e21dc451eba95e711dce228b0085a476ae17df32ab4edc0639ba0964acc72012",
+  "desktopStaticPublic": "67f02d97245ee7a7cfe6b012cf2fc11b3a247d336593a2c545e6b33ce960d43f",
+  "mac": "5db58df217c47327ddf3e9697f77e07c7e20c727c910fd8c01dbf40d94f084d3",
+  "proof": {
+    "pair": "XbWN8hfEcyfd8-lpf3fgfH4gxyfJEP2MAdv0DZTwhNM"
+  },
+  "payload": "{\"pair\":\"XbWN8hfEcyfd8-lpf3fgfH4gxyfJEP2MAdv0DZTwhNM\"}",
+  "wrongCode": "9_tOE81kEqYQ6FC6FOWzZg",
+  "qr": {
+    "payload": {
+      "v": 1,
+      "endpoints": [
+        "ws://desk.tailnet-1234.ts.net:47841",
+        "wss://example.trycloudflare.com/companion"
+      ],
+      "code": "OqRvhtcBKUhZ8mvKvtnGXQ",
+      "desktop": "Z_AtlyRe56fP5rASzy_BGzokfTNlk6LFReazPOlg1D8",
+      "name": "Desk"
+    },
+    "text": "{\"v\":1,\"endpoints\":[\"ws://desk.tailnet-1234.ts.net:47841\",\"wss://example.trycloudflare.com/companion\"],\"code\":\"OqRvhtcBKUhZ8mvKvtnGXQ\",\"desktop\":\"Z_AtlyRe56fP5rASzy_BGzokfTNlk6LFReazPOlg1D8\",\"name\":\"Desk\"}"
+  }
+}

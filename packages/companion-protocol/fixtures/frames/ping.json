@@ -1,0 +1,21 @@
+{
+  "type": "ping",
+  "valid": [
+    {
+      "t": "ping",
+      "seq": 19,
+      "time": 1765044050000
+    }
+  ],
+  "invalid": [
+    {
+      "why": "unknown property",
+      "frame": {
+        "t": "ping",
+        "seq": 19,
+        "time": 1,
+        "nonce": "x"
+      }
+    }
+  ]
+}

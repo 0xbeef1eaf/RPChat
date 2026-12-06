@@ -1,0 +1,40 @@
+{
+  "type": "sync.request",
+  "valid": [
+    {
+      "t": "sync.request",
+      "seq": 2,
+      "requestId": "r1",
+      "cursor": null
+    },
+    {
+      "t": "sync.request",
+      "seq": 9,
+      "ack": 3,
+      "requestId": "r2",
+      "cursor": "c:1765040400000:m-91",
+      "sessionId": "s-1",
+      "limit": 200
+    }
+  ],
+  "invalid": [
+    {
+      "why": "cursor is required (null is allowed, absent is not)",
+      "frame": {
+        "t": "sync.request",
+        "seq": 2,
+        "requestId": "r1"
+      }
+    },
+    {
+      "why": "limit above 500",
+      "frame": {
+        "t": "sync.request",
+        "seq": 2,
+        "requestId": "r1",
+        "cursor": null,
+        "limit": 501
+      }
+    }
+  ]
+}

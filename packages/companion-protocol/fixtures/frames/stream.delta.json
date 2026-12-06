@@ -1,0 +1,23 @@
+{
+  "type": "stream.delta",
+  "valid": [
+    {
+      "t": "stream.delta",
+      "seq": 5,
+      "sessionId": "s-1",
+      "messageId": "m-5",
+      "delta": "Hel"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "delta is missing",
+      "frame": {
+        "t": "stream.delta",
+        "seq": 5,
+        "sessionId": "s-1",
+        "messageId": "m-5"
+      }
+    }
+  ]
+}

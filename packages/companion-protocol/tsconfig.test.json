@@ -1,0 +1,6 @@
+{
+  "extends": "../../tsconfig.base.json",
+  // Type-checks the tests and the generator; nothing here is emitted.
+  "compilerOptions": { "noEmit": true, "types": ["node"], "allowImportingTsExtensions": true, "rootDir": "." },
+  "include": ["src", "test", "scripts"]
+}

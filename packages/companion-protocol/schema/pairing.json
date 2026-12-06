@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rpchat.invalid/companion/1/pairing.json",
+  "title": "rpchat companion protocol v1: pairing",
+  "$defs": {
+    "QrPayload": {
+      "description": "The JSON inside the pairing QR code.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "endpoints", "code", "desktop", "name"],
+      "properties": {
+        "v": { "const": 1 },
+        "endpoints": {
+          "description": "WebSocket URLs to try, in order.",
+          "type": "array", "minItems": 1, "maxItems": 8,
+          "items": { "type": "string", "pattern": "^wss?://[^\\s]{1,500}$" }
+        },
+        "code": { "description": "The one-time pairing secret: 16 bytes, base64url without padding.", "type": "string", "pattern": "^[A-Za-z0-9_-]{22}$" },
+        "desktop": { "description": "The desktop's static X25519 public key, base64url without padding.", "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
+        "name": { "description": "The desktop's label.", "type": "string", "minLength": 1, "maxLength": 100 }
+      }
+    },
+    "PairingProof": {
+      "description": "The payload of the first Noise message when pairing.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pair"],
+      "properties": {
+        "pair": { "description": "base64url(HMAC-SHA256(code, phoneStaticPub || desktopStaticPub)).", "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" }
+      }
+    }
+  }
+}

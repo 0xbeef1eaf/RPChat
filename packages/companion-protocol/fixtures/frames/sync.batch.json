@@ -1,0 +1,195 @@
+{
+  "type": "sync.batch",
+  "valid": [
+    {
+      "t": "sync.batch",
+      "seq": 3,
+      "requestId": "r1",
+      "sessions": [
+        {
+          "id": "s-1",
+          "characterRef": "com.example.luna/luna",
+          "title": "Evening",
+          "createdAt": "2026-12-06T09:00:00.000Z",
+          "updatedAt": "2026-12-06T10:00:00.000Z",
+          "messageCount": 3,
+          "lastMessagePreview": "See you."
+        }
+      ],
+      "messages": [
+        {
+          "id": "m-1",
+          "sessionId": "s-1",
+          "role": "user",
+          "content": "Hi!",
+          "createdAt": "2026-12-06T09:00:00.000Z",
+          "via": {
+            "kind": "companion",
+            "channel": "Pixel 9"
+          }
+        },
+        {
+          "id": "m-2",
+          "sessionId": "s-1",
+          "role": "assistant",
+          "content": "*smiles* Hello.",
+          "createdAt": "2026-12-06T09:00:02.000Z",
+          "kind": "text",
+          "origin": "llm",
+          "turnId": "turn-1",
+          "sentVia": {
+            "kind": "companion",
+            "channel": "Pixel 9"
+          }
+        },
+        {
+          "id": "m-3",
+          "sessionId": "s-1",
+          "role": "assistant",
+          "content": "Done with the task?",
+          "createdAt": "2026-12-06T10:00:00.000Z",
+          "origin": "timer",
+          "buttons": [
+            {
+              "id": "done",
+              "label": "Done"
+            },
+            {
+              "id": "later",
+              "label": "Can't now"
+            }
+          ]
+        },
+        {
+          "id": "m-4",
+          "sessionId": "s-1",
+          "role": "assistant",
+          "content": "",
+          "createdAt": "2026-12-06T10:00:01.000Z",
+          "error": {
+            "message": "The model provider timed out."
+          },
+          "truncated": false
+        }
+      ],
+      "removedMessageIds": [
+        "m-0"
+      ],
+      "cursor": "c:1765044000000:m-4",
+      "more": false
+    },
+    {
+      "t": "sync.batch",
+      "seq": 4,
+      "requestId": null,
+      "sessions": [],
+      "messages": [],
+      "cursor": "c:2",
+      "more": true
+    }
+  ],
+  "invalid": [
+    {
+      "why": "message role is not in the enum",
+      "frame": {
+        "t": "sync.batch",
+        "seq": 3,
+        "requestId": null,
+        "sessions": [],
+        "messages": [
+          {
+            "id": "m",
+            "sessionId": "s",
+            "role": "tool",
+            "content": "x",
+            "createdAt": "2026-12-06T09:00:00Z"
+          }
+        ],
+        "cursor": "c",
+        "more": false
+      }
+    },
+    {
+      "why": "message error carries a code (only message is sent)",
+      "frame": {
+        "t": "sync.batch",
+        "seq": 3,
+        "requestId": null,
+        "sessions": [],
+        "messages": [
+          {
+            "id": "m",
+            "sessionId": "s",
+            "role": "assistant",
+            "content": "",
+            "createdAt": "2026-12-06T09:00:00Z",
+            "error": {
+              "code": "LLM_PROVIDER",
+              "message": "x"
+            }
+          }
+        ],
+        "cursor": "c",
+        "more": false
+      }
+    },
+    {
+      "why": "more than 8 buttons",
+      "frame": {
+        "t": "sync.batch",
+        "seq": 3,
+        "requestId": null,
+        "sessions": [],
+        "messages": [
+          {
+            "id": "m",
+            "sessionId": "s",
+            "role": "assistant",
+            "content": "x",
+            "createdAt": "2026-12-06T09:00:00Z",
+            "buttons": [
+              {
+                "id": "b1",
+                "label": "B1"
+              },
+              {
+                "id": "b2",
+                "label": "B2"
+              },
+              {
+                "id": "b3",
+                "label": "B3"
+              },
+              {
+                "id": "b4",
+                "label": "B4"
+              },
+              {
+                "id": "b5",
+                "label": "B5"
+              },
+              {
+                "id": "b6",
+                "label": "B6"
+              },
+              {
+                "id": "b7",
+                "label": "B7"
+              },
+              {
+                "id": "b8",
+                "label": "B8"
+              },
+              {
+                "id": "b9",
+                "label": "B9"
+              }
+            ]
+          }
+        ],
+        "cursor": "c",
+        "more": false
+      }
+    }
+  ]
+}
