@@ -334,7 +334,9 @@ interface CalendarEvent {
  * phone in your Telegram chat; each photo's path is in your home folder ("telegram/….jpg"), for sdk.vision.look()/meta(),
  * and only asFile photos can carry EXIF; a shared location's coordinates are only here — the chat says "[location shared]"; raised before the message is queued, but its
  * handler runs on its own, so it may finish before or after onUserMessage, whose input carries the same origin as source; it also reaches your chat as an ordinary user message and your
- * answer to it is sent back to that thread automatically, so do not notify() in reply; filter { channel? }).
+ * answer to it is sent back to that thread automatically, so do not notify() in reply; filter { channel? });
+ * 'voice-heard' { id, heard, hits: Array<{ phrase, count }>, text } (a background sdk.voice.listenFor({ background: true })
+ * heard one of its phrases; one event per chunk of speech with a hit, count says how often; filter { id?, heard? }).
  */
 type HostEventName =
   | 'user-idle'
@@ -361,7 +363,8 @@ type HostEventName =
   | 'media-closed'
   | 'guard-attempt'
   | 'vt-changed'
-  | 'message-received';
+  | 'message-received'
+  | 'voice-heard';
 
 /** A host event or one of your own custom events ('custom:<name>', raised with sdk.events.emit()). */
 type EventName = HostEventName | \`custom:\${string}\`;

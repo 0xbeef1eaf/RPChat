@@ -450,6 +450,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   const voiceEngine = new VoiceEngine({ logger });
   const voice = new VoiceHandler({
     commands,
+    emit: (event) => engine.hostEvents.emit(event),
     audioWindow: () => windows.audioWindow(),
     ttsDir,
     voicesDir,

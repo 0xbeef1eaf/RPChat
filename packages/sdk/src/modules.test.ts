@@ -35,7 +35,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   events: { permission: 'trusted', methods: ['on', 'off', 'list', 'emit'] },
   avatar: { permission: 'pack', methods: ['show', 'set', 'say', 'animate', 'moveTo', 'hide', 'state', 'expressions'] },
   widgets: { permission: 'pack', methods: ['show', 'ask', 'update', 'close', 'closeAll', 'list'] },
-  voice: { permission: 'pack', methods: ['speak', 'stop', 'listen'] },
+  voice: { permission: 'pack', methods: ['speak', 'stop', 'listen', 'listenFor', 'stopListening'] },
   desktop: {
     permission: 'pack',
     methods: ['launch', 'listWindows', 'focusWindow', 'moveWindow', 'closeWindow', 'workspace', 'currentWorkspace', 'setVolume', 'getVolume', 'setBrightness'],
@@ -44,7 +44,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   mood: { permission: 'trusted', methods: ['get', 'nudge', 'set'] },
   routine: { permission: 'trusted', methods: ['set', 'get', 'now', 'override'] },
   messaging: { permission: 'pack', methods: ['send', 'notify', 'channels'] },
-  webcam: { permission: 'pack', methods: ['takeImage', 'takeVideo'] },
+  webcam: { permission: 'pack', methods: ['takeImage', 'takeVideo', 'motion'] },
   crypto: { permission: 'pack', methods: ['encrypt', 'decrypt'] },
   system: {
     permission: 'pack',
@@ -59,12 +59,12 @@ const OVERRIDES: Record<string, { prompt?: string[]; dangerous?: string[] }> = {
   screen: { dangerous: ['look'] },
   web: { dangerous: ['fetch'] },
   oauth: { dangerous: ['connect'] },
-  voice: { dangerous: ['listen'] },
+  voice: { dangerous: ['listen', 'listenFor'] },
   desktop: { dangerous: ['launch', 'closeWindow'] },
   files: { dangerous: ['open'] },
   messaging: { dangerous: ['send', 'notify'] },
   input: { dangerous: ['lock', 'unlock', 'type', 'key', 'click', 'moveMouse'] },
-  webcam: { dangerous: ['takeImage', 'takeVideo'] },
+  webcam: { dangerous: ['takeImage', 'takeVideo', 'motion'] },
   crypto: { dangerous: ['encrypt', 'decrypt'] },
   system: {
     dangerous: ['openExternal', 'exec', 'readFile', 'writeFile', 'clipboardWrite', 'clipboardRead', 'vtSwitchBack', 'vtPreventSwitching', 'vtAllowSwitching'],
