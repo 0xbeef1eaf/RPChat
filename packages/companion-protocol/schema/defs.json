@@ -32,13 +32,14 @@
     "MessageRole": { "type": "string", "enum": ["user", "assistant", "system"] },
     "MessageKind": { "type": "string", "enum": ["text", "emote"] },
     "MessageOrigin": { "type": "string", "enum": ["llm", "behaviour", "timer", "event", "routine", "greeting"] },
-    "EventName": { "type": "string", "enum": ["button", "notify-action", "safe-stop", "presence", "todo-action", "geofence"] },
+    "EventName": { "type": "string", "enum": ["button", "notify-action", "safe-stop", "presence", "todo-action", "geofence", "calendar-edit", "calendar-answer"] },
     "TodoActionKind": { "description": "What the user did with a to-do item (sdk.todo).", "type": "string", "enum": ["done", "snooze", "decline", "open"] },
     "GeofenceId": {
       "description": "A geofence on the phone: the character ref, a colon, then the pack's own id (location ability).",
       "type": "string", "pattern": "^[A-Za-z0-9_./-]{1,50}:[A-Za-z0-9_.-]{1,48}$"
     },
     "GeofenceTransition": { "type": "string", "enum": ["enter", "exit", "dwell"] },
+    "CalendarEditKind": { "type": "string", "enum": ["block", "override"] },
     "SafeStopSource": { "type": "string", "enum": ["app", "notification", "tile"] },
     "DrivingSource": { "description": "What told the phone it is driving: activity recognition, or speed from location.", "type": "string", "enum": ["activity", "speed"] },
     "ByeReason": {
@@ -169,6 +170,21 @@
           "description": "On a user message that came from a phone's send: the clientMessageId that phone chose, so it can replace its pending copy.",
           "$ref": "#/$defs/Id"
         }
+      }
+    },
+    "CalendarChange": {
+      "description": "What the user changed on the phone's Calendar screen. A block edit sets day, start and end (or remove); an override edit sets from, until, situation and note (or remove). The pack applies it and sends the week again.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "day": { "description": "0 (Sunday) to 6 (Saturday).", "type": "integer", "minimum": 0, "maximum": 6 },
+        "start": { "description": "Local time, HH:MM.", "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
+        "end": { "description": "Local time, HH:MM; 24:00 is midnight.", "type": "string", "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$" },
+        "from": { "$ref": "#/$defs/IsoTime" },
+        "until": { "$ref": "#/$defs/IsoTime" },
+        "situation": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 200 },
+        "remove": { "description": "True: remove the block or override.", "type": "boolean" }
       }
     },
     "ErrorInfo": {

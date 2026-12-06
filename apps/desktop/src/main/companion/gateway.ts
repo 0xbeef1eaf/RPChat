@@ -15,7 +15,8 @@
  * - Per device: an `Outbox` whose state is persisted, so reliable frames (`send`, `event`) are
  *   delivered once across reconnects and restarts.
  * - Chat sync, live updates, `send` into the chat, ability calls (`notifications.show`) and the
- *   phone's events (`button`, `notify-action`, `safe-stop`, `presence`, `todo-action`).
+ *   phone's events (`button`, `notify-action`, `safe-stop`, `presence`, `todo-action`,
+ *   `calendar-edit`, `calendar-answer`).
  * - Push (§4): a phone that sent a push token in `hello` and is not connected gets a content-free
  *   push for a new assistant message, or when a notification for it could not be shown
  *   (`push.ts` decides about hush, debounce and credentials).
@@ -147,6 +148,8 @@ export interface GatewayDeps {
     summary(): Promise<CompanionPushStatus>;
     update(input: CompanionPushInput): Promise<unknown>;
   };
+  /** The label of an answer on one of a character's own events, or undefined when there is no such event or answer. */
+  calendarAnswer?(characterRef: string, eventId: string, answerId: string): Promise<{ label: string; title: string } | undefined>;
 }
 
 /** What the gateway needs of `CompanionTunnel`. */
@@ -655,6 +658,20 @@ export class CompanionGateway {
     return all.find((d) => d.id === device) ?? all.find((d) => d.name === device);
   }
 
+  /** The paired device `device` names ("phone", an id or a name), or undefined. */
+  device(device: string): { id: string; name: string; online: boolean; abilities: string[] } | undefined {
+    const d = this.target(device);
+    return d ? { id: d.id, name: d.name, online: this.live.has(d.id), abilities: [...d.abilities] } : undefined;
+  }
+
+  /** The connected devices that offer `ability`. */
+  onlineWith(ability: string): Array<{ id: string; name: string }> {
+    return this.registry
+      .list()
+      .filter((d) => this.live.has(d.id) && d.abilities.includes(ability))
+      .map((d) => ({ id: d.id, name: d.name }));
+  }
+
   /**
    * One ability call. Never queued: an offline device fails at once with `CAPABILITY_FAILED`,
    * `details: { reason: 'device-offline', lastSeen }`.
@@ -1068,6 +1085,34 @@ export class CompanionGateway {
           return;
         }
         this.deps.emit(tap);
+        return;
+      }
+      case 'calendar-edit': {
+        const ref = event.data.characterRef;
+        if (!this.deps.characters().some((c) => c.ref === ref)) {
+          this.deps.logger.info(`[companion] a calendar edit from ${device.name} for an unknown character`);
+          return;
+        }
+        const change = event.data.change as unknown as Record<string, Json>;
+        this.deps.emit({
+          name: 'calendar-edit',
+          data: { characterRef: ref, kind: event.data.kind, ...(event.data.id !== undefined ? { id: event.data.id } : {}), change: { ...change }, by: 'phone', device: device.name },
+          at,
+        });
+        return;
+      }
+      case 'calendar-answer': {
+        const ref = event.data.characterRef;
+        const found = await this.deps.calendarAnswer?.(ref, event.data.eventId, event.data.answerId).catch(() => undefined);
+        if (!found) {
+          this.deps.logger.info(`[companion] a calendar answer from ${device.name} for an event or answer that is gone`);
+          return;
+        }
+        this.deps.emit({
+          name: 'calendar-answer',
+          data: { characterRef: ref, eventId: event.data.eventId, id: event.data.answerId, label: found.label, title: found.title, by: 'phone', device: device.name },
+          at,
+        });
         return;
       }
     }

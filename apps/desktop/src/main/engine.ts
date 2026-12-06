@@ -36,6 +36,7 @@ import { createReplyChannel } from './reply-route.js';
 import { CompanionGateway } from './companion/gateway.js';
 import { loadStaticKey, tailscaleIp } from './companion/host.js';
 import { PushCredentialStore, PushNotifier, PushSender, summarize } from './companion/push.js';
+import { CALENDAR_ABILITY, CalendarSync } from './companion/calendar-sync.js';
 import { createSafeStop } from './companion/safe-stop.js';
 import { CompanionTunnel } from './companion/tunnel.js';
 import { CloudflaredInstaller } from './capabilities/cloudflared-install.js';
@@ -653,7 +654,9 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   });
   oauth = new OAuthHandler({ store: secretStore, openExternal: (url) => shell.openExternal(url), assertAllowed: (url) => web.assertAllowed(url), logger });
   // A character's own calendar: files in userData/calendars, served read-only for subscribing.
-  const ownCalendars = new OwnCalendarStore({ dir: path.join(opts.userData, 'calendars') });
+  // Every change also goes to the phone's Calendar screen (companion/calendar-sync.ts).
+  let calendarSync: CalendarSync | undefined;
+  const ownCalendars = new OwnCalendarStore({ dir: path.join(opts.userData, 'calendars'), onChange: (owner, change) => void calendarSync?.onChange(owner, change) });
   loopback.route(OWN_CALENDAR_ROUTE, async (req, res, url) => {
     const token = tokenFromCalendarPath(url.pathname);
     const ics = token && (req.method === 'GET' || req.method === 'HEAD') ? await ownCalendars.icsForToken(token) : undefined;
@@ -672,6 +675,11 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       store: ownCalendars,
       characterName: (context) => characterOf(context.packId, context.characterId).name,
       feedUrl: (token) => ownCalendarUrl(loopback.listeningPort, token),
+      device: (device) => {
+        const found = companion?.device(device);
+        if (!found) throw new RpError('CAPABILITY_FAILED', 'No phone is paired with rpchat (Settings → Companion)', { reason: 'no-device' });
+        return { name: found.name, online: found.online };
+      },
     },
   });
 
@@ -1109,7 +1117,11 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       emit: (event) => engine.hostEvents.emit(event),
       logger,
     }),
-    onDeviceReady: (deviceId) => void todoSync.deviceReady(deviceId),
+    onDeviceReady: (deviceId) => {
+      void todoSync.deviceReady(deviceId);
+      const device = companion?.device(deviceId);
+      if (device?.online && device.abilities.includes(CALENDAR_ABILITY)) void calendarSync?.syncDevice(device);
+    },
     todoAction: async (a) => {
       try {
         await todo.act(a.characterRef, a.id, a.action, { by: 'phone', device: a.device });
@@ -1119,6 +1131,19 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
         throw err;
       }
     },
+    calendarAnswer: async (characterRef, eventId, answerId) => {
+      const [packId = '', ...rest] = characterRef.split('/');
+      const ev = await ownCalendars.event(packId, rest.join('/'), eventId);
+      const answer = ev && !ev.hidden ? ev.answers?.find((a) => a.id === answerId) : undefined;
+      return ev && answer ? { label: answer.label, title: ev.title } : undefined;
+    },
+    logger,
+  });
+  calendarSync = new CalendarSync({
+    store: ownCalendars,
+    devices: () => companion?.onlineWith(CALENDAR_ABILITY) ?? [],
+    call: (deviceId, method, args, timeoutMs) => companion!.call(deviceId, CALENDAR_ABILITY, method, args, timeoutMs),
+    characterName: (ref) => engine.packs.characters().find((c) => c.ref === ref)?.name,
     logger,
   });
   companionTunnel.setRefresh(() => refreshCompanion());

@@ -152,6 +152,8 @@ The `data` of an event is checked against `schema/events.json`, by event name.
 | `presence` | `{ foreground, chatVisible, screenOn, battery?, driving?, drivingSource?, onCall?, headphones? }`: a change that must arrive even late. |
 | `todo-action` | `{ characterRef, id, action: "done" \| "snooze" \| "decline" \| "open" }`: the user acted on a to-do item (`sdk.todo`). |
 | `geofence` | `{ id, transition: "enter" \| "exit" \| "dwell", at }`: the phone crossed a geofence (M2). `id` is `<characterRef>:<id>`. `at` is when the OS saw it, also the frame's `at`. Never any coordinates. |
+| `calendar-edit` | `{ characterRef, kind: "block" \| "override", id?, change }`: an edit on the Calendar screen (see `calendar` below). |
+| `calendar-answer` | `{ characterRef, eventId, answerId }`: a tap on one of an event's answers. |
 
 The `presence` frame is the live state, and the latest one wins. The `presence` event is for a
 change that happened offline and must still be delivered.
@@ -341,6 +343,33 @@ A `fence` is `{ id, center: "home" | "here" | { lat, lon }, radiusM, on, dwellMs
   `CAPABILITY_FAILED` with `details.reason`: `"no-home"`, `"no-here"`, `"location-off"`, `"timeout"`,
   `"too-many"`. `NOT_FOUND` for an unknown fence in `distanceFrom`. `INVALID_ARGUMENT` for bad args.
 - The desktop waits 30 s (`call.timeoutMs`): a fresh fix can take a while.
+### `calendar`
+
+Keeps the phone's Calendar screen up to date: each character's own events and the week grid the
+pack set with `sdk.calendar.setWeek`. The desktop calls it on every phone that offers it.
+
+| Method | `args` | Meaning |
+|---|---|---|
+| `prune` | `{ keep: [characterRef] }` | Sent first when the phone connects. Drop every calendar not listed. |
+| `sync` | `{ characterRef, name, week, events }` | The full state of one character. Replaces what the phone had, and clears its pending edits. `week` may be null. |
+| `upsert` | `{ characterRef, name, events }` | Add or replace these events. Also follows a `sync` whose events did not fit one frame. |
+| `remove` | `{ characterRef, ids? }` | Remove these events. Without `ids`: drop the whole character. |
+
+- An event: `{ id, title, discreetTitle?, start, end?, allDay, description?, answers?: [{ id, label }], device }`.
+  Timed events use ISO date-times, all-day ones `YYYY-MM-DD` (`end` is the day after the last).
+  `device: true` means the character asked for a copy in this phone's own calendar.
+- `week`: `{ blocks, overrides, situations }`.
+  - A block: `{ id, day, start, end, situation, label, color? }`. `day` 0 is Sunday; `start`
+    and `end` are local `HH:MM`, and `24:00` ends the day.
+  - An override: `{ id, from, until, situation, note?, label?, color? }`, with ISO date-times.
+  - A situation: `{ id, label, color? }`. These are what the phone offers for a new override.
+  - Colours are `#rrggbb`.
+- Hidden events never reach the phone. The phone gets events from 7 days back to 90 days ahead.
+- Answer `{ ok: true }` with any value. Bad args: `INVALID_ARGUMENT`. Switched off: `PERMISSION_DENIED`.
+- Edits go back as the reliable `calendar-edit` event. `change` holds `{ day, start, end }` (a block
+  moved or resized) or `{ from, until, situation, note }` (an override), or `{ remove: true }`. An
+  override without an `id` is a new one. The pack applies it and sends `sync` again.
+- A tap on an answer sends `calendar-answer`.
 
 ### `health.read`
 
@@ -376,6 +405,8 @@ offers `health` only when the user switched it on and Health Connect granted acc
 | `presence` | Updates the device's presence, unless a newer one already arrived. A change in `driving` raises `phone-driving-started` / `phone-driving-ended`. |
 | `todo-action` | Applies the action to the character's to-do list as the user on the phone and raises `todo-done` / `todo-snoozed` / `todo-declined` / `todo-opened` `{ characterRef, id, by: "phone", device, … }`. A refused action is dropped and the list is sent again. |
 | `geofence` | Raises `geofence` `{ characterRef, id, transition, at, device }` for that character only, with the prefix taken off `id`. A crossing for a character that is gone is dropped. |
+| `calendar-edit` | Raises `calendar-edit` `{ characterRef, kind, id?, change, by: "phone", device }` for that character. Unknown characters are dropped. |
+| `calendar-answer` | Raises `calendar-answer` `{ characterRef, eventId, id: answerId, label, title, by: "phone", device }`. Unknown events, hidden events and unknown answers are dropped. |
 
 `send` raises `message-received` `{ characterRef, channel: <device name>, kind: "companion", text, photos: [] }`
 and goes into the chat with `via: { kind: "companion", channel: <device name> }`.
