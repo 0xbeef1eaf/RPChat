@@ -51,6 +51,14 @@ export interface PresenceDevice {
   chatVisible: boolean | null;
   /** The companion app is in the foreground; null when unknown. */
   foreground: boolean | null;
+  /** The phone's screen is on; null when unknown. */
+  screenOn: boolean | null;
+  /** In a car, on a bus or on a bike (the phone's opt-in activity recognition, or its speed); null when unknown. */
+  driving: boolean | null;
+  /** On a phone or VoIP call; null when unknown. */
+  onCall: boolean | null;
+  /** Audio goes to headphones (wired, USB or Bluetooth); null when unknown. */
+  headphones: boolean | null;
   battery?: { level: number; charging: boolean };
 }
 
@@ -138,6 +146,8 @@ export type HostEventName =
   | 'toy-connected'      // data: { server, devices: Array<{ id, name, features }> }  rpchat connected to the Intiface server (sdk.toys)
   | 'toy-disconnected'   // data: { reason }  the connection to the Intiface server was lost or closed; running patterns were stopped
   | 'geofence'          // data: { characterRef, id, transition: 'enter' | 'exit' | 'dwell', at, device }  the phone crossed one of this character's geofences (sdk.location.geofence); no coordinates; only that character gets it, late if the phone was offline (at is when it happened)
+  | 'phone-driving-started' // data: { device, source: 'activity' | 'speed' }  a paired phone says the user started driving (or riding a bus or a bike); every character gets it
+  | 'phone-driving-ended'   // data: { device, source: 'activity' | 'speed' }  that phone says the drive is over
   | 'safe-stop';         // data: { by: 'phone', at, source?, device? }  the user pressed Stop (the phone companion); toys and media were stopped and every character is quiet for 15 minutes (one high-priority wake allowed); every character gets it
 
 /** Subscribable event names: host events plus character-raised `custom:<name>` events. */

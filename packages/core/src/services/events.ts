@@ -16,6 +16,7 @@ export const HOST_EVENT_NAMES: readonly HostEventName[] = [
   'toy-connected', 'toy-disconnected',
   'todo-declined', 'todo-done', 'todo-opened', 'todo-snoozed',
   'geofence',
+  'phone-driving-started', 'phone-driving-ended',
   'safe-stop',
 ];
 /**

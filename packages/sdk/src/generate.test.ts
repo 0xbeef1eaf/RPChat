@@ -264,7 +264,7 @@ describe('describeSurface', () => {
     const surface = describeSurface(registry);
     expect(surface.modules.map((m) => m.id)).toEqual([
       'chat', 'help', 'state', 'pack', 'timers', 'llm', 'memory', 'display', 'media', 'ui', 'wallpaper', 'browser', 'input',
-      'presence', 'screen', 'vision', 'calendar', 'web', 'secrets', 'oauth', 'events', 'avatar', 'widgets', 'voice', 'desktop', 'files', 'mood', 'routine', 'messaging', 'webcam', 'crypto', 'toys', 'todo', 'location',
+      'presence', 'screen', 'vision', 'calendar', 'web', 'secrets', 'oauth', 'events', 'avatar', 'widgets', 'voice', 'desktop', 'files', 'mood', 'routine', 'messaging', 'webcam', 'crypto', 'toys', 'todo', 'location', 'phone',
       'system',
     ]);
     const state = surface.modules.find((m) => m.id === 'state')!;

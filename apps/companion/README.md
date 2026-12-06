@@ -5,7 +5,7 @@ shows the same chats. Design: `docs/spec/companion.md`. Wire protocol:
 `packages/companion-protocol/README.md`.
 
 Milestone M1: pairing, chats (sync, send, streaming), notifications, Stop, and the background
-connection.
+connection. Then: phone sensors (driving, calls, headphones, screen) and health data.
 
 ## Pairing
 
@@ -44,6 +44,17 @@ If the desktop revokes the phone, the app forgets the desktop, deletes its chats
   notification. You can switch it off in Settings.
 - **App lock** (optional, in Settings): fingerprint, face or the phone's PIN.
 - **Location** (optional, off until you turn it on in Settings). See below.
+- **Phone state.** The desktop sees whether the screen is on, whether you are on a call (phone or
+  VoIP) and whether headphones are in. Only changes are sent, 2 seconds after they settle.
+- **Driving** (optional, off by default). Turn on **Tell the desktop when I drive** in Settings.
+  - The app asks for activity recognition. It then knows when you are in a vehicle or on a bike.
+  - If you refuse, it uses your speed instead (25 km/h for a minute), with the same location
+    permission as **Location for characters**. This works only while the app is open.
+  - While you drive, the phone refuses toys, vibration, overlays and audio, whatever the desktop
+    asks. Characters are told you are driving.
+- **Health data** (optional, off by default). Turn on **Health data** in Settings and allow access
+  in Health Connect. Characters can then read your steps and workouts (nothing else). The switch
+  only shows when Health Connect is on the phone.
 
 ## Location
 
@@ -121,9 +132,16 @@ Android:
 | Vibrate | For notification alerts. |
 | Location, fine and coarse (asked when you turn on Location) | For characters to ask where you are, and for geofences. |
 | Background location, "Allow all the time" (asked as a second step) | Only for geofences: Android watches them while the app is closed. |
+| Activity recognition (asked when you turn on driving) | To tell when you are in a vehicle or on a bike. |
+| Health Connect: steps, exercise (asked when you turn on health data) | To read steps and workouts. Read only. |
 
 There is no location foreground service. Android's Geofencing API watches the fences itself and wakes
 the app on a crossing; "where are you" runs while the app is open or with "Allow all the time".
+Driving detection uses the same location permission for its speed fallback when activity
+recognition is refused.
+
+Calls are seen through the audio mode, which needs no permission. The phone call permission
+(`READ_PHONE_STATE`) is not used: it is a dangerous permission, and it misses VoIP calls anyway.
 
 iOS:
 
@@ -147,6 +165,19 @@ wrong type (this is not a bounded transfer) and Android 15 limits it to 6 hours 
   kept the same way.
 - Backups and device transfers are switched off for the app.
 - Everything to and from the desktop is end-to-end encrypted (Noise IK), even over plain `ws://`.
+
+## Writing an ability
+
+Each ability is one file in `lib/src/abilities/`, listed in `registry.dart`. An ability that
+touches, buzzes, flashes or plays must refuse while the user drives:
+
+```dart
+ctx.drivingGuard.check(name); // throws AbilityError(PERMISSION_DENIED, details: {reason: 'driving'})
+```
+
+The call router already checks `audio`, `overlay`, `toys` and `vibrate` (`drivingBlockedAbilities`).
+Use one of those names, or add yours to that list and to `DRIVING_BLOCKED_ABILITIES` in
+`packages/companion-protocol/src/abilities.ts`.
 
 ## Building
 
@@ -223,7 +254,10 @@ upload a debug-signed APK as a workflow artifact only.
 |---|---|
 | `lib/main.dart` | Start-up: stores, core, UI. |
 | `lib/src/protocol/` | `outbox.dart` (seq, ack, replay, dedupe), `connection.dart` (WebSocket, Noise, hello/welcome, ping, reconnect), `transport.dart`. |
-| `lib/src/core/` | `companion.dart` (what each frame does), `calls.dart` (desktop calls), `presence.dart`, `settings.dart`. |
+| `lib/src/core/` | `companion.dart` (what each frame does), `calls.dart` (desktop calls), `presence.dart`, `settings.dart`, `driving_guard.dart`. |
+| `lib/src/abilities/` | One file per ability (`notifications.dart`, `health.dart`), listed in `registry.dart`. |
+| `lib/src/sensors/` | Driving, calls and headphones: `driving_detector.dart` (the rules), `phone_sensors.dart` (debounce, guard), `sensor_bridge.dart` (Kotlin side), `speed_source.dart` (geolocator). |
+| `lib/src/health/` | Health Connect (the `health` plugin). |
 | `lib/src/chat/` | The synced chats and pending sends; the avatar (blob) cache. |
 | `lib/src/todo/` | The to-do lists (`todo_model.dart`: the lists, the rules, reminders) and the set timer (`set_timer.dart`). |
 | `lib/src/notify/` | What becomes a notification (`notices.dart`) and the Android side (`local_notifier.dart`). |
@@ -231,7 +265,7 @@ upload a debug-signed APK as a workflow artifact only.
 | `lib/src/abilities/` | One file per ability the desktop can call (`notifications.dart`, `location.dart`), listed in `registry.dart`. |
 | `lib/src/location/` | Rounding and distance (`geo.dart`), the fence list (`fences.dart`), home and the OS fences (`location_service.dart`), and the platform side (`location_platform.dart`: geolocator and permission_handler; `geofence_platform.dart`: the Kotlin channel). |
 | `lib/src/ui/` | The screens. |
-| `android/app/src/main/kotlin/` | The foreground service, the Stop tile and receiver, boot restart, the device channel, and geofences (`GeofenceChannel.kt` around `GeofencingClient`, `GeofenceReceiver.kt`, `GeofenceQueue.kt`). |
+| `android/app/src/main/kotlin/` | The foreground service, the Stop tile and receiver, boot restart, the device channel, and geofences (`GeofenceChannel.kt` around `GeofencingClient`, `GeofenceReceiver.kt`, `GeofenceQueue.kt`). Sensors: `SensorsChannel.kt`, `ActivityTransitionReceiver.kt`. |
 | `ios/Runner/AppDelegate.swift` | The app's own Flutter engine (started at launch, so a push can run Dart with no window), the device channel, APNs registration, push wakes and background refresh. |
 | `ios/Runner/SceneDelegate.swift` | Shows that engine when the app opens. |
 

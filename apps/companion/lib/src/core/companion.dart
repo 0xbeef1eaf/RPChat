@@ -12,15 +12,18 @@ import '../chat/chat_model.dart';
 import '../device/device_bridge.dart';
 import '../location/geofence_platform.dart';
 import '../location/location_service.dart';
+import '../health/health_source.dart';
 import '../notify/notices.dart';
 import '../pairing/pairing.dart';
 import '../protocol/connection.dart';
 import '../protocol/outbox.dart';
 import '../protocol/transport.dart';
+import '../sensors/phone_sensors.dart';
 import '../store/store.dart';
 import '../todo/todo_model.dart';
 import '../abilities/registry.dart';
 import 'calls.dart';
+import 'driving_guard.dart';
 import 'ids.dart';
 import 'presence.dart';
 import 'settings.dart';
@@ -46,6 +49,8 @@ class Companion extends ChangeNotifier {
     required this.blobs,
     required this.notifier,
     required this.device,
+    this.sensors,
+    this.health,
     this.transport = const WebSocketTransport(),
     this.timings = const ConnectionTimings(),
     int Function()? now,
@@ -61,6 +66,12 @@ class Companion extends ChangeNotifier {
   final BlobCache blobs;
   final Notifier notifier;
   final DeviceBridge device;
+
+  /// Driving, on a call, headphones. Null in tests that don't need them.
+  final PhoneSensors? sensors;
+
+  /// Health Connect. Null: the `health` ability does not exist.
+  final HealthSource? health;
   final Transport transport;
   final ConnectionTimings timings;
   final ChatModel chat;
@@ -74,7 +85,23 @@ class Companion extends ChangeNotifier {
 
   late final Identity identity;
   late final PairingRepository _pairings = PairingRepository(secrets);
-  late final CallRouter calls = CallRouter(buildAbilities(AbilityContext(notifier: notifier, settings: settings, avatarFor: _avatarPathForRef, todo: todo, location: location)));
+  /// Refuses toys, vibration, overlays and audio while driving.
+  late final DrivingGuard drivingGuard = sensors?.guard ?? DrivingGuard();
+  late final CallRouter calls = CallRouter(
+    buildAbilities(AbilityContext(
+      notifier: notifier,
+      settings: settings,
+      avatarFor: _avatarPathForRef,
+      todo: todo,
+      location: location,
+      drivingGuard: drivingGuard,
+      health: health,
+      healthReady: () => _healthReady,
+    )),
+    guard: drivingGuard,
+  );
+  bool _healthReady = false;
+  bool _healthAvailable = false;
 
   DeviceInfo _info = DeviceInfo.fallback;
 
@@ -150,6 +177,8 @@ class Companion extends ChangeNotifier {
     await notifier.init(_onTap);
     _subs.add(device.events.listen(_onDeviceEvent, onError: (_) {}));
     _reminders = Timer.periodic(todoReminderCheck, (_) => unawaited(checkTodoReminders()));
+    await _startSensors();
+    await _checkHealth();
     _ready = true;
     notifyListeners();
     if (_pairing != null) {
@@ -237,6 +266,7 @@ class Companion extends ChangeNotifier {
     await _safe(() => device.setServiceRunning(false), null);
     await _pairings.clear();
     _pairing = null;
+    _applySpeedAllowed();
     _outbox = Outbox();
     await docs.clear();
     await settings.update(); // keep the settings
@@ -603,9 +633,22 @@ class Companion extends ChangeNotifier {
 
   // ---- Presence ----
 
+  Future<void> _startSensors() async {
+    final s = sensors;
+    if (s == null) return;
+    await _safe(() => s.start(drivingDetection: settings.drivingDetection), null);
+    _presence = _presence.copyWith(sensors: s.state);
+    _subs.add(s.changes.listen((state) => _updatePresence(_presence.copyWith(sensors: state))));
+    _applySpeedAllowed();
+  }
+
+  /// Speed readings (the driving fallback) run only while the app is in front or the service runs.
+  void _applySpeedAllowed() => sensors?.setSpeedAllowed(_presence.foreground || (_pairing != null && settings.serviceEnabled));
+
   void setForeground(bool fg) {
     final was = _presence.foreground;
     _updatePresence(_presence.copyWith(foreground: fg));
+    _applySpeedAllowed();
     if (!fg || was) return;
     if (_conn == null && _pairing != null) _connect();
     kick();
@@ -656,6 +699,41 @@ class Companion extends ChangeNotifier {
 
   Future<void> setDesktopNotifications(bool on) => settings.update(desktopNotifications: on);
 
+  /// How driving is detected right now (for Settings).
+  DrivingMode get drivingMode => sensors?.mode ?? DrivingMode.off;
+
+  /// Switches driving detection on (asking for activity recognition, or location when that is
+  /// refused) or off.
+  Future<DrivingMode> setDrivingDetection(bool on) async {
+    await settings.update(drivingDetection: on);
+    final mode = await sensors?.setDrivingDetection(on, ask: on) ?? DrivingMode.off;
+    notifyListeners();
+    return mode;
+  }
+
+  /// Health Connect is installed here: Settings offers the health switch only then.
+  bool get healthAvailable => _healthAvailable;
+
+  Future<void> _checkHealth() async {
+    final h = health;
+    _healthAvailable = h != null && await _safe(h.available, false);
+    _healthReady = _healthAvailable && settings.health && await _safe(h!.permitted, false);
+  }
+
+  /// Switches health data on (asking Health Connect for access) or off. False when access was not
+  /// granted. The desktop learns the new ability list on the next connection, which starts now.
+  Future<bool> setHealth(bool on) async {
+    final h = health;
+    var ok = true;
+    if (on) ok = h != null && await _safe(h.available, false) && await _safe(h.requestPermission, false);
+    await settings.update(health: on && ok);
+    final was = calls.abilities();
+    await _checkHealth();
+    notifyListeners();
+    if (!listEquals(was, calls.abilities())) await _rehello();
+    return ok;
+  }
+
   /// The location switch. Off removes every geofence. Either way the desktop hears at once: the
   /// connection starts over so `hello` lists the abilities again.
   Future<void> setLocationEnabled(bool on) async {
@@ -700,6 +778,7 @@ class Companion extends ChangeNotifier {
     // Android only: iOS has no foreground service (the native side ignores these calls anyway).
     if (isIos) return;
     final on = _pairing != null && settings.serviceEnabled;
+    _applySpeedAllowed();
     await _safe(() => device.setServiceRunning(on), null);
     if (on) await _safe(() => device.setServiceStatus(online ? 'Connected' : 'Connecting…'), null);
   }
@@ -710,6 +789,7 @@ class Companion extends ChangeNotifier {
     for (final s in _subs) {
       unawaited(s.cancel());
     }
+    unawaited(sensors?.dispose());
     unawaited(_conn?.stop());
     unawaited(_navigation.close());
     location.dispose();

@@ -16,6 +16,7 @@ object CompanionEngine {
         val engine = FlutterEngine(app)
         DeviceChannel.attach(app, engine.dartExecutor.binaryMessenger)
         GeofenceChannel.attach(app, engine.dartExecutor.binaryMessenger)
+        SensorsChannel.attach(app, engine.dartExecutor.binaryMessenger)
         engine.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
         FlutterEngineCache.getInstance().put(ID, engine)
         return engine

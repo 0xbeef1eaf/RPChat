@@ -27,6 +27,7 @@ import { WebcamHandler } from './capabilities/webcam.js';
 import { ToysHandler } from './capabilities/toys.js';
 import { TodoHandler, TodoStore } from './capabilities/todo.js';
 import { TodoPhoneSync } from './companion/todo-sync.js';
+import { PhoneHandler } from './capabilities/phone.js';
 import { MessagingHandler, fetchTelegramChats } from './capabilities/messaging.js';
 import { TelegramTopics, threadFromLabel, threadFromTopic } from './capabilities/telegram-topics.js';
 import type { MessagingThread } from './capabilities/telegram-topics.js';
@@ -577,6 +578,13 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       return companion.call(device, ability, method, args, timeoutMs);
     },
   });
+  // `sdk.phone`: abilities only the phone has (health), through `CompanionGateway.call`.
+  const phone = new PhoneHandler({
+    call: (device, ability, method, args, timeoutMs) => {
+      if (!companion) throw new RpError('CAPABILITY_FAILED', 'The phone companion is not ready yet', { reason: 'device-offline', lastSeen: null });
+      return companion.call(device, ability, method, args, timeoutMs);
+    },
+  });
   const vision = new VisionHandler({
     packs,
     homes,
@@ -767,6 +775,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       toys,
       new TodoHandler(todo),
       location,
+      phone,
     ],
     permissionPrompter,
     appVersion: opts.appVersion,

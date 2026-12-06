@@ -17,6 +17,7 @@ Both are generated from, or tested against, the same files, so they cannot drift
 | `src/pairing.ts` | The QR payload and the pairing proof. |
 | `src/codec.ts` | Frames to bytes and back, size limits, blob chunks. |
 | `src/outbox.ts` | Reliable delivery: seq, ack, replay, dedupe. |
+| `src/abilities.ts` | `DRIVING_BLOCKED_ABILITIES`: what the driving guard refuses. |
 | `dart/` | The Dart package `rpchat_companion_protocol`. |
 | `dart/lib/src/generated/frames.dart` | Generated: Dart classes with `fromJson` / `toJson`. |
 | `dart/lib/src/noise.dart`, `pairing.dart` | The same Noise IK and pairing proof in Dart. |
@@ -122,7 +123,7 @@ Every frame has:
 | `call` | desktop → phone | no | `id`, `ability`, `method`, `args`, `timeoutMs?` |
 | `result` | phone → desktop | no | `id`, `ok`, `value?`, `error?: { code, message, details? }` |
 | `event` | phone → desktop | **yes** | `id`, `name`, `data`, `at` |
-| `presence` | phone → desktop | no | `foreground`, `chatVisible` (session id or null), `screenOn`, `battery?` |
+| `presence` | phone → desktop | no | `foreground`, `chatVisible` (session id or null), `screenOn`, `battery?`, `driving?`, `drivingSource?`, `onCall?`, `headphones?` |
 | `ack` | both | no | `ack` (required here) |
 | `blob.request` | phone → desktop | no | `id`, `offset?` |
 | `blob.chunk` | desktop → phone | no | `id`, `offset`, `total`, `mime?`, `data` (base64), `last`, `error?` |
@@ -148,7 +149,7 @@ The `data` of an event is checked against `schema/events.json`, by event name.
 | `button` | `{ messageId, buttonId }`: a tap on a button under a message card. |
 | `notify-action` | `{ notificationId, actionId }`: a tap on a notification action. |
 | `safe-stop` | `{ source: "app" \| "notification" \| "tile" }`: the Stop button. |
-| `presence` | `{ foreground, chatVisible, screenOn, battery? }`: a change that must arrive even late. |
+| `presence` | `{ foreground, chatVisible, screenOn, battery?, driving?, drivingSource?, onCall?, headphones? }`: a change that must arrive even late. |
 | `todo-action` | `{ characterRef, id, action: "done" \| "snooze" \| "decline" \| "open" }`: the user acted on a to-do item (`sdk.todo`). |
 | `geofence` | `{ id, transition: "enter" \| "exit" \| "dwell", at }`: the phone crossed a geofence (M2). `id` is `<characterRef>:<id>`. `at` is when the OS saw it, also the frame's `at`. Never any coordinates. |
 
@@ -164,6 +165,29 @@ the phone is not connected (design §4).
   the APNs sandbox (a development-signed build).
 - `kind: "fcm"`: `token` is the FCM registration token. `sandbox` is not used.
 - A `hello` without `push` means the phone has no token now. The desktop forgets the old one.
+
+### Phone sensors in `presence`
+
+| Field | Meaning |
+|---|---|
+| `driving` | In a car, on a bus or on a bike. |
+| `drivingSource` | `activity` (activity recognition) or `speed` (from location). Sent with `driving`. |
+| `onCall` | On a phone or VoIP call (the audio mode). |
+| `headphones` | Audio goes to wired, USB or Bluetooth headphones. |
+
+- Each is optional. **Absent means unknown**; `null` is not allowed. Older phones simply leave them out.
+- The phone sends them only on change, debounced (2 s).
+- A phone whose `driving` goes from `true` to `false` or absent ends the drive. The desktop raises
+  `phone-driving-started` / `phone-driving-ended` `{ device, source }`.
+
+### Driving guard
+
+While a phone reports `driving: true`, these abilities are refused (`DRIVING_BLOCKED_ABILITIES`, and
+`drivingBlockedAbilities` in the app): `audio`, `overlay`, `toys`, `vibrate`.
+
+- The desktop refuses the call without sending it.
+- The phone refuses it too, whatever the desktop sends.
+- Both answer `PERMISSION_DENIED` with `details: { reason: "driving" }`.
 
 ### Rules the schema does not check
 
@@ -318,6 +342,30 @@ A `fence` is `{ id, center: "home" | "here" | { lat, lon }, radiusM, on, dwellMs
   `"too-many"`. `NOT_FOUND` for an unknown fence in `distanceFrom`. `INVALID_ARGUMENT` for bad args.
 - The desktop waits 30 s (`call.timeoutMs`): a fresh fix can take a while.
 
+### `health.read`
+
+Steps and workouts from Health Connect. The desktop sends it for `sdk.phone.health(...)`. The phone
+offers `health` only when the user switched it on and Health Connect granted access.
+
+`args`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `since` | ISO time | Where to start. The phone moves it up to 30 days back. |
+| `kinds` | `["steps" \| "workouts"]`, optional | Default: both. |
+
+`value`:
+
+```json
+{ "since": "2026-12-05T06:00:00.000Z",
+  "steps": { "total": 3000, "days": [{ "date": "2026-12-05", "steps": 1800 }, { "date": "2026-12-06", "steps": 1200 }] },
+  "workouts": [{ "type": "running", "start": "…", "end": "…", "durationMin": 30, "energyKcal": 302, "distanceKm": 5.01 }] }
+```
+
+- `days` are the phone's local days, oldest first. The first and last are partial.
+- `workouts` are oldest first, at most 100. `type` is Health Connect's exercise type in lower case.
+- The desktop waits 30 s.
+
 ### Events the desktop acts on
 
 | `event` | What the desktop does |
@@ -325,7 +373,7 @@ A `fence` is `{ id, center: "home" | "here" | { lat, lon }, radiusM, on, dwellMs
 | `button` | Raises `message-button` `{ characterRef, channel: <device name>, kind: "companion", id: buttonId, label, messageId, threadId }` for the message's character. `label` comes from the message's own buttons; a tap on a button the message does not have is dropped. `threadId` is the message's thread (null: the main conversation). |
 | `notify-action` | Raises `notify-action` `{ characterRef, id: actionId, label, notificationId, by: "phone", device }`. Unknown notification ids are dropped. |
 | `safe-stop` | Stops every toy and all media, hushes every character for 15 minutes, and raises `safe-stop` `{ by: "phone", at, source, device }` for every character. |
-| `presence` | Updates the device's presence, unless a newer one already arrived. |
+| `presence` | Updates the device's presence, unless a newer one already arrived. A change in `driving` raises `phone-driving-started` / `phone-driving-ended`. |
 | `todo-action` | Applies the action to the character's to-do list as the user on the phone and raises `todo-done` / `todo-snoozed` / `todo-declined` / `todo-opened` `{ characterRef, id, by: "phone", device, … }`. A refused action is dropped and the list is sent again. |
 | `geofence` | Raises `geofence` `{ characterRef, id, transition, at, device }` for that character only, with the prefix taken off `id`. A crossing for a character that is gone is dropped. |
 
@@ -338,9 +386,9 @@ and goes into the chat with `via: { kind: "companion", channel: <device name> }`
 
 | Code | When |
 |---|---|
-| `PERMISSION_DENIED` | The ability is switched off on the phone. |
+| `PERMISSION_DENIED` | The ability is switched off on the phone, or refused while driving (`details.reason: "driving"`). |
 | `CAPABILITY_UNKNOWN` | The phone has no such ability or method. |
-| `CAPABILITY_FAILED` | The ability failed, or the phone refused it (e.g. while driving: `details.reason: "driving"`). |
+| `CAPABILITY_FAILED` | The ability failed. |
 | `INVALID_ARGUMENT` | The arguments do not fit the method. |
 | `NOT_FOUND` | No such blob, session or notification. |
 | `SANDBOX_TIMEOUT` | The call ran past `timeoutMs`. |

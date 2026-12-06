@@ -24,6 +24,9 @@ describe('codec', () => {
   it('validates event data by name', () => {
     expect(validateEventData('button', { messageId: 'm', buttonId: 'b' }).ok).toBe(true);
     expect(validateEventData('button', { messageId: 'm' }).ok).toBe(false);
+    // Sensor fields are optional booleans: absent means unknown, null is not allowed.
+    expect(validateEventData('presence', { foreground: false, chatVisible: null, screenOn: true, driving: true, onCall: false, headphones: true }).ok).toBe(true);
+    expect(validateEventData('presence', { foreground: false, chatVisible: null, screenOn: true, driving: null }).ok).toBe(false);
   });
 
   it('chunks and reassembles a blob, every chunk fitting a frame', () => {

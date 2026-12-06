@@ -18,6 +18,25 @@
       "foreground": false,
       "chatVisible": null,
       "screenOn": false
+    },
+    {
+      "t": "presence",
+      "seq": 13,
+      "foreground": false,
+      "chatVisible": null,
+      "screenOn": true,
+      "driving": true,
+      "onCall": false,
+      "headphones": true,
+      "drivingSource": "activity"
+    },
+    {
+      "t": "presence",
+      "seq": 14,
+      "foreground": true,
+      "chatVisible": "s-2",
+      "screenOn": true,
+      "onCall": true
     }
   ],
   "invalid": [
@@ -38,6 +57,40 @@
         "foreground": true,
         "chatVisible": "",
         "screenOn": true
+      }
+    },
+    {
+      "why": "driving is null (unknown is absent, not null)",
+      "frame": {
+        "t": "presence",
+        "seq": 15,
+        "foreground": true,
+        "chatVisible": null,
+        "screenOn": true,
+        "driving": null
+      }
+    },
+    {
+      "why": "headphones is not a boolean",
+      "frame": {
+        "t": "presence",
+        "seq": 16,
+        "foreground": true,
+        "chatVisible": null,
+        "screenOn": true,
+        "headphones": "bt"
+      }
+    },
+    {
+      "why": "drivingSource is not activity or speed",
+      "frame": {
+        "t": "presence",
+        "seq": 17,
+        "foreground": true,
+        "chatVisible": null,
+        "screenOn": true,
+        "driving": true,
+        "drivingSource": "bluetooth"
       }
     }
   ]
