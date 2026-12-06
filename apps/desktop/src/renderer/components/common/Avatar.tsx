@@ -1,5 +1,6 @@
-import type { CSSProperties } from 'react';
+import { useEffect, useRef, type CSSProperties } from 'react';
 import { isVideoAvatarUrl } from '../../media/avatar';
+import { keepPlaying } from '../../media/playback';
 
 interface AvatarProps {
   name: string;
@@ -27,8 +28,35 @@ interface AvatarMediaProps {
 
 /** An avatar or expression file: an `<img>`, or a webm animation playing muted on a loop. */
 export function AvatarMedia({ url, className, style }: AvatarMediaProps) {
-  if (isVideoAvatarUrl(url)) {
-    return <video className={className} style={style} src={url} autoPlay loop muted playsInline disablePictureInPicture aria-hidden="true" />;
-  }
+  if (isVideoAvatarUrl(url)) return <LoopingVideo url={url} className={className} style={style} />;
   return <img className={className} style={style} src={url} alt="" draggable={false} />;
+}
+
+/**
+ * A webm avatar that never stays stopped: `keepPlaying` starts it again after any pause, an end, or
+ * a frozen frame. A file that cannot play just shows whatever frame it has — nothing to report here.
+ */
+function LoopingVideo({ url, className, style }: AvatarMediaProps) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const watch = keepPlaying(el, () => undefined);
+    return () => watch.cancel();
+  }, [url]);
+  return (
+    <video
+      ref={ref}
+      className={className}
+      style={style}
+      src={url}
+      loop
+      muted
+      playsInline
+      disablePictureInPicture
+      disableRemotePlayback
+      aria-hidden="true"
+      onContextMenu={(e) => e.preventDefault()}
+    />
+  );
 }

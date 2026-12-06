@@ -91,7 +91,8 @@ Rules enforced by `@rp/pack`:
 ### Animated avatars
 
 `avatar`, and any expression in `avatarSet.expressions`, may be a `.webm` instead
-of an image. It plays muted on an endless loop wherever the avatar appears: the
+of an image. It plays muted on an endless loop wherever the avatar appears, and
+is started again if anything pauses it: the
 `sdk.avatar` overlay on the desktop, the chat, the sidebar and the pack list.
 Encode it as VP9 (or VP8) with an alpha channel and the character stays cut out
 against whatever is behind it:

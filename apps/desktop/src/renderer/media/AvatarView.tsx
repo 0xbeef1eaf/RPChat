@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from
 import { bubbleRemainingMs, isVideoAvatarUrl, lookTransform, type AvatarPageState } from './avatar';
 import { fitMedia, type NaturalSize } from './fit';
 import { effectiveOpacity, type MediaLocalEvent } from './mediaState';
-import { startPlayback } from './playback';
+import { keepPlaying } from './playback';
 
 interface AvatarViewProps {
   avatar: AvatarPageState;
@@ -22,14 +22,15 @@ export function AvatarView({ avatar, onEvent }: AvatarViewProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const isVideo = isVideoAvatarUrl(state.imageUrl);
 
-  // A webm expression loops silently for as long as it is shown. `autoPlay` is not enough on its
-  // own: the helper's WebKit pages refuse to start a video until they have seen a gesture, so the
-  // start is retried (playback.ts) rather than left to the attribute.
+  // A webm expression loops silently for as long as it is shown, and is started again whenever
+  // anything stops it (`keepPlaying`, playback.ts) — including the helper's WebKit refusing a video
+  // before the page has seen a gesture. There is no `autoPlay`: Chromium parks a muted video it
+  // autoplayed once it is off-screen, which would only be one more pause to undo.
   useEffect(() => {
     const el = videoRef.current;
     if (!isVideo || !el) return;
-    const attempt = startPlayback(el, (message) => onEvent({ type: 'error', id, message: `Avatar animation failed to play (${state.expression}): ${message}` }));
-    return () => attempt.cancel();
+    const watch = keepPlaying(el, (message) => onEvent({ type: 'error', id, message: `Avatar animation failed to play (${state.expression}): ${message}` }));
+    return () => watch.cancel();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, isVideo, state.imageUrl]);
 
@@ -121,14 +122,15 @@ export function AvatarView({ avatar, onEvent }: AvatarViewProps) {
             ref={videoRef}
             src={state.imageUrl}
             aria-label={state.expression}
-            autoPlay
             loop
             muted
             playsInline
             disablePictureInPicture
+            disableRemotePlayback
             preload="auto"
             draggable={false}
             style={imgStyle}
+            onContextMenu={(e) => e.preventDefault()}
             onLoadedMetadata={(e) => setNatural({ width: e.currentTarget.videoWidth, height: e.currentTarget.videoHeight })}
             onError={() => onEvent({ type: 'error', id, message: `Avatar animation failed to load (${state.expression})` })}
           />
