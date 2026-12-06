@@ -27,6 +27,7 @@
     },
     "ButtonId": { "description": "A button or notification action id.", "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,48}$" },
     "Platform": { "type": "string", "enum": ["android", "ios"] },
+    "PushKind": { "type": "string", "enum": ["apns", "fcm"] },
     "NetworkKind": { "type": "string", "enum": ["wifi", "cellular", "ethernet", "none", "unknown"] },
     "MessageRole": { "type": "string", "enum": ["user", "assistant", "system"] },
     "MessageKind": { "type": "string", "enum": ["text", "emote"] },
@@ -59,6 +60,17 @@
       "properties": {
         "kind": { "$ref": "#/$defs/NetworkKind" },
         "metered": { "type": "boolean" }
+      }
+    },
+    "PushToken": {
+      "description": "Where the desktop sends a content-free push while the phone is not connected.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "token"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/PushKind" },
+        "token": { "description": "The APNs device token (hex) or the FCM registration token.", "type": "string", "minLength": 1, "maxLength": 4096 },
+        "sandbox": { "description": "APNs only: the token belongs to the sandbox (development) environment.", "type": "boolean" }
       }
     },
     "Character": {

@@ -136,6 +136,8 @@ counters as nonces. Consequences:
 
 ## 4. Reaching a sleeping phone
 
+**Built** (APNs, FCM sender, iOS app; see "What the iOS and push work built" at the end).
+
 - **Android (default): foreground service.** A persistent notification ("rpchat connected", neutral
   text, user-hideable on Android 13+) keeps the socket open, with reconnect and backoff. No push
   needed.
@@ -388,6 +390,10 @@ Desktop work, independent of the phone, which then shows threads natively.
 
 ### 9.2 Distribution
 
+**Built:** the Android release APK, and an unsigned iOS build check in CI. iOS signing waits for an
+Apple developer account (steps in `apps/companion/README.md`).
+
+
 - **Android:** every desktop release (`RPChat 0.1.<N>`) carries `companion-0.1.<N>.apk` from the
   same commit, signed with the repo's companion key: the Release workflow calls the Companion
   workflow and attaches the APK. The user sideloads it, or installs it through Obtainium (asset
@@ -400,7 +406,8 @@ Desktop work, independent of the phone, which then shows threads natively.
     update over the old app. Pull requests, this repo's included, never get the secrets and build a
     debug-signed APK instead; only pushes to main are release-signed.
 - **iOS:** the user's own Apple developer account, through TestFlight or direct install. APNs uses
-  that account's key.
+  that account's key. CI builds the iOS app with `--no-codesign` on pull requests, to prove it
+  compiles; nothing is published.
 - **Stores:** rules on adult and toy-control content make store listing unlikely; not planned.
 
 ### 9.3 Milestones
@@ -480,7 +487,7 @@ Answered by the Velvet pack (2026-12-06) and folded in above:
 - **Stop**: `safe-stop` stops toys and media, raises `safe-stop` for every character and starts the
   15-minute hush in core (`HushService`).
 
-Not in M1 yet: push (APNs/FCM, §4), voice messages and photos from the phone, buttons kept on chat
+Not in M1 yet: voice messages and photos from the phone, buttons kept on chat
 messages (a phone `button` tap uses the button id as its label), and the other abilities of §6.
 
 
@@ -550,3 +557,32 @@ Follow-ups:
 
 Not built yet: iOS region monitoring (20 fences, "Always" permission), and speed from location for
 `driving` (§6.4).
+
+## What the iOS and push work built
+
+- **Protocol:** `hello.push?: { kind: 'apns' | 'fcm', token, sandbox? }`. The desktop stores it on
+  the device. A `hello` without it clears it.
+- **Push sender** (`apps/desktop/src/main/companion/push.ts`), `node:http2` and `node:crypto` only:
+  - APNs: an ES256 JWT (team id, key id, `.p8` key), reused for 50 minutes. The payload is fixed:
+    `{ aps: { alert: { body: "New message" }, sound: "default", "content-available": 1 } }`, with
+    `apns-collapse-id: rpchat-sync`. The device's `sandbox` flag picks the sandbox host; without
+    it, the stored setting does.
+  - FCM HTTP v1: a data-only message `{ t: "sync" }`, high priority, with an OAuth token from an
+    RS256 service-account JWT exchanged at Google's token endpoint (kept until it expires).
+  - A dead token (APNs 410 or `BadDeviceToken`, FCM 404 / `UNREGISTERED`) is forgotten until the
+    phone's next `hello`.
+- **When it pushes:** only to a paired phone that has a token and is not connected, for a new
+  assistant message (once it has text; once per message) or a phone notification that failed
+  because the phone was offline (the call still fails with `device-offline`). At most one push
+  per phone per 60 seconds. Never while the Stop hush is on.
+- **Credentials:** Settings → Companion → Push. They are checked (the key must parse as EC P-256
+  or RSA), stored in `SecretStore` (owner `rpchat:companion`, names `push:apns`, `push:fcm`), and
+  never shown again. Settings shows only the bundle id, the environment and the project id. IPC
+  `companion.setPush({ apns?, fcm? })`; `null` deletes.
+- **iOS app:** the same Flutter app, bundle id `app.rpchat.companion`, background modes
+  `remote-notification` and `fetch`. APNs registration is native (a small Swift channel), with no
+  Firebase. A push or a background refresh wakes the app; it connects, syncs, shows the real
+  notifications and removes the "New message" placeholder. The connection closes as soon as the
+  app goes to the background, so the desktop knows at once to push.
+- **Not built:** FCM on Android (the app has no Firebase; the desktop sender is ready for a build
+  that adds it), buttons on desktop notifications on iOS, and iOS signing.

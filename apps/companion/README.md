@@ -1,6 +1,6 @@
 # Companion (phone app)
 
-The rpchat phone companion for Android, written in Flutter. It pairs with the desktop app and
+The rpchat phone companion for Android and iOS, written in Flutter. It pairs with the desktop app and
 shows the same chats. Design: `docs/spec/companion.md`. Wire protocol:
 `packages/companion-protocol/README.md`.
 
@@ -60,6 +60,43 @@ Turn on **Settings → Location for characters** to let characters use this phon
   enough for "where are you". Geofences also need **Allow all the time**: the app explains this and
   opens the right settings page. Choose **Location → Allow all the time**, then come back.
 
+## iPhone
+
+The same app runs on iOS. There is no published iOS build yet: you build and sign it yourself
+(see "Signing for iOS" below).
+
+### How messages reach a closed app
+
+iOS has no foreground service, so the app cannot stay connected in the background.
+
+- **While the app is open,** it is connected, as on Android.
+- **When you leave the app,** it disconnects at once. The desktop then knows to push.
+- **A push** says only "New message". iOS then gives the app about 30 seconds in the
+  background. It connects, fetches the new messages, shows them as normal notifications (name,
+  text, avatar) and removes the "New message" placeholder.
+- The desktop sends at most one push per minute. None while Stop has hushed the characters.
+- iOS also runs the app now and then on its own (background refresh) to catch up.
+
+The push needs your Apple developer key in the desktop: **Settings → Companion → Push**.
+
+### When you have to open the app
+
+iOS decides when background work runs. You need to open the app:
+
+- after you swipe it away in the app switcher (iOS does not wake a force-quit app for a push);
+- in Low Power Mode, or when iOS has delayed background work, to see the text of new messages
+  (the "New message" alert still shows);
+- to see replies stream in: streaming only happens while the app is open;
+- to deliver a Stop or a message you queued while offline, if no push has woken the app since;
+- for buttons on desktop notifications: iOS shows those notifications without buttons; tap to
+  open the app.
+
+### Lock screen on iOS
+
+Nothing is hidden or reworded. iOS has no "sensitive" flag on a single notification: the phone's
+**Settings → Notifications → Show Previews** decides. Set it to **When Unlocked** to hide the
+text on the lock screen.
+
 ## Lock screen
 
 Nothing is hidden or reworded. Notifications are marked private, so your phone decides what the
@@ -67,6 +104,8 @@ lock screen shows. To hide message text there, set **Settings → Notifications 
 notifications** (wording varies by phone) to hide content.
 
 ## Permissions
+
+Android:
 
 | Permission | Why |
 |---|---|
@@ -83,13 +122,24 @@ notifications** (wording varies by phone) to hide content.
 There is no location foreground service. Android's Geofencing API watches the fences itself and wakes
 the app on a crossing; "where are you" runs while the app is open or with "Allow all the time".
 
+iOS:
+
+| Permission | Why |
+|---|---|
+| Notifications (asked after pairing) | To show messages. |
+| Push (no prompt) | So the desktop can wake the app with "New message". |
+| Background modes: remote notifications, background fetch | To sync when a push arrives, and now and then. |
+| Camera (asked when you scan) | Only to read the pairing QR code. |
+| Face ID | Only for the optional app lock. |
+
 The foreground service type is `remoteMessaging`: the service relays your messages between the
 desktop and the phone, which is what Android 14 defines that type for. `dataSync` would be the
 wrong type (this is not a bounded transfer) and Android 15 limits it to 6 hours a day.
 
 ## Privacy on the phone
 
-- The phone's key is created once and kept in the Android Keystore (`flutter_secure_storage`).
+- The phone's key is created once and kept in the Android Keystore or the iOS Keychain
+  (`flutter_secure_storage`).
 - Chats, the outgoing queue and settings are stored encrypted (ChaCha20-Poly1305) under a key
   kept the same way.
 - Backups and device transfers are switched off for the app.
@@ -106,7 +156,21 @@ flutter analyze
 flutter test
 flutter build apk --debug           # build/app/outputs/flutter-apk/app-debug.apk
 flutter build apk --release         # signed with the debug key unless android/key.properties exists
+flutter build ios --no-codesign     # macOS with Xcode only; proves it compiles, cannot be installed
 ```
+
+The iOS build needs a Mac with Xcode. CI builds it unsigned on pull requests.
+
+### Push: APNs on iOS, no Firebase
+
+The iOS app gets its APNs token through a small Swift channel (`ios/Runner/AppDelegate.swift`),
+not `firebase_messaging`. The desktop talks to APNs directly, so Firebase would only add an SDK,
+a `GoogleService-Info.plist` and a Google project for nothing.
+
+Android keeps the foreground service. FCM on Android (instead of the service) is not built: it
+would need the Firebase SDK and a `google-services.json` from your own Firebase project at build
+time. The desktop can already send FCM pushes (Settings → Companion → Push), for a build that adds
+it.
 
 ## Signing
 
@@ -120,6 +184,26 @@ Release APKs must always be signed with the same key, or Android refuses to inst
 - `android/app/build.gradle.kts` signs release builds with `key.properties` when it exists, and
   with the debug key when it does not (local builds and every pull request, this repo's included).
 - CI checks the signature: a build that had the secrets but came out debug-signed fails.
+
+## Signing for iOS
+
+There is no Apple developer account for this project yet. When you have one:
+
+1. In the Apple developer account, note your **team id** (Membership).
+2. Register the app id `app.rpchat.companion` (Identifiers) with the **Push Notifications**
+   capability. To use another bundle id, change `PRODUCT_BUNDLE_IDENTIFIER` in
+   `ios/Runner.xcodeproj/project.pbxproj` and use the same one in the desktop.
+3. Open `ios/Runner.xcworkspace` in Xcode. Under Runner → Signing & Capabilities, pick your team
+   and keep "Automatically manage signing" on. Xcode makes the provisioning profiles. The
+   entitlements file (`ios/Runner/Runner.entitlements`) already asks for push.
+4. Install on your phone from Xcode, or archive and upload to TestFlight.
+5. Make an **APNs auth key** (Keys → +, Apple Push Notifications service). Download the `.p8`
+   file; Apple lets you download it only once. The key must come from the **same account** as the
+   app.
+6. In the desktop, open **Settings → Companion → Push** and paste the `.p8` file, the key id, the
+   team id and the bundle id. Tick **Production** for TestFlight and installed builds; untick it
+   for builds run from Xcode (sandbox). The app tells the desktop which one its token is for, so
+   this is only the fallback.
 
 ## Releases
 
@@ -145,6 +229,8 @@ upload a debug-signed APK as a workflow artifact only.
 | `lib/src/location/` | Rounding and distance (`geo.dart`), the fence list (`fences.dart`), home and the OS fences (`location_service.dart`), and the platform side (`location_platform.dart`: geolocator and permission_handler; `geofence_platform.dart`: the Kotlin channel). |
 | `lib/src/ui/` | The screens. |
 | `android/app/src/main/kotlin/` | The foreground service, the Stop tile and receiver, boot restart, the device channel, and geofences (`GeofenceChannel.kt` around `GeofencingClient`, `GeofenceReceiver.kt`, `GeofenceQueue.kt`). |
+| `ios/Runner/AppDelegate.swift` | The app's own Flutter engine (started at launch, so a push can run Dart with no window), the device channel, APNs registration, push wakes and background refresh. |
+| `ios/Runner/SceneDelegate.swift` | Shows that engine when the app opens. |
 
 The Dart side runs in a Flutter engine that starts with the process (`MainApplication`), not with
 the screen. So the connection keeps going when the app is closed, and a Stop press in the

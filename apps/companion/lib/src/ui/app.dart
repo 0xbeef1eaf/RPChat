@@ -52,6 +52,7 @@ class _CompanionAppState extends State<CompanionApp> with WidgetsBindingObserver
     final fg = state == AppLifecycleState.resumed;
     core.setForeground(fg);
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      if (_backgroundSince == null) core.enteredBackground();
       _backgroundSince ??= DateTime.now();
     } else if (fg) {
       final since = _backgroundSince;

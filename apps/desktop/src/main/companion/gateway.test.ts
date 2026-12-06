@@ -58,7 +58,7 @@ function msg(id: string, sessionId: string, createdAt: string, extra: Partial<Ch
   return { id, sessionId, role: 'assistant', content: `text ${id}`, createdAt, ...extra };
 }
 
-async function rig(opts: { dir?: string; key?: KeyPair } = {}): Promise<Rig> {
+async function rig(opts: { dir?: string; key?: KeyPair; push?: GatewayDeps['push'] } = {}): Promise<Rig> {
   const dir = opts.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'rp-companion-'));
   const key = opts.key ?? generateKeyPair();
   const sessions: Session[] = [
@@ -122,6 +122,7 @@ async function rig(opts: { dir?: string; key?: KeyPair } = {}): Promise<Rig> {
     },
     logger: silent,
     hosts: ['127.0.0.1'],
+    ...(opts.push ? { push: opts.push } : {}),
   };
   r.chat = (e) => {
     for (const l of listeners) l(e);
@@ -609,6 +610,83 @@ describe('location', () => {
     phone.terminate();
     await until(() => r.gw.presenceDevices().every((d) => !d.online));
     await expect(loc.invoke('current', [], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_FAILED', details: { reason: 'device-offline' } });
+  });
+});
+
+describe('push', () => {
+  function fakePush() {
+    const woken: Array<{ id: string; token: string; reason: string }> = [];
+    return { woken, push: { wake: async (d: { id: string; push: { token: string } }, reason: string) => (woken.push({ id: d.id, token: d.push.token, reason }), { sent: true as const, kind: 'apns' as const }), reset: () => undefined } };
+  }
+  const ios = { platform: 'ios' as const, push: { kind: 'apns' as const, token: 'a1b2c3', sandbox: true } };
+
+  it('records the token from hello, and forgets it when a later hello has none', async () => {
+    const r = await rig();
+    const phone = new FakePhone('iPhone');
+    expect(await phone.pair(r)).toBe('open');
+    phone.hello(ios);
+    await phone.next('welcome');
+    expect((await r.gw.status()).devices[0]).toMatchObject({ platform: 'ios', push: 'apns' });
+    expect(JSON.parse(fs.readFileSync(path.join(r.dir, 'devices.json'), 'utf8')).devices[0].push).toEqual(ios.push);
+    phone.terminate();
+    await until(() => r.gw.presenceDevices().every((d) => !d.online));
+    await phone.reconnect(r);
+    expect((await r.gw.status()).devices[0]!.push).toBeUndefined();
+  });
+
+  it('wakes only offline phones with a token, once per assistant message', async () => {
+    const { woken, push } = fakePush();
+    const r = await rig({ push });
+    const iphone = new FakePhone('iPhone');
+    expect(await iphone.pair(r)).toBe('open');
+    iphone.hello(ios);
+    await iphone.next('welcome');
+    const pixel = new FakePhone('Pixel 9');
+    await pixel.ready(r); // no token
+
+    // Both connected: no push.
+    r.chat({ type: 'message-added', sessionId: 's1', message: msg('a1', 's1', '2026-01-01T01:00:00.000Z') });
+    await new Promise((res) => setTimeout(res, 30));
+    expect(woken).toEqual([]);
+
+    iphone.terminate();
+    pixel.terminate();
+    await until(() => r.gw.presenceDevices().every((d) => !d.online));
+    // A user message, a still-empty assistant message, a system message: no push.
+    r.chat({ type: 'message-added', sessionId: 's1', message: msg('u1', 's1', '2026-01-01T01:01:00.000Z', { role: 'user', content: 'hi' }) });
+    r.chat({ type: 'message-added', sessionId: 's1', message: msg('a2', 's1', '2026-01-01T01:02:00.000Z', { content: '' }) });
+    await new Promise((res) => setTimeout(res, 30));
+    expect(woken).toEqual([]);
+    // The stream ends with text: one push, to the phone with a token only.
+    r.chat({ type: 'message-updated', sessionId: 's1', message: msg('a2', 's1', '2026-01-01T01:02:00.000Z', { content: 'Hello' }) });
+    r.chat({ type: 'message-updated', sessionId: 's1', message: msg('a2', 's1', '2026-01-01T01:02:00.000Z', { content: 'Hello, edited' }) });
+    await until(() => woken.length > 0);
+    await new Promise((res) => setTimeout(res, 30));
+    expect(woken).toEqual([{ id: 'dev-iPhone', token: 'a1b2c3', reason: 'message' }]);
+  });
+
+  it('wakes an offline phone when a notification for it fails, and still fails the call', async () => {
+    const { woken, push } = fakePush();
+    const r = await rig({ push });
+    const phone = new FakePhone('iPhone');
+    expect(await phone.pair(r)).toBe('open');
+    phone.hello(ios);
+    await phone.next('welcome');
+    phone.terminate();
+    await until(() => r.gw.presenceDevices().every((d) => !d.online));
+    await expect(r.gw.notify('phone', { characterRef: 'p/velvet', title: 'Velvet', body: 'hi' })).rejects.toMatchObject({ code: 'CAPABILITY_FAILED', details: { reason: 'device-offline' } });
+    await until(() => woken.length > 0);
+    expect(woken).toEqual([{ id: 'dev-iPhone', token: 'a1b2c3', reason: 'notification' }]);
+  });
+
+  it('forgets a dead token', async () => {
+    const r = await rig();
+    const phone = new FakePhone('iPhone');
+    expect(await phone.pair(r)).toBe('open');
+    phone.hello(ios);
+    await phone.next('welcome');
+    r.gw.forgetPushToken('dev-iPhone');
+    expect((await r.gw.status()).devices[0]!.push).toBeUndefined();
   });
 });
 

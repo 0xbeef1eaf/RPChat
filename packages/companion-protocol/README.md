@@ -113,7 +113,7 @@ Every frame has:
 
 | `t` | Direction | Reliable | Key fields |
 |---|---|---|---|
-| `hello` | phone → desktop | no | `deviceId`, `name`, `platform`, `appVersion`, `protocol`, `abilities`, `battery?`, `network?` |
+| `hello` | phone → desktop | no | `deviceId`, `name`, `platform`, `appVersion`, `protocol`, `abilities`, `battery?`, `network?`, `push?: { kind: 'apns' \| 'fcm', token, sandbox? }` |
 | `welcome` | desktop → phone | no | `name`, `protocol`, `characters[{ ref, name, avatar? }]`, `serverTime` |
 | `sync.request` | phone → desktop | no | `requestId`, `cursor` (null = everything), `sessionId?`, `limit?` |
 | `sync.batch` | desktop → phone | no | `requestId` (null = unasked), `sessions`, `messages`, `removedMessageIds?`, `cursor`, `more` |
@@ -148,6 +148,16 @@ The `data` of an event is checked against `schema/events.json`, by event name.
 
 The `presence` frame is the live state, and the latest one wins. The `presence` event is for a
 change that happened offline and must still be delivered.
+
+### Push tokens
+
+`hello.push` is the phone's push token. The desktop sends a content-free push to it only while
+the phone is not connected (design §4).
+
+- `kind: "apns"`: `token` is the APNs device token in hex. `sandbox: true` means the token is for
+  the APNs sandbox (a development-signed build).
+- `kind: "fcm"`: `token` is the FCM registration token. `sandbox` is not used.
+- A `hello` without `push` means the phone has no token now. The desktop forgets the old one.
 
 ### Rules the schema does not check
 

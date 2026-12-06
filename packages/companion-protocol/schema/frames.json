@@ -117,6 +117,10 @@
         },
         "network": {
           "$ref": "defs.json#/$defs/Network"
+        },
+        "push": {
+          "description": "The phone's push token, when it has one. The desktop pushes only while the phone is not connected.",
+          "$ref": "defs.json#/$defs/PushToken"
         }
       }
     },

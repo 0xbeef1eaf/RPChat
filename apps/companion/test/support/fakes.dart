@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'dart:io' hide Platform;
 
 import 'package:companion/src/chat/blob_cache.dart';
 import 'package:companion/src/core/companion.dart';
@@ -44,10 +44,16 @@ class FakeDevice implements DeviceBridge {
   final List<bool> service = [];
   final List<String> status = [];
 
+  /// iOS: the platform it reports, the token it hands out, and the pushDone calls.
+  Platform platform = Platform.android;
+  PushToken? push;
+  final List<({bool synced, bool shown})> pushDones = [];
+
   @override
   Stream<DeviceEvent> get events => events$.stream;
   @override
-  Future<DeviceInfo> info() async => const DeviceInfo(model: 'Pixel 9', appVersion: '0.1.0');
+  Future<DeviceInfo> info() async =>
+      platform == Platform.ios ? const DeviceInfo(model: 'iPhone', appVersion: '0.1.0', platform: Platform.ios) : const DeviceInfo(model: 'Pixel 9', appVersion: '0.1.0');
   @override
   Future<DeviceState> state() async => const DeviceState(screenOn: true, battery: Battery(level: 0.5, charging: false));
   @override
@@ -61,6 +67,10 @@ class FakeDevice implements DeviceBridge {
   Future<void> setServiceRunning(bool on) async => service.add(on);
   @override
   Future<void> setServiceStatus(String text) async => status.add(text);
+  @override
+  Future<PushToken?> pushToken() async => push;
+  @override
+  Future<void> pushDone({required bool synced, required bool shown}) async => pushDones.add((synced: synced, shown: shown));
 }
 
 const testTimings = ConnectionTimings(
@@ -91,6 +101,8 @@ class Harness {
     MemoryDocStore? docs,
     FakeDesktop? desktop,
     LocationService Function(MemoryDocStore docs)? location,
+    PushToken? iosPush,
+    bool ios = false,
   }) async {
     final d = desktop ?? await FakeDesktop.create();
     final s = secrets ?? MemorySecretStore();
@@ -107,6 +119,10 @@ class Harness {
     }
     final n = FakeNotifier();
     final dev = FakeDevice();
+    if (ios || iosPush != null) {
+      dev.platform = Platform.ios;
+      dev.push = iosPush;
+    }
     final core = Companion(
       secrets: s,
       docs: docStore,
