@@ -44,8 +44,12 @@ export const MESSAGE_KIND_VALUES: readonly MessageKind[] = ['text', 'emote'];
 export type MessageOrigin = 'llm' | 'behaviour' | 'timer' | 'event' | 'routine' | 'greeting';
 export const MESSAGE_ORIGIN_VALUES: readonly MessageOrigin[] = ['llm', 'behaviour', 'timer', 'event', 'routine', 'greeting'];
 
-export type EventName = 'button' | 'notify-action' | 'safe-stop' | 'presence';
-export const EVENT_NAME_VALUES: readonly EventName[] = ['button', 'notify-action', 'safe-stop', 'presence'];
+export type EventName = 'button' | 'notify-action' | 'safe-stop' | 'presence' | 'todo-action';
+export const EVENT_NAME_VALUES: readonly EventName[] = ['button', 'notify-action', 'safe-stop', 'presence', 'todo-action'];
+
+/** What the user did with a to-do item (sdk.todo). */
+export type TodoActionKind = 'done' | 'snooze' | 'decline' | 'open';
+export const TODO_ACTION_KIND_VALUES: readonly TodoActionKind[] = ['done', 'snooze', 'decline', 'open'];
 
 export type SafeStopSource = 'app' | 'notification' | 'tile';
 export const SAFE_STOP_SOURCE_VALUES: readonly SafeStopSource[] = ['app', 'notification', 'tile'];
@@ -153,6 +157,15 @@ export interface PresenceEventData {
   chatVisible: string | null;
   screenOn: boolean;
   battery?: Battery;
+}
+
+/** The user ticked, snoozed, declined or opened a to-do item (sdk.todo) on the phone. */
+export interface TodoActionEventData {
+  /** The character ref, `<packId>/<characterId>`. */
+  characterRef: string;
+  /** The item id. */
+  id: string;
+  action: TodoActionKind;
 }
 
 /** The JSON inside the pairing QR code. */
@@ -369,6 +382,7 @@ export interface EventDataMap {
   'notify-action': NotifyActionEventData;
   'safe-stop': SafeStopEventData;
   'presence': PresenceEventData;
+  'todo-action': TodoActionEventData;
 }
 
 /** Any frame. Switch on `t`. */
@@ -520,7 +534,18 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           "button",
           "notify-action",
           "safe-stop",
-          "presence"
+          "presence",
+          "todo-action"
+        ]
+      },
+      TodoActionKind: {
+        description: "What the user did with a to-do item (sdk.todo).",
+        type: "string",
+        enum: [
+          "done",
+          "snooze",
+          "decline",
+          "open"
         ]
       },
       SafeStopSource: {
@@ -864,6 +889,32 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           },
           battery: {
             $ref: "defs.json#/$defs/Battery"
+          }
+        }
+      },
+      "todo-action": {
+        description: "The user ticked, snoozed, declined or opened a to-do item (sdk.todo) on the phone.",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "characterRef",
+          "id",
+          "action"
+        ],
+        properties: {
+          characterRef: {
+            description: "The character ref, `<packId>/<characterId>`.",
+            type: "string",
+            minLength: 3,
+            maxLength: 200
+          },
+          id: {
+            description: "The item id.",
+            type: "string",
+            pattern: "^[A-Za-z0-9_.:-]{1,64}$"
+          },
+          action: {
+            $ref: "defs.json#/$defs/TodoActionKind"
           }
         }
       }

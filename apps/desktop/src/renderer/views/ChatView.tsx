@@ -8,6 +8,7 @@ import { EventsDrawer } from '../components/chat/EventsDrawer';
 import { MessageList } from '../components/chat/MessageList';
 import { ModelTrafficDrawer } from '../components/chat/ModelTrafficDrawer';
 import { SessionPanel } from '../components/chat/SessionPanel';
+import { TodoPanel, useTodoList } from '../components/chat/TodoPanel';
 import { Avatar } from '../components/common/Avatar';
 import { ZoomControl } from '../components/chat/ZoomControl';
 import { abortTurn, clearHistory, closeAllMedia, deleteMessage, deleteSession, navigate, openMemories, resetSessionState, retryTurn, saveSession, sendMessage, setChatZoom, setDraft, unqueueMessage } from '../store/actions';
@@ -24,6 +25,7 @@ export function ChatView() {
   const [panelOpen, setPanelOpen] = useState(false);
   const [eventsOpen, setEventsOpen] = useState(false);
   const [trafficOpen, setTrafficOpen] = useState(false);
+  const [todoOpen, setTodoOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -131,6 +133,7 @@ export function ChatView() {
             {runtime.exchanges.length > 0 ? <span className="badge badge-accent">{runtime.exchanges.length}</span> : null}
           </button>
         ) : null}
+        {character ? <TodoButton characterRef={session.characterRef} open={todoOpen} onToggle={() => setTodoOpen((v) => !v)} /> : null}
         <button
           type="button"
           className="btn btn-sm"
@@ -159,6 +162,7 @@ export function ChatView() {
           Session settings
         </button>
       </header>
+      {todoOpen && character ? <TodoPanel characterRef={session.characterRef} characterName={characterName} onClose={() => setTodoOpen(false)} /> : null}
       {eventsOpen ? <EventsDrawer sessionId={session.id} onClose={() => setEventsOpen(false)} /> : null}
       {showTraffic && trafficOpen ? <ModelTrafficDrawer sessionId={session.id} onClose={() => setTrafficOpen(false)} /> : null}
       {panelOpen ? (
@@ -263,5 +267,17 @@ export function ChatView() {
         />
       ) : null}
     </div>
+  );
+}
+
+/** "To-do" in the chat header, with the open count. */
+function TodoButton({ characterRef, open, onToggle }: { characterRef: string; open: boolean; onToggle: () => void }) {
+  const { list } = useTodoList(characterRef);
+  const count = list?.items.filter((i) => i.status === 'open').length ?? 0;
+  return (
+    <button type="button" className="btn btn-sm" onClick={onToggle} aria-expanded={open} title="The character's to-do list for you (sdk.todo)">
+      To-do
+      {count > 0 ? <span className="badge badge-accent">{count}</span> : null}
+    </button>
   );
 }

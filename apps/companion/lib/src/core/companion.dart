@@ -16,6 +16,7 @@ import '../protocol/connection.dart';
 import '../protocol/outbox.dart';
 import '../protocol/transport.dart';
 import '../store/store.dart';
+import '../todo/todo_model.dart';
 import '../abilities/registry.dart';
 import 'calls.dart';
 import 'ids.dart';
@@ -23,6 +24,9 @@ import 'presence.dart';
 import 'settings.dart';
 
 const _outboxDoc = 'outbox';
+
+/// How often due to-do items are looked for (reminders).
+const todoReminderCheck = Duration(seconds: 30);
 
 /// The outcome of [Companion.pair].
 class PairResult {
@@ -45,6 +49,7 @@ class Companion extends ChangeNotifier {
     int Function()? now,
   })  : chat = ChatModel(docs),
         settings = Settings(docs),
+        todo = TodoModel(docs),
         _now = now ?? (() => DateTime.now().millisecondsSinceEpoch);
 
   final SecretStore secrets;
@@ -56,11 +61,14 @@ class Companion extends ChangeNotifier {
   final ConnectionTimings timings;
   final ChatModel chat;
   final Settings settings;
+
+  /// The characters' to-do lists (`sdk.todo`), sent by the desktop.
+  final TodoModel todo;
   final int Function() _now;
 
   late final Identity identity;
   late final PairingRepository _pairings = PairingRepository(secrets);
-  late final CallRouter calls = CallRouter(buildAbilities(AbilityContext(notifier: notifier, settings: settings, avatarFor: _avatarPathForRef)));
+  late final CallRouter calls = CallRouter(buildAbilities(AbilityContext(notifier: notifier, settings: settings, avatarFor: _avatarPathForRef, todo: todo)));
 
   DeviceInfo _info = const DeviceInfo(model: 'Android phone', appVersion: '0.0.0');
   Pairing? _pairing;
@@ -75,6 +83,7 @@ class Companion extends ChangeNotifier {
   bool _initialSync = false;
   final List<StreamSubscription<Object?>> _subs = [];
   bool _ready = false;
+  Timer? _reminders;
 
   /// Notification taps that ask for a screen ("open this conversation"). The UI listens.
   final _navigation = StreamController<String>.broadcast();
@@ -102,6 +111,7 @@ class Companion extends ChangeNotifier {
     await settings.load();
     _pairing = await _pairings.load();
     await chat.load();
+    await todo.load();
     _outbox = await _loadOutbox();
     try {
       _info = await device.info();
@@ -113,6 +123,7 @@ class Companion extends ChangeNotifier {
     blobs.request = _requestBlob;
     await notifier.init(_onTap);
     _subs.add(device.events.listen(_onDeviceEvent, onError: (_) {}));
+    _reminders = Timer.periodic(todoReminderCheck, (_) => unawaited(checkTodoReminders()));
     _ready = true;
     notifyListeners();
     if (_pairing != null) {
@@ -202,6 +213,7 @@ class Companion extends ChangeNotifier {
     await docs.clear();
     await settings.update(); // keep the settings
     await chat.clear();
+    await todo.clear();
     await blobs.clear();
     _phase = ConnectionPhase.idle;
     _notice = notice;
@@ -428,6 +440,30 @@ class Companion extends ChangeNotifier {
   Future<void> pressButton(String messageId, String buttonId) =>
       sendEvent(ButtonEventData(messageId: messageId, buttonId: buttonId));
 
+  /// The user ticked, snoozed, declined or opened a to-do item. Applied to the phone's copy at
+  /// once and sent as `todo-action` (queued while offline). Returns why it was refused, or null.
+  Future<String?> todoAction(String characterRef, String id, TodoActionKind action) async {
+    final no = await todo.apply(characterRef, id, action, DateTime.fromMillisecondsSinceEpoch(_now()));
+    if (no != null) return no;
+    await sendEvent(TodoActionEventData(characterRef: characterRef, id: id, action: action));
+    return null;
+  }
+
+  /// Shows a reminder for each to-do item that has come due (the setting is on by default).
+  Future<void> checkTodoReminders() async {
+    if (!settings.todoReminders || _pairing == null) return;
+    for (final e in await todo.takeDueReminders(DateTime.fromMillisecondsSinceEpoch(_now()))) {
+      final name = chat.character(e.characterRef)?.name ?? 'To-do';
+      final avatar = await _safe(() => _avatarPathForRef(e.characterRef), null);
+      await _safe(
+        () => notifier.showDesktop(DesktopNotice(id: 'todo:${e.characterRef}:${e.id}', title: name, body: e.shownTitle, characterRef: e.characterRef, avatarPath: avatar)),
+        null,
+      );
+    }
+  }
+
+  Future<void> setTodoReminders(bool on) => settings.update(todoReminders: on);
+
   /// Stop: always delivered, queued while offline.
   Future<void> safeStop(SafeStopSource source) => sendEvent(SafeStopEventData(source: source));
 
@@ -513,6 +549,7 @@ class Companion extends ChangeNotifier {
 
   @override
   void dispose() {
+    _reminders?.cancel();
     for (final s in _subs) {
       unawaited(s.cancel());
     }

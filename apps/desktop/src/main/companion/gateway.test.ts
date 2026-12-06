@@ -622,3 +622,81 @@ describe('wireMessage clientMessageId', () => {
     expect(wireMessage({ ...base, role: 'assistant', sentVia: { kind: 'companion', channel: 'Pixel 9' } } as ChatMessage).clientMessageId).toBeUndefined();
   });
 });
+
+describe('to-do sync (sdk.todo)', () => {
+  /** Answers every `todo` call like the app does, keeping the lists it was sent. */
+  async function answerTodo(phone: FakePhone, lists: Map<string, Array<{ id: string }>>, count: number): Promise<string[]> {
+    const methods: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const call = await phone.next('call', (c) => c.ability === 'todo');
+      methods.push(call.method);
+      const a = call.args as { characterRef?: string; characterRefs?: string[]; items?: Array<{ id: string }> };
+      if (call.method === 'retain') for (const k of [...lists.keys()]) if (!a.characterRefs!.includes(k)) lists.delete(k);
+      if (call.method === 'sync') lists.set(a.characterRef!, a.items!);
+      if (call.method === 'upsert') lists.set(a.characterRef!, [...(lists.get(a.characterRef!) ?? []), ...a.items!]);
+      phone.send({ t: 'result', id: call.id, ok: true, value: { ok: true } });
+    }
+    return methods;
+  }
+
+  it('sends the lists when a phone connects and after changes, and applies a tick from the phone', async () => {
+    const { TodoStore } = await import('../capabilities/todo.js');
+    const { TodoPhoneSync } = await import('./todo-sync.js');
+    const r = await rig();
+    const store = new TodoStore({ dir: path.join(r.dir, 'todo'), emit: (e) => r.emitted.push(e), logger: silent });
+    const sync = new TodoPhoneSync({ lists: () => store.all(), list: (ref) => store.list(ref), gateway: r.gw, logger: silent });
+    r.deps.onDeviceReady = (id) => void sync.deviceReady(id);
+    r.deps.todoAction = async (a) => {
+      await store.act(a.characterRef, a.id, a.action, { by: 'phone', device: a.device });
+    };
+    store.onChange((ref) => void sync.listChanged(ref));
+    await store.add('p/velvet', { id: 'legs', title: 'Leg day', discreetTitle: 'Workout', steps: [{ title: 'Hip thrust', sets: 4, reps: 10, restSec: 60 }] });
+    await store.add('p/velvet', { id: 'old', title: 'Old' });
+    await store.complete('p/velvet', 'old');
+
+    const phone = new FakePhone();
+    expect(await phone.pair(r)).toBe('open');
+    phone.hello({ abilities: ['notifications', 'todo'] });
+    await phone.next('welcome');
+    const lists = new Map<string, Array<{ id: string }>>([['gone/x', [{ id: 'z' }]]]);
+    expect(await answerTodo(phone, lists, 2)).toEqual(['retain', 'sync']);
+    // Open items only, in the wire shape; the list of a character that is gone was dropped.
+    expect([...lists.keys()]).toEqual(['p/velvet']);
+    expect(lists.get('p/velvet')).toEqual([
+      { id: 'legs', title: 'Leg day', discreetTitle: 'Workout', proof: 'none', locked: false, snoozedTimes: 0, steps: [{ id: 's1', title: 'Hip thrust', sets: 4, reps: 10, restSec: 60 }] },
+    ]);
+
+    // A change on the desktop reaches the phone.
+    await store.add('p/velvet', { id: 'water', title: 'Water' });
+    await answerTodo(phone, lists, 1);
+    expect(lists.get('p/velvet')!.map((i) => i.id).sort()).toEqual(['legs', 'water']);
+
+    // A tick on the phone: todo-done by phone, then the shorter list goes back.
+    phone.send({ t: 'event', id: 'ev-1', name: 'todo-action', data: { characterRef: 'p/velvet', id: 'water', action: 'done' }, at: Date.now() });
+    await until(() => r.emitted.some((e) => e.name === 'todo-done'));
+    expect(r.emitted.find((e) => e.name === 'todo-done')!.data).toEqual({ characterRef: 'p/velvet', id: 'water', by: 'phone', device: 'Pixel 9' });
+    await answerTodo(phone, lists, 1);
+    expect(lists.get('p/velvet')!.map((i) => i.id)).toEqual(['legs']);
+    // A bad action is not applied (no snooze rule) and raises nothing.
+    phone.send({ t: 'event', id: 'ev-2', name: 'todo-action', data: { characterRef: 'p/velvet', id: 'legs', action: 'snooze' }, at: Date.now() });
+    await new Promise((res) => setTimeout(res, 100));
+    expect(r.emitted.filter((e) => e.name === 'todo-snoozed')).toEqual([]);
+  });
+
+  it('skips phones without the todo ability and offline phones', async () => {
+    const { TodoPhoneSync } = await import('./todo-sync.js');
+    const r = await rig();
+    const calls: string[] = [];
+    const sync = new TodoPhoneSync({
+      lists: async () => [],
+      list: async (ref) => ({ characterRef: ref, items: [] }),
+      gateway: { liveDevices: (a) => r.gw.liveDevices(a), call: async (_d, _a, m) => void calls.push(m) },
+      logger: silent,
+    });
+    const phone = new FakePhone();
+    await phone.ready(r); // offers notifications only
+    await sync.listChanged('p/velvet');
+    await sync.deviceReady(phone.deviceId);
+    expect(calls).toEqual([]);
+  });
+});

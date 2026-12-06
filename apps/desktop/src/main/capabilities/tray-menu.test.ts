@@ -92,3 +92,32 @@ describe('TrayMenuStore', () => {
     expect(reloaded.sections().map((x) => x.characterRef)).toEqual(['gone/x']);
   });
 });
+
+describe('to-do counts in the tray', () => {
+  it('puts "<name>: N to do" in the heading, with or without items, and drops it at 0', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-tray-todo-'));
+    try {
+      const s = new TrayMenuStore({ file: path.join(dir, 'tray.json'), alive: (ref) => ref !== 'gone/x', emit: () => undefined, logger: { warn: () => undefined } });
+      await s.load();
+      let changes = 0;
+      s.onChange(() => changes++);
+      await s.set('p/luna', 'Luna', parseTrayItems([{ id: 'tea', label: 'Tea?' }]));
+      s.setTodoCount('p/velvet', 'Velvet', 3);
+      s.setTodoCount('p/luna', 'Luna', 1);
+      s.setTodoCount('gone/x', 'X', 2);
+      s.setTodoCount('p/velvet', 'Velvet', 3); // unchanged: no rebuild
+      expect(changes).toBe(4);
+      const menu = mergeTrayMenu(trayMenuTemplate(true), s.sections());
+      expect(menu.filter((e) => e.kind === 'header').map((e) => (e as { label: string }).label)).toEqual(['Luna: 1 to do', 'Velvet: 3 to do']);
+      s.setTodoCount('p/velvet', 'Velvet', 0);
+      s.setTodoCount('p/luna', 'Luna', 0);
+      expect(s.sections()).toEqual([{ characterRef: 'p/luna', name: 'Luna', items: [{ id: 'tea', label: 'Tea?', enabled: true }] }]);
+      // Counts are not saved: the to-do store sets them again on start.
+      s.setTodoCount('p/velvet', 'Velvet', 5);
+      await s.set('p/luna', 'Luna', parseTrayItems([{ id: 'tea', label: 'Tea!' }]));
+      expect(JSON.parse(fs.readFileSync(path.join(dir, 'tray.json'), 'utf8'))).toEqual([{ characterRef: 'p/luna', name: 'Luna', items: [{ id: 'tea', label: 'Tea!', enabled: true }] }]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

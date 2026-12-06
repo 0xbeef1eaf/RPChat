@@ -44,6 +44,17 @@
         "screenOn": { "type": "boolean" },
         "battery": { "$ref": "defs.json#/$defs/Battery" }
       }
+    },
+    "todo-action": {
+      "description": "The user ticked, snoozed, declined or opened a to-do item (sdk.todo) on the phone.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["characterRef", "id", "action"],
+      "properties": {
+        "characterRef": { "description": "The character ref, `<packId>/<characterId>`.", "type": "string", "minLength": 3, "maxLength": 200 },
+        "id": { "description": "The item id.", "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,64}$" },
+        "action": { "$ref": "defs.json#/$defs/TodoActionKind" }
+      }
     }
   }
 }

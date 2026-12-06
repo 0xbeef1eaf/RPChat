@@ -8,6 +8,7 @@ import '../abilities/ability.dart';
 
 export '../abilities/ability.dart' show AbilityError, ErrorCodes;
 export '../abilities/notifications.dart' show notificationsAbility;
+export '../abilities/todo.dart' show todoAbility;
 
 class CallRouter {
   CallRouter(this._abilities);

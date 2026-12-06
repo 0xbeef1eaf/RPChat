@@ -16,24 +16,30 @@ class Settings extends ChangeNotifier {
   /// Let the desktop show notifications on this phone (the `notifications` ability).
   bool desktopNotifications = true;
 
+  /// Remind about to-do items when they are due (a notification with the item's shown title).
+  bool todoReminders = true;
+
   Future<void> load() async {
     final j = await _store.read('settings');
     if (j is Map) {
       serviceEnabled = j['serviceEnabled'] as bool? ?? true;
       appLock = j['appLock'] as bool? ?? false;
       desktopNotifications = j['desktopNotifications'] as bool? ?? true;
+      todoReminders = j['todoReminders'] as bool? ?? true;
     }
     notifyListeners();
   }
 
-  Future<void> update({bool? serviceEnabled, bool? appLock, bool? desktopNotifications}) async {
+  Future<void> update({bool? serviceEnabled, bool? appLock, bool? desktopNotifications, bool? todoReminders}) async {
     this.serviceEnabled = serviceEnabled ?? this.serviceEnabled;
     this.appLock = appLock ?? this.appLock;
     this.desktopNotifications = desktopNotifications ?? this.desktopNotifications;
+    this.todoReminders = todoReminders ?? this.todoReminders;
     await _store.write('settings', {
       'serviceEnabled': this.serviceEnabled,
       'appLock': this.appLock,
       'desktopNotifications': this.desktopNotifications,
+      'todoReminders': this.todoReminders,
     });
     notifyListeners();
   }

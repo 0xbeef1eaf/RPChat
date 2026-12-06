@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/companion.dart';
 import 'common.dart';
 import 'home_screen.dart';
+import 'home_tabs.dart';
 import 'pair_screen.dart';
 
 /// Locks the app again after this long in the background.
@@ -97,7 +98,7 @@ class _CompanionAppState extends State<CompanionApp> with WidgetsBindingObserver
           builder: (context, _) {
             if (!core.ready) return const Scaffold(body: Center(child: CircularProgressIndicator()));
             if (core.settings.appLock && _locked) return LockScreen(onUnlock: _unlock);
-            return core.paired ? const HomeScreen() : const PairScreen();
+            return core.paired ? const HomeTabs() : const PairScreen();
           },
         ),
       ),

@@ -5,6 +5,9 @@
  * Picking an item raises `tray-action` for that character alone. The lists are kept in a small
  * JSON file so they are back after a restart, and dropped when the character is reset or its pack
  * is uninstalled. A list whose pack is no longer installed is not shown.
+ *
+ * A character with open `sdk.todo` items also gets its count in its heading ("Velvet: 3 to do"),
+ * even without items of its own. Counts are not saved: the to-do store sets them again on start.
  */
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -22,6 +25,13 @@ export interface TraySection {
   /** The character's display name when the list was set: the heading above its items. */
   name: string;
   items: TrayItem[];
+  /** Open `sdk.todo` items, shown in the heading. Absent when there are none. */
+  todo?: number;
+}
+
+/** The heading of a character's section: its name, with its open to-do count when it has one. */
+export function trayHeading(section: Pick<TraySection, 'name' | 'todo'>): string {
+  return section.todo ? `${section.name}: ${section.todo} to do` : section.name;
 }
 
 export const TRAY_ITEM_ID_RE = /^[A-Za-z0-9_.:-]{1,48}$/;
@@ -65,8 +75,8 @@ export function mergeTrayMenu<AppId extends string>(
   const quit = entries.findIndex((e) => e.kind === 'app' && e.id === 'quit');
   const at = quit > 0 && entries[quit - 1]!.kind === 'separator' ? quit - 1 : quit >= 0 ? quit : entries.length;
   const added: Array<TrayEntry<AppId>> = [];
-  for (const section of [...sections].filter((s) => s.items.length > 0).sort((a, b) => a.name.localeCompare(b.name) || a.characterRef.localeCompare(b.characterRef))) {
-    added.push({ kind: 'separator' }, { kind: 'header', label: section.name });
+  for (const section of [...sections].filter((s) => s.items.length > 0 || s.todo).sort((a, b) => a.name.localeCompare(b.name) || a.characterRef.localeCompare(b.characterRef))) {
+    added.push({ kind: 'separator' }, { kind: 'header', label: trayHeading(section) });
     for (const item of section.items) added.push({ kind: 'character', characterRef: section.characterRef, ...item });
   }
   entries.splice(at, 0, ...added);
@@ -83,6 +93,8 @@ export interface TrayMenuStoreDeps {
 
 export class TrayMenuStore {
   private sectionsByRef: Map<string, TraySection> | undefined;
+  /** Open to-do counts per character, with the name to show when it has no items. */
+  private readonly todoCounts = new Map<string, { name: string; open: number }>();
   private readonly listeners = new Set<() => void>();
   private chain: Promise<unknown> = Promise.resolve();
   /** Whether the app has a tray icon right now (set by `index.ts`); `setMenu` reports it. */
@@ -114,7 +126,24 @@ export class TrayMenuStore {
 
   /** The lists to show, for characters whose pack is installed. */
   sections(): TraySection[] {
-    return [...(this.sectionsByRef?.values() ?? [])].filter((s) => s.items.length > 0 && this.deps.alive(s.characterRef));
+    const out: TraySection[] = [];
+    for (const s of this.sectionsByRef?.values() ?? []) {
+      const todo = this.todoCounts.get(s.characterRef)?.open;
+      out.push(todo ? { ...s, todo } : s);
+    }
+    for (const [characterRef, c] of this.todoCounts) {
+      if (c.open > 0 && !this.sectionsByRef?.has(characterRef)) out.push({ characterRef, name: c.name, items: [], todo: c.open });
+    }
+    return out.filter((s) => (s.items.length > 0 || s.todo) && this.deps.alive(s.characterRef));
+  }
+
+  /** A character's open `sdk.todo` count (0 hides it). Not saved; tells the tray to rebuild when it changed. */
+  setTodoCount(characterRef: string, name: string, open: number): void {
+    const old = this.todoCounts.get(characterRef);
+    if ((old?.open ?? 0) === open && (open === 0 || old?.name === name)) return;
+    if (open > 0) this.todoCounts.set(characterRef, { name, open });
+    else this.todoCounts.delete(characterRef);
+    this.notify();
   }
 
   /** Replace one character's items (an empty list removes them). */
@@ -155,7 +184,7 @@ export class TrayMenuStore {
     return () => void this.listeners.delete(listener);
   }
 
-  private async changed(): Promise<void> {
+  private notify(): void {
     for (const listener of this.listeners) {
       try {
         listener();
@@ -163,6 +192,10 @@ export class TrayMenuStore {
         this.deps.logger.warn('[tray] a menu listener failed', err);
       }
     }
+  }
+
+  private async changed(): Promise<void> {
+    this.notify();
     const snapshot = JSON.stringify([...this.sectionsByRef!.values()], null, 2);
     const write = this.chain.then(async () => {
       await fs.mkdir(path.dirname(this.deps.file), { recursive: true });

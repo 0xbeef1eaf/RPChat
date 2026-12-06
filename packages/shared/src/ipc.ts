@@ -5,6 +5,7 @@ import type { DisplayBackendInfo, MediaCommand, MediaWindowEvent, MonitorInfo } 
 import type { CharacterSummary, InstalledPackRecord, MediaManifest, PackManifest, TagSummary } from './pack.js';
 import type { VoicePreview, VoiceStudioState } from './voice.js';
 import type { AppSettings, CommandTemplate, CommandTemplates, ToysStatus } from './settings.js';
+import type { TodoList, TodoUserAction } from './todo.js';
 import type { EmbeddingStatus, MemoryEntry, MemoryImportance } from './memory.js';
 import type { EventSubscription, MoodState, OwnCalendarInfo, PresenceSnapshot, RoutineEntry, RoutineStatus, TelegramChat } from './senses.js';
 import type { BehaviourTemplate, CreateProjectInput, EditorProject, EditorProjectSummary, EditorValidation, MediaTagSuggestion, SaveCharacterInput, SaveLibraryFileInput, ScriptKind, ScriptProblem, TagMediaOptions } from './editor.js';
@@ -245,6 +246,17 @@ export interface IpcApi {
     connect(): Promise<ToysStatus>;
     /** The global stop: cancel every running pattern and send StopAllDevices. Never refused by the policy. */
     stopAll(): Promise<{ cancelled: number; sent: boolean }>;
+  };
+  /** A character's to-do list (`sdk.todo`), under the character in the chat view. */
+  todo: {
+    /** The character's items: open ones first (soonest due first), then the recently closed. */
+    list(characterRef: string): Promise<TodoList>;
+    /** Tick, snooze, decline ("can't do it") or open an item; the character gets the matching event. */
+    act(characterRef: string, id: string, action: TodoUserAction): Promise<TodoList>;
+    /** Delete an item. Refused for `locked` items. */
+    remove(characterRef: string, id: string): Promise<TodoList>;
+    /** A character's list changed (by the pack, the user or the phone). */
+    onChanged(listener: (characterRef: string) => void): Unsubscribe;
   };
   sessions: {
     list(): Promise<Session[]>;
@@ -581,6 +593,7 @@ export const IPC_EVENT_CHANNELS = {
   packsChanged: 'packs:changed',
   updateStatus: 'updates:status',
   browserStatus: 'browser:status',
+  todoChanged: 'todo:changed',
 } as const;
 
 declare global {

@@ -193,6 +193,7 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         // A reset starts the character over: the credentials it stored go with its state.
         await services.secrets.clearOwner(ref);
         await services.trayMenu.clearOwner(ref);
+        await services.todo.clearOwner(ref).catch((err) => logger.warn('[todo] could not empty the to-do list on reset', err));
         const { packId, characterId } = parseCharacterRef(ref);
         await services.ownCalendars.clearOwner(packId, characterId).catch((err) => logger.warn('[calendar] could not empty the calendar on reset', err));
         await services.webCallbacks.clearOwner(ref);
@@ -217,6 +218,20 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
           const url = services.ownCalendarUrl(f.token);
           return { packId: f.packId, characterId: f.characterId, name: f.name, events: f.events.length, url, webcalUrl: webcalUrl(url), file: services.ownCalendars.icsPath(f.packId, f.characterId) };
         }),
+    },
+    todo: {
+      list: async (_e, characterRef) => services.todo.list(requireString(characterRef, 'characterRef')),
+      act: async (_e, characterRef, id, action) => {
+        const ref = requireString(characterRef, 'characterRef');
+        if (action !== 'done' && action !== 'snooze' && action !== 'decline' && action !== 'open') throw new RpError('INVALID_ARGUMENT', 'action must be done, snooze, decline or open');
+        await services.todo.act(ref, requireString(id, 'id'), action, { by: 'desktop' });
+        return services.todo.list(ref);
+      },
+      remove: async (_e, characterRef, id) => {
+        const ref = requireString(characterRef, 'characterRef');
+        await services.todo.userRemove(ref, requireString(id, 'id'));
+        return services.todo.list(ref);
+      },
     },
     companion: {
       status: () => services.companion.status(),
@@ -575,6 +590,7 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
       const removed = await services.secrets.clearPack(packId).catch(() => 0);
       if (removed > 0) logger.info(`[secrets] removed ${removed} secret(s) of uninstalled pack ${packId}`);
       await services.trayMenu.clearPack(packId).catch(() => 0);
+      await services.todo.clearPack(packId).catch(() => 0);
       await services.ownCalendars.clearPack(packId).catch(() => 0);
       const callbacks = await services.webCallbacks.clearPack(packId).catch(() => 0);
       if (callbacks > 0) logger.info(`[web-callbacks] revoked ${callbacks} callback URL(s) of uninstalled pack ${packId}`);
