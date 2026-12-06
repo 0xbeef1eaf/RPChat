@@ -95,6 +95,171 @@ export async function lookupZoneName(cert: OriginCert, fetchImpl: typeof fetch =
   }
 }
 
+// ---- old addresses in Cloudflare DNS -----------------------------------------------------
+
+const CF_API = 'https://api.cloudflare.com/client/v4';
+/** At most this many pages of 100 records are read (a zone with more is not ours to sweep). */
+const MAX_DNS_PAGES = 50;
+
+export interface DnsRecord {
+  id: string;
+  type: string;
+  name: string;
+  content: string;
+}
+
+/**
+ * Pure: the records that are the app's own old addresses for this tunnel and may be deleted. A
+ * record qualifies only when it is a CNAME to exactly `<tunnelId>.cfargotunnel.com`, its name is
+ * `rp-<12 base32>.<zone>` (the app's label format) and it is not the current hostname.
+ */
+export function staleTunnelRecords(records: readonly DnsRecord[], o: { tunnelId: string; zone: string; current: string }): DnsRecord[] {
+  if (!UUID.test(o.tunnelId) || !isHostname(o.zone)) return [];
+  const target = `${o.tunnelId.toLowerCase()}.cfargotunnel.com`;
+  const zone = o.zone.toLowerCase();
+  const ours = new RegExp(`^rp-[a-z2-7]{12}\\.${zone.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')}$`);
+  const current = o.current.toLowerCase();
+  return records.filter((r) => {
+    if (r.type !== 'CNAME' || typeof r.id !== 'string' || !r.id) return false;
+    if (typeof r.content !== 'string' || r.content.toLowerCase() !== target) return false;
+    const name = typeof r.name === 'string' ? r.name.toLowerCase() : '';
+    return ours.test(name) && name !== current;
+  });
+}
+
+/** An error from the DNS API whose message is safe to log and show (never the token). */
+export class CloudflareApiError extends Error {
+  constructor(message: string, readonly status?: number, readonly codes: readonly number[] = []) {
+    super(message);
+  }
+}
+
+function cfHeaders(cert: OriginCert): Record<string, string> {
+  return { authorization: `Bearer ${cert.apiToken}`, accept: 'application/json' };
+}
+
+/** The message of a failed call, with the token scrubbed out of it in case anything echoed it. */
+function cfFailure(cert: OriginCert, what: string, err: unknown): CloudflareApiError {
+  const api = err instanceof CloudflareApiError ? err : undefined;
+  const raw = api ? api.message : `${what}: ${(err as Error)?.message ?? String(err)}`;
+  const scrubbed = cert.apiToken ? raw.split(cert.apiToken).join('…') : raw;
+  return new CloudflareApiError(clip(scrubbed, 300), api?.status, api?.codes);
+}
+
+async function cfCall(cert: OriginCert, what: string, url: string, init: RequestInit, fetchImpl: typeof fetch): Promise<Record<string, unknown>> {
+  let res: Response;
+  try {
+    res = await fetchImpl(url, { ...init, headers: cfHeaders(cert), signal: AbortSignal.timeout(15_000) });
+  } catch (err) {
+    throw cfFailure(cert, what, err);
+  }
+  const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!res.ok || !body || body['success'] === false) {
+    const errors = Array.isArray(body?.['errors']) ? (body!['errors'] as Array<{ message?: unknown; code?: unknown }>) : [];
+    const codes = errors.map((e) => e?.code).filter((c): c is number => typeof c === 'number');
+    const said = errors.map((e) => (typeof e?.message === 'string' ? e.message : '')).filter(Boolean).join('; ');
+    const hint = res.status === 403 || res.status === 401 ? " (cloudflared's token may not edit DNS)" : '';
+    throw cfFailure(cert, what, new CloudflareApiError(`${what}: HTTP ${res.status}${said ? ` ${said}` : ''}${hint}`, res.status, codes));
+  }
+  return body;
+}
+
+/** Every CNAME in the cert's zone that points at this tunnel, all pages. Throws `CloudflareApiError`. */
+export async function listTunnelRecords(cert: OriginCert, tunnelId: string, fetchImpl: typeof fetch = fetch): Promise<DnsRecord[]> {
+  if (!/^[0-9a-f]{32}$/i.test(cert.zoneId)) throw new CloudflareApiError('cert.pem names no valid zone');
+  if (!UUID.test(tunnelId)) throw new CloudflareApiError('no valid tunnel id');
+  const out: DnsRecord[] = [];
+  const content = encodeURIComponent(`${tunnelId}.cfargotunnel.com`);
+  for (let page = 1; page <= MAX_DNS_PAGES; page++) {
+    const url = `${CF_API}/zones/${cert.zoneId}/dns_records?type=CNAME&content=${content}&per_page=100&page=${page}`;
+    const body = await cfCall(cert, 'listing DNS records failed', url, { method: 'GET' }, fetchImpl);
+    const result = Array.isArray(body['result']) ? (body['result'] as DnsRecord[]) : [];
+    out.push(...result);
+    const info = body['result_info'] as { total_pages?: unknown } | undefined;
+    const total = typeof info?.total_pages === 'number' ? info.total_pages : page;
+    if (!result.length || page >= total) break;
+  }
+  return out;
+}
+
+/** Cloudflare's "Record does not exist". */
+const RECORD_GONE = 81044;
+
+/**
+ * Delete one record: `deleted`, or `gone` when it no longer exists (404 / code 81044, e.g. removed
+ * between the list and the delete), which is not a failure. Throws `CloudflareApiError` otherwise.
+ */
+export async function deleteDnsRecord(cert: OriginCert, recordId: string, fetchImpl: typeof fetch = fetch): Promise<'deleted' | 'gone'> {
+  if (!/^[0-9a-z_-]{1,64}$/i.test(recordId)) throw new CloudflareApiError('bad DNS record id');
+  try {
+    await cfCall(cert, 'deleting the DNS record failed', `${CF_API}/zones/${cert.zoneId}/dns_records/${recordId}`, { method: 'DELETE' }, fetchImpl);
+    return 'deleted';
+  } catch (err) {
+    if (err instanceof CloudflareApiError && (err.status === 404 || err.codes.includes(RECORD_GONE))) return 'gone';
+    throw err;
+  }
+}
+
+export interface StaleCleanupResult {
+  removed: string[];
+  /** What Settings shows when something could not be removed (undefined when all went well). */
+  warning?: string;
+}
+
+/**
+ * Delete the app's old addresses for this tunnel from Cloudflare DNS (see `staleTunnelRecords`).
+ * Never throws: a failure comes back as a warning that names the record to delete by hand.
+ * `previous` (the address just replaced) is named in the warning when the records cannot be listed.
+ */
+export async function removeStaleAddresses(o: {
+  cert: OriginCert | null;
+  tunnelId: string;
+  zone: string;
+  current: string;
+  previous?: string;
+  fetchImpl?: typeof fetch;
+  logger: { info(m: string, ...r: unknown[]): void; warn(m: string, ...r: unknown[]): void };
+}): Promise<StaleCleanupResult> {
+  const fetchImpl = o.fetchImpl ?? fetch;
+  const handDelete = (names: string[], why: string): string =>
+    names.length
+      ? `Could not remove the old address ${names.join(', ')} (${why}); delete it in the Cloudflare DNS tab`
+      : `Could not check Cloudflare DNS for old addresses (${why}); delete any old rp-… records of this tunnel in the Cloudflare DNS tab`;
+  const previous = o.previous && o.previous.toLowerCase() !== o.current.toLowerCase() ? [o.previous] : [];
+  if (!o.cert?.apiToken) {
+    const warning = handDelete(previous, 'cert.pem has no API token');
+    o.logger.warn(`[companion] ${warning}`);
+    return { removed: [], warning };
+  }
+  let stale: DnsRecord[];
+  try {
+    stale = staleTunnelRecords(await listTunnelRecords(o.cert, o.tunnelId, fetchImpl), o);
+  } catch (err) {
+    const warning = handDelete(previous, cfFailure(o.cert, 'listing DNS records failed', err).message);
+    o.logger.warn(`[companion] ${warning}`);
+    return { removed: [], warning };
+  }
+  const removed: string[] = [];
+  const failed: string[] = [];
+  let why = '';
+  for (const r of stale) {
+    try {
+      // Already gone is as good as removed, and not worth a log line.
+      if ((await deleteDnsRecord(o.cert, r.id, fetchImpl)) === 'deleted') {
+        removed.push(r.name);
+        o.logger.info(`[companion] removed old address ${r.name} from Cloudflare DNS`);
+      }
+    } catch (err) {
+      failed.push(r.name);
+      why = cfFailure(o.cert, 'deleting the DNS record failed', err).message;
+    }
+  }
+  if (!failed.length) return { removed };
+  const warning = handDelete(failed, why);
+  o.logger.warn(`[companion] ${warning}`);
+  return { removed, warning };
+}
+
 // ---- names -------------------------------------------------------------------------------
 
 const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
