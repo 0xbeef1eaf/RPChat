@@ -19,7 +19,7 @@
         "code": "PERMISSION_DENIED",
         "message": "Notifications are switched off.",
         "details": {
-          "ability": "notify"
+          "ability": "notifications"
         }
       }
     },

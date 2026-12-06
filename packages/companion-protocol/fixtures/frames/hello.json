@@ -10,7 +10,7 @@
       "appVersion": "0.1.0",
       "protocol": 1,
       "abilities": [
-        "notify"
+        "notifications"
       ],
       "battery": {
         "level": 0.82,

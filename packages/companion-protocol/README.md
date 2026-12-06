@@ -190,7 +190,7 @@ sit in between.
 |---|---|
 | Noise message (handshake or transport) | 65535 bytes |
 | Frame (plaintext of one transport message) | 65519 bytes (`MAX_FRAME_BYTES`) |
-| `send.text` | 32000 characters |
+| `send.text` | 32000 characters **and** 60000 UTF-8 bytes (the frame around it must fit `MAX_FRAME_BYTES`; the desktop drops a `send` whose frame does not decode) |
 | `stream.delta.delta` | 16384 characters |
 | Buttons per message | 8 |
 | Blob chunk | 32768 raw bytes (43692 base64 characters) |
@@ -201,6 +201,10 @@ String lengths count UTF-16 code units, as in JavaScript and Dart.
 - **Big syncs.** The desktop splits `sync.batch` so each frame fits, and sets `more: true` until the
   last one.
 - **Big messages.** A message too long for one frame is cut, with `truncated: true`.
+- **Cursors.** An unasked `sync.batch` (`requestId: null`, a live update) repeats the cursor of the
+  last page the phone requested, so keeping the cursor of whichever batch arrived last is always
+  safe. Applying messages is idempotent by `id`, so a re-sync from an older cursor only repeats what
+  the phone already has.
 
 ### Blobs
 

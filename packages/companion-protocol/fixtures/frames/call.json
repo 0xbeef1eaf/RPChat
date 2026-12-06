@@ -5,11 +5,13 @@
       "t": "call",
       "seq": 6,
       "id": "call-1",
-      "ability": "notify",
+      "ability": "notifications",
       "method": "show",
       "args": {
+        "id": "6f1f2c4e-8f0a-4c43-9a51-2a6f3b9b5d10",
         "title": "Luna",
-        "text": "Time for a break.",
+        "characterRef": "com.example.luna/luna",
+        "body": "Time for a break.",
         "actions": [
           {
             "id": "ok",
@@ -23,7 +25,7 @@
       "t": "call",
       "seq": 7,
       "id": "call-2",
-      "ability": "notify",
+      "ability": "notifications",
       "method": "cancel",
       "args": {}
     }
@@ -35,7 +37,7 @@
         "t": "call",
         "seq": 6,
         "id": "c",
-        "ability": "notify",
+        "ability": "notifications",
         "method": "show",
         "args": [
           "x"
@@ -48,7 +50,7 @@
         "t": "call",
         "seq": 6,
         "id": "c",
-        "ability": "notify",
+        "ability": "notifications",
         "method": "show.now",
         "args": {}
       }
