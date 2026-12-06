@@ -176,7 +176,7 @@ describe('wildcard approvals', () => {
     expect(normaliseFetchPattern('*.bambicloud.com')).toBe('https://*.bambicloud.com');
     expect(normaliseFetchPattern('http://*.example.com:8080/')).toBe('http://*.example.com:8080');
     expect(normaliseFetchPattern('https://example.com:443')).toBe('https://example.com');
-    for (const bad of ['', '*', '*.com', 'a.*.com', 'example.com/path', 'ftp://example.com', '*.localhost', 'localhost', '127.0.0.1', 'example..com']) {
+    for (const bad of ['', '*.*', '**', '*.com', 'a.*.com', 'example.com/path', 'ftp://example.com', '*.localhost', 'localhost', '127.0.0.1', 'example..com']) {
       expect(normaliseFetchPattern(bad), bad).toBeUndefined();
     }
   });
@@ -199,5 +199,15 @@ describe('wildcard approvals', () => {
     expect(isFetchOriginApproved(list, 'p', 'https://www.bambicloud.com')).toBe(true);
     expect(isFetchOriginApproved(list, 'q', 'https://www.bambicloud.com')).toBe(false);
     expect(isFetchOriginApproved(list, 'q', 'https://news.test')).toBe(true);
+  });
+  it('takes a bare * as every website, but never this computer', () => {
+    expect(normaliseFetchPattern(' * ')).toBe('*');
+    expect(fetchPatternMatches('*', 'https://www.example.com')).toBe(true);
+    expect(fetchPatternMatches('*', 'http://news.test:8080')).toBe(true);
+    expect(fetchPatternMatches('*', 'http://localhost:3000')).toBe(false);
+    expect(fetchPatternMatches('*', 'http://127.0.0.1')).toBe(false);
+    expect(fetchPatternMatches('*', 'ftp://example.com')).toBe(false);
+    expect(isFetchOriginApproved([{ packId: 'p', origin: '*', approvedAt: '' }], 'p', 'https://any.site')).toBe(true);
+    expect(isFetchOriginApproved([{ packId: 'p', origin: '*', approvedAt: '' }], 'q', 'https://any.site')).toBe(false);
   });
 });

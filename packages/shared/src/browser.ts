@@ -123,6 +123,9 @@ export interface BrowserPolicyJson {
 /** `packId` of an approval that applies to every pack. */
 export const ANY_PACK = '*';
 
+/** An approval `origin` that covers every website (never this computer). */
+export const ANY_SITE = '*';
+
 function isLoopbackHost(host: string): boolean {
   const h = host.toLowerCase().replace(/^\[|\]$/g, '');
   return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '0.0.0.0' || /^127\./.test(h) || h.endsWith('.local');
@@ -137,6 +140,9 @@ function isLoopbackHost(host: string): boolean {
 export function normaliseFetchPattern(raw: string): string | undefined {
   const text = raw.trim().toLowerCase();
   if (!text) return undefined;
+  // `*` alone: every website (http or https, any port). This computer stays out: fetchAs refuses
+  // loopback and local hosts before any approval is looked at.
+  if (text === ANY_SITE) return ANY_SITE;
   const m = /^(?:(https?):\/\/)?(\*\.)?([a-z0-9.-]+)(?::(\d{1,5}))?\/?$/.exec(text);
   if (!m) return undefined;
   const [, scheme = 'https', star, host = '', port] = m;
@@ -148,8 +154,16 @@ export function normaliseFetchPattern(raw: string): string | undefined {
   return `${scheme}://${star ?? ''}${host}${port && port !== defaultPort ? `:${port}` : ''}`;
 }
 
-/** Pure: whether an approval's `origin` (an exact origin or a `*.` pattern) covers `origin`. */
+/** Pure: whether an approval's `origin` (an exact origin, a `*.` pattern, or `*`) covers `origin`. */
 export function fetchPatternMatches(pattern: string, origin: string): boolean {
+  if (pattern === ANY_SITE) {
+    try {
+      const { protocol, hostname } = new URL(origin);
+      return (protocol === 'https:' || protocol === 'http:') && !isLoopbackHost(hostname);
+    } catch {
+      return false;
+    }
+  }
   if (!pattern.includes('*')) return pattern === origin;
   let site: URL;
   let pat: URL;
