@@ -78,6 +78,7 @@ import { MediaHandler, MediaManager } from './capabilities/media.js';
 import type { MediaRecord } from './capabilities/media.js';
 import { SystemHandler } from './capabilities/system.js';
 import { UiHandler } from './capabilities/ui.js';
+import { TrayMenuStore } from './capabilities/tray-menu.js';
 import { VIDEO_CACHE_DIRNAME, VIDEO_CACHE_PACK_ID, VideoCompat } from './capabilities/video-compat.js';
 import { REMOTE_MEDIA_DIRNAME, REMOTE_MEDIA_PACK_ID, RemoteMediaCache } from './capabilities/remote-media.js';
 import { WallpaperHandler } from './capabilities/wallpaper.js';
@@ -117,6 +118,8 @@ export interface AppServices {
   secrets: SecretStore;
   /** Replies from the user's phone in each character's own Telegram thread (telegram-inbox.ts). */
   telegram: TelegramInbox;
+  /** The characters' own tray menu items (`sdk.ui.tray.setMenu`); cleared like `secrets`. */
+  trayMenu: TrayMenuStore;
   /** Settings picker: the chats a bot has heard from, including the ones the inbox already read. */
   telegramChats(token: string): Promise<TelegramChat[]>;
   backend(): DisplayBackend;
@@ -295,8 +298,23 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   const video = new VideoCompat({ cacheDir: videoCacheDir, logger });
   const remote = new RemoteMediaCache({ dir: remoteMediaDir, locate: (assetPath, context) => engine.mediaSources.locate(assetPath, context), logger });
   const media = new MediaManager({ backend: () => backend, audioWindow: () => windows.audioWindow(), packs, homes, remote, settings: settingsOf, logger, emit, video });
+  const trayMenu = new TrayMenuStore({
+    file: path.join(dataDir, 'tray-menu.json'),
+    alive: (characterRef) => {
+      try {
+        return Boolean(engine.packs.tryGetLoaded(characterRef.split('/')[0] ?? ''));
+      } catch {
+        return false;
+      }
+    },
+    emit: (event) => engine.hostEvents.emit(event),
+    logger,
+  });
+  await trayMenu.load();
   const ui = new UiHandler({
     prompts: uiPrompts,
+    emit: (event) => engine.hostEvents.emit(event),
+    trayMenu,
     deliver: (request: UiPromptRequest) => windows.openPromptWindow({ kind: 'ui', prompt: request }) || windows.sendToMain(IPC_EVENT_CHANNELS.uiPrompt, request),
     characterName: (context): string => {
       try {
@@ -864,6 +882,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     uiPrompts,
     secrets: secretStore,
     telegram,
+    trayMenu,
     telegramChats: (token) => telegramChatsWithInbox(token, telegram, fetchTelegramChats),
     loopback,
     browser,
@@ -916,6 +935,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       permissionPrompts.rejectAll();
       uiPrompts.rejectAll();
       telegram.stop();
+      ui.dispose();
       await senses.dispose().catch((err: unknown) => logger.warn('[senses] dispose failed', err));
       await plugins.dispose().catch((err: unknown) => logger.warn('[plugins] dispose failed', err));
       // An ordinary stop is an intended exit: unregister so the daemon does not relaunch us.

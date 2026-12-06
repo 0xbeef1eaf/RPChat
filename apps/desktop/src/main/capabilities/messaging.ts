@@ -85,8 +85,71 @@ export function channelsForCharacter(all: MessagingChannel[], ref: string): Mess
   return [...all.filter((c) => c.character === ref), ...all.filter((c) => !c.character)];
 }
 
+/** One button under a message (`notify`/`send` `buttons`). */
+export interface MessageButton {
+  id: string;
+  label: string;
+}
+
+/** Telegram allows 64 bytes of callback data; the prefix and the id must fit. */
+export const BUTTON_ID_RE = /^[A-Za-z0-9_.:-]{1,48}$/;
+export const BUTTON_LABEL_MAX = 40;
+export const BUTTONS_MAX = 8;
+/** Callback data of a button whose keyboard goes away after the first tap. */
+export const BUTTON_ONCE_PREFIX = 'rpb:';
+/** Callback data of a button that stays (`keepButtons: true`): every tap counts. */
+export const BUTTON_KEEP_PREFIX = 'rpk:';
+
+/**
+ * Pure: the `buttons` option checked and tidied. Undefined when there are none. Ids must be unique
+ * and short (they travel in Telegram's 64-byte callback data); labels are clipped.
+ */
+export function parseButtons(value: unknown): MessageButton[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) throw new RpError('INVALID_ARGUMENT', 'buttons must be an array of { id, label }');
+  if (value.length === 0) return undefined;
+  if (value.length > BUTTONS_MAX) throw new RpError('INVALID_ARGUMENT', `at most ${BUTTONS_MAX} buttons per message`);
+  const seen = new Set<string>();
+  return value.map((raw) => {
+    const b = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+    const id = b['id'];
+    if (typeof id !== 'string' || !BUTTON_ID_RE.test(id)) throw new RpError('INVALID_ARGUMENT', 'each button needs an id of 1-48 letters, digits or _ . : -');
+    if (seen.has(id)) throw new RpError('INVALID_ARGUMENT', `button id "${id}" is used twice`);
+    seen.add(id);
+    const label = typeof b['label'] === 'string' ? b['label'].replace(/\s+/g, ' ').trim() : '';
+    if (!label) throw new RpError('INVALID_ARGUMENT', `button "${id}" needs a label`);
+    return { id, label: label.length > BUTTON_LABEL_MAX ? `${label.slice(0, BUTTON_LABEL_MAX - 1)}…` : label };
+  });
+}
+
+/**
+ * Pure: a Telegram inline keyboard for the buttons. Short labels share a row (up to three); as soon
+ * as one is long, every button gets a row of its own so none is cut off on a phone.
+ */
+export function inlineKeyboard(buttons: MessageButton[], keep = false): { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> } {
+  const prefix = keep ? BUTTON_KEEP_PREFIX : BUTTON_ONCE_PREFIX;
+  const keys = buttons.map((b) => ({ text: b.label, callback_data: `${prefix}${b.id}` }));
+  const perRow = buttons.every((b) => b.label.length <= 14) ? 3 : 1;
+  const rows: Array<typeof keys> = [];
+  for (let i = 0; i < keys.length; i += perRow) rows.push(keys.slice(i, i + perRow));
+  return { inline_keyboard: rows };
+}
+
+/** Pure: the text fallback where buttons cannot be shown: the options listed under the message. */
+export function textWithButtons(text: string, buttons: MessageButton[]): string {
+  return `${text}\n\n${buttons.map((b) => `[${b.label}]`).join('  ')}`;
+}
+
+/**
+ * Pure: whether the app reads replies (and button taps) from this channel: telegram, tied to a
+ * character, not switched off with `receive: false`, with a valid token and a chat id.
+ */
+export function readsReplies(channel: MessagingChannel): boolean {
+  return channel.kind === 'telegram' && Boolean(channel.character) && channel.receive !== false && TELEGRAM_TOKEN_RE.test(channel.token?.trim() ?? '') && (channel.chatId?.trim() ?? '') !== '';
+}
+
 /** Pure: the HTTP request for a webhook channel (undefined for `command` channels). */
-export function buildMessageRequest(channel: MessagingChannel, text: string): MessageRequest | undefined {
+export function buildMessageRequest(channel: MessagingChannel, text: string, replyMarkup?: Json): MessageRequest | undefined {
   const url = channel.url ?? '';
   switch (channel.kind) {
     case 'discord':
@@ -101,8 +164,9 @@ export function buildMessageRequest(channel: MessagingChannel, text: string): Me
       // Preferred: the token and the chat id as their own fields → POST JSON { chat_id, text }.
       if (token) {
         if (!TELEGRAM_TOKEN_RE.test(token)) return undefined;
-        const body: Record<string, string> = { text };
+        const body: Record<string, Json> = { text };
         if (chatId) body.chat_id = chatId;
+        if (replyMarkup !== undefined) body.reply_markup = replyMarkup;
         return { url: telegramApiUrl(token, 'sendMessage'), method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
       }
       // Older channels hold the whole endpoint in `url`, with the chat id in its query string.
@@ -114,8 +178,9 @@ export function buildMessageRequest(channel: MessagingChannel, text: string): Me
       }
       const id = chatId || parsed.searchParams.get('chat_id') || '';
       parsed.searchParams.delete('chat_id');
-      const body: Record<string, string> = { text };
+      const body: Record<string, Json> = { text };
       if (id) body.chat_id = id;
+      if (replyMarkup !== undefined) body.reply_markup = replyMarkup;
       return { url: parsed.toString(), method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
     }
     default:
@@ -140,9 +205,9 @@ export class MessagingHandler implements CapabilityHandler {
       case 'channels':
         return channelsForCharacter(await this.deps.channels(), ref).map((c) => ({ name: c.name, kind: c.kind, own: c.character === ref }));
       case 'send':
-        return { ok: await this.send(ref, args[0], args[1]) };
+        return await this.send(ref, args[0], args[1], args[2]);
       case 'notify':
-        return await this.notify(ref, args[0]);
+        return await this.notify(ref, args[0], args[1]);
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.messaging.${method}`);
     }
@@ -157,11 +222,11 @@ export class MessagingHandler implements CapabilityHandler {
   async sendOwn(ref: string, text: string): Promise<boolean> {
     const own = await this.ownChannel(ref);
     if (!own || text.trim().length === 0) return false;
-    return this.deliver(own, text);
+    return (await this.deliver(own, ref, text, undefined)).ok;
   }
 
   /** `notify(text)`: deliver to this character's own channel — its own thread — and nowhere else. */
-  private async notify(ref: string, textArg: unknown): Promise<Json> {
+  private async notify(ref: string, textArg: unknown, optsArg: unknown): Promise<Json> {
     const own = (await this.deps.channels()).find((c) => c.character === ref);
     if (!own) {
       throw new RpError(
@@ -169,10 +234,10 @@ export class MessagingHandler implements CapabilityHandler {
         'You have no messaging channel of your own yet; the user can add one (for example a Telegram bot just for you) and pick you as its character under Settings → Integrations → Messaging channels',
       );
     }
-    return { ok: await this.deliver(own, textArg), channel: own.name };
+    return { ...(await this.deliver(own, ref, textArg, optsArg)), channel: own.name };
   }
 
-  private async send(ref: string, nameArg: unknown, textArg: unknown): Promise<boolean> {
+  private async send(ref: string, nameArg: unknown, textArg: unknown, optsArg: unknown): Promise<Json> {
     if (typeof nameArg !== 'string' || nameArg.length === 0) throw new RpError('INVALID_ARGUMENT', 'channel must be a non-empty string');
     const visible = channelsForCharacter(await this.deps.channels(), ref);
     const channel = visible.find((c) => c.name === nameArg);
@@ -186,20 +251,30 @@ export class MessagingHandler implements CapabilityHandler {
         { channel: nameArg, configured: names },
       );
     }
-    return this.deliver(channel, textArg);
+    return this.deliver(channel, ref, textArg, optsArg);
   }
 
-  private async deliver(channel: MessagingChannel, textArg: unknown): Promise<boolean> {
+  /**
+   * Send one message. Buttons become an inline keyboard only on a channel whose taps can come
+   * back to this character (its own telegram thread, read by the inbox); anywhere else they are
+   * listed under the text. The result says which (`buttons`), and carries Telegram's message id.
+   */
+  private async deliver(channel: MessagingChannel, ref: string, textArg: unknown, optsArg: unknown): Promise<{ ok: boolean; messageId?: string; buttons?: 'inline' | 'text' }> {
     if (typeof textArg !== 'string' || textArg.trim().length === 0) throw new RpError('INVALID_ARGUMENT', 'text must be a non-empty string');
-    const text = textArg.length > MESSAGE_MAX_CHARS ? `${textArg.slice(0, MESSAGE_MAX_CHARS - 1)}…` : textArg;
+    const opts = (optsArg && typeof optsArg === 'object' && !Array.isArray(optsArg) ? optsArg : {}) as Record<string, unknown>;
+    const buttons = parseButtons(opts['buttons']);
+    const inline = buttons !== undefined && channel.character === ref && readsReplies(channel);
+    const base = buttons && !inline ? textWithButtons(textArg, buttons) : textArg;
+    const text = base.length > MESSAGE_MAX_CHARS ? `${base.slice(0, MESSAGE_MAX_CHARS - 1)}…` : base;
+    const mode = buttons ? { buttons: inline ? ('inline' as const) : ('text' as const) } : {};
     if (channel.kind === 'command') {
       if (!channel.command || channel.command.command.trim().length === 0) {
         throw new RpError('CAPABILITY_FAILED', `Messaging channel "${channel.name}" has no command; edit it under Settings → Integrations → Messaging channels`, { channel: channel.name });
       }
       const result = await this.deps.runCommand(channel.command, { text, channel: channel.name }, `messaging:${channel.name}`);
-      return result.code === 0;
+      return { ok: result.code === 0, ...mode };
     }
-    const request = buildMessageRequest(channel, text);
+    const request = buildMessageRequest(channel, text, inline ? inlineKeyboard(buttons!, opts['keepButtons'] === true) : undefined);
     if (!request || !/^https?:\/\//i.test(request.url)) {
       throw new RpError(
         'CAPABILITY_FAILED',
@@ -215,11 +290,19 @@ export class MessagingHandler implements CapabilityHandler {
       const init: RequestInit = { method: request.method, headers: request.headers, signal: controller.signal };
       if (request.body !== undefined) init.body = request.body;
       const res = await (this.deps.fetchImpl ?? fetch)(request.url, init);
-      return res.status >= 200 && res.status < 300;
+      const ok = res.status >= 200 && res.status < 300;
+      const messageId = channel.kind === 'telegram' && ok ? telegramMessageId(await Promise.resolve().then(() => res.json()).catch(() => undefined)) : undefined;
+      return { ok, ...(messageId !== undefined ? { messageId } : {}), ...mode };
     } catch (err) {
       throw new RpError('CAPABILITY_FAILED', `Sending to "${channel.name}" failed: ${(err as Error).message}`, undefined, { cause: err });
     } finally {
       clearTimeout(timer);
     }
   }
+}
+
+/** Pure: the id of the message a `sendMessage` response describes, as a string. */
+export function telegramMessageId(payload: unknown): string | undefined {
+  const id = (payload as { result?: { message_id?: unknown } } | null | undefined)?.result?.message_id;
+  return typeof id === 'number' || (typeof id === 'string' && id) ? String(id) : undefined;
 }

@@ -3,7 +3,8 @@
  * value it made up must not make it louder than `normal`.
  */
 import { describe, expect, it, vi } from 'vitest';
-import type { ActionContext } from '@rp/shared';
+import type { ActionContext, HostEvent } from '@rp/shared';
+import type { ActionNotification } from './notify-actions.js';
 import { PendingPrompts } from '../prompts.js';
 import { UiHandler, notificationOptions, urgencyOf } from './ui.js';
 import type { NotificationUrgency } from './ui.js';
@@ -51,5 +52,38 @@ describe('ui.notify urgency', () => {
     expect(notificationOptions('normal')).toEqual({ urgency: 'normal', silent: false, timeoutType: 'default' });
     expect(notificationOptions('low')).toEqual({ urgency: 'low', silent: true, timeoutType: 'default' });
     expect(notificationOptions('critical')).toEqual({ urgency: 'critical', silent: false, timeoutType: 'never' });
+  });
+});
+
+describe('ui.notify actions and tray.setMenu', () => {
+  it('hands actions to the notifier and raises notify-action for the character with the notification id', async () => {
+    const events: HostEvent[] = [];
+    let shown: ActionNotification | undefined;
+    const ui = new UiHandler({
+      prompts: new PendingPrompts({ fallback: null }),
+      deliver: () => false,
+      characterName: () => 'Luna',
+      logger,
+      emit: (e) => events.push(e),
+      actionNotifier: { show: async (n) => ((shown = n), true), dispose: () => undefined },
+    });
+    const result = (await ui.invoke('notify', ['Luna', 'Stretch?', { actions: [{ id: 'done', label: 'Done' }, { id: 'snooze', label: 'Snooze 30 min' }] }], ctx)) as { notificationId: string; actions: boolean };
+    expect(result.actions).toBe(true);
+    expect(shown!.actions).toEqual([{ id: 'done', label: 'Done' }, { id: 'snooze', label: 'Snooze 30 min' }]);
+    shown!.onAction(shown!.actions[1]!);
+    expect(events).toMatchObject([{ name: 'notify-action', data: { characterRef: 'com.x.p/luna', id: 'snooze', label: 'Snooze 30 min', notificationId: result.notificationId } }]);
+  });
+
+  it('returns a notification id without actions too, and refuses bad actions', async () => {
+    const ui = handlerRecording([]);
+    expect(await ui.invoke('notify', ['Luna', 'hi'], ctx)).toMatchObject({ actions: false, notificationId: expect.any(String) });
+    await expect(ui.invoke('notify', ['Luna', 'hi', { actions: [{ id: 'default', label: 'x' }] }], ctx)).rejects.toThrow(/default/);
+  });
+
+  it('sets the character’s tray items under its name', async () => {
+    const set = vi.fn(async () => undefined);
+    const ui = new UiHandler({ prompts: new PendingPrompts({ fallback: null }), deliver: () => false, characterName: () => 'Luna', logger, trayMenu: { set, trayShown: true } });
+    expect(await ui.invoke('tray.setMenu', [[{ id: 'stop', label: 'I need to stop' }, { id: 'task', label: 'Give me a task', enabled: false }]], ctx)).toEqual({ shown: true });
+    expect(set).toHaveBeenCalledWith('com.x.p/luna', 'Luna', [{ id: 'stop', label: 'I need to stop', enabled: true }, { id: 'task', label: 'Give me a task', enabled: false }]);
   });
 });

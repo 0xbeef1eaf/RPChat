@@ -1,10 +1,17 @@
-/** `sdk.ui`: OS notifications, and confirm/choose/ask questions answered in a window of their own. */
+/**
+ * `sdk.ui`: OS notifications (with buttons: notify-actions.ts), confirm/choose/ask questions
+ * answered in a window of their own, and the character's items in the tray menu (tray-menu.ts).
+ */
 import { randomUUID } from 'node:crypto';
 import { BrowserWindow, Notification, dialog } from 'electron';
-import type { ActionContext, CapabilityHandler, Json, UiPromptAnswer, UiPromptRequest } from '@rp/shared';
-import { RpError } from '@rp/shared';
+import type { ActionContext, CapabilityHandler, HostEvent, Json, UiPromptAnswer, UiPromptRequest } from '@rp/shared';
+import { RpError, characterRef } from '@rp/shared';
 import type { Logger } from '@rp/core';
 import type { PendingPrompts } from '../prompts.js';
+import { ACTION_WAIT_MAX_MS, LinuxActionNotifier, parseActions } from './notify-actions.js';
+import type { ActionNotification, ActionNotifier } from './notify-actions.js';
+import { parseTrayItems } from './tray-menu.js';
+import type { TrayMenuStore } from './tray-menu.js';
 
 /**
  * How much of the user's attention a notification asks for. Linux (libnotify) honours all three;
@@ -26,6 +33,12 @@ export interface UiHandlerDeps {
   logger: Logger;
   /** Injectable for tests. */
   notify?: (title: string, body: string, urgency: NotificationUrgency) => void;
+  /** Notifications with buttons; defaults to notify-send on Linux and Electron elsewhere. */
+  actionNotifier?: ActionNotifier;
+  /** Raise a host event (`notify-action`), scoped to the character through `data.characterRef`. */
+  emit?: (event: HostEvent) => void;
+  /** The characters' tray menu items (`tray.setMenu`). */
+  trayMenu?: Pick<TrayMenuStore, 'set' | 'trayShown'>;
   /** Native pickers (Electron `dialog`); injectable for tests. */
   pickFiles?: (opts: { title?: string; filters?: Array<{ name: string; extensions: string[] }>; multiple?: boolean }) => Promise<string[] | null>;
   pickFolder?: (opts: { title?: string }) => Promise<string | null>;
@@ -49,8 +62,29 @@ export class UiHandler implements CapabilityHandler {
         if (title.length === 0) throw new RpError('INVALID_ARGUMENT', 'title must not be empty');
         const body = args[1] === undefined || args[1] === null ? '' : clip(args[1], NOTIFY_BODY_MAX, 'body');
         const opts = (args[2] && typeof args[2] === 'object' && !Array.isArray(args[2]) ? args[2] : {}) as Record<string, unknown>;
-        this.notify(title, body, urgencyOf(opts['urgency']));
-        return;
+        const urgency = urgencyOf(opts['urgency']);
+        const actions = parseActions(opts['actions']);
+        const notificationId = randomUUID();
+        if (!actions) {
+          this.notify(title, body, urgency);
+          return { notificationId, actions: false };
+        }
+        const ref = characterRef(context.packId, context.characterId);
+        const shown = await this.notifyWithActions({
+          title,
+          body,
+          urgency,
+          actions,
+          onAction: (action) =>
+            this.deps.emit?.({ name: 'notify-action', data: { characterRef: ref, id: action.id, label: action.label, notificationId }, at: new Date().toISOString() }),
+        });
+        return { notificationId, actions: shown };
+      }
+      case 'tray.setMenu': {
+        if (!this.deps.trayMenu) throw new RpError('CAPABILITY_FAILED', 'The tray menu is not available in this app');
+        const items = parseTrayItems(args[0]);
+        await this.deps.trayMenu.set(characterRef(context.packId, context.characterId), this.deps.characterName(context), items);
+        return { shown: this.deps.trayMenu.trayShown };
       }
       case 'confirm': {
         const question = clip(args[0], 1000, 'question');
@@ -122,6 +156,26 @@ export class UiHandler implements CapabilityHandler {
     new Notification({ title, body, ...notificationOptions(urgency) }).show();
   }
 
+  private actionNotifier: ActionNotifier | undefined;
+
+  /** A notification with buttons; false when it had to be shown without them. */
+  private async notifyWithActions(n: ActionNotification): Promise<boolean> {
+    if (!this.deps.actionNotifier && this.deps.notify) {
+      this.deps.notify(n.title, n.body, n.urgency);
+      return false;
+    }
+    if (!this.deps.actionNotifier && !this.actionNotifier && !Notification.isSupported() && process.platform !== 'linux') {
+      throw new RpError('CAPABILITY_FAILED', NOTIFICATIONS_UNSUPPORTED_MESSAGE);
+    }
+    this.actionNotifier ??= this.deps.actionNotifier ?? defaultActionNotifier((title, body, urgency) => this.notify(title, body, urgency), this.deps.logger);
+    return this.actionNotifier.show(n);
+  }
+
+  /** Let go of notifications still waiting for a click (on quit). */
+  dispose(): void {
+    this.actionNotifier?.dispose();
+  }
+
   /**
    * Ask for a secret in a masked field (`sdk.secrets.request`). The answer goes back to the host
    * caller only — never to the character's code. `null` when dismissed or left empty.
@@ -154,6 +208,56 @@ export function urgencyOf(value: unknown): NotificationUrgency {
  */
 export function notificationOptions(urgency: NotificationUrgency): { urgency: NotificationUrgency; silent: boolean; timeoutType: 'default' | 'never' } {
   return { urgency, silent: urgency === 'low', timeoutType: urgency === 'critical' ? 'never' : 'default' };
+}
+
+/** notify-send on Linux (Electron has no actions there), Electron's own actions on macOS and Windows. */
+function defaultActionNotifier(plain: (title: string, body: string, urgency: NotificationUrgency) => void, logger: Logger): ActionNotifier {
+  if (process.platform === 'linux') {
+    return new LinuxActionNotifier({
+      logger,
+      fallback: (n) => {
+        try {
+          plain(n.title, n.body, n.urgency);
+        } catch (err) {
+          logger.warn('[ui] the notification could not be shown', err);
+        }
+      },
+    });
+  }
+  return new ElectronActionNotifier();
+}
+
+/**
+ * macOS / Windows: Electron's notification actions. Each notification is held until it closes (or
+ * a day passes), or its events would be lost when it is garbage-collected.
+ */
+class ElectronActionNotifier implements ActionNotifier {
+  private readonly held = new Set<Notification>();
+
+  async show(n: ActionNotification): Promise<boolean> {
+    const notification = new Notification({
+      title: n.title,
+      body: n.body,
+      ...notificationOptions(n.urgency),
+      actions: n.actions.map((a) => ({ type: 'button' as const, text: a.label })),
+    });
+    this.held.add(notification);
+    const release = (): void => void this.held.delete(notification);
+    setTimeout(release, ACTION_WAIT_MAX_MS).unref?.();
+    notification.on('action', (details, legacyIndex) => {
+      const index = typeof details?.actionIndex === 'number' ? details.actionIndex : legacyIndex;
+      const action = n.actions[index];
+      if (action) n.onAction(action);
+      release();
+    });
+    notification.on('close', release);
+    notification.show();
+    return true;
+  }
+
+  dispose(): void {
+    this.held.clear();
+  }
 }
 
 async function defaultPickFiles(opts: { title?: string; filters?: Array<{ name: string; extensions: string[] }>; multiple?: boolean }): Promise<string[] | null> {

@@ -14,7 +14,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   memory: { permission: 'trusted', methods: ['remember', 'recall', 'recent', 'update', 'forget'] },
   display: { permission: 'trusted', methods: ['monitors', 'backend'] },
   media: { permission: 'pack', methods: ['showImage', 'playVideo', 'playAudio', 'overlay', 'update', 'close', 'closeAll', 'list'] },
-  ui: { permission: 'pack', methods: ['notify', 'confirm', 'choose', 'ask', 'pickFile', 'pickFolder'] },
+  ui: { permission: 'pack', methods: ['notify', 'confirm', 'choose', 'ask', 'pickFile', 'pickFolder', 'tray.setMenu'] },
   wallpaper: { permission: 'pack', methods: ['set', 'restore', 'current'] },
   browser: {
     permission: 'pack',

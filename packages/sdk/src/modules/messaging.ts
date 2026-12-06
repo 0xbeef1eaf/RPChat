@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const messagingModule: CapabilityModuleSpec = {
   id: 'messaging',
-  version: '1.0.0',
+  version: '1.1.0',
   title: 'Messaging',
   summary: 'Send short messages to channels the user configured (Discord/Slack/Telegram webhooks or a command), including your own thread.',
   permission: 'pack',
@@ -15,23 +15,40 @@ export const messagingModule: CapabilityModuleSpec = {
  * The user can give you a channel of your own (typically a Telegram bot with your name and picture):
  * notify() writes there, and channels() lists it first with own: true.
  */
+interface MessageOptions {
+  /** Up to 8 buttons under the message (see notify()). */
+  buttons?: Array<{ id: string; label: string }>;
+  /** Keep the buttons after a tap (every tap raises 'message-button'). Default: they go after the first. */
+  keepButtons?: boolean;
+}
+
 interface MessagingApi {
   /**
    * Message the user in your own thread: the channel they set up for you alone. Prefer this over
    * send() whenever you are reaching the user personally. Fails with NOT_FOUND when you have none.
    * @param text Plain text (Markdown where the service supports it). Keep it short.
-   * @returns ok: whether the service accepted the message; channel: the channel used.
+   * @param opts buttons: up to 8 { id, label } shown under the message. In your own Telegram thread
+   *   they are tappable, and a tap raises 'message-button' { id, label, messageId, channel } for you
+   *   (no reply turn runs). After the first tap the buttons go away and the message notes the choice;
+   *   keepButtons: true leaves them, so every tap counts. Elsewhere the labels are listed under the
+   *   text. id: 1-48 letters, digits or _ . : -; label: up to 40 characters.
+   * @returns ok: whether the service accepted the message; channel: the channel used; messageId: the
+   *   Telegram message id (to match 'message-button' events); buttons: 'inline' when they are tappable,
+   *   'text' when they were listed in the text instead.
    * @example await sdk.messaging.notify("The laundry is done.");
+   * @example const sent = await sdk.messaging.notify("Plug check: still in?", { buttons: [{ id: "in", label: "Still in" }, { id: "stop", label: "Safe stop" }] });
    */
-  notify(text: string): Promise<{ ok: boolean; channel: string }>;
+  notify(text: string, opts?: MessageOptions): Promise<{ ok: boolean; channel: string; messageId?: string; buttons?: 'inline' | 'text' }>;
   /**
    * Send a message to a channel. Fails with NOT_FOUND for unknown channel names.
    * @param channel Channel name from channels().
    * @param text Plain text (Markdown where the service supports it). Keep it short.
    * @returns ok: whether the service accepted the message.
+   * @param opts Same as notify(). Buttons are tappable only on your own Telegram channel; on any other
+   *   channel their labels are listed under the text.
    * @example await sdk.messaging.send("phone", "Reminder from Luna: the laundry is done.");
    */
-  send(channel: string, text: string): Promise<{ ok: boolean }>;
+  send(channel: string, text: string, opts?: MessageOptions): Promise<{ ok: boolean; messageId?: string; buttons?: 'inline' | 'text' }>;
   /**
    * Channels you may use, with their kind: your own first (own: true), then the ones every character
    * shares. Other characters' own channels are never listed.
@@ -45,18 +62,20 @@ interface MessagingApi {
 - When the user writes to you from that thread (their phone), it arrives in your chat like anything they type, and your reply is sent back to the thread automatically — answer normally, never \`notify()\` the same words. The \`message-received\` event fires for it too.
 - Photos they send that way are saved in your home folder and appear in their message as \`[photo: telegram/<file>]\`: pass that path to \`sdk.vision.look()\` to see it, or \`sdk.vision.meta()\` for when and where it was taken. Telegram strips EXIF from ordinary photos (\`meta()\` then says \`stripped\`); a photo sent as a file keeps it.
 - A location they share shows up as \`[location shared]\`; its coordinates go only to your \`message-received\` handler (\`data.location\`), never into the chat.
-- Typical use is from a timer or event ("user idle 30 min → ping their phone"). Check \`channels()\` once and remember the name.
-- One message per occasion; do not chatter into channels.
+- Buttons: \`notify(text, { buttons: [{ id, label }] })\` puts tappable buttons under the message in your own Telegram thread. A tap raises \`message-button\` \`{ id, label, messageId, channel }\` for you only, and no reply turn runs: handle it in \`onEvent\` or with \`sdk.events.on("message-button", …)\`. The buttons go away after the first tap and the message notes the choice; pass \`keepButtons: true\` to keep them. Where buttons cannot be tapped (any other channel, or a thread whose replies the app does not read) the labels are listed under the text, and the result says \`buttons: 'text'\`. Telegram's \`messageId\` comes back from the call, so you can match a tap to the message.
+- Typical use is from a timer or event ("user idle 30 min → ping their phone"). Check \`channels()\` once and remember the name. One message per occasion; do not chatter into channels.
 - \`send()\` throws NOT_FOUND for an unknown channel (the message lists the configured ones) and CAPABILITY_FAILED when the channel is misconfigured or delivery fails (Settings → Integrations → Messaging channels); \`{ ok: false }\` means the service rejected the message. Tell the user.
 
 \`\`\`ts
 const mine = (await sdk.messaging.channels()).some(c => c.own);
-if (mine) await sdk.messaging.notify("Tea's getting cold.");
+// One tap instead of a typed reply; the pack's onEvent gets { event: "message-button", data: { id, messageId, … } }.
+const sent = mine ? await sdk.messaging.notify("Done with the task?", { buttons: [{ id: "done", label: "Done" }, { id: "later", label: "Can't now" }] }) : null;
+await sdk.state.set("taskMessage", sent?.messageId ?? null);
 return { sent: mine };
 \`\`\``,
   methods: {
-    send: { description: 'Send a message to a configured channel.', dangerous: true },
-    notify: { description: "Send a message to the character's own channel.", dangerous: true },
+    send: { description: 'Send a message to a configured channel, optionally with buttons.', dangerous: true },
+    notify: { description: "Send a message to the character's own channel, optionally with tappable buttons.", dangerous: true },
     channels: { description: 'List configured messaging channels.' },
   },
 };

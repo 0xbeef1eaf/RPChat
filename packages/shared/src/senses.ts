@@ -75,6 +75,9 @@ export type HostEventName =
   | 'message-received'   // data: { characterRef, channel, kind, text, photos: Array<{ path, mime, bytes, asFile, caption? }>, location?: { lat, lon, accuracyM?, live } }  (path relative to the character's home; the coordinates are never in the chat text, which says "[location shared]")  the user wrote in this character's own messaging thread (a Telegram reply); it also arrives in the chat as a user message and the reply goes back to the thread
   | 'voice-heard'        // data: { characterRef, id, heard, hits: Array<{ phrase, count }>, text }  a background sdk.voice.listenFor heard one of its phrases
   | 'app-started'        // data: { downSince: string | null, downMs: number | null }  the app (re)started; downSince is when it was last seen running (null the first time)
+  | 'message-button'     // data: { characterRef, channel, kind, id, label, messageId }  the user tapped a button under one of this character's messages (sdk.messaging buttons) in its own Telegram thread; no model turn
+  | 'notify-action'      // data: { characterRef, id, label, notificationId }  the user clicked an action button on a notification this character showed (sdk.ui.notify actions)
+  | 'tray-action'        // data: { characterRef, id, label }  the user picked one of this character's items in the tray menu (sdk.ui.tray.setMenu)
   | 'vt-changed';        // data: { vt, previous, ourVt, ours }  the user switched virtual terminal (ctrl+alt+F<n>); `ours` is whether rpchat's VT is the one in front now (Linux)
 
 /** Subscribable event names: host events plus character-raised `custom:<name>` events. */
