@@ -1,6 +1,6 @@
 import type { CapabilityRegistry } from '@rp/sdk';
 import { randomUUID } from 'node:crypto';
-import type { ChatMessage, LlmProvider, MessageVia, ProviderConfig, QueuedMessage, ScheduledTimer, Session, Storage } from '@rp/shared';
+import type { ChatMessage, LlmProvider, MessageVia, ProviderConfig, QueuedMessage, ReplyTarget, ScheduledTimer, Session, Storage } from '@rp/shared';
 import { RpError, capOf, parseCharacterRef, serializeError } from '@rp/shared';
 import type { ActionLoop } from '../action-loop.js';
 import type { MemoryService } from './memory.js';
@@ -49,7 +49,36 @@ export interface ChatServiceOptions {
   routine?: Pick<import('./routine.js').RoutineService, 'status'>;
   /** The character's function library: its prelude goes into every action, its listing into the prompt. */
   library?: Pick<LibraryService, 'preludeFor' | 'functions'>;
+  /** The host's messaging side: where a self-wake's reply goes when it asked for `replyTo` other than the chat. */
+  replies?: ReplyChannel;
 }
+
+/**
+ * What the chat needs from the host to send a turn's reply to the character's own messaging thread
+ * (`sdk.llm.wake(prompt, { replyTo })`), as answers to messages from the phone already are.
+ */
+export interface ReplyChannel {
+  /** The character's own thread, or undefined when it has none (the reply then stays in the chat). */
+  channelFor(characterRef: string): Promise<MessageVia | undefined>;
+  /** Whether the user can see the chat right now, for `replyTo: "auto"`; null when the host cannot tell. */
+  chatVisible(): Promise<boolean | null> | boolean | null;
+  /** Send the reply's messages to the thread, in order; resolves whether they were accepted. */
+  deliver(characterRef: string, texts: string[]): Promise<boolean>;
+}
+
+/** What one turn carries besides the transcript: notes from `onUserMessage` and where its reply goes. */
+export interface TurnExtras {
+  /** Short system-side notes for this turn only (`onUserMessage` returning `{ turnNote }`). */
+  turnNotes?: string[];
+  /** Library functions to list for this turn only (`onUserMessage` returning `{ promptLibrary }`). */
+  promptLibrary?: string[] | null;
+  replyTo?: ReplyTarget;
+}
+
+/** Longest `turnNote` kept; the rest is cut off. */
+export const TURN_NOTE_MAX = 1000;
+/** Session-state key of the prompt library chosen with `sdk.llm.setPromptLibrary(names, { scope: "session" })`. */
+export const PROMPT_LIBRARY_KEY = 'prompt.library';
 
 export type SelfWakeSource = 'immediate' | 'timer' | 'wake-timer';
 /**
@@ -119,6 +148,10 @@ export class ChatService {
   private readonly pendingWakes = new Map<string, string>();
   /** Sessions whose pending immediate wake includes a high-priority prompt (the joined wake inherits it). */
   private readonly pendingHighWakes = new Set<string>();
+  /** Where the pending immediate wake of a session replies, when not the chat. */
+  private readonly pendingWakeReplyTo = new Map<string, ReplyTarget>();
+  /** A prompt library chosen for the next turn only (`setPromptLibrary(..., { scope: "turn" })`); `null` lists everything. */
+  private readonly nextTurnLibrary = new Map<string, string[] | null>();
   /** What the last prompt of a session actually measured, for the background jobs after the turn. */
   private readonly lastPrompt = new Map<string, { transcriptBudgetTokens: number; droppedMessages: number }>();
 
@@ -167,14 +200,17 @@ export class ChatService {
     if (batch.length === 0) return; // everything in it was taken back while it waited
     try {
       let skip = true;
+      const extras: TurnExtras = {};
       for (const message of batch) {
         await this.o.sessions.addMessage({ sessionId, role: 'user', content: message.text, ...(message.via ? { via: message.via } : {}) });
         await this.o.storage.state.set(`session:${sessionId}`, AUTONOMY_CONSECUTIVE_KEY, 0); // a user message resets the consecutive limit
         const hook = await this.runBehaviour(await this.o.sessions.require(sessionId), 'onUserMessage', message.via ? { text: message.text, source: { ...message.via, ...(message.via.photos ? { photos: [...message.via.photos] } : {}) } } : { text: message.text });
-        if (!(hook?.ok === true && isSkipLlm(hook.returnValue))) skip = false;
+        const returned = hook?.ok === true ? hook.returnValue : undefined;
+        if (!isSkipLlm(returned)) skip = false;
+        mergeTurnExtras(extras, returned);
       }
       if (!skip) {
-        await this.runLlmTurn(await this.o.sessions.require(sessionId), 'llm');
+        await this.runLlmTurn(await this.o.sessions.require(sessionId), 'llm', extras);
         await this.afterTurn(sessionId);
       }
     } catch (err) {
@@ -345,10 +381,13 @@ export class ChatService {
    * Queue a self-wake that runs right after the current turn finishes (or immediately when the
    * session is idle). A second call before it runs joins the prompts with a newline.
    */
-  queueImmediateWake(sessionId: string, prompt: string, priority: WakePriority = 'normal'): void {
+  queueImmediateWake(sessionId: string, prompt: string, priority: WakePriority = 'normal', replyTo?: ReplyTarget): void {
     const existing = this.pendingWakes.get(sessionId);
     this.pendingWakes.set(sessionId, existing ? `${existing}\n${prompt}` : prompt);
     if (priority === 'high') this.pendingHighWakes.add(sessionId);
+    // Joined wakes are one turn with one reply: the most phone-ward target asked for wins.
+    const target = strongerReplyTarget(this.pendingWakeReplyTo.get(sessionId), replyTo);
+    if (target) this.pendingWakeReplyTo.set(sessionId, target);
     if (!this.isBusy(sessionId)) this.flushImmediateWake(sessionId);
   }
 
@@ -358,7 +397,9 @@ export class ChatService {
     if (prompt === undefined) return;
     this.pendingWakes.delete(sessionId);
     const priority: WakePriority = this.pendingHighWakes.delete(sessionId) ? 'high' : 'normal';
-    void this.selfWake(sessionId, prompt, 'immediate', priority).catch((err) => this.o.logger.warn('[chat] immediate self-wake failed', err));
+    const replyTo = this.pendingWakeReplyTo.get(sessionId);
+    this.pendingWakeReplyTo.delete(sessionId);
+    void this.selfWake(sessionId, prompt, 'immediate', priority, replyTo).catch((err) => this.o.logger.warn('[chat] immediate self-wake failed', err));
   }
 
   /**
@@ -366,7 +407,7 @@ export class ChatService {
    * runs a normal turn, queued behind any running turn. Subject to the autonomy limits; a dropped
    * wake is audited (`llm.wake` denied) and announced through a `status` event. Resolves `true` when it ran.
    */
-  async selfWake(sessionId: string, prompt: string, source: SelfWakeSource = 'immediate', priority: WakePriority = 'normal'): Promise<boolean> {
+  async selfWake(sessionId: string, prompt: string, source: SelfWakeSource = 'immediate', priority: WakePriority = 'normal', replyTo?: ReplyTarget): Promise<boolean> {
     const session = await this.o.sessions.get(sessionId);
     if (!session) return false;
     const { packId } = parseCharacterRef(session.characterRef);
@@ -375,7 +416,7 @@ export class ChatService {
       const fresh = await this.o.sessions.require(sessionId);
       if (!(await this.consumeSelfWake(fresh, source, prompt, priority))) return false;
       await this.o.sessions.addMessage({ sessionId, role: 'system', content: `${SELF_WAKE_PREFIX}${prompt}`, origin: 'timer' });
-      await this.runLlmTurn(await this.o.sessions.require(sessionId), 'timer');
+      await this.runLlmTurn(await this.o.sessions.require(sessionId), 'timer', replyTo ? { replyTo } : {});
       await this.afterTurn(sessionId);
       return true;
     });
@@ -450,7 +491,8 @@ export class ChatService {
       return;
     }
     if (timer.kind === 'prompt') {
-      await this.selfWake(session.id, timer.prompt ?? '', 'timer', timer.priority === 'high' ? 'high' : 'normal');
+      const prompt = timer.prompt ?? '';
+      await this.selfWake(session.id, timer.late ? `${prompt}\n${lateNote(timer.late)}` : prompt, 'timer', timer.priority === 'high' ? 'high' : 'normal', timer.replyTo);
       return;
     }
     if (timer.kind === 'code') {
@@ -463,6 +505,7 @@ export class ChatService {
     if (this.o.behaviours.has(session, 'onTimer')) {
       const info: Record<string, import('@rp/shared').Json> = { id: timer.id, payload: (timer.payload ?? null) as import('@rp/shared').Json };
       if (timer.label !== undefined) info.label = timer.label;
+      if (timer.late) Object.assign(info, { late: true, scheduledAt: timer.late.scheduledAt, missed: timer.late.missed });
       await this.runInBackground(session.id, `timer:${timer.id}`, (signal) =>
         this.runBehaviour(session, 'onTimer', { timer: info }, { kind: 'timer', timerId: timer.id }, signal),
       );
@@ -475,7 +518,7 @@ export class ChatService {
       await this.o.sessions.addMessage({
         sessionId: session.id,
         role: 'system',
-        content: `[timer fired] ${label}${JSON.stringify(timer.payload ?? null)}`,
+        content: `[timer fired] ${label}${JSON.stringify(timer.payload ?? null)}${timer.late ? ` ${lateNote(timer.late)}` : ''}`,
         origin: 'timer',
       });
       await this.runLlmTurn(await this.o.sessions.require(session.id), 'timer');
@@ -522,7 +565,7 @@ export class ChatService {
     let result: import('@rp/shared').CodeRunResult | undefined;
     let failure: unknown;
     try {
-      result = await this.o.behaviours.runScript(packId, characterId, session.id, timer.code ?? '', (timer.input ?? null) as import('@rp/shared').Json, { kind: 'timer', timerId: timer.id }, { signal });
+      result = await this.o.behaviours.runScript(packId, characterId, session.id, timer.code ?? '', codeTimerInput(timer), { kind: 'timer', timerId: timer.id }, { signal });
     } catch (err) {
       failure = err;
     }
@@ -648,7 +691,7 @@ export class ChatService {
     return provider;
   }
 
-  private async runLlmTurn(session: Session, origin: 'llm' | 'timer'): Promise<ChatMessage> {
+  private async runLlmTurn(session: Session, origin: 'llm' | 'timer', extras: TurnExtras = {}): Promise<ChatMessage> {
     const { pack, character } = this.requireCharacter(session);
     const settings = await this.o.settings.get();
     const config = await this.o.settings.resolveProvider(session.providerId);
@@ -696,6 +739,10 @@ export class ChatService {
     };
     if (summary) promptInput.historySummary = summary;
     if (library.length > 0) promptInput.library = library;
+    const listed = await this.promptLibraryFor(session.id, extras);
+    if (listed !== undefined) promptInput.promptLibrary = listed;
+    if (extras.turnNotes && extras.turnNotes.length > 0) promptInput.turnNotes = extras.turnNotes;
+    const sendTo = await this.replyVia(session, extras.replyTo);
     if (this.o.locale !== undefined) promptInput.locale = this.o.locale;
     if (this.o.senses && settings.senses.includeInPrompt && allowedModules.includes('presence')) {
       try {
@@ -740,12 +787,98 @@ export class ChatService {
         providerLabel: providerLabel(config),
       };
       if (prelude !== undefined) turn.prelude = prelude;
+      if (sendTo) turn.sentVia = sendTo;
       const hints = character.definition.modelHints;
       if (hints?.temperature !== undefined) turn.temperature = hints.temperature;
       if (hints?.maxTokens !== undefined) turn.maxTokens = hints.maxTokens;
-      return await this.o.actionLoop.runTurn(turn);
+      const reply = await this.o.actionLoop.runTurn(turn);
+      if (sendTo) await this.deliverReply(session, reply, sendTo);
+      return reply;
     } finally {
       if (this.controllers.get(session.id) === controller) this.controllers.delete(session.id);
+    }
+  }
+
+  /**
+   * `sdk.llm.setPromptLibrary`: which library functions the prompt lists. `session` scope is kept
+   * in the session's state until changed (`null` goes back to the character's `promptLibrary`);
+   * `turn` scope applies to the next turn of the session only.
+   */
+  async setPromptLibrary(sessionId: string, names: string[] | null, scope: 'session' | 'turn'): Promise<void> {
+    if (scope === 'turn') {
+      this.nextTurnLibrary.set(sessionId, names);
+      return;
+    }
+    const stateScope = `session:${sessionId}`;
+    if (names === null) await this.o.storage.state.delete(stateScope, PROMPT_LIBRARY_KEY);
+    else await this.o.storage.state.set(stateScope, PROMPT_LIBRARY_KEY, names);
+  }
+
+  /** The library list this turn uses: the turn's own, else the session's, else undefined (the character's). */
+  private async promptLibraryFor(sessionId: string, extras: TurnExtras): Promise<string[] | null | undefined> {
+    const turn = this.nextTurnLibrary.get(sessionId);
+    this.nextTurnLibrary.delete(sessionId);
+    if (extras.promptLibrary !== undefined) return extras.promptLibrary;
+    if (turn !== undefined) return turn;
+    const stored = await this.o.storage.state.get(`session:${sessionId}`, PROMPT_LIBRARY_KEY);
+    return Array.isArray(stored) ? stored.filter((n): n is string => typeof n === 'string') : undefined;
+  }
+
+  /**
+   * The thread a turn's reply also goes to, or undefined for the chat alone. `auto` sends it there
+   * only when the user cannot see the chat (as the host tells it); without a thread of its own the
+   * character's reply stays in the chat whatever was asked.
+   */
+  private async replyVia(session: Session, replyTo: ReplyTarget | undefined): Promise<MessageVia | undefined> {
+    const replies = this.o.replies;
+    if (!replies || !replyTo || replyTo === 'chat') return undefined;
+    let channel: MessageVia | undefined;
+    try {
+      channel = await replies.channelFor(session.characterRef);
+    } catch (err) {
+      this.o.logger.warn(`[chat] looking up the messaging thread of ${session.characterRef} failed`, err);
+      return undefined;
+    }
+    if (!channel) return undefined;
+    if (replyTo === 'auto') {
+      let visible: boolean | null = null;
+      try {
+        visible = await replies.chatVisible();
+      } catch (err) {
+        this.o.logger.warn('[chat] chat visibility check failed', err);
+      }
+      if (visible !== false) return undefined; // unknown counts as visible: the chat is where replies live
+    }
+    return channel;
+  }
+
+  /** Send what the turn said to the thread; a message that did not get there loses its `sentVia` mark. */
+  private async deliverReply(session: Session, reply: ChatMessage, via: MessageVia): Promise<void> {
+    const said = (await this.o.sessions.messages(session.id)).filter(
+      (m) => m.role === 'assistant' && m.turnId !== undefined && m.turnId === reply.turnId && !m.error && m.content.trim().length > 0,
+    );
+    if (said.length === 0) return;
+    let ok = false;
+    try {
+      ok = await this.o.replies!.deliver(session.characterRef, said.map((m) => (m.kind === 'emote' ? `_${m.content.trim()}_` : m.content.trim())));
+    } catch (err) {
+      this.o.logger.warn(`[chat] sending a reply to "${via.channel}" failed`, err);
+    }
+    if (ok) {
+      for (const m of said) {
+        if (m.sentVia) continue;
+        m.sentVia = { kind: via.kind, channel: via.channel };
+        await this.o.sessions.persistMessage(m);
+        this.o.emitter.emit('chat', { type: 'message-updated', sessionId: session.id, message: m });
+      }
+      return;
+    }
+    this.o.logger.warn(`[chat] the reply in session ${session.id} could not be sent to "${via.channel}"; it stays in the chat`);
+    for (const m of said) {
+      if (!m.sentVia) continue;
+      delete m.sentVia;
+      await this.o.sessions.persistMessage(m);
+      this.o.emitter.emit('chat', { type: 'message-updated', sessionId: session.id, message: m });
     }
   }
 }
@@ -793,5 +926,48 @@ export function dayPartOf(hour: number): import('@rp/shared').PresenceSnapshot['
 }
 
 function isSkipLlm(value: unknown): boolean {
-  return !!value && typeof value === 'object' && (value as { skipLlm?: unknown }).skipLlm === true;
+  if (!value || typeof value !== 'object') return false;
+  const v = value as { skipLlm?: unknown; suppressReply?: unknown };
+  return v.skipLlm === true || v.suppressReply === true;
+}
+
+/**
+ * Fold what one `onUserMessage` returned into the turn's extras: `turnNote` (a string, kept in
+ * order across a batch), `promptLibrary` (string[] or null; the last one in a batch wins) and
+ * `replyTo`. Anything malformed is ignored rather than failing the reply.
+ */
+export function mergeTurnExtras(extras: TurnExtras, value: unknown): void {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  const v = value as { turnNote?: unknown; promptLibrary?: unknown; replyTo?: unknown };
+  if (typeof v.turnNote === 'string' && v.turnNote.trim().length > 0) {
+    (extras.turnNotes ??= []).push(v.turnNote.trim().slice(0, TURN_NOTE_MAX));
+  }
+  if (v.promptLibrary === null) extras.promptLibrary = null;
+  else if (Array.isArray(v.promptLibrary)) extras.promptLibrary = v.promptLibrary.filter((n): n is string => typeof n === 'string');
+  if (v.replyTo === 'chat' || v.replyTo === 'messaging' || v.replyTo === 'auto') extras.replyTo = strongerReplyTarget(extras.replyTo, v.replyTo);
+}
+
+const REPLY_STRENGTH: Record<ReplyTarget, number> = { chat: 0, auto: 1, messaging: 2 };
+
+/** Of two reply targets, the one further towards the phone (`messaging` > `auto` > `chat`). */
+export function strongerReplyTarget(a: ReplyTarget | undefined, b: ReplyTarget | undefined): ReplyTarget | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  return REPLY_STRENGTH[b] > REPLY_STRENGTH[a] ? b : a;
+}
+
+/** What the transcript says about a timer that fired late: when it was due and how much was missed. */
+function lateNote(late: NonNullable<ScheduledTimer['late']>): string {
+  return `(late: this was due at ${late.scheduledAt}${late.missed > 1 ? `; ${late.missed} firings were missed while the app was closed` : '; the app was closed or asleep then'})`;
+}
+
+/**
+ * A code timer's input, with `{ late: true, scheduledAt, missed }` added when it fired late and its
+ * input is an object (or absent). Any other input is handed over unchanged.
+ */
+export function codeTimerInput(timer: ScheduledTimer): import('@rp/shared').Json {
+  const input = (timer.input ?? null) as import('@rp/shared').Json;
+  if (!timer.late) return input;
+  if (input !== null && (typeof input !== 'object' || Array.isArray(input))) return input;
+  return { ...(input ?? {}), late: true, scheduledAt: timer.late.scheduledAt, missed: timer.late.missed };
 }

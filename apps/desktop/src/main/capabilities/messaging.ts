@@ -148,6 +148,18 @@ export class MessagingHandler implements CapabilityHandler {
     }
   }
 
+  /** The character's own channel — its own thread — or undefined when the user gave it none. */
+  async ownChannel(ref: string): Promise<MessagingChannel | undefined> {
+    return (await this.deps.channels()).find((c) => c.character === ref);
+  }
+
+  /** Host-side send to the character's own channel (a self-wake's reply with `replyTo`). False without one. */
+  async sendOwn(ref: string, text: string): Promise<boolean> {
+    const own = await this.ownChannel(ref);
+    if (!own || text.trim().length === 0) return false;
+    return this.deliver(own, text);
+  }
+
   /** `notify(text)`: deliver to this character's own channel — its own thread — and nowhere else. */
   private async notify(ref: string, textArg: unknown): Promise<Json> {
     const own = (await this.deps.channels()).find((c) => c.character === ref);

@@ -10,7 +10,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   },
   pack: { permission: 'trusted', methods: ['asset', 'listAssets', 'findAssets', 'tags', 'readText', 'info'] },
   timers: { permission: 'trusted', methods: ['schedule', 'runLater', 'every', 'cancel', 'list'] },
-  llm: { permission: 'trusted', methods: ['ask', 'wake', 'wakeBudget'] },
+  llm: { permission: 'trusted', methods: ['ask', 'wake', 'wakeBudget', 'setPromptLibrary'] },
   memory: { permission: 'trusted', methods: ['remember', 'recall', 'recent', 'update', 'forget'] },
   display: { permission: 'trusted', methods: ['monitors', 'backend'] },
   media: { permission: 'pack', methods: ['showImage', 'playVideo', 'playAudio', 'overlay', 'update', 'close', 'closeAll', 'list'] },

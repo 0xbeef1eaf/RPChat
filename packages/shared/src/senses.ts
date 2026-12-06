@@ -74,6 +74,7 @@ export type HostEventName =
   | 'guard-attempt'      // data: GuardAttempt { kind, target, command, pid, blocked, … }  the session guard logged/blocked an attempt (Linux, rpchatd)
   | 'message-received'   // data: { characterRef, channel, kind, text, photos: Array<{ path, mime, bytes, asFile, caption? }>, location?: { lat, lon, accuracyM?, live } }  (path relative to the character's home; the coordinates are never in the chat text, which says "[location shared]")  the user wrote in this character's own messaging thread (a Telegram reply); it also arrives in the chat as a user message and the reply goes back to the thread
   | 'voice-heard'        // data: { characterRef, id, heard, hits: Array<{ phrase, count }>, text }  a background sdk.voice.listenFor heard one of its phrases
+  | 'app-started'        // data: { downSince: string | null, downMs: number | null }  the app (re)started; downSince is when it was last seen running (null the first time)
   | 'vt-changed';        // data: { vt, previous, ourVt, ours }  the user switched virtual terminal (ctrl+alt+F<n>); `ours` is whether rpchat's VT is the one in front now (Linux)
 
 /** Subscribable event names: host events plus character-raised `custom:<name>` events. */

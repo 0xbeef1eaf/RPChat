@@ -441,6 +441,8 @@ function watchUnpromptedMessages(services: AppServices, windows: WindowManager, 
   };
   const announce = (m: ChatMessage): void => {
     const text = m.content.trim();
+    // Already sent to the character's thread (a wake with `replyTo`): the phone has it, no second ping.
+    if (m.sentVia) return;
     if (text.length === 0 || !shouldNotify(m.sessionId)) return;
     void services.engine.sessions
       .get(m.sessionId)

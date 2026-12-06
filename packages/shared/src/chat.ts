@@ -33,6 +33,11 @@ export interface ChatMessage {
    * back there too.
    */
   via?: MessageVia;
+  /**
+   * For an assistant message: the messaging channel it was also delivered to (a self-wake with
+   * `replyTo`, or the answer to a message from the phone), so the app need not announce it again.
+   */
+  sentVia?: MessageVia;
   /** Provider usage for the turn that produced this message. */
   usage?: { inputTokens: number; outputTokens: number };
   error?: SerializedError;
@@ -178,7 +183,31 @@ export interface ScheduledTimer {
   repeat?: { everyMs: number; remaining?: number };
   /** How many times it has fired so far. */
   runs?: number;
+  /**
+   * What to do with firings that were missed while the app was not running (or the machine slept):
+   * `once` (default) fires once, `all` fires once per missed firing (capped), `skip` drops them and
+   * waits for the next scheduled one. A one-shot timer has one firing to miss.
+   */
+  catchUp?: TimerCatchUp;
+  /**
+   * `prompt` timers: where the turn's reply goes (`sdk.llm.wake` `replyTo`). Undefined = the chat.
+   */
+  replyTo?: ReplyTarget;
+  /**
+   * Set on the copy handed to the fire handler (never stored) when it fires more than a minute
+   * after it was due: when it should have fired, and how many firings were missed in all.
+   */
+  late?: { scheduledAt: string; missed: number };
 }
+
+export type TimerCatchUp = 'once' | 'all' | 'skip';
+
+/**
+ * Where a turn's spoken reply is delivered: `chat` (the app, the default), `messaging` (also sent to
+ * the character's own messaging thread, like the answer to a message from the phone), or `auto`
+ * (the host picks the thread when the user cannot see the chat).
+ */
+export type ReplyTarget = 'chat' | 'messaging' | 'auto';
 
 export interface AuditEntry {
   id: string;
