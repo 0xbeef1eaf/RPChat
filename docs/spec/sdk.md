@@ -111,7 +111,8 @@ media (pack)
 - `MediaHandle { id; kind; asset; state: 'open' | 'queued' }`. `settings.media` caps how many items of each kind may run at once (`maxConcurrent`, `0` = no cap) and how many may wait (`maxQueued`, `0` = refuse rather than queue); the policy pins each number on its own. Over the cap a call **does not block and does not throw**: it returns a `queued` handle and the item opens by itself when one of its kind goes away, raising `media-started`. Only a full queue refuses, with `CAPABILITY_FAILED`. See `docs/spec/desktop.md` "Media limits and the queue".
 
 ui (pack)
-- `notify(title: string, body?: string, opts?: { urgency?: "low" | "normal" | "critical" }): Promise<void>` — OS notification; `low` is silent, `critical` stays until dismissed.
+- `notify(title: string, body?: string, opts?: { urgency?: "low" | "normal" | "critical"; actions?: Array<{ id; label }> }): Promise<{ notificationId: string; actions: boolean }>` — OS notification; `low` is silent, `critical` stays until dismissed. Up to 3 `actions` (id `[A-Za-z0-9_.:-]{1,48}`, not `default`; label ≤ 32) become buttons; a click raises `notify-action` `{ characterRef, id, label, notificationId }` for that character only. `actions: false` in the result when the desktop cannot show buttons (the notification is shown without them).
+- `tray.setMenu(items: Array<{ id; label; enabled? }>): Promise<{ shown: boolean }>` — the character's own items in the tray menu (≤ 8, label ≤ 40), under its name before Quit; a pick raises `tray-action` `{ characterRef, id, label }`. `[]` removes them; `shown` is whether a tray icon exists.
 - `confirm(question: string): Promise<boolean>` — a window of its own, in front of the user; the user answers.
 - `choose(question: string, options: string[]): Promise<string | null>`
 

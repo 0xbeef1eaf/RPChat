@@ -19,6 +19,7 @@ import { isBrowserSmokeRun, isSmokeRun, runBrowserSmoke, runSmokeTurn, smokeEnab
 import { registerIpc } from './ipc.js';
 import { createLogger } from './logger.js';
 import { trayMenuTemplate } from './quit-guard.js';
+import { mergeTrayMenu } from './capabilities/tray-menu.js';
 import { SESSION_STATE_FILENAME, SessionStateFile, restoredBounds, startHidden } from './session-state.js';
 import type { SessionState, WindowStateRecord } from './session-state.js';
 import { RestartCountdown } from './updates/restart-countdown.js';
@@ -560,15 +561,39 @@ function createTray(windows: WindowManager, services: AppServices, quit: () => v
         });
     };
     const actions: Record<'show' | 'hide' | 'check-updates' | 'quit', () => void> = { show, hide: () => windows.getMainWindow()?.hide(), 'check-updates': checkForUpdates, quit };
-    const buildMenu = (): Menu => Menu.buildFromTemplate(trayMenuTemplate(services.quitGuard.allowQuit).map((item) => ('type' in item ? item : { label: item.label, click: actions[item.id] })));
+    // The app's items, with each character's own (`sdk.ui.tray.setMenu`) under its name before Quit.
+    const buildMenu = (): Menu =>
+      Menu.buildFromTemplate(
+        mergeTrayMenu(trayMenuTemplate(services.quitGuard.allowQuit), services.trayMenu.sections()).map((entry): Electron.MenuItemConstructorOptions => {
+          switch (entry.kind) {
+            case 'separator':
+              return { type: 'separator' };
+            case 'header':
+              return { label: entry.label, enabled: false };
+            case 'character':
+              return { label: entry.label, enabled: entry.enabled, click: () => services.trayMenu.activate(entry.characterRef, entry.id) };
+            default:
+              return { label: entry.label, click: actions[entry.id] };
+          }
+        }),
+      );
     t.setContextMenu(buildMenu());
     // The policy can change while running (root edits the file): rebuild so Quit appears/disappears.
-    // The watcher goes with the tray — this one may itself be a replacement (`tray-host.ts`).
-    untrackTrayPolicy = services.quitGuard.onChange((policy) => {
+    // The watchers go with the tray — this one may itself be a replacement (`tray-host.ts`).
+    const untrackPolicy = services.quitGuard.onChange((policy) => {
       if (t.isDestroyed()) return;
       t.setContextMenu(buildMenu());
       logger.info(`[main] tray menu rebuilt: quitting ${policy.allowQuit ? 'allowed' : 'disabled by policy'}`);
     });
+    const untrackItems = services.trayMenu.onChange(() => {
+      if (!t.isDestroyed()) t.setContextMenu(buildMenu());
+    });
+    services.trayMenu.trayShown = true;
+    untrackTrayPolicy = () => {
+      untrackPolicy();
+      untrackItems();
+      services.trayMenu.trayShown = false;
+    };
     t.on('click', toggle);
     logger.info(`[main] tray icon created (${iconFile ? path.basename(iconFile) : 'no icon file'})`);
     return t;

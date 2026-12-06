@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ChatMessage, HostEvent, MessageVia, MessagingChannel } from '@rp/shared';
-import { TelegramInbox, chatMatches, receivingChannels, splitForTelegram, telegramChatsWithInbox } from './telegram-inbox.js';
+import { TelegramInbox, buttonTapOf, chatMatches, markTapped, receivingChannels, splitForTelegram, telegramChatsWithInbox } from './telegram-inbox.js';
 
 const LUNA = 'com.x.p/luna';
 const NOVA = 'com.x.p/nova';
@@ -299,5 +299,70 @@ describe('pure helpers', () => {
     expect(splitForTelegram('aaaaaa\nbbb cccc', 10)).toEqual(['aaaaaa', 'bbb cccc']);
     expect(splitForTelegram('aaaaaa bbbbbb', 10)).toEqual(['aaaaaa', 'bbbbbb']);
     expect(splitForTelegram('x'.repeat(25), 10)).toEqual(['x'.repeat(10), 'x'.repeat(10), 'x'.repeat(5)]);
+  });
+});
+
+function tap(id: number, chatId: number, data: string, extra: Record<string, unknown> = {}): unknown {
+  return {
+    update_id: id,
+    callback_query: {
+      id: `q${id}`,
+      data,
+      from: { id: chatId, is_bot: false },
+      message: {
+        message_id: 42,
+        text: 'Plug check: still in?',
+        chat: { id: chatId, type: 'private' },
+        reply_markup: { inline_keyboard: [[{ text: 'Still in', callback_data: 'rpb:in' }, { text: 'Safe stop', callback_data: 'rpb:stop' }], [{ text: 'Again', callback_data: 'rpk:again' }]] },
+      },
+      ...extra,
+    },
+  };
+}
+
+describe('button taps', () => {
+  it('reads our taps with the label from the keyboard, and nothing else', () => {
+    const q = (tap(1, ME, 'rpb:stop') as { callback_query: Parameters<typeof buttonTapOf>[0] }).callback_query;
+    expect(buttonTapOf(q)).toEqual({ queryId: 'q1', id: 'stop', label: 'Safe stop', keep: false, messageId: '42', text: 'Plug check: still in?', chat: { id: ME, type: 'private' } });
+    const keep = (tap(1, ME, 'rpk:again') as { callback_query: Parameters<typeof buttonTapOf>[0] }).callback_query;
+    expect(buttonTapOf(keep)).toMatchObject({ id: 'again', label: 'Again', keep: true });
+    const foreign = (tap(1, ME, 'other-bot-data') as { callback_query: Parameters<typeof buttonTapOf>[0] }).callback_query;
+    expect(buttonTapOf(foreign)).toBeUndefined();
+    expect(buttonTapOf({ id: 'q', data: 'rpb:x', from: { is_bot: true }, message: { message_id: 1 } })).toBeUndefined();
+    expect(buttonTapOf({ id: 'q', data: 'rpb:x' })).toBeUndefined();
+  });
+
+  it('notes the choice under the text, within Telegram’s limit', () => {
+    expect(markTapped('Done?', 'Yes')).toBe('Done?\n\n✓ Yes');
+    const long = markTapped('x'.repeat(5000), 'Yes');
+    expect(long.length).toBe(4096);
+    expect(long.endsWith('…\n\n✓ Yes')).toBe(true);
+  });
+
+  it('asks Telegram for callback queries', async () => {
+    const tg = new FakeTelegram();
+    start([lunaBot], tg, new FakeTarget());
+    await until(() => tg.getUpdatesCalls.length >= 2);
+    expect(JSON.parse(tg.getUpdatesCalls[0]!.get('allowed_updates')!)).toContain('callback_query');
+  });
+
+  it('raises message-button for the channel’s character, stops the spinner and marks the message; ignores other chats', async () => {
+    fs.writeFileSync(path.join(dir, 'inbox.json'), JSON.stringify({ '111': 1 }));
+    const tg = new FakeTelegram();
+    const target = new FakeTarget();
+    tg.push(tap(1, 666, 'rpb:in'), tap(2, ME, 'rpb:in'), tap(3, ME, 'rpk:again'));
+    start([lunaBot], tg, target);
+    await until(() => tg.sent.filter((s) => s.method === 'answerCallbackQuery').length === 3);
+    await until(() => tg.sent.some((s) => s.method === 'editMessageText'));
+    expect(target.events.map((e) => e.data)).toEqual([
+      { characterRef: LUNA, channel: 'luna', kind: 'telegram', id: 'in', label: 'Still in', messageId: '42' },
+      { characterRef: LUNA, channel: 'luna', kind: 'telegram', id: 'again', label: 'Again', messageId: '42' },
+    ]);
+    expect(target.events.every((e) => e.name === 'message-button')).toBe(true);
+    // Only the one-shot tap edits the message; the kept keyboard stays.
+    expect(tg.sent.filter((s) => s.method === 'editMessageText')).toEqual([
+      { method: 'editMessageText', body: { chat_id: String(ME), message_id: 42, text: 'Plug check: still in?\n\n✓ Still in' } },
+    ]);
+    expect(target.delivered).toEqual([]);
   });
 });
