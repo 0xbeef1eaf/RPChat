@@ -246,8 +246,19 @@ This is the main pay-off of round 2's `ReplyChannel` (`packages/core/src/service
 ### 5.3 Cards
 
 Buttons under a chat message (`sdk.chat.say(text, { buttons })`, kept as `ChatMessage.buttons`) render as
-native buttons in the companion chat. `sdk.messaging.notify(text, { buttons })` buttons go to Telegram. A tap raises the same `message-button`
+native buttons in the companion chat. `sdk.messaging.notify(text, { buttons })` goes to a connected phone instead of Telegram (§5.4), its buttons as notification actions. A tap raises the same `message-button`
 event with `kind: 'companion'`. Packs that handle Telegram taps already handle these.
+
+### 5.4 The phone first
+
+While a phone is connected and lets the desktop show notifications, it takes a character's personal
+messages: `sdk.messaging.notify`, and `sdk.messaging.send` to the character's own channel, become a
+notification from the character (its name, the thread's title, its avatar) instead of a Telegram
+message. Up to three buttons are notification actions. A tap raises `message-button` with `kind:
+'companion'` and the notification id as `messageId`. More buttons are listed under the text. The
+result says `kind: 'companion'`. A character without a channel of its own can `notify` then too.
+When the phone cannot take the message, it goes to the character's channel after all. A muted thread
+still sends nothing. Shared channels (`send` to a channel every character may use) are unchanged.
 
 ## 6. Phone abilities
 

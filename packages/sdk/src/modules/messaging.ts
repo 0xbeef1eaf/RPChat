@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const messagingModule: CapabilityModuleSpec = {
   id: 'messaging',
-  version: '1.2.0',
+  version: '1.3.0',
   title: 'Messaging',
   summary: 'Send short messages to channels the user configured (Discord/Slack/Telegram webhooks or a command), including your own thread.',
   permission: 'pack',
@@ -14,6 +14,9 @@ export const messagingModule: CapabilityModuleSpec = {
  * user message and your answer goes back to the thread by itself (event 'message-received').
  * The user can give you a channel of your own (typically a Telegram bot with your name and picture):
  * notify() writes there, and channels() lists it first with own: true.
+ * While the user's phone companion app is connected, notify() (and send() to your own channel) shows
+ * the message on the phone instead, as a notification from you (kind: 'companion'). It works then
+ * even without a channel of your own, and falls back to your channel if the phone cannot take it.
  */
 interface MessageOptions {
   /** Up to 8 buttons under the message (see notify()). */
@@ -38,14 +41,17 @@ interface MessagingApi {
    *   they are tappable, and a tap raises 'message-button' { id, label, messageId, channel } for you
    *   (no reply turn runs). After the first tap the buttons go away and the message notes the choice;
    *   keepButtons: true leaves them, so every tap counts. Elsewhere the labels are listed under the
-   *   text. id: 1-48 letters, digits or _ . : -; label: up to 40 characters.
+   *   text. id: 1-48 letters, digits or _ . : -; label: up to 40 characters. On the phone up to 3
+   *   buttons are tappable (a tap raises 'message-button' with kind 'companion'); more are listed.
+   *   Fails with NOT_FOUND only when there is neither a channel of your own nor a connected phone.
    * @returns ok: whether the service accepted the message; channel: the channel used; messageId: the
    *   Telegram message id (to match 'message-button' events); buttons: 'inline' when they are tappable,
-   *   'text' when they were listed in the text instead.
+   *   'text' when they were listed in the text instead. On the phone: kind 'companion', channel is
+   *   the phone's name and messageId the notification's id (matches 'message-button').
    * @example await sdk.messaging.notify("The laundry is done.");
    * @example const sent = await sdk.messaging.notify("Plug check: still in?", { buttons: [{ id: "in", label: "Still in" }, { id: "stop", label: "Safe stop" }] });
    */
-  notify(text: string, opts?: MessageOptions): Promise<{ ok: boolean; channel: string; messageId?: string; buttons?: 'inline' | 'text'; muted?: true }>;
+  notify(text: string, opts?: MessageOptions): Promise<{ ok: boolean; channel: string; kind?: 'companion'; messageId?: string; buttons?: 'inline' | 'text'; muted?: true }>;
   /**
    * Send a message to a channel. Fails with NOT_FOUND for unknown channel names.
    * @param channel Channel name from channels().

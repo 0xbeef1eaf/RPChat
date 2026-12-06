@@ -627,6 +627,21 @@ describe('calls', () => {
     expect(r.emitted.find((e) => e.name === 'notify-action')!.data).toEqual({ characterRef: 'p/velvet', id: 'yes', label: 'Yes', notificationId, by: 'phone', device: 'Pixel 9' });
   });
 
+  it('turns a tap under a messaging notification into message-button, kind companion', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    const shown = r.gw.notify('phone', { characterRef: 'p/velvet', title: 'Velvet', body: 'Still in?', actions: [{ id: 'in', label: 'Still in' }], message: { threadId: 't1' } });
+    const call = await phone.next('call');
+    const notificationId = call.args.id as string;
+    phone.send({ t: 'result', id: call.id, ok: true, value: { shown: true } });
+    await shown;
+    phone.send({ t: 'event', id: 'tap2', name: 'notify-action', data: { notificationId, actionId: 'in' }, at: Date.now() });
+    await until(() => r.emitted.some((e) => e.name === 'message-button'));
+    expect(r.emitted.find((e) => e.name === 'message-button')!.data).toEqual({ characterRef: 'p/velvet', channel: 'Pixel 9', kind: 'companion', id: 'in', label: 'Still in', messageId: notificationId, threadId: 't1' });
+    expect(r.emitted.some((e) => e.name === 'notify-action')).toBe(false);
+  });
+
   it('passes on the phone\'s error and refuses an ability that is switched off', async () => {
     const r = await rig();
     const phone = new FakePhone();
