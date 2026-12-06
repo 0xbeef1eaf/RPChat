@@ -239,13 +239,15 @@ export function sensesLine(s: PresenceSnapshot, idleThresholdMs = 120_000, appId
   return parts.join('; ');
 }
 
-/** One companion device, briefly: `phone "Pixel 9" online, chat open`. */
+/** One companion device, briefly: `phone "Pixel 9" online, chat open, driving`. */
 function deviceLine(d: PresenceSnapshot['devices'][number]): string {
   const name = `${d.kind} "${d.name}"`;
   if (!d.online) return `${name} offline`;
   const state = d.chatVisible === true ? ', chat open' : d.foreground === true ? ', app open' : d.foreground === false ? ', app in background' : '';
+  // Only what is true is said; unknown and false stay out of the prompt.
+  const sensors = `${d.driving === true ? ', driving' : ''}${d.onCall === true ? ', on a call' : ''}${d.headphones === true ? ', headphones in' : ''}${d.screenOn === false ? ', screen off' : ''}`;
   const battery = d.battery && d.battery.level < 0.15 && !d.battery.charging ? `, battery ${Math.round(d.battery.level * 100)}%` : '';
-  return `${name} online${state}${battery}`;
+  return `${name} online${state}${sensors}${battery}`;
 }
 
 function turnNoteText(notes: string[]): string {

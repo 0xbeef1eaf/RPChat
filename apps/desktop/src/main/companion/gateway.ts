@@ -29,6 +29,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import {
   ACK_DELAY_MS,
   CLOSE_CODES,
+  drivingRefuses,
   FRAME_INFO,
   HandshakeState,
   Outbox,
@@ -44,7 +45,7 @@ import {
   verifyPairingProof,
   validateEventData,
 } from '@rp/companion-protocol';
-import type { ByeReason, EventFrame, Frame, HelloFrame, KeyPair, OutgoingFrame, PresenceFrame, ResultFrame, SyncRequestFrame, Transport, Character, Battery } from '@rp/companion-protocol';
+import type { ByeReason, EventFrame, Frame, HelloFrame, KeyPair, OutgoingFrame, PresenceFrame, ResultFrame, SyncRequestFrame, Transport, Character, Battery, DrivingSource } from '@rp/companion-protocol';
 import { RpError } from '@rp/shared';
 import type { ChatEvent, ChatMessage, CompanionActiveConnection, CompanionDeviceInfo, CompanionPairing, CompanionPushInput, CompanionPushStatus, CompanionSettings, CompanionStatus, CompanionTunnelStatus, HostEvent, Json, MessageVia, PresenceDevice, Session } from '@rp/shared';
 import { ChangeJournal, DeviceRegistry, DeviceStateStore, type PairedDevice } from './store.js';
@@ -170,9 +171,17 @@ interface DevicePresence {
   chatVisible: string | null;
   screenOn: boolean;
   battery?: Battery;
+  /** The phone's sensors; undefined when it does not know (or is too old to say). */
+  driving?: boolean;
+  drivingSource?: DrivingSource;
+  onCall?: boolean;
+  headphones?: boolean;
   /** When the phone said so (ms). */
   at: number;
 }
+
+/** What a `presence` frame or late `presence` event carries. */
+type PresenceUpdate = Pick<PresenceFrame, 'foreground' | 'chatVisible' | 'screenOn' | 'battery' | 'driving' | 'drivingSource' | 'onCall' | 'headphones'>;
 
 type ConnState = 'handshake' | 'hello' | 'confirm' | 'ready' | 'closed';
 
@@ -606,6 +615,10 @@ export class CompanionGateway {
         lastSeen: online ? new Date(this.now()).toISOString() : d.lastSeen,
         chatVisible: p ? (sessionId ? p.foreground && p.screenOn && p.chatVisible === sessionId : p.foreground && p.screenOn && p.chatVisible !== null) : null,
         foreground: p ? p.foreground : null,
+        screenOn: p ? p.screenOn : null,
+        driving: p?.driving ?? null,
+        onCall: p?.onCall ?? null,
+        headphones: p?.headphones ?? null,
         ...(this.presence.get(d.id)?.battery ? { battery: { ...this.presence.get(d.id)!.battery! } } : {}),
       };
     });
@@ -651,6 +664,10 @@ export class CompanionGateway {
     if (!d) throw new RpError('CAPABILITY_FAILED', 'No phone is paired with rpchat (Settings → Companion)', { reason: 'no-device' });
     const conn = this.live.get(d.id);
     if (!conn) throw new RpError('CAPABILITY_FAILED', `${d.name} is offline`, { reason: 'device-offline', lastSeen: d.lastSeen });
+    // The phone refuses these itself while driving (design §6.4); don't even ask.
+    if (this.presence.get(d.id)?.driving === true && drivingRefuses(ability, method)) {
+      throw new RpError('PERMISSION_DENIED', `${d.name} says the user is driving, so "${ability}" is refused`, { reason: 'driving', device: d.id });
+    }
     if (!d.abilities.includes(ability)) throw new RpError('PERMISSION_DENIED', `"${ability}" is switched off on ${d.name}`, { reason: 'ability-off', device: d.id });
     const id = randomUUID();
     const wait = Math.min(600_000, Math.max(1, Math.round(timeoutMs)));
@@ -948,7 +965,7 @@ export class CompanionGateway {
       case 'event':
         return this.onEvent(conn, frame);
       case 'presence':
-        return this.setPresence(device.id, frame, this.now());
+        return this.setPresence(device, frame, this.now());
       case 'blob.request':
         return this.onBlob(conn, frame.id, frame.offset ?? 0);
       case 'ping':
@@ -964,10 +981,28 @@ export class CompanionGateway {
     }
   }
 
-  private setPresence(id: string, p: Pick<PresenceFrame, 'foreground' | 'chatVisible' | 'screenOn' | 'battery'>, at: number): void {
-    const old = this.presence.get(id);
+  private setPresence(device: PairedDevice, p: PresenceUpdate, at: number): void {
+    const old = this.presence.get(device.id);
     if (old && old.at > at) return;
-    this.presence.set(id, { foreground: p.foreground, chatVisible: p.chatVisible, screenOn: p.screenOn, ...(p.battery ? { battery: p.battery } : old?.battery ? { battery: old.battery } : {}), at });
+    this.presence.set(device.id, {
+      foreground: p.foreground,
+      chatVisible: p.chatVisible,
+      screenOn: p.screenOn,
+      ...(p.battery ? { battery: p.battery } : old?.battery ? { battery: old.battery } : {}),
+      ...(p.driving !== undefined ? { driving: p.driving } : {}),
+      ...(p.driving !== undefined && p.drivingSource ? { drivingSource: p.drivingSource } : {}),
+      ...(p.onCall !== undefined ? { onCall: p.onCall } : {}),
+      ...(p.headphones !== undefined ? { headphones: p.headphones } : {}),
+      at,
+    });
+    // Unknown after driving counts as the end: the guard lifts, so packs should hear it.
+    const was = old?.driving === true;
+    const is = p.driving === true;
+    if (was !== is) {
+      const source = (is ? p.drivingSource : old?.drivingSource) ?? 'activity';
+      this.deps.logger.info(`[companion] ${device.name}: driving ${is ? 'started' : 'ended'} (${source})`);
+      this.deps.emit({ name: is ? 'phone-driving-started' : 'phone-driving-ended', data: { device: device.name, source }, at: new Date(at).toISOString() });
+    }
     this.changed();
   }
 
@@ -985,7 +1020,7 @@ export class CompanionGateway {
         await this.deps.safeStop({ at, source: event.data.source, device: device.name }).catch((err: unknown) => this.deps.logger.warn('[companion] safe-stop failed', err));
         return;
       case 'presence':
-        return this.setPresence(device.id, event.data, event.at);
+        return this.setPresence(device, event.data, event.at);
       case 'notify-action': {
         const shown = this.states.notification(device.id, event.data.notificationId);
         if (!shown) {

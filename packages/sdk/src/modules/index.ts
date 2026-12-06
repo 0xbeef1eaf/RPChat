@@ -34,6 +34,7 @@ import { visionModule } from './vision.js';
 import { toysModule } from './toys.js';
 import { todoModule } from './todo.js';
 import { locationModule } from './location.js';
+import { phoneModule } from './phone.js';
 
 export {
   chatModule, helpModule, stateModule, packModule, timersModule, llmModule, memoryModule, displayModule,
@@ -41,6 +42,7 @@ export {
   presenceModule, screenModule, calendarModule, webModule, eventsModule, avatarModule, widgetsModule,
   voiceModule, desktopModule, filesModule, moodModule, routineModule, messagingModule, webcamModule,
   cryptoModule, secretsModule, oauthModule, visionModule, toysModule, todoModule, locationModule,
+  phoneModule,
   systemModule,
 };
 
@@ -80,5 +82,6 @@ export const standardModules: readonly CapabilityModuleSpec[] = [
   toysModule,
   todoModule,
   locationModule,
+  phoneModule,
   systemModule,
 ];

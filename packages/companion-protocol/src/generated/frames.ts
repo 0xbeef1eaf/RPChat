@@ -63,6 +63,10 @@ export const GEOFENCE_TRANSITION_VALUES: readonly GeofenceTransition[] = ['enter
 export type SafeStopSource = 'app' | 'notification' | 'tile';
 export const SAFE_STOP_SOURCE_VALUES: readonly SafeStopSource[] = ['app', 'notification', 'tile'];
 
+/** What told the phone it is driving: activity recognition, or speed from location. */
+export type DrivingSource = 'activity' | 'speed';
+export const DRIVING_SOURCE_VALUES: readonly DrivingSource[] = ['activity', 'speed'];
+
 export type ByeReason = 'shutdown' | 'revoked' | 'rejected' | 'replaced' | 'protocol-error' | 'unsupported-version' | 'idle';
 export const BYE_REASON_VALUES: readonly ByeReason[] = ['shutdown', 'revoked', 'rejected', 'replaced', 'protocol-error', 'unsupported-version', 'idle'];
 
@@ -192,6 +196,13 @@ export interface PresenceEventData {
   chatVisible: string | null;
   screenOn: boolean;
   battery?: Battery;
+  /** Absent when unknown. */
+  driving?: boolean;
+  drivingSource?: DrivingSource;
+  /** Absent when unknown. */
+  onCall?: boolean;
+  /** Absent when unknown. */
+  headphones?: boolean;
 }
 
 /** The user ticked, snoozed, declined or opened a to-do item (sdk.todo) on the phone. */
@@ -363,6 +374,14 @@ export interface PresenceFrame {
   chatVisible: string | null;
   screenOn: boolean;
   battery?: Battery;
+  /** In a car, on a bus or on a bike (activity recognition, or speed). Absent when unknown. */
+  driving?: boolean;
+  /** Where driving came from. Sent with driving. */
+  drivingSource?: DrivingSource;
+  /** On a phone or VoIP call (the audio mode). Absent when unknown. */
+  onCall?: boolean;
+  /** Audio goes to wired, USB or Bluetooth headphones. Absent when unknown. */
+  headphones?: boolean;
 }
 
 /** Acknowledges reliable frames when there is nothing else to send. */
@@ -622,6 +641,14 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           "app",
           "notification",
           "tile"
+        ]
+      },
+      DrivingSource: {
+        description: "What told the phone it is driving: activity recognition, or speed from location.",
+        type: "string",
+        enum: [
+          "activity",
+          "speed"
         ]
       },
       ByeReason: {
@@ -1025,6 +1052,21 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           },
           battery: {
             $ref: "defs.json#/$defs/Battery"
+          },
+          driving: {
+            description: "Absent when unknown.",
+            type: "boolean"
+          },
+          drivingSource: {
+            $ref: "defs.json#/$defs/DrivingSource"
+          },
+          onCall: {
+            description: "Absent when unknown.",
+            type: "boolean"
+          },
+          headphones: {
+            description: "Absent when unknown.",
+            type: "boolean"
           }
         }
       },
@@ -1665,6 +1707,22 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           },
           battery: {
             $ref: "defs.json#/$defs/Battery"
+          },
+          driving: {
+            description: "In a car, on a bus or on a bike (activity recognition, or speed). Absent when unknown.",
+            type: "boolean"
+          },
+          drivingSource: {
+            description: "Where driving came from. Sent with driving.",
+            $ref: "defs.json#/$defs/DrivingSource"
+          },
+          onCall: {
+            description: "On a phone or VoIP call (the audio mode). Absent when unknown.",
+            type: "boolean"
+          },
+          headphones: {
+            description: "Audio goes to wired, USB or Bluetooth headphones. Absent when unknown.",
+            type: "boolean"
           }
         }
       },

@@ -2,7 +2,9 @@
 
 Status: **M1 desktop side built** (the gateway, pairing, chat sync, routing, `presence.devices`,
 notifications on the phone, `safe-stop`; see "What M1 built" at the end). **Location built** (M2:
-`sdk.location`, geofences; see "What M2 built: location"). The rest is design. Covers
+`sdk.location`, geofences; see "What M2 built: location"). **Phone sensors built**
+(presence driving / on a call / headphones / screen, the driving guard, health; see "What the phone
+sensors built"). The rest is design. Covers
 requests 35 (the companion), 36 (character threads) and 37
 (`sdk.todo`) from the Velvet pack's `docs/sandbox-requests.md`. Round 2 (PRs #144–#151) shaped
 its APIs so this can be added without changing pack code; the "Round 2 hooks" section lists where.
@@ -262,7 +264,7 @@ next).
 | Distance (**built**) | `sdk.location.distanceFrom("home" \| "here" \| geofenceId)` | km rounded to 0.1, computed on the phone; no coordinates leave it |
 | Geofences (**built**) | `sdk.location.geofence.add/remove/list` | §6.3 |
 | Notifications with buttons | `sdk.ui.notify(..., { device: "phone", actions })` | marked sensitive so the OS hides it on the lock screen per her settings (§6.4); `notify-action` with `by: "phone"` |
-| Presence | `sdk.presence.status().devices[]` | `{ id, kind: 'phone', online, lastSeen, chatVisible, foreground, driving, onCall, headphones, battery }` |
+| Presence | `sdk.presence.status().devices[]` | `{ id, kind: 'phone', online, lastSeen, chatVisible, foreground, screenOn, driving, onCall, headphones, battery }` (**built**) |
 | Audio | `sdk.media.playAudio(asset, { device: "phone", fadeOutMs? })`, `playPlaylist` too | headphones-only by default; respects silent mode; volume cap |
 | TTS voice | `sdk.voice.speak(text, { device: "phone" })` | synthesised on the desktop, played on the phone (same rules as audio) |
 | Vibration patterns | `sdk.phone.vibrate(steps)` | the pulse code; same step format as `sdk.toys.pattern` |
@@ -271,7 +273,7 @@ next).
 | Do Not Disturb | `sdk.phone.focus({ on, untilMs })` | Android with notification-policy access |
 | Overlays | `sdk.phone.flash(...)` | Android "draw over other apps"; off by default, private situations only, never while driving or on a call |
 | Media control | `sdk.media.control({ device: "phone", ... })` | the phone's media session |
-| Health | `sdk.phone.health({ since })` | optional; Health Connect / HealthKit; steps and workouts only |
+| Health | `sdk.phone.health({ since, kinds?, device? })` | optional; Health Connect / HealthKit; steps and workouts only (**built** for Android) |
 | Calendar | `sdk.calendar.create(..., { device: "phone" })` | §7.2 |
 
 ### 6.2 Trusted captures
@@ -606,8 +608,36 @@ Follow-ups:
 - **Fences come back** after a reboot: the app registers them again at start, without an initial
   trigger, so nothing fires twice.
 
-Not built yet: iOS region monitoring (20 fences, "Always" permission), and speed from location for
-`driving` (§6.4).
+Not built yet: iOS region monitoring (20 fences, "Always" permission).
+
+## What the phone sensors built
+
+- **Presence fields.** The `presence` frame and event carry optional `driving`, `drivingSource`
+  (`activity` | `speed`), `onCall` and `headphones`. Absent means unknown, so older apps still
+  validate. `presence.devices[]` gains `screenOn`, `driving`, `onCall` and `headphones`
+  (`boolean | null`). The phone sends changes only, debounced 2 s.
+- **Driving** (Android): the Activity Recognition Transition API (`IN_VEHICLE`, `ON_BICYCLE`) after
+  the user switches driving detection on and allows activity recognition. If that is refused, speed
+  from location: 25 km/h or more for a minute starts a drive, three slow minutes end it, five
+  minutes without a reading make it unknown. It uses the location module's permission flow. Speed
+  readings run only while the app is in front or the background service runs. The service has no
+  location type (location does not add one either), so in the background Android stops them, or with
+  "Allow all the time" throttles them to a few an hour: in practice the fallback works while the
+  app is open.
+- **On a call**: the audio mode (`MODE_IN_CALL`, `MODE_IN_COMMUNICATION`, …). It needs no permission,
+  and it also sees VoIP calls, which the telephony call state (`READ_PHONE_STATE`, a dangerous
+  permission) misses.
+- **Headphones**: audio outputs (wired, USB, Bluetooth A2DP / SCO / LE, hearing aids) through
+  `AudioDeviceCallback`. A car's Bluetooth audio counts too.
+- **Screen**: the screen on/off broadcasts, as in M1, now also in `presence.devices`.
+- **Host events** `phone-driving-started` / `phone-driving-ended` `{ device, source }`, to every
+  character.
+- **Driving guard**: `DrivingGuard` in the app (`lib/src/core/driving_guard.dart`) and the call router
+  refuse `audio`, `overlay`, `toys` and `vibrate` while driving; the desktop refuses them before
+  sending. Both answer `PERMISSION_DENIED` with `details.reason: 'driving'`.
+- **Health** (off by default): the `health` ability, `read({ since, kinds })`, steps per local day and
+  workouts from Health Connect; `sdk.phone.health({ since, kinds?, device? })` on the desktop. Not
+  offered without Health Connect or without access.
 
 ## What the iOS and push work built
 

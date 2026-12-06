@@ -521,6 +521,22 @@
         },
         "battery": {
           "$ref": "defs.json#/$defs/Battery"
+        },
+        "driving": {
+          "description": "In a car, on a bus or on a bike (activity recognition, or speed). Absent when unknown.",
+          "type": "boolean"
+        },
+        "drivingSource": {
+          "description": "Where driving came from. Sent with driving.",
+          "$ref": "defs.json#/$defs/DrivingSource"
+        },
+        "onCall": {
+          "description": "On a phone or VoIP call (the audio mode). Absent when unknown.",
+          "type": "boolean"
+        },
+        "headphones": {
+          "description": "Audio goes to wired, USB or Bluetooth headphones. Absent when unknown.",
+          "type": "boolean"
         }
       }
     },

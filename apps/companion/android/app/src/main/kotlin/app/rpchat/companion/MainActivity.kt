@@ -2,6 +2,7 @@ package app.rpchat.companion
 
 import android.os.Bundle
 import io.flutter.embedding.android.FlutterFragmentActivity
+import java.lang.ref.WeakReference
 
 /**
  * The UI attaches to the engine [CompanionEngine] keeps for the whole process, so closing the
@@ -12,6 +13,17 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         CompanionEngine.ensure(this)
         super.onCreate(savedInstanceState)
+        SensorsChannel.activity = WeakReference(this)
+    }
+
+    override fun onDestroy() {
+        if (SensorsChannel.activity?.get() === this) SensorsChannel.activity = null
+        super.onDestroy()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        SensorsChannel.onPermissionResult(requestCode, grantResults)
     }
 
     override fun getCachedEngineId(): String = CompanionEngine.ID

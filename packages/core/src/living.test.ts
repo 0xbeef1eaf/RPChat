@@ -790,12 +790,15 @@ describe('senses', () => {
   it('says briefly where the paired phones are', () => {
     const base = { at: 't', idleMs: 0, atKeyboard: true, appIdleMs: 0, inApp: true, activeWindow: null, screenLocked: null, onBattery: null, batteryPercent: null, nowPlaying: null, chatVisible: null, chatFocused: null, inCall: null, screenSharing: null, cameraInUseBy: null, sinceLastMessageMs: null, localTime: '21:14', dayPart: 'evening' as const };
     const head = 'Right now: 21:14 (evening); user at keyboard; in the app';
-    const phone = { id: 'd1', kind: 'phone' as const, name: 'Pixel 9', online: true, lastSeen: 't', chatVisible: true, foreground: true };
+    const phone = { id: 'd1', kind: 'phone' as const, name: 'Pixel 9', online: true, lastSeen: 't', chatVisible: true, foreground: true, screenOn: true, driving: null, onCall: null, headphones: null };
     expect(sensesLine({ ...base, devices: [] })).toBe(head);
     expect(sensesLine({ ...base, devices: [phone] })).toBe(`${head}; phone "Pixel 9" online, chat open`);
     expect(sensesLine({ ...base, devices: [{ ...phone, chatVisible: false }] })).toBe(`${head}; phone "Pixel 9" online, app open`);
     expect(sensesLine({ ...base, devices: [{ ...phone, chatVisible: false, foreground: false, battery: { level: 0.05, charging: false } }] })).toBe(`${head}; phone "Pixel 9" online, app in background, battery 5%`);
     expect(sensesLine({ ...base, devices: [{ ...phone, online: false, chatVisible: null, foreground: null }] })).toBe(`${head}; phone "Pixel 9" offline`);
+    // The phone's sensors: only what is true is said.
+    expect(sensesLine({ ...base, devices: [{ ...phone, chatVisible: false, foreground: false, driving: true, onCall: false, headphones: true }] })).toBe(`${head}; phone "Pixel 9" online, app in background, driving, headphones in`);
+    expect(sensesLine({ ...base, devices: [{ ...phone, chatVisible: false, foreground: false, screenOn: false, onCall: true }] })).toBe(`${head}; phone "Pixel 9" online, app in background, on a call, screen off`);
   });
 
   it('says whether the chat window is up and whether a call or screen share is on', () => {

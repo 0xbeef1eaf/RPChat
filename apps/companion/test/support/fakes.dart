@@ -6,9 +6,13 @@ import 'package:companion/src/chat/blob_cache.dart';
 import 'package:companion/src/core/companion.dart';
 import 'package:companion/src/device/device_bridge.dart';
 import 'package:companion/src/location/location_service.dart';
+import 'package:companion/src/health/health_source.dart';
 import 'package:companion/src/notify/notices.dart';
 import 'package:companion/src/pairing/pairing.dart';
 import 'package:companion/src/protocol/connection.dart';
+import 'package:companion/src/sensors/phone_sensors.dart';
+import 'package:companion/src/sensors/sensor_bridge.dart';
+import 'package:companion/src/sensors/speed_source.dart';
 import 'package:companion/src/store/store.dart';
 import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
 
@@ -103,6 +107,8 @@ class Harness {
     LocationService Function(MemoryDocStore docs)? location,
     PushToken? iosPush,
     bool ios = false,
+    PhoneSensors? sensors,
+    HealthSource? health,
   }) async {
     final d = desktop ?? await FakeDesktop.create();
     final s = secrets ?? MemorySecretStore();
@@ -129,6 +135,8 @@ class Harness {
       blobs: BlobCache(Directory('${tmp.path}/blobs')),
       notifier: n,
       device: dev,
+      sensors: sensors,
+      health: health,
       transport: FakeTransport(d),
       timings: testTimings,
       location: location?.call(docStore),
@@ -175,3 +183,88 @@ const thread1 = Session(
   parentId: 's-1',
   thread: SessionThread(id: 'practice', title: 'Practice', icon: '🎯'),
 );
+
+class FakeSensorBridge implements SensorBridge {
+  final sensorEvents = StreamController<SensorEvent>.broadcast();
+  SensorSnapshot snap = const SensorSnapshot(onCall: false, headphones: false);
+  bool permitted = true;
+  bool grant = true;
+  bool updatesWork = true;
+  int asked = 0;
+  final List<bool> updates = [];
+
+  void emit(SensorEvent e) => sensorEvents.add(e);
+
+  @override
+  Stream<SensorEvent> get events => sensorEvents.stream;
+  @override
+  Future<SensorSnapshot> snapshot() async => snap;
+  @override
+  Future<bool> activityPermitted() async => permitted;
+  @override
+  Future<bool> requestActivityPermission() async {
+    asked++;
+    permitted = grant;
+    return grant;
+  }
+
+  @override
+  Future<bool> setActivityUpdates(bool on) async {
+    updates.add(on);
+    return on && updatesWork;
+  }
+}
+
+class FakeSpeedSource implements SpeedSource {
+  StreamController<SpeedSample>? _c;
+  bool allowed = true;
+  int asked = 0;
+  bool get listening => _c != null;
+
+  void emit(double kmh, int at) => _c?.add(SpeedSample(kmh / 3.6, at));
+
+  @override
+  Future<bool> permitted({bool ask = false}) async {
+    if (ask) asked++;
+    return allowed;
+  }
+
+  @override
+  Stream<SpeedSample> samples() {
+    final c = StreamController<SpeedSample>(onCancel: () => _c = null);
+    _c = c;
+    return c.stream;
+  }
+}
+
+class FakeHealthSource implements HealthSource {
+  bool installed = true;
+  bool granted = true;
+  bool grantOnRequest = true;
+  int requests = 0;
+
+  /// Steps per hour of the day, so a day split is easy to check.
+  int stepsPerHour = 100;
+  List<Workout> workoutList = [];
+  final List<(DateTime, DateTime)> stepCalls = [];
+
+  @override
+  Future<bool> available() async => installed;
+  @override
+  Future<bool> permitted() async => granted;
+  @override
+  Future<bool> requestPermission() async {
+    requests++;
+    granted = grantOnRequest;
+    return granted;
+  }
+
+  @override
+  Future<int> steps(DateTime from, DateTime to) async {
+    stepCalls.add((from, to));
+    return (to.difference(from).inMinutes * stepsPerHour / 60).round();
+  }
+
+  @override
+  Future<List<Workout>> workouts(DateTime from, DateTime to) async => workoutList;
+}
