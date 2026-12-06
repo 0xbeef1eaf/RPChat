@@ -79,7 +79,7 @@ Rules enforced by `@rp/pack`:
   "id": "luna",                       // /^[a-z0-9][a-z0-9-_]*$/, unique in the pack
   "name": "Luna",
   "tagline": "…",
-  "avatar": "avatar.png",             // must exist and be an image
+  "avatar": "avatar.png",             // must exist; an image, or a .webm animation
   "persona": "persona.md",            // must exist; injected verbatim into the system prompt
   "greeting": "…",                    // first assistant message in a new session
   "exampleDialogue": [{ "user": "…", "character": "…" }],
@@ -87,6 +87,22 @@ Rules enforced by `@rp/pack`:
   "modelHints": { "temperature": 0.9, "maxTokens": 800, "model": "…" }
 }
 ```
+
+### Animated avatars
+
+`avatar`, and any expression in `avatarSet.expressions`, may be a `.webm` instead
+of an image. It plays muted on an endless loop wherever the avatar appears: the
+`sdk.avatar` overlay on the desktop, the chat, the sidebar and the pack list.
+Encode it as VP9 (or VP8) with an alpha channel and the character stays cut out
+against whatever is behind it:
+
+```sh
+ffmpeg -i idle-%04d.png -c:v libvpx-vp9 -pix_fmt yuva420p -b:v 0 -crf 32 -an idle.webm
+```
+
+Keep it short and small: it loops for as long as the avatar is up, and it sizes
+itself the way an image does (drawn at `avatarSet.size` wide, keeping its own
+aspect ratio). Other video formats are not accepted for avatars.
 
 ### Writing `persona.md`
 

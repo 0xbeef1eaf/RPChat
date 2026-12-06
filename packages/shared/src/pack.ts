@@ -97,6 +97,7 @@ export interface CharacterDefinition {
   id: CharacterId;
   name: string;
   tagline?: string;
+  /** Image, or a `.webm` animation (muted, looping) — shown in the chat, sidebar and pack list. */
   avatar?: string;
   /** Markdown file containing the persona / system prompt body. */
   persona: string;

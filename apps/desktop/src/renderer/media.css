@@ -144,7 +144,8 @@ body {
   line-height: 0;
   flex: 0 0 auto;
 }
-.avatar-figure img {
+.avatar-figure img,
+.avatar-figure video {
   width: 100%;
   height: auto;
   display: block;
