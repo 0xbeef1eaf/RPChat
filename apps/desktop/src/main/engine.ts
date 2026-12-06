@@ -97,7 +97,7 @@ import { InputHandler } from './capabilities/input.js';
 import { MediaHandler, MediaManager } from './capabilities/media.js';
 import type { MediaRecord } from './capabilities/media.js';
 import { SystemHandler } from './capabilities/system.js';
-import { UiHandler } from './capabilities/ui.js';
+import { UiHandler, titleWithThread } from './capabilities/ui.js';
 import { TrayMenuStore } from './capabilities/tray-menu.js';
 import { VIDEO_CACHE_DIRNAME, VIDEO_CACHE_PACK_ID, VideoCompat } from './capabilities/video-compat.js';
 import { REMOTE_MEDIA_DIRNAME, REMOTE_MEDIA_PACK_ID, RemoteMediaCache } from './capabilities/remote-media.js';
@@ -656,6 +656,24 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     runCommand: (tpl, vars, label) => commands.runTemplate(tpl, vars, label),
     threadOf: async (sessionId, threadId) => messagingThreadOf(await engine.threads.resolve(sessionId, threadId)),
     topics: telegramTopics,
+    // A connected phone takes a character's personal messages instead of its Telegram thread.
+    phone: {
+      device: () => {
+        const id = companion?.liveDevices('notifications')[0];
+        return id ? companion?.resolveDevice(id) : undefined;
+      },
+      show: async (device, m) => {
+        if (!companion) throw new RpError('CAPABILITY_FAILED', 'The phone companion is not ready yet', { reason: 'device-offline', lastSeen: null });
+        let name = m.characterRef;
+        try {
+          name = engine.packs.getCharacter(m.characterRef).character.definition.name;
+        } catch {
+          /* uninstalled meanwhile: the ref will do */
+        }
+        const actions = m.buttons?.map((b) => ({ id: b.id, label: b.label }));
+        return companion.notify(device, { characterRef: m.characterRef, title: titleWithThread(name, m.thread), body: m.text, ...(actions ? { actions } : {}), message: { threadId: m.thread?.id ?? null } });
+      },
+    },
   });
   // Credentials packs store with sdk.secrets / sdk.oauth: encrypted with the OS keyring, never handed back to pack code.
   const secretStore = new SecretStore({ file: path.join(opts.userData, 'secrets.json'), safeStorage, logger });

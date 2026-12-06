@@ -809,7 +809,10 @@ export class CompanionGateway {
    * `{ id, title, body, characterRef, actions? }`. A tap on an action comes back as the
    * `notify-action` event.
    */
-  async notify(device: string, n: { characterRef: string; title: string; body: string; actions?: Array<{ id: string; label: string }> }): Promise<{ notificationId: string; device: string; actions: boolean }> {
+  async notify(
+    device: string,
+    n: { characterRef: string; title: string; body: string; actions?: Array<{ id: string; label: string }>; message?: { threadId: string | null } },
+  ): Promise<{ notificationId: string; device: string; actions: boolean }> {
     const d = this.target(device);
     const id = randomUUID();
     const args: Record<string, unknown> = { id, title: n.title, body: n.body, characterRef: n.characterRef, ...(n.actions?.length ? { actions: n.actions } : {}) };
@@ -821,7 +824,7 @@ export class CompanionGateway {
       if (d && err instanceof RpError && (err.details as { reason?: string } | undefined)?.reason === 'device-offline' && !this.live.has(d.id)) void this.wake(d, 'notification');
       throw err;
     }
-    if (d) this.states.rememberNotification(d.id, id, { characterRef: n.characterRef, actions: n.actions ?? [], at: new Date(this.now()).toISOString() });
+    if (d) this.states.rememberNotification(d.id, id, { characterRef: n.characterRef, actions: n.actions ?? [], at: new Date(this.now()).toISOString(), ...(n.message ? { message: n.message } : {}) });
     return { notificationId: id, device: d?.name ?? device, actions: Boolean(n.actions?.length) };
   }
 
@@ -1144,6 +1147,15 @@ export class CompanionGateway {
           return;
         }
         const label = shown.actions.find((a) => a.id === event.data.actionId)?.label ?? event.data.actionId;
+        if (shown.message) {
+          // A button under a sdk.messaging.notify message: the same event as a tap in Telegram.
+          this.deps.emit({
+            name: 'message-button',
+            data: { characterRef: shown.characterRef, channel: device.name, kind: 'companion', id: event.data.actionId, label, messageId: event.data.notificationId, threadId: shown.message.threadId },
+            at,
+          });
+          return;
+        }
         this.deps.emit({
           name: 'notify-action',
           data: { characterRef: shown.characterRef, id: event.data.actionId, label, notificationId: event.data.notificationId, by: 'phone', device: device.name },
