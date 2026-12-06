@@ -242,6 +242,63 @@ export function clampVisionMaxImagePx(value: unknown): number {
   return Math.min(VISION_MAX_IMAGE_PX_MAX, Math.max(VISION_MAX_IMAGE_PX_MIN, Math.round(value)));
 }
 
+/**
+ * `sdk.toys`: sex toys driven through Intiface Central / Intiface Engine (the Buttplug protocol)
+ * over a WebSocket. Off until the user switches it on. The caps are enforced by the host on every
+ * command a character sends; a character cannot raise them.
+ */
+export interface ToysSettings {
+  /** Connect to the Intiface server and accept `sdk.toys` commands. Default false. */
+  enabled: boolean;
+  /** WebSocket address of the Intiface server. Default `ws://127.0.0.1:12345`; a remote one (another device over a VPN) works too. */
+  serverUrl: string;
+  /** Strongest output a command may ask for, 0..1. Stronger requests are lowered to this. Default 0.5. */
+  maxStrength: number;
+  /** Longest one vibrate or one pattern (all its repeats together) may run, ms. Longer ones stop at this. Default 60 s. */
+  maxDurationMs: number;
+}
+
+export const DEFAULT_TOYS_SETTINGS: ToysSettings = { enabled: false, serverUrl: 'ws://127.0.0.1:12345', maxStrength: 0.5, maxDurationMs: 60_000 };
+/** One toy as `sdk.toys.list()` and Settings → Toys show it. */
+export interface ToyDeviceView {
+  /** `bp:<device index>`; stable while the connection lasts. */
+  id: string;
+  name: string;
+  /** Lower-case Buttplug actuator types (`vibrate`, `rotate`, …). */
+  features: string[];
+}
+
+/** `sdk.toys.status()` and the Settings card. */
+export interface ToysStatus {
+  enabled: boolean;
+  connected: boolean;
+  serverName: string | null;
+  serverUrl: string;
+  maxStrength: number;
+  maxDurationMs: number;
+  devices: ToyDeviceView[];
+  /** Vibrates and patterns running now. */
+  playing: number;
+  /** Why the last connection attempt or connection failed, when it did. */
+  lastError?: string;
+}
+
+/** Shortest and longest duration cap the user can set. */
+export const TOYS_MAX_DURATION_MIN_MS = 1000;
+export const TOYS_MAX_DURATION_MAX_MS = 60 * 60_000;
+
+/** `maxStrength` as used: 0..1, the default for anything that is not a number. */
+export function clampToyMaxStrength(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_TOYS_SETTINGS.maxStrength;
+  return Math.min(1, Math.max(0, value));
+}
+
+/** `maxDurationMs` as used: a whole number of ms in range, the default for anything else. */
+export function clampToyMaxDuration(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_TOYS_SETTINGS.maxDurationMs;
+  return Math.min(TOYS_MAX_DURATION_MAX_MS, Math.max(TOYS_MAX_DURATION_MIN_MS, Math.round(value)));
+}
+
 export interface AppSettings {
   providers: ProviderConfig[];
   /** Id of the provider used when a session has no override. */
@@ -284,6 +341,8 @@ export interface AppSettings {
   maxInputLockMs: number;
   /** Wallpaper file to restore with `sdk.wallpaper.restore()`; empty = unknown. */
   wallpaperRestoreFile: string;
+  /** `sdk.toys` (Intiface / Buttplug): off by default, with the user's strength and duration caps. */
+  toys: ToysSettings;
   memory: MemorySettings;
   history: HistorySettings;
   senses: {
@@ -461,6 +520,7 @@ export const DEFAULT_SETTINGS: Omit<AppSettings, 'runLimits'> & { runLimits?: Ru
   permissions: { functionAllow: {} },
   maxInputLockMs: 5 * 60_000,
   wallpaperRestoreFile: '',
+  toys: DEFAULT_TOYS_SETTINGS,
   memory: DEFAULT_MEMORY_SETTINGS,
   history: DEFAULT_HISTORY_SETTINGS,
   updates: { automatic: true, checkIntervalHours: 6, forceRestart: false, restartCountdownSeconds: 60 },

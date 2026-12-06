@@ -112,7 +112,9 @@ export type HostEventName =
   | 'screen-share-ended' // data: { durationMs? }        the screen share stopped
   | 'camera-started'     // data: { app }                another app started using the camera (again when it moves to a different app)
   | 'camera-ended'      // data: { app, durationMs? }   the camera is free again
-  | 'web-callback';      // data: { characterRef, id, method, path, query, headers, body }  something on the internet called the URL from sdk.web.callbackUrl(id); only that character gets it
+  | 'web-callback'       // data: { characterRef, id, method, path, query, headers, body }  something on the internet called the URL from sdk.web.callbackUrl(id); only that character gets it
+  | 'toy-connected'      // data: { server, devices: Array<{ id, name, features }> }  rpchat connected to the Intiface server (sdk.toys)
+  | 'toy-disconnected';  // data: { reason }  the connection to the Intiface server was lost or closed; running patterns were stopped
 
 /** Subscribable event names: host events plus character-raised `custom:<name>` events. */
 export type EventName = HostEventName | `custom:${string}`;

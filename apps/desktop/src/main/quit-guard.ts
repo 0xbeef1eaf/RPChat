@@ -24,13 +24,17 @@ export function quitDecision(input: { allowQuit: boolean; authorised: boolean })
 }
 
 export interface TrayMenuItem {
-  id: 'show' | 'hide' | 'check-updates' | 'quit';
+  id: 'stop-toys' | 'show' | 'hide' | 'check-updates' | 'quit';
   label: string;
 }
 
-/** Pure: the tray menu, in order; a separator precedes Quit. Without `allowQuit` there is no Quit item at all. */
+/**
+ * Pure: the tray menu, in order; a separator precedes Quit. Without `allowQuit` there is no Quit item at all.
+ * "Stop all toys" (`sdk.toys`' global stop) is always there, first, whatever the policy says.
+ */
 export function trayMenuTemplate(allowQuit: boolean): Array<TrayMenuItem | { type: 'separator' }> {
   const items: Array<TrayMenuItem | { type: 'separator' }> = [
+    { id: 'stop-toys', label: 'Stop all toys' },
     { id: 'show', label: 'Show rpchat' },
     { id: 'hide', label: 'Hide window' },
     { id: 'check-updates', label: 'Check for updates…' },

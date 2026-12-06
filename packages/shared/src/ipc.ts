@@ -4,7 +4,7 @@ import type { ModelInfo, ProviderConfig } from './llm.js';
 import type { DisplayBackendInfo, MediaCommand, MediaWindowEvent, MonitorInfo } from './media.js';
 import type { CharacterSummary, InstalledPackRecord, MediaManifest, PackManifest, TagSummary } from './pack.js';
 import type { VoicePreview, VoiceStudioState } from './voice.js';
-import type { AppSettings, CommandTemplate, CommandTemplates } from './settings.js';
+import type { AppSettings, CommandTemplate, CommandTemplates, ToysStatus } from './settings.js';
 import type { EmbeddingStatus, MemoryEntry, MemoryImportance } from './memory.js';
 import type { EventSubscription, MoodState, OwnCalendarInfo, PresenceSnapshot, RoutineEntry, RoutineStatus, TelegramChat } from './senses.js';
 import type { BehaviourTemplate, CreateProjectInput, EditorProject, EditorProjectSummary, EditorValidation, MediaTagSuggestion, SaveCharacterInput, SaveLibraryFileInput, ScriptKind, ScriptProblem, TagMediaOptions } from './editor.js';
@@ -224,6 +224,15 @@ export interface IpcApi {
     snapshot(): Promise<PresenceSnapshot>;
     /** The characters' own calendars (`sdk.calendar.create`), with the URL and file to subscribe to. */
     ownCalendars(): Promise<OwnCalendarInfo[]>;
+  };
+  /** Settings → Toys (`sdk.toys`, Intiface). */
+  toys: {
+    /** Connection, caps and toys; never connects. */
+    status(): Promise<ToysStatus>;
+    /** Connect now (the module must be on); throws with the reason when the server is unreachable. */
+    connect(): Promise<ToysStatus>;
+    /** The global stop: cancel every running pattern and send StopAllDevices. Never refused by the policy. */
+    stopAll(): Promise<{ cancelled: number; sent: boolean }>;
   };
   sessions: {
     list(): Promise<Session[]>;

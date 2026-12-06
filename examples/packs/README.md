@@ -501,6 +501,7 @@ Standard modules (v1):
 | `webcam` | pack       | `takeImage()`, `takeVideo(seconds)` — saved under `webcam/` in the character home, returned as a `source: 'home'` AssetRef that `sdk.media` can show; `motion({ durationMs })` — how much the picture moves, per second, measured on the device |
 | `vision` | pack       | `look(asset, { question?, answer?, frames? })` — what a vision model sees in an image or video (a pack asset, a webcam capture, a photo in the home folder), optionally as a typed `answer`; `meta(asset)` — EXIF time, GPS and camera, read locally |
 | `crypto` | pack       | `encrypt(path)`, `decrypt(path)` — one of the user's own files, in place, under a key the app manages |
+| `toys`   | pack       | `list()`, `vibrate({ strength, durationMs, device? })`, `pattern(steps, { device?, repeat? })`, `stop(device?)`, `status()` — the user's toys through their Intiface server; off until they enable it; their caps on strength and run time always win |
 | `system` | pack       | `openExternal(url)`, `exec(command, args?)`, `readFile(path)`, `writeFile(path, text)`, `clipboardWrite(text)` |
 
 `lib` is not a module: `sdk.lib` is your character's own library (§8).

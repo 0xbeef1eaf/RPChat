@@ -188,6 +188,7 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
           const refusal = refusalForStoppingTurn(state.restrictions, state.managedBy);
           if (refusal) throw new RpError('PERMISSION_DENIED', refusal);
         }
+        await services.toys.stopAll();
         await engine.resetCharacter(ref);
         // A reset starts the character over: the credentials it stored go with its state.
         await services.secrets.clearOwner(ref);
@@ -217,6 +218,11 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
           return { packId: f.packId, characterId: f.characterId, name: f.name, events: f.events.length, url, webcalUrl: webcalUrl(url), file: services.ownCalendars.icsPath(f.packId, f.characterId) };
         }),
     },
+    toys: {
+      status: () => services.toys.status(),
+      connect: () => services.toys.connect(),
+      stopAll: () => services.toys.stopAll(),
+    },
     sessions: {
       list: () => engine.sessions.list(),
       create: (_e, input: CreateSessionInput) => engine.sessions.create(input),
@@ -237,7 +243,10 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
       messages: (_e, sessionId) => engine.sessions.messages(requireString(sessionId, 'sessionId')),
       removeMessage: (_e, sessionId, messageId) => engine.chat.removeMessage(requireString(sessionId, 'sessionId'), requireString(messageId, 'messageId')),
       clearMessages: (_e, sessionId) => engine.chat.clearMessages(requireString(sessionId, 'sessionId')),
-      resetState: (_e, sessionId) => engine.chat.resetState(requireString(sessionId, 'sessionId')),
+      resetState: async (_e, sessionId) => {
+        await services.toys.stopAll();
+        return engine.chat.resetState(requireString(sessionId, 'sessionId'));
+      },
     },
     chat: {
       send: (_e, sessionId, text) => {
@@ -552,6 +561,8 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
     windows.sendToMain(IPC_EVENT_CHANNELS.packsChanged, packId);
     // Uninstalled (not updated): its characters' secrets and OAuth tokens go too.
     if (!engine.packs.tryGetLoaded(packId)) {
+      // Whatever it was playing on the user's toys stops with it.
+      await services.toys.stopAll();
       const removed = await services.secrets.clearPack(packId).catch(() => 0);
       if (removed > 0) logger.info(`[secrets] removed ${removed} secret(s) of uninstalled pack ${packId}`);
       await services.trayMenu.clearPack(packId).catch(() => 0);

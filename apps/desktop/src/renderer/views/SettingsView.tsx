@@ -22,6 +22,7 @@ import { EncryptionSection } from '../components/settings/EncryptionSection';
 import { SystemSection } from '../components/settings/SystemSection';
 import { UpdatesSection } from '../components/settings/UpdatesSection';
 import { SensesSection } from '../components/settings/SensesSection';
+import { ToysSection } from '../components/settings/ToysSection';
 import { ProviderEditor } from '../components/settings/ProviderEditor';
 import { VisionFields } from '../components/settings/VisionFields';
 import { ConfirmDialog } from '../components/common/Modal';
@@ -295,6 +296,7 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: 'permissions', label: 'Permissions' },
   { id: 'senses', label: 'Senses' },
   { id: 'integrations', label: 'Integrations' },
+  { id: 'toys', label: 'Toys' },
   { id: 'commands', label: 'Commands' },
   { id: 'plugins', label: 'Plugins' },
   { id: 'browser', label: 'Browser' },
@@ -743,6 +745,13 @@ export function SettingsView() {
         <section className="section">
           <h2>Senses</h2>
           <SensesSection settings={settings} onPatch={patchSettings} NumberField={NumberField} />
+        </section>
+      ) : null}
+
+      {tab === 'toys' ? (
+        <section className="section">
+          <h2>Toys</h2>
+          <ToysSection settings={settings} onPatch={patchSettings} />
         </section>
       ) : null}
 

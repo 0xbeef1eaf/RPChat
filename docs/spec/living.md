@@ -39,6 +39,7 @@ all mirroring `@rp/shared` (add them to the structural-identity test where they 
 | `messaging` | pack | `send(channel: string, text: string, opts?: MessageOptions): { ok: boolean; messageId?; buttons? }` (D); `notify(text: string, opts?: MessageOptions): { ok: boolean; channel: string; messageId?; buttons? }` (D; `MessageOptions { buttons?: Array<{ id; label }>; keepButtons?: boolean }` — up to 8 buttons, id `[A-Za-z0-9_.:-]{1,48}`, label ≤ 40. On the caller's own telegram channel that the inbox reads they become an inline keyboard (callback data `rpb:<id>`, or `rpk:<id>` with `keepButtons`) and `buttons: 'inline'`; anywhere else the labels are appended to the text and `buttons: 'text'`. `messageId` is Telegram's `message_id` as a string. The inbox asks `getUpdates` for `callback_query` (`allowed_updates`); a tap from the channel's own chat is answered with `answerCallbackQuery`, raises `message-button` `{ characterRef, channel, kind, id, label, messageId }` (label read back from the message's keyboard; no model turn; scoped to the character, so it reaches `onEvent` when no subscription handles it), and unless `rpk:` the message is edited to end with `✓ <label>` and lose its keyboard. Taps from other chats are answered and dropped; the character's own channel — one whose `character` is its `<packId>/<characterId>` — and never a shared one, NOT_FOUND without one); `channels(): Array<{ name; kind; own: boolean }>` (own channels first, then shared; channels tied to another character are hidden from `channels`, `send` and its errors alike). Replies: the desktop app long-polls each character-tied telegram channel's bot (`receive !== false`; `apps/desktop/src/main/capabilities/telegram-inbox.ts`); a text message from the channel's own chat is delivered with `chat.send(session, text, { via: { kind, channel } })` into the character's session (a character with no session is never started from a message: the thread is told to start a chat in the app first), raises `message-received` `{ characterRef, channel, kind, text, photos: Array<{ path, mime, bytes, asFile, caption? }>, location?: { lat, lon, accuracyM?, live } }` (a location pin or the first position of a live one; the text says only `[location shared]`) (dispatched before the message is queued; its handlers run independently of `onUserMessage`, which receives `{ text, source: { kind, channel, photos? } }`), (photos — compressed ones at their largest size, and images sent as files with their EXIF — are downloaded to `<home>/telegram/` and named in the text as `[photo: telegram/<file>]`, albums as one message), and the turn's assistant messages (those with a `turnId`) are sent back to the thread. Other chats and bots are ignored; the read position is kept per bot id in `data/telegram-inbox.json`, and a bot's first read skips its backlog |
 | `webcam` | pack | `takeImage(): AssetRef` (D); `takeVideo(seconds: number, { transcribe?, expect? }): AssetRef & { transcript?, matched?, matchScore?, transcribeError? }` (D; 1..60; transcription runs the `sttFile` command template on the clip, `matched` is `matchTranscript`: the expected words in order, each ≥ 75% similar, ≥ 80% of them found; no template or a failing one leaves the clip and sets `transcribeError`); `motion(opts?: { durationMs?, fps?, stillBelow?, keep? }): { samples: number[]; max; mean; still; movedAt: number \| null; durationMs; frames; clip? }` (D; `capabilities/webcam-motion.ts`: records `ceil(durationMs / 1000) + 1` s with `webcamVideo` (durationMs 1 s..5 min, default 5 s), ffmpeg decodes it from 1 s in (the camera's warm-up) to 64×48 `gray` raw frames at `fps` (1..10, default 4); a sample per second is the largest `frameDiff` of neighbouring frames in it — the share of pixels that changed by more than 24 grey levels after the mean brightness shift is taken out; `still` = no sample above `stillBelow` (default 0.02), `movedAt` the first that is; the clip and the raw frames are deleted unless `keep`, which returns the clip. No ffmpeg: CAPABILITY_FAILED before the camera is touched. No model is involved) — both write into the character home under `webcam/` and return a `source: 'home'` ref, which `sdk.media` takes as `home:<path>` |
 | `crypto` | pack | `encrypt(path: string): void` (D); `decrypt(path: string): void` (D) — one of the user's own files, in place, under an app-managed AES-256-GCM key (`docs/spec/system.md` "`sdk.crypto` key storage"); paths outside the home directory or that look like a system/session file (`.service`, `.desktop`, `.conf`, ...) are refused before anything is touched |
+| `toys` | pack | `list(): ToyDevice[]`; `vibrate({ strength, durationMs, device? }): ToyPlayback & { strength }` (D); `pattern(steps: Array<{ strength, durationMs }>, { device?, repeat?: boolean \| number }): ToyPlayback & { steps, plays }` (D); `stop(device?): { stopped }`; `status(): { enabled, connected, serverName, maxStrength, maxDurationMs, devices, playing }` — Buttplug v3 client to Intiface (`settings.toys`), off until enabled; strengths lowered to `maxStrength`, each run cut at `maxDurationMs`; patterns are played by the host; see §4b |
 | `system` (v1.1) | pack | + `clipboardRead(): string` (D) |
 | `system` (v1.2) | pack | + the virtual terminals (Linux, daemon-only except the first): `vtStatus(): { available; vt?; ourVt?; ours; locked; until? }`; `vtSwitchBack(): { vt; switched }` (D); `vtPreventSwitching(durationMs?, opts?: { reason? }): { indefinite; until?; durationMs? }` (D; no duration holds the console until `vtAllowSwitching`); `vtAllowSwitching(): void` (D) |
 
@@ -337,6 +338,45 @@ transitions + wake, mood decay/nudge/prompt words, senses line rendering.
 - **Settings defaults**: extend `defaultTemplates` for all new templates (Hyprland-aware).
 - Tests: presence edge detection with a fake sampler, ICS parser, RSS parser, allowlist matcher,
   files path guard, messaging payload builders, desktop Hyprland command builders, avatar placement.
+
+### 4b. Toys (`sdk.toys`)
+
+`capabilities/buttplug.ts` is a small client for the Buttplug JSON protocol, message version 3,
+the protocol Intiface Central and Intiface Engine serve over a WebSocket. It sends
+`RequestServerInfo` (client name `rpchat`), `RequestDeviceList`, `StartScanning`/`StopScanning`,
+`ScalarCmd`, `StopDeviceCmd`, `StopAllDevices`, and `Ping` every `MaxPingTime / 2` when the server
+sets one. It tracks `DeviceAdded` and `DeviceRemoved`. Every request times out after 5 s.
+
+`capabilities/toys.ts` (`ToysHandler`) is the `toys` module:
+
+- **Settings** (`settings.toys`): `enabled` (default false), `serverUrl` (default
+  `ws://127.0.0.1:12345`; any `ws://` or `wss://` address, so a server on a phone over a VPN works),
+  `maxStrength` (0..1, default 0.5) and `maxDurationMs` (1 s .. 1 h, default 60 s). Stored values are
+  clamped on load.
+- **Off means off.** Nothing connects while `enabled` is false; every call but `status` throws
+  `CAPABILITY_FAILED` (`details.reason: "disabled"`). The first call after enabling connects.
+- **Caps.** Every strength is lowered to `maxStrength`. One `vibrate` or one `pattern`, all repeats
+  together, stops at `maxDurationMs`; so does each step. The result reports the values used and
+  `clamped`. A looping pattern (`repeat: true`) runs to the cap by design and is not `clamped`.
+- **Playback** happens in the host, on timers, so it outlives the action. Only `Vibrate` scalar
+  actuators are driven. A new `vibrate`/`pattern` takes the toys it targets away from what was
+  playing on them. The first step is sent before the call returns, so a refusal fails the call.
+  At the end the host sends `StopDeviceCmd` for each toy.
+- **Targets.** `device` is an id (`bp:<DeviceIndex>`) or a case-insensitive part of the name;
+  none means every toy. No match is `NOT_FOUND`. The ids leave room for other transports later.
+- **Global stop.** `stopAll()` cancels every playback and sends `StopAllDevices`. It never
+  connects and never throws. It runs from the tray item "Stop all toys" (always present, even when
+  the policy hides Quit), Settings → Toys, `IpcApi.toys.stopAll`, app quit (`AppServices.stop`,
+  first), engine stop (`dispose`), `characters.resetState`, `sessions.resetState` and a pack
+  uninstall.
+- **Settings changes** apply at once (from `engine.settings.update`): switched off stops and
+  disconnects; a new `serverUrl` stops and drops the old connection; lower caps stop what plays.
+- **Connection loss** cancels every playback (Intiface stops the toys itself when a client
+  goes) and raises `toy-disconnected { reason }`. While enabled, the host reconnects in the
+  background after 2 s, doubling to 30 s. A connection raises `toy-connected { server, devices }`.
+  With no toy known on connect, the host scans for 10 s.
+- `methods`: `vibrate` and `pattern` are `dangerous`; the module is `pack`, like `input` and
+  `webcam`, so the user can switch any function off under Settings → Permissions.
 
 ### 4a. Voice
 

@@ -14,11 +14,12 @@ describe('quit guard (pure)', () => {
     expect(quitDecision({ allowQuit: false, authorised: false })).toBe('block');
   });
 
-  it('trayMenuTemplate keeps Show/Hide/Check for updates and drops Quit (and its separator) when disallowed', () => {
+  it('trayMenuTemplate keeps Stop all toys/Show/Hide/Check for updates and drops Quit (and its separator) when disallowed', () => {
     const allowed = trayMenuTemplate(true);
-    expect(allowed.map((i) => ('type' in i ? i.type : i.id))).toEqual(['show', 'hide', 'check-updates', 'separator', 'quit']);
+    expect(allowed.map((i) => ('type' in i ? i.type : i.id))).toEqual(['stop-toys', 'show', 'hide', 'check-updates', 'separator', 'quit']);
     const forbidden = trayMenuTemplate(false);
-    expect(forbidden.map((i) => ('type' in i ? i.type : i.id))).toEqual(['show', 'hide', 'check-updates']);
+    expect(forbidden.map((i) => ('type' in i ? i.type : i.id))).toEqual(['stop-toys', 'show', 'hide', 'check-updates']);
+    expect(forbidden[0]).toEqual({ id: 'stop-toys', label: 'Stop all toys' });
     expect(forbidden.some((i) => 'label' in i && /quit/i.test(i.label))).toBe(false);
     expect(allowed.find((i) => 'id' in i && i.id === 'quit')).toEqual({ id: 'quit', label: 'Quit' });
   });
