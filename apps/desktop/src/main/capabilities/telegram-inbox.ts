@@ -17,6 +17,10 @@
  * as `callback_query` updates: a tap from the channel's own chat raises `message-button` for the
  * character, with no model turn, and the message notes which button was tapped.
  *
+ * Chat threads (`sdk.chat.threads`): in a forum group each thread has a topic, and a message
+ * written in a thread's topic goes into that thread (`threadFor`); its answer goes back to the topic.
+ * In a chat without topics, a reply to a message labelled "[Thread title]" goes into that thread.
+ *
  * Several channels may share one bot (one group per character): there is one poller per token, and
  * each message is routed by its chat id. The last update handled is kept per bot id (never the
  * token) in a small JSON file, so after a restart the app catches up on what arrived while it was
@@ -65,6 +69,40 @@ export interface InboundTarget {
   emit(event: HostEvent): void;
   /** Absolute path of the character's home folder (`sdk.files`), where photos are saved. */
   homeDir(characterRef: string): string;
+  /**
+   * The chat thread a message belongs to: by its forum topic, or by the "[Title]" label of the
+   * message it replies to. Undefined for the main conversation.
+   */
+  threadFor?(characterRef: string, channel: MessagingChannel, hint: ThreadHint): Promise<InboundThread | undefined>;
+}
+
+/** What a Telegram message says about the thread it is in. */
+export interface ThreadHint {
+  /** `message_thread_id` of a message in a forum topic. */
+  topicId?: number;
+  /** The text of the message it replies to. */
+  replyToText?: string;
+}
+
+/** A chat thread a message from the phone goes into. */
+export interface InboundThread {
+  sessionId: string;
+  /** The character's id for the thread. */
+  threadId: string;
+  title: string;
+  /** Its forum topic in this channel, when it has one. */
+  topicId?: number;
+}
+
+/** Pure: the thread hint of a message (its topic and what it replies to). */
+export function threadHintOf(message: { message_thread_id?: unknown; is_topic_message?: unknown; reply_to_message?: { text?: unknown; message_id?: unknown } } | undefined): ThreadHint {
+  if (!message) return {};
+  const hint: ThreadHint = {};
+  if (message.is_topic_message === true && typeof message.message_thread_id === 'number') hint.topicId = message.message_thread_id;
+  // In a forum, every message in a topic "replies" to the topic's first message; only a real reply counts.
+  const reply = message.reply_to_message;
+  if (reply && typeof reply.text === 'string' && reply.message_id !== message.message_thread_id) hint.replyToText = reply.text;
+  return hint;
 }
 
 export interface TelegramInboxDeps {
@@ -116,6 +154,10 @@ export interface TelegramUpdate {
     location?: { latitude?: unknown; longitude?: unknown; horizontal_accuracy?: unknown; live_period?: unknown };
     chat?: { id?: unknown; username?: unknown };
     from?: { is_bot?: unknown; first_name?: unknown; username?: unknown };
+    /** The forum topic the message is in (with `is_topic_message`). */
+    message_thread_id?: unknown;
+    is_topic_message?: unknown;
+    reply_to_message?: { text?: unknown; message_id?: unknown };
   };
   /** A tap on one of the inline buttons `sdk.messaging` put under a message. */
   callback_query?: {
@@ -127,6 +169,8 @@ export interface TelegramUpdate {
       text?: unknown;
       chat?: { id?: unknown; username?: unknown };
       reply_markup?: { inline_keyboard?: unknown };
+      message_thread_id?: unknown;
+      is_topic_message?: unknown;
     };
   };
 }
@@ -315,9 +359,15 @@ export class TelegramInbox {
       await this.sendText(channel, messages.some((m) => m.document) ? 'Only photos come through as files from here, not other kinds of file.' : 'Only text, photos and locations reach me from here for now.');
       return;
     }
-    const sessionId = await this.deps.target.sessionFor(characterRef);
+    const hint = threadHintOf(first);
+    const thread = this.deps.target.threadFor ? await this.deps.target.threadFor(characterRef, channel, hint).catch(() => undefined) : undefined;
+    // Answers go where the message came from: the thread's topic, else the same topic, else labelled.
+    const place: Placement = thread
+      ? thread.topicId !== undefined ? { topicId: thread.topicId } : { prefix: `[${thread.title}] ` }
+      : hint.topicId !== undefined ? { topicId: hint.topicId } : {};
+    const sessionId = thread?.sessionId ?? (await this.deps.target.sessionFor(characterRef));
     if (!sessionId) {
-      await this.sendText(channel, `${this.deps.target.characterName(characterRef)} hasn't been started yet. Start a chat with them in the app first, then you can reply here.`);
+      await this.sendText(channel, `${this.deps.target.characterName(characterRef)} hasn't been started yet. Start a chat with them in the app first, then you can reply here.`, place);
       return;
     }
     const photos: SavedPhoto[] = [];
@@ -326,7 +376,7 @@ export class TelegramInbox {
         photos.push(await this.savePhoto(token, characterRef, file));
       } catch (err) {
         this.deps.logger.warn(`[telegram] saving a photo from "${channel.name}" failed`, err);
-        await this.sendText(channel, err instanceof PhotoError ? err.message : 'A photo could not be downloaded, so it did not reach the app.');
+        await this.sendText(channel, err instanceof PhotoError ? err.message : 'A photo could not be downloaded, so it did not reach the app.', place);
       }
     }
     if (!words && photos.length === 0 && !location) return;
@@ -338,7 +388,7 @@ export class TelegramInbox {
     // onUserMessage, whose input carries the same origin as `source`.
     this.deps.target.emit({
       name: 'message-received',
-      data: { characterRef, channel: channel.name, kind: 'telegram', text, photos: photos.map((p) => ({ ...p })), ...(location ? { location: { ...location } } : {}) },
+      data: { characterRef, channel: channel.name, kind: 'telegram', text, photos: photos.map((p) => ({ ...p })), ...(location ? { location: { ...location } } : {}), ...(thread ? { threadId: thread.threadId } : {}) },
       at: new Date().toISOString(),
     });
     const replies: string[] = [];
@@ -346,20 +396,20 @@ export class TelegramInbox {
       // The turn's own answer: background text (timers, events) has no turn id and stays in the app.
       if (m.role === 'assistant' && m.turnId && !m.error && m.content.trim()) replies.push(m.content);
     });
-    const typing = this.keepTyping(channel);
+    const typing = this.keepTyping(channel, place.topicId);
     try {
       await this.deps.target.send(sessionId, text, via);
     } catch (err) {
       // The details stay in the app (its chat shows the error); the phone only learns it failed.
       this.deps.logger.warn(`[telegram] the reply to a message on "${channel.name}" failed`, err);
-      await this.sendText(channel, 'Something went wrong answering that — the app has the details.');
+      await this.sendText(channel, 'Something went wrong answering that — the app has the details.', place);
       return;
     } finally {
       unsubscribe();
       typing();
     }
     for (const reply of replies) {
-      for (const chunk of splitForTelegram(reply)) await this.sendText(channel, chunk);
+      for (const chunk of splitForTelegram(place.prefix ? `${place.prefix}${reply}` : reply)) await this.sendText(channel, chunk, place);
     }
   }
 
@@ -377,9 +427,13 @@ export class TelegramInbox {
       this.deps.logger.debug(`[telegram] bot ${botId(token)}: ignored a button tap that is not ours or not from a channel's chat`);
       return;
     }
+    const hint = threadHintOf(query.message);
+    const thread = this.deps.target.threadFor && (hint.topicId !== undefined || tap.text !== undefined)
+      ? await this.deps.target.threadFor(channel.character!, channel, hint.topicId !== undefined ? { topicId: hint.topicId } : { replyToText: tap.text! }).catch(() => undefined)
+      : undefined;
     this.deps.target.emit({
       name: 'message-button',
-      data: { characterRef: channel.character!, channel: channel.name, kind: 'telegram', id: tap.id, label: tap.label, messageId: tap.messageId },
+      data: { characterRef: channel.character!, channel: channel.name, kind: 'telegram', id: tap.id, label: tap.label, messageId: tap.messageId, ...(thread ? { threadId: thread.threadId } : {}) },
       at: new Date().toISOString(),
     });
     if (tap.keep) return;
@@ -402,14 +456,14 @@ export class TelegramInbox {
     }
   }
 
-  /** Shows "typing…" in the thread until the returned function is called. */
-  private keepTyping(channel: MessagingChannel): () => void {
+  /** Shows "typing…" in the thread (or the forum topic) until the returned function is called. */
+  private keepTyping(channel: MessagingChannel, topicId?: number): () => void {
     const token = channel.token!.trim();
     const ping = (): void => {
       void this.fetch(telegramApiUrl(token, 'sendChatAction'), {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ chat_id: channel.chatId!.trim(), action: 'typing' }),
+        body: JSON.stringify({ chat_id: channel.chatId!.trim(), action: 'typing', ...(topicId !== undefined ? { message_thread_id: topicId } : {}) }),
       }).catch(() => undefined);
     };
     ping();
@@ -443,8 +497,8 @@ export class TelegramInbox {
     };
   }
 
-  private async sendText(channel: MessagingChannel, text: string): Promise<void> {
-    const request = buildMessageRequest(channel, text);
+  private async sendText(channel: MessagingChannel, text: string, place: Placement = {}): Promise<void> {
+    const request = buildMessageRequest(channel, text, undefined, place.topicId);
     if (!request) return;
     const res = await this.fetch(request.url, { method: request.method, headers: request.headers, ...(request.body !== undefined ? { body: request.body } : {}) });
     if (!res.ok) this.deps.logger.warn(`[telegram] sending a reply to "${channel.name}" failed: HTTP ${res.status}`);
@@ -488,6 +542,12 @@ export class TelegramInbox {
       this.deps.logger.warn('[telegram] could not save the read position', err);
     }
   }
+}
+
+/** Where the inbox's own messages go: a forum topic, or labelled in the main chat. */
+interface Placement {
+  topicId?: number;
+  prefix?: string;
 }
 
 interface PhotoFile {

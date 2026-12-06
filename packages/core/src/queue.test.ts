@@ -210,7 +210,7 @@ describe('onUserMessage source', () => {
     await t.engine.chat.send(session.id, 'typed');
     await t.engine.chat.send(session.id, 'phone', { via: { kind: 'telegram', channel: 'luna', photos: ['telegram/a.jpg'] } });
     const hooks = inputs.filter((c) => c.includes('"text":"typed"') || c.includes('"text":"phone"'));
-    expect(hooks[0]).toContain('{"text":"typed"}');
-    expect(hooks[1]).toContain('{"text":"phone","source":{"kind":"telegram","channel":"luna","photos":["telegram/a.jpg"]}}');
+    expect(hooks[0]).toContain('{"text":"typed","threadId":null}');
+    expect(hooks[1]).toContain('{"text":"phone","threadId":null,"source":{"kind":"telegram","channel":"luna","photos":["telegram/a.jpg"]}}');
   });
 });

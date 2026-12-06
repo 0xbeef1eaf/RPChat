@@ -2,9 +2,9 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const chatModule: CapabilityModuleSpec = {
   id: 'chat',
-  version: '1.0.0',
+  version: '1.1.0',
   title: 'Chat',
-  summary: 'Emote, set your status line, read older messages.',
+  summary: 'Emote, post messages with buttons, set your status line, read older messages, open side threads.',
   permission: 'trusted',
   apiTypeName: 'ChatApi',
   typings: `/** Emote, keep a status line and inspect the conversation. Always available. */
@@ -15,6 +15,51 @@ interface ChatApi {
    * @example await sdk.chat.emote("leans closer to the screen");
    */
   emote(text: string): Promise<void>;
+  /**
+   * Post a message in the chat from code (a behaviour, timer or event script), optionally with
+   * buttons under it. In your own replies just write the text; use this when you need buttons.
+   * A tap in the app or on the phone raises 'message-button' { id, label, messageId, kind: 'chat' | 'companion',
+   * threadId } for you, with no model turn.
+   * @param opts buttons: up to 8 { id, label } (id: 1-48 letters, digits or _ . : -; label up to 40 characters).
+   *   threadId: post it in one of your threads (null: the main conversation). Default: this conversation.
+   * @returns The message id (to match taps) and the thread it went to (null: the main conversation).
+   * @example await sdk.chat.say("Ready for the next round?", { buttons: [{ id: "yes", label: "Yes" }, { id: "later", label: "Later" }] });
+   */
+  say(text: string, opts?: { buttons?: Array<{ id: string; label: string }>; threadId?: string | null }): Promise<{ messageId: string; threadId: string | null }>;
+  /**
+   * Side threads next to the main conversation (at most 8 active). Each is its own conversation in
+   * the app and on the phone: its own history, history summary and sdk.state.session values. Your
+   * sdk.state, memories and persona are shared with the main conversation.
+   */
+  threads: {
+    /**
+     * Open a thread, or update the one with this id (and bring it back from the archive).
+     * @param thread id: your name for it, 1-48 letters, digits or _ . - (stays the same).
+     *   title: what the user sees (up to 80 characters).
+     *   note: a standing note on every turn in the thread, e.g. how to behave there (up to 2000 characters).
+     *   promptLibrary: the library functions listed to you in the thread (null: all of them).
+     *   replyTo: where replies in the thread go by default ("chat", "messaging" or "auto", like sdk.llm.wake).
+     *   icon: a short emoji shown next to the title.
+     * @returns { threadId, created }: created is false when it already existed.
+     * @example await sdk.chat.threads.create({ id: "practice", title: "Dirty Talk Training", note: "In this thread you play Daddi: short and teasing.", promptLibrary: ["score"] });
+     */
+    create(thread: { id: string; title: string; note?: string; promptLibrary?: string[] | null; replyTo?: 'chat' | 'messaging' | 'auto'; icon?: string }): Promise<{ threadId: string; created: boolean }>;
+    /** Every thread, archived ones included, oldest first. */
+    list(): Promise<ChatThreadInfo[]>;
+    /** The thread this code runs in, or null in the main conversation. */
+    current(): Promise<string | null>;
+    /** Change a thread's title (up to 80 characters). */
+    rename(id: string, title: string): Promise<void>;
+    /** Archive a thread: it leaves the user's list and gets no wakes; create() it again to bring it back. */
+    archive(id: string): Promise<void>;
+    /** Delete a thread with its messages. */
+    delete(id: string): Promise<void>;
+    /**
+     * The thread's history summary, to tell the main conversation what happened there; null until the
+     * thread is long enough to have one.
+     */
+    summary(id: string): Promise<string | null>;
+  };
   /**
    * The most recent messages of this session, oldest first (newest last).
    * The current conversation is already in your context; only call this when you
@@ -30,6 +75,21 @@ interface ChatApi {
    * @example await sdk.chat.setStatus("picking a song");
    */
   setStatus(text: string | null): Promise<void>;
+}
+
+/** One of your threads, as threads.list() returns it. */
+interface ChatThreadInfo {
+  threadId: string;
+  title: string;
+  icon?: string;
+  note?: string;
+  /** Archived: hidden from the user's list and receives no wakes, timers or events. */
+  archived: boolean;
+  /** The user muted it: no notifications, and replies stay in the app. */
+  muted: boolean;
+  messageCount: number;
+  lastMessagePreview?: string;
+  updatedAt: string;
 }`,
   docs: `Add emotes, keep a status line and re-read older messages.
 
@@ -37,13 +97,25 @@ interface ChatApi {
 - \`emote\` is a short italic action line, posted right away; it is also how a behaviour, timer or event script puts something in the chat without a model turn (for real unprompted speech use \`sdk.llm.wake\`).
 - \`setStatus\` is a persistent status under your name (clear it with \`null\`).
 - \`history\` only when you need messages that are no longer in your context (it returns plain text, newest last).
+- \`say(text, { buttons })\` posts a message from code, with tappable buttons under it in the app and on the phone. A tap raises \`message-button\` (\`kind: 'chat'\` or \`'companion'\`) for you only, with no model turn.
+- \`threads\` are side conversations for activities that need their own mode (a game, a practice, a course). Each has its own history; your state, memories and persona are shared. A thread's \`note\` is a standing note on every turn there and its \`promptLibrary\` the functions you see there. At most 8 are active; archived threads get no wakes. \`onUserMessage\` gets \`threadId\` (null in the main conversation), and \`sdk.llm.wake\`, \`sdk.messaging.notify\` and \`sdk.ui.notify\` take \`{ threadId }\`.
 
 \`\`\`ts
 await sdk.chat.emote("leans back and stretches");
 await sdk.chat.setStatus("searching the album");
+await sdk.chat.threads.create({ id: "practice", title: "Practice", note: "Short replies only. Score each line 1-10." });
+await sdk.llm.wake("Start today's practice round.", { threadId: "practice" });
 \`\`\``,
   methods: {
     emote: { description: 'Append an italic emote/action line to the chat.' },
+    say: { description: 'Post a message from code, optionally with buttons.' },
+    'threads.create': { description: 'Open or update a side thread.' },
+    'threads.list': { description: 'List your threads.' },
+    'threads.current': { description: 'The thread this code runs in.' },
+    'threads.rename': { description: 'Rename a thread.' },
+    'threads.archive': { description: 'Archive a thread (no more wakes).' },
+    'threads.delete': { description: 'Delete a thread and its messages.' },
+    'threads.summary': { description: "A thread's history summary." },
     history: { description: 'Read the most recent messages of the session.' },
     setStatus: { description: "Set or clear the status line under the character's name." },
   },

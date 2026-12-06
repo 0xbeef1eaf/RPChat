@@ -86,6 +86,50 @@
       "messages": [],
       "cursor": "c:2",
       "more": true
+    },
+    {
+      "t": "sync.batch",
+      "seq": 9,
+      "requestId": null,
+      "sessions": [
+        {
+          "id": "s-2",
+          "characterRef": "com.example.luna/luna",
+          "title": "Practice",
+          "createdAt": "2026-12-06T11:00:00.000Z",
+          "updatedAt": "2026-12-06T11:05:00.000Z",
+          "messageCount": 1,
+          "parentId": "s-1",
+          "thread": {
+            "id": "practice",
+            "title": "Practice",
+            "icon": "🎯",
+            "archived": false,
+            "muted": true
+          }
+        }
+      ],
+      "messages": [
+        {
+          "id": "m-5",
+          "sessionId": "s-2",
+          "role": "assistant",
+          "content": "Line one?",
+          "createdAt": "2026-12-06T11:05:00.000Z",
+          "origin": "behaviour",
+          "buttons": [
+            {
+              "id": "ready",
+              "label": "Ready"
+            }
+          ]
+        }
+      ],
+      "removedSessionIds": [
+        "s-old-thread"
+      ],
+      "cursor": "c2",
+      "more": false
     }
   ],
   "invalid": [
@@ -188,6 +232,144 @@
           }
         ],
         "cursor": "c",
+        "more": false
+      }
+    },
+    {
+      "why": "a thread needs its id",
+      "frame": {
+        "t": "sync.batch",
+        "seq": 9,
+        "requestId": null,
+        "sessions": [
+          {
+            "id": "s-2",
+            "characterRef": "com.example.luna/luna",
+            "title": "Practice",
+            "createdAt": "2026-12-06T11:00:00.000Z",
+            "updatedAt": "2026-12-06T11:05:00.000Z",
+            "messageCount": 1,
+            "parentId": "s-1",
+            "thread": {
+              "title": "No id"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "id": "m-5",
+            "sessionId": "s-2",
+            "role": "assistant",
+            "content": "Line one?",
+            "createdAt": "2026-12-06T11:05:00.000Z",
+            "origin": "behaviour",
+            "buttons": [
+              {
+                "id": "ready",
+                "label": "Ready"
+              }
+            ]
+          }
+        ],
+        "removedSessionIds": [
+          "s-old-thread"
+        ],
+        "cursor": "c2",
+        "more": false
+      }
+    },
+    {
+      "why": "a thread carries only what the phone shows (no note)",
+      "frame": {
+        "t": "sync.batch",
+        "seq": 9,
+        "requestId": null,
+        "sessions": [
+          {
+            "id": "s-2",
+            "characterRef": "com.example.luna/luna",
+            "title": "Practice",
+            "createdAt": "2026-12-06T11:00:00.000Z",
+            "updatedAt": "2026-12-06T11:05:00.000Z",
+            "messageCount": 1,
+            "parentId": "s-1",
+            "thread": {
+              "id": "practice",
+              "title": "Practice",
+              "icon": "🎯",
+              "archived": false,
+              "muted": true,
+              "secret": "note"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "id": "m-5",
+            "sessionId": "s-2",
+            "role": "assistant",
+            "content": "Line one?",
+            "createdAt": "2026-12-06T11:05:00.000Z",
+            "origin": "behaviour",
+            "buttons": [
+              {
+                "id": "ready",
+                "label": "Ready"
+              }
+            ]
+          }
+        ],
+        "removedSessionIds": [
+          "s-old-thread"
+        ],
+        "cursor": "c2",
+        "more": false
+      }
+    },
+    {
+      "why": "a thread title is never empty",
+      "frame": {
+        "t": "sync.batch",
+        "seq": 9,
+        "requestId": null,
+        "sessions": [
+          {
+            "id": "s-2",
+            "characterRef": "com.example.luna/luna",
+            "title": "Practice",
+            "createdAt": "2026-12-06T11:00:00.000Z",
+            "updatedAt": "2026-12-06T11:05:00.000Z",
+            "messageCount": 1,
+            "parentId": "s-1",
+            "thread": {
+              "id": "practice",
+              "title": "",
+              "icon": "🎯",
+              "archived": false,
+              "muted": true
+            }
+          }
+        ],
+        "messages": [
+          {
+            "id": "m-5",
+            "sessionId": "s-2",
+            "role": "assistant",
+            "content": "Line one?",
+            "createdAt": "2026-12-06T11:05:00.000Z",
+            "origin": "behaviour",
+            "buttons": [
+              {
+                "id": "ready",
+                "label": "Ready"
+              }
+            ]
+          }
+        ],
+        "removedSessionIds": [
+          "s-old-thread"
+        ],
+        "cursor": "c2",
         "more": false
       }
     }

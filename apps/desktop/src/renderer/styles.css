@@ -2145,3 +2145,60 @@ textarea.code.invalid {
 .sandbox-result details > pre {
   margin-top: 6px;
 }
+
+/* Threads (sdk.chat.threads) under their main session in the sidebar. */
+.thread-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0 0 4px 22px;
+  border-left: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  padding-left: 6px;
+}
+.thread-item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: var(--radius-sm);
+  min-width: 0;
+}
+.thread-item:hover {
+  background: var(--bg-hover);
+}
+.thread-item[aria-current='true'] {
+  background: var(--bg-active);
+}
+.thread-open {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+  font-size: 13px;
+}
+.thread-icon {
+  flex: none;
+  width: 1.2em;
+  text-align: center;
+}
+.thread-action {
+  opacity: 0;
+}
+.thread-item:hover .thread-action,
+.thread-item:focus-within .thread-action,
+.thread-action[aria-pressed='true'] {
+  opacity: 1;
+}
+
+/* Buttons under a chat message (sdk.chat.say buttons). */
+.msg-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}

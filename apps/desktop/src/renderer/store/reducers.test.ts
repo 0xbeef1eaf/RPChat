@@ -343,3 +343,18 @@ describe('groupMarkers', () => {
     expect(markerRunTime([marker('k1', 'time', at), marker('k2', 'time', later)])).toBe(`${formatTime(at)}–${formatTime(later)}`);
   });
 });
+
+describe('thread events', () => {
+  it('adds or updates a thread on session-updated and drops it on session-removed', () => {
+    const main = session('main', '2026-01-01T00:00:00Z');
+    const thread: Session = { ...session('t1', '2026-01-01T00:01:00Z'), parentId: 'main', thread: { id: 'practice', title: 'Practice' } };
+    let state: AppState = setSessions(initialState(), [main]);
+    state = applyChatEvent(state, { type: 'session-updated', sessionId: 't1', session: thread });
+    expect(state.sessions.find((s) => s.id === 't1')?.thread?.id).toBe('practice');
+    state = applyChatEvent(state, { type: 'session-updated', sessionId: 't1', session: { ...thread, thread: { id: 'practice', title: 'Practice', muted: true } } });
+    expect(state.sessions.filter((s) => s.id === 't1')).toHaveLength(1);
+    expect(state.sessions.find((s) => s.id === 't1')?.thread?.muted).toBe(true);
+    state = applyChatEvent(state, { type: 'session-removed', sessionId: 't1' });
+    expect(state.sessions.map((s) => s.id)).toEqual(['main']);
+  });
+});

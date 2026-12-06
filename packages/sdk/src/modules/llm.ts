@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const llmModule: CapabilityModuleSpec = {
   id: 'llm',
-  version: '1.3.0',
+  version: '1.4.0',
   title: 'Language model',
   summary: 'Ask the model a side question, or wake yourself with a prompt now or later so you can act without the user typing.',
   permission: 'trusted',
@@ -46,9 +46,12 @@ interface LlmApi {
    * @returns timer: the created timer when delayed; queued: true when it will run right after this action.
    * @example await sdk.llm.wake("Check whether they started the essay and offer help.", { delayMs: 45 * 60 * 1000 });
    * @example await sdk.llm.wake("Continue the story from where you left off, one scene.");
+   *   threadId: wake one of your threads (sdk.chat.threads) instead of this conversation; null wakes the
+   *   main conversation. An archived thread receives no wakes (INVALID_ARGUMENT).
    * @example await sdk.llm.wake("Remind her the parcel arrives today.", { replyTo: "auto" });
+   * @example await sdk.llm.wake("Start today's lesson.", { threadId: "course" });
    */
-  wake(prompt: string, opts?: { delayMs?: number; label?: string; priority?: 'normal' | 'high'; replyTo?: 'chat' | 'messaging' | 'auto'; catchUp?: 'once' | 'skip' }): Promise<{ queued: boolean; timer?: TimerInfo }>;
+  wake(prompt: string, opts?: { delayMs?: number; label?: string; priority?: 'normal' | 'high'; replyTo?: 'chat' | 'messaging' | 'auto'; catchUp?: 'once' | 'skip'; threadId?: string | null }): Promise<{ queued: boolean; timer?: TimerInfo }>;
   /**
    * What is left of this session's self-wake allowance right now. A limit of null means the user set
    * no limit (remaining is then null too). Wakes already queued but not yet run are not counted yet.
@@ -73,6 +76,7 @@ interface LlmApi {
 - Wakes are rate-limited (Settings → Autonomy; defaults 30 per hour and 10 in a row without a user message); a wake over the limit is dropped. \`wakeBudget()\` says what is left. Prefer one well-timed wake over many. Chain wakes only when the story genuinely needs it.
 - \`replyTo: "messaging"\` sends the woken turn's reply to your own messaging thread as well (the user's phone), the way your answers to their phone messages go back there. \`"auto"\` does that only when they cannot see the chat. Reply normally in that turn; do not also call \`sdk.messaging.notify\`.
 - \`setPromptLibrary(names, { scope })\` narrows which of your lib functions the prompt lists, e.g. only the work-safe ones while the user is at work. \`null\` goes back to the character's own list.
+- \`threadId\` wakes one of your threads (\`sdk.chat.threads\`) instead of this conversation; \`null\` wakes the main one. Archived threads get no wakes.
 - \`priority: "high"\` is for reactions to events (a guard attempt, a breach), so they are not lost behind your own routine wakes: it skips the in-a-row limit, never the hourly one.
 
 \`\`\`ts

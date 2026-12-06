@@ -16,6 +16,8 @@ interface MessageItemProps {
   onDelete?: (messageId: string) => void;
   /** Generate this reply again (only given for the last one, and never while streaming). */
   onRetry?: () => void;
+  /** A tap on one of the message's buttons (`ChatMessage.buttons`). */
+  onButton?: (messageId: string, buttonId: string) => void;
 }
 
 function originLabel(origin: ChatMessage['origin']): string | null {
@@ -31,7 +33,7 @@ function originLabel(origin: ChatMessage['origin']): string | null {
   }
 }
 
-export const MessageItem = memo(function MessageItem({ message, characterName, avatarUrl, userName, streaming, onDelete, onRetry }: MessageItemProps) {
+export const MessageItem = memo(function MessageItem({ message, characterName, avatarUrl, userName, streaming, onDelete, onRetry, onButton }: MessageItemProps) {
   const deleteButton =
     onDelete && !streaming ? (
       <button type="button" className="msg-delete" title="Delete this message from the history" aria-label="Delete message" onClick={() => onDelete(message.id)}>
@@ -107,6 +109,15 @@ export const MessageItem = memo(function MessageItem({ message, characterName, a
         {hasText || (streaming && actions.length === 0) ? (
           <div className={streaming ? 'bubble streaming-caret' : 'bubble'}>
             {isUser ? <div className="md" style={{ whiteSpace: 'pre-wrap' }}>{message.content}</div> : <Markdown source={message.content} />}
+          </div>
+        ) : null}
+        {message.buttons?.length && message.role === 'assistant' ? (
+          <div className="msg-buttons" role="group" aria-label="Answer with a button">
+            {message.buttons.map((b) => (
+              <button key={b.id} type="button" className="btn btn-sm" disabled={!onButton} onClick={() => onButton?.(message.id, b.id)}>
+                {b.label}
+              </button>
+            ))}
           </div>
         ) : null}
         {message.error ? (

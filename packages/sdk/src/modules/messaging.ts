@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const messagingModule: CapabilityModuleSpec = {
   id: 'messaging',
-  version: '1.1.0',
+  version: '1.2.0',
   title: 'Messaging',
   summary: 'Send short messages to channels the user configured (Discord/Slack/Telegram webhooks or a command), including your own thread.',
   permission: 'pack',
@@ -20,6 +20,13 @@ interface MessageOptions {
   buttons?: Array<{ id: string; label: string }>;
   /** Keep the buttons after a tap (every tap raises 'message-button'). Default: they go after the first. */
   keepButtons?: boolean;
+  /**
+   * notify() only: which of your chat threads (sdk.chat.threads) this belongs to; null is the main
+   * conversation. Default: the conversation this code runs in. In a Telegram forum group each thread
+   * has its own topic; elsewhere the message starts with "[Thread title]". A muted thread sends
+   * nothing (ok: false, muted: true).
+   */
+  threadId?: string | null;
 }
 
 interface MessagingApi {
@@ -38,7 +45,7 @@ interface MessagingApi {
    * @example await sdk.messaging.notify("The laundry is done.");
    * @example const sent = await sdk.messaging.notify("Plug check: still in?", { buttons: [{ id: "in", label: "Still in" }, { id: "stop", label: "Safe stop" }] });
    */
-  notify(text: string, opts?: MessageOptions): Promise<{ ok: boolean; channel: string; messageId?: string; buttons?: 'inline' | 'text' }>;
+  notify(text: string, opts?: MessageOptions): Promise<{ ok: boolean; channel: string; messageId?: string; buttons?: 'inline' | 'text'; muted?: true }>;
   /**
    * Send a message to a channel. Fails with NOT_FOUND for unknown channel names.
    * @param channel Channel name from channels().
@@ -61,6 +68,7 @@ interface MessagingApi {
 - To reach the user personally, use \`notify(text)\`: it goes to the thread the user set up for you alone (your own Telegram bot, with your name and picture), so your messages never interleave with another character's. Fall back to a shared channel from \`channels()\` only when \`notify\` throws NOT_FOUND.
 - When the user writes to you from that thread (their phone), it arrives in your chat like anything they type, and your reply is sent back to the thread automatically — answer normally, never \`notify()\` the same words. The \`message-received\` event fires for it too.
 - Photos they send that way are saved in your home folder and appear in their message as \`[photo: telegram/<file>]\`: pass that path to \`sdk.vision.look()\` to see it, or \`sdk.vision.meta()\` for when and where it was taken. Telegram strips EXIF from ordinary photos (\`meta()\` then says \`stripped\`); a photo sent as a file keeps it.
+- \`notify(text, { threadId })\` sends for one of your threads (\`sdk.chat.threads\`). In a Telegram forum group each thread has its own topic; elsewhere the message starts with "[Thread title]". What the user writes in that topic, or in reply to such a message, arrives in that thread. A thread the user muted sends nothing.
 - A location they share shows up as \`[location shared]\`; its coordinates go only to your \`message-received\` handler (\`data.location\`), never into the chat.
 - Buttons: \`notify(text, { buttons: [{ id, label }] })\` puts tappable buttons under the message in your own Telegram thread. A tap raises \`message-button\` \`{ id, label, messageId, channel }\` for you only, and no reply turn runs: handle it in \`onEvent\` or with \`sdk.events.on("message-button", …)\`. The buttons go away after the first tap and the message notes the choice; pass \`keepButtons: true\` to keep them. Where buttons cannot be tapped (any other channel, or a thread whose replies the app does not read) the labels are listed under the text, and the result says \`buttons: 'text'\`. Telegram's \`messageId\` comes back from the call, so you can match a tap to the message.
 - Typical use is from a timer or event ("user idle 30 min → ping their phone"). Check \`channels()\` once and remember the name. One message per occasion; do not chatter into channels.

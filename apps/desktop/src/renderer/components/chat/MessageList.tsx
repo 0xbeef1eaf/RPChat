@@ -17,6 +17,8 @@ interface MessageListProps {
   onDeleteMessage?: (messageId: string) => void;
   /** Discard the last reply and generate another; offered on that reply and on a failed turn. */
   onRetry?: () => void;
+  /** A tap on a button under a message. */
+  onButton?: (messageId: string, buttonId: string) => void;
 }
 
 type Row = { kind: 'message'; at: string; message: ChatMessage } | { kind: 'marker'; at: string; marker: EventMarker };
@@ -87,7 +89,7 @@ export function canRetry(messages: ChatMessage[] | undefined): boolean {
   return Boolean(messages?.some((m) => m.role !== 'assistant'));
 }
 
-export function MessageList({ messages, characterName, avatarUrl, userName, turnRunning, error, markers = [], onDeleteMessage, onRetry }: MessageListProps) {
+export function MessageList({ messages, characterName, avatarUrl, userName, turnRunning, error, markers = [], onDeleteMessage, onRetry, onButton }: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(true);
 
@@ -141,6 +143,7 @@ export function MessageList({ messages, characterName, avatarUrl, userName, turn
                 userName={userName}
                 streaming={row.message.id === streamingId && row.message.role === 'assistant'}
                 onDelete={onDeleteMessage}
+                onButton={onButton}
                 {...(row.message.id === retryMessageId ? { onRetry } : {})}
               />
             ) : (

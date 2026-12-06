@@ -1,7 +1,8 @@
 import { useMemo } from 'react';
 import type { AppRestrictions } from '@rp/shared';
 import { formatRelative } from '../lib/format';
-import { createSession, navigate, openSession } from '../store/actions';
+import type { Session } from '@rp/shared';
+import { closeThread, createSession, navigate, openSession, setThreadMuted } from '../store/actions';
 import type { RouteName } from '../store/state';
 import { useAppState } from '../store/store';
 import { Avatar } from './common/Avatar';
@@ -35,6 +36,19 @@ export function Sidebar() {
   const unreadTotal = useMemo(() => Object.values(unread).reduce((sum, n) => sum + n, 0), [unread]);
 
   const characterByRef = useMemo(() => new Map(characters.map((c) => [c.ref, c])), [characters]);
+
+  // Threads (`sdk.chat.threads`) sit under their main session; archived ones are not listed.
+  const { mains, threadsOf } = useMemo(() => {
+    const byParent = new Map<string, Session[]>();
+    for (const s of sessions) {
+      if (!s.parentId || s.thread?.archived) continue;
+      const list = byParent.get(s.parentId) ?? [];
+      list.push(s);
+      byParent.set(s.parentId, list);
+    }
+    for (const list of byParent.values()) list.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    return { mains: sessions.filter((s) => !s.parentId), threadsOf: byParent };
+  }, [sessions]);
 
   return (
     <aside className="sidebar">
@@ -98,18 +112,19 @@ export function Sidebar() {
           <span>Sessions</span>
         </div>
         <div className="sidebar-list">
-          {sessions.length === 0 ? (
+          {mains.length === 0 ? (
             <div className="muted small" style={{ padding: '2px 8px' }}>
               No sessions yet.
             </div>
           ) : (
-            sessions.map((s) => {
+            mains.map((s) => {
               const c = characterByRef.get(s.characterRef);
               const running = runtime[s.id]?.turnId != null;
               const unseen = unread[s.id] ?? 0;
+              const threads = threadsOf.get(s.id) ?? [];
               return (
+                <div key={s.id} className="session-group">
                 <button
-                  key={s.id}
                   type="button"
                   className="session-item"
                   aria-current={s.id === activeSessionId && route === 'chat' ? 'true' : undefined}
@@ -127,6 +142,44 @@ export function Sidebar() {
                   ) : null}
                   {running ? <span className="spinner" /> : <span className="item-meta">{formatRelative(s.updatedAt)}</span>}
                 </button>
+                {threads.length > 0 ? (
+                  <div className="thread-list" role="group" aria-label={`Threads of ${c?.name ?? s.title}`}>
+                    {threads.map((t) => {
+                      const threadUnseen = unread[t.id] ?? 0;
+                      const muted = t.thread?.muted === true;
+                      return (
+                        <div key={t.id} className="thread-item" aria-current={t.id === activeSessionId && route === 'chat' ? 'true' : undefined}>
+                          <button type="button" className="thread-open" onClick={() => openSession(t.id)} title={t.lastMessagePreview ?? t.title}>
+                            <span className="thread-icon" aria-hidden="true">{t.thread?.icon ?? '#'}</span>
+                            <span className="item-title">{t.title}</span>
+                            {threadUnseen > 0 ? <span className="badge badge-accent">{threadUnseen}</span> : null}
+                            {runtime[t.id]?.turnId != null ? <span className="spinner" /> : null}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-icon btn-sm thread-action"
+                            aria-pressed={muted}
+                            title={muted ? 'Unmute: notifications for this thread come back' : 'Mute: no notifications for this thread'}
+                            aria-label={muted ? `Unmute ${t.title}` : `Mute ${t.title}`}
+                            onClick={() => void setThreadMuted(t.id, !muted)}
+                          >
+                            {muted ? '🔕' : '🔔'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-icon btn-sm thread-action"
+                            title={`Close ${t.title}: it is archived, and ${c?.name ?? 'the character'} can open it again`}
+                            aria-label={`Close ${t.title}`}
+                            onClick={() => void closeThread(t.id)}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : null}
+                </div>
               );
             })
           )}

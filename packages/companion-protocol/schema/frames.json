@@ -267,6 +267,13 @@
             "$ref": "defs.json#/$defs/Id"
           }
         },
+        "removedSessionIds": {
+          "description": "Threads deleted on the desktop: drop them and their messages.",
+          "type": "array",
+          "items": {
+            "$ref": "defs.json#/$defs/Id"
+          }
+        },
         "cursor": {
           "description": "Opaque. Send it in the next sync.request.",
           "type": "string",

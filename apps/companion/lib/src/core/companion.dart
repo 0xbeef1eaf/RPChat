@@ -458,6 +458,7 @@ class Companion extends ChangeNotifier {
         appInForeground: _presence.foreground,
         initialSync: initial,
         avatarPath: path,
+        thread: session?.thread,
       );
       if (n != null) {
         await _safe(() => notifier.showMessage(n), null);

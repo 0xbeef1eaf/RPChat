@@ -278,6 +278,10 @@ export interface IpcApi {
      * long-term state and memories stay. Aborts a running turn first.
      */
     resetState(sessionId: string): Promise<void>;
+    /** Mute or unmute one of a character's threads (`Session.thread`): no notifications for it. */
+    setThreadMuted(sessionId: string, muted: boolean): Promise<Session>;
+    /** Close a thread: it is archived (hidden, no wakes), and the character can bring it back. */
+    closeThread(sessionId: string): Promise<Session>;
   };
   chat: {
     /**
@@ -296,6 +300,8 @@ export interface IpcApi {
     queued(sessionId: string): Promise<QueuedMessage[]>;
     /** Take a queued message back before it is delivered; `false` when the turn already took it. */
     unqueue(sessionId: string, messageId: string): Promise<boolean>;
+    /** A tap on a button under a chat message (`ChatMessage.buttons`): raises `message-button` with `kind: 'chat'`. */
+    tapButton(sessionId: string, messageId: string, buttonId: string): Promise<void>;
     onEvent(listener: (event: ChatEvent) => void): Unsubscribe;
   };
   permissions: {

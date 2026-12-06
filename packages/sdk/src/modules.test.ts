@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { MEDIA_SOURCES_MODULE_ID, createStandardRegistry, mediaSourcesModule, validateModuleSpec, modules } from './index.js';
 
 const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
-  chat: { permission: 'trusted', methods: ['emote', 'history', 'setStatus'] },
+  chat: { permission: 'trusted', methods: ['emote', 'say', 'threads.create', 'threads.list', 'threads.current', 'threads.rename', 'threads.archive', 'threads.delete', 'threads.summary', 'history', 'setStatus'] },
   help: { permission: 'trusted', methods: ['modules', 'module'] },
   state: {
     permission: 'trusted',

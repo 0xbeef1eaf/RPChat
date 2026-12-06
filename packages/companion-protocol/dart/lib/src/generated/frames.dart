@@ -456,7 +456,7 @@ final class Character {
 
 /// A chat session (the visible fields of the desktop's Session).
 final class Session {
-  const Session({required this.id, required this.characterRef, required this.title, required this.createdAt, required this.updatedAt, required this.messageCount, this.lastMessagePreview});
+  const Session({required this.id, required this.characterRef, required this.title, required this.createdAt, required this.updatedAt, required this.messageCount, this.lastMessagePreview, this.parentId, this.thread});
 
   final String id;
 
@@ -472,7 +472,13 @@ final class Session {
 
   final String? lastMessagePreview;
 
-  static const _keys = <String>{'id', 'characterRef', 'title', 'createdAt', 'updatedAt', 'messageCount', 'lastMessagePreview'};
+  /// On a thread: the character's main session.
+  final String? parentId;
+
+  /// On a thread: what the phone shows of it.
+  final SessionThread? thread;
+
+  static const _keys = <String>{'id', 'characterRef', 'title', 'createdAt', 'updatedAt', 'messageCount', 'lastMessagePreview', 'parentId', 'thread'};
   static const _required = <String>{'id', 'characterRef', 'title', 'createdAt', 'updatedAt', 'messageCount'};
 
   factory Session.fromJson(Object? json, [String path = r'$']) {
@@ -485,6 +491,8 @@ final class Session {
       updatedAt: checkString(m['updatedAt'], '$path.updatedAt', minLength: 1, maxLength: 64),
       messageCount: checkInt(m['messageCount'], '$path.messageCount', minimum: 0, maximum: 9007199254740991),
       lastMessagePreview: m.containsKey('lastMessagePreview') ? checkString(m['lastMessagePreview'], '$path.lastMessagePreview', maxLength: 500) : null,
+      parentId: m.containsKey('parentId') ? checkString(m['parentId'], '$path.parentId', minLength: 1, maxLength: 128) : null,
+      thread: m.containsKey('thread') ? SessionThread.fromJson(m['thread'], '$path.thread') : null,
     );
   }
 
@@ -496,6 +504,49 @@ final class Session {
         'updatedAt': updatedAt,
         'messageCount': messageCount,
         if (lastMessagePreview != null) 'lastMessagePreview': lastMessagePreview!,
+        if (parentId != null) 'parentId': parentId!,
+        if (thread != null) 'thread': thread!.toJson(),
+      };
+}
+
+/// One of a character's chat threads (sdk.chat.threads), shown under its main session.
+final class SessionThread {
+  const SessionThread({required this.id, required this.title, this.icon, this.archived, this.muted});
+
+  /// The character's id for the thread.
+  final String id;
+
+  final String title;
+
+  /// A short emoji shown next to the title.
+  final String? icon;
+
+  /// Archived: hidden from the list; still readable.
+  final bool? archived;
+
+  /// Muted by the user: no notifications for it.
+  final bool? muted;
+
+  static const _keys = <String>{'id', 'title', 'icon', 'archived', 'muted'};
+  static const _required = <String>{'id', 'title'};
+
+  factory SessionThread.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return SessionThread(
+      id: checkString(m['id'], '$path.id', minLength: 1, maxLength: 48),
+      title: checkString(m['title'], '$path.title', minLength: 1, maxLength: 200),
+      icon: m.containsKey('icon') ? checkString(m['icon'], '$path.icon', minLength: 1, maxLength: 32) : null,
+      archived: m.containsKey('archived') ? checkBool(m['archived'], '$path.archived') : null,
+      muted: m.containsKey('muted') ? checkBool(m['muted'], '$path.muted') : null,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'id': id,
+        'title': title,
+        if (icon != null) 'icon': icon!,
+        if (archived != null) 'archived': archived!,
+        if (muted != null) 'muted': muted!,
       };
 }
 
@@ -1124,7 +1175,7 @@ final class SyncRequestFrame extends Frame {
 
 /// Changed sessions and messages. Sent in answer to sync.request, or unasked (requestId null) when something changes.
 final class SyncBatchFrame extends Frame {
-  const SyncBatchFrame({required this.seq, this.ack, required this.requestId, required this.sessions, required this.messages, this.removedMessageIds, required this.cursor, required this.more});
+  const SyncBatchFrame({required this.seq, this.ack, required this.requestId, required this.sessions, required this.messages, this.removedMessageIds, this.removedSessionIds, required this.cursor, required this.more});
 
   static const type = 'sync.batch';
 
@@ -1145,6 +1196,9 @@ final class SyncBatchFrame extends Frame {
 
   final List<String>? removedMessageIds;
 
+  /// Threads deleted on the desktop: drop them and their messages.
+  final List<String>? removedSessionIds;
+
   /// Opaque. Send it in the next sync.request.
   final String cursor;
 
@@ -1153,9 +1207,9 @@ final class SyncBatchFrame extends Frame {
 
   @override
   SyncBatchFrame withHeader({required int seq, int? ack}) =>
-      SyncBatchFrame(seq: seq, ack: ack, requestId: requestId, sessions: sessions, messages: messages, removedMessageIds: removedMessageIds, cursor: cursor, more: more);
+      SyncBatchFrame(seq: seq, ack: ack, requestId: requestId, sessions: sessions, messages: messages, removedMessageIds: removedMessageIds, removedSessionIds: removedSessionIds, cursor: cursor, more: more);
 
-  static const _keys = <String>{'t', 'seq', 'ack', 'requestId', 'sessions', 'messages', 'removedMessageIds', 'cursor', 'more'};
+  static const _keys = <String>{'t', 'seq', 'ack', 'requestId', 'sessions', 'messages', 'removedMessageIds', 'removedSessionIds', 'cursor', 'more'};
   static const _required = <String>{'t', 'seq', 'requestId', 'sessions', 'messages', 'cursor', 'more'};
 
   factory SyncBatchFrame.fromJson(Object? json, [String path = r'$']) {
@@ -1168,6 +1222,7 @@ final class SyncBatchFrame extends Frame {
       sessions: checkList(m['sessions'], '$path.sessions', (e, ep) => Session.fromJson(e, ep)),
       messages: checkList(m['messages'], '$path.messages', (e, ep) => Message.fromJson(e, ep)),
       removedMessageIds: m.containsKey('removedMessageIds') ? checkList(m['removedMessageIds'], '$path.removedMessageIds', (e, ep) => checkString(e, ep, minLength: 1, maxLength: 128)) : null,
+      removedSessionIds: m.containsKey('removedSessionIds') ? checkList(m['removedSessionIds'], '$path.removedSessionIds', (e, ep) => checkString(e, ep, minLength: 1, maxLength: 128)) : null,
       cursor: checkString(m['cursor'], '$path.cursor', maxLength: 512),
       more: checkBool(m['more'], '$path.more'),
     );
@@ -1182,6 +1237,7 @@ final class SyncBatchFrame extends Frame {
         'sessions': sessions.map((e) => e.toJson()).toList(),
         'messages': messages.map((e) => e.toJson()).toList(),
         if (removedMessageIds != null) 'removedMessageIds': removedMessageIds!,
+        if (removedSessionIds != null) 'removedSessionIds': removedSessionIds!,
         'cursor': cursor,
         'more': more,
       };

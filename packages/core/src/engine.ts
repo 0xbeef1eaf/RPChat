@@ -51,6 +51,7 @@ import { PackService } from './services/packs.js';
 import { followPackUpdate } from './services/pack-update.js';
 import { PermissionService } from './services/permissions.js';
 import { SessionService } from './services/sessions.js';
+import { ThreadService } from './services/threads.js';
 import { SettingsService } from './services/settings.js';
 import { TimerService } from './services/timers.js';
 import type { Clock, EngineEmitter, EngineEvents, Logger, SensesProvider } from './types.js';
@@ -111,6 +112,8 @@ export class Engine {
   readonly embeddings: EmbeddingService;
   /** Background summarisation of the older messages of a session. */
   readonly history: HistoryService;
+  /** A character's extra chat threads (`sdk.chat.threads`): child sessions of its main one. */
+  readonly threads: ThreadService;
   /** Per-character function libraries: the `lib` prelude of every run (and, through it, `sdk.lib`). */
   readonly library: LibraryService;
   /**
@@ -204,6 +207,7 @@ export class Engine {
       now,
       logger,
     });
+    this.threads = new ThreadService(this.sessions, this.history);
     this.sessions.setBeforeRemove(async (session) => {
       await this.memories.consolidate(session.id, { auto: true });
     });
@@ -225,7 +229,7 @@ export class Engine {
     });
 
     const coreHandlers: CapabilityHandler[] = [
-      new ChatHandler(this.sessions, opts.storage.messages, this.events),
+      new ChatHandler(this.sessions, opts.storage.messages, this.events, this.threads),
       new HelpHandler(opts.registry, this.permissions, (packId, characterId) => this.packs.tryGetLoaded(packId)?.characters.find((c) => c.definition.id === characterId)?.definition.promptFunctions),
       new StateHandler(opts.storage.state),
       new PackHandler(this.packs),
@@ -237,6 +241,7 @@ export class Engine {
         providerFactory,
         timers: this.timers,
         sessions: this.sessions,
+        threads: this.threads,
         chat: () => this.chat,
         libraryFunctions: async (packId, characterId) => (await this.library.functions({ packId, characterId })).filter((f) => f.internal !== true).map((f) => f.name),
         emitter: this.events,
@@ -446,7 +451,7 @@ export class Engine {
     try {
       await this.eventService.tick(now);
       for (const t of await this.routine.tick(now)) {
-        const session = (await this.sessions.list()).find((s) => s.characterRef === t.characterRef);
+        const session = await this.sessions.forCharacter(t.characterRef);
         this.events.emit('chat', { type: 'routine-changed', sessionId: session?.id ?? '', routine: t.status });
         const data: Record<string, import('@rp/shared').Json> = { from: t.from, to: t.to };
         if (t.status.label !== undefined) data.label = t.status.label;

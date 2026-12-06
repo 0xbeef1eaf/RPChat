@@ -122,3 +122,31 @@ describe('ui.notify on the phone and after Stop', () => {
     expect(shown).toHaveLength(1);
   });
 });
+
+describe('ui.notify with threadId', () => {
+  it('names the thread in the title, on the desktop and the phone, and shows nothing for a muted thread', async () => {
+    const shown: Array<{ title: string; body: string; urgency: NotificationUrgency }> = [];
+    const phoneNotify = vi.fn(async () => ({ notificationId: 'n1', device: 'Pixel 9', actions: false }));
+    const threads: Record<string, { id: string; title: string; muted?: boolean }> = { course: { id: 'course', title: 'Trigger Course' }, quiet: { id: 'quiet', title: 'Quiet', muted: true } };
+    const asked: unknown[] = [];
+    const ui = new UiHandler({
+      prompts: new PendingPrompts({ fallback: null }),
+      deliver: () => false,
+      characterName: () => 'Luna',
+      logger,
+      notify: (title, body, urgency) => shown.push({ title, body, urgency }),
+      phoneNotify,
+      threadOf: async (_sessionId, threadId) => (asked.push(threadId), typeof threadId === 'string' ? threads[threadId]! : null),
+    });
+    await ui.invoke('notify', ['Luna', 'Lesson 3 is ready', { threadId: 'course' }], ctx);
+    expect(shown.at(-1)!.title).toBe('Luna · Trigger Course');
+    await ui.invoke('notify', ['Luna', 'x', { threadId: 'course', device: 'phone' }], ctx);
+    expect(phoneNotify).toHaveBeenCalledWith('phone', expect.objectContaining({ title: 'Luna · Trigger Course' }));
+    await ui.invoke('notify', ['Luna', 'main'], ctx);
+    expect(shown.at(-1)!.title).toBe('Luna');
+    expect(asked).toEqual(['course', 'course', undefined]);
+    const count = shown.length;
+    expect(await ui.invoke('notify', ['Luna', 'x', { threadId: 'quiet' }], ctx)).toMatchObject({ actions: false, muted: true });
+    expect(shown).toHaveLength(count);
+  });
+});

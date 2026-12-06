@@ -329,6 +329,7 @@ export class EventService {
         for (const s of list) await this.o.storage.subscriptions.remove(s.id); // orphaned
         continue;
       }
+      if (session.thread?.archived) continue; // an archived thread receives nothing
       for (const sub of list) {
         if (!this.matches(sub, event)) continue;
         if (this.debounced(sub, event)) continue;
@@ -344,8 +345,8 @@ export class EventService {
       if (this.behaviourRanFor.has(event.name)) return;
       this.behaviourRanFor.add(event.name);
     }
-    // onEvent behaviours: for each character with one, its most recent session, unless a subscription handled it there.
-    const sessions = (await this.o.storage.sessions.list()).sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+    // onEvent behaviours: for each character with one, its main session (never a thread), unless a subscription handled it there.
+    const sessions = (await this.o.storage.sessions.list()).filter((x) => !x.parentId).sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
     const seen = new Set<string>();
     for (const session of sessions) {
       if (scope.sessionId !== undefined && session.id !== scope.sessionId) continue;

@@ -9,7 +9,7 @@ import type { Logger, ProviderFactory } from '@rp/core';
 import { MEDIA_SOURCES_MODULE_ID, createStandardRegistry } from '@rp/sdk';
 import { QuickJsRunner } from '@rp/sandbox';
 import { createProvider } from '@rp/llm';
-import type { AppSettings, DevRules, LoadedPack, PermissionDecision, PermissionRequest, Storage, TelegramChat, UiPromptAnswer, UiPromptRequest } from '@rp/shared';
+import type { AppSettings, DevRules, LoadedPack, PermissionDecision, PermissionRequest, Session, Storage, TelegramChat, UiPromptAnswer, UiPromptRequest } from '@rp/shared';
 import { SYSTEM_INSTALL_DIR, clampVisionMaxImagePx } from '@rp/shared';
 import { IPC_EVENT_CHANNELS, RpError, assetUrl, parseCharacterRef } from '@rp/shared';
 import { defaultSettings, mergeSettings } from '@rp/core';
@@ -28,6 +28,8 @@ import { ToysHandler } from './capabilities/toys.js';
 import { TodoHandler, TodoStore } from './capabilities/todo.js';
 import { TodoPhoneSync } from './companion/todo-sync.js';
 import { MessagingHandler, fetchTelegramChats } from './capabilities/messaging.js';
+import { TelegramTopics, threadFromLabel, threadFromTopic } from './capabilities/telegram-topics.js';
+import type { MessagingThread } from './capabilities/telegram-topics.js';
 import { TelegramInbox, splitForTelegram, telegramChatsWithInbox } from './capabilities/telegram-inbox.js';
 import { createReplyChannel } from './reply-route.js';
 import { CompanionGateway } from './companion/gateway.js';
@@ -356,6 +358,10 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     trayMenu,
     // After Stop on the phone, characters stay quiet for 15 minutes (core's hush).
     allowNotify: (ref) => engine.hush.allowNotify(ref),
+    threadOf: async (sessionId, threadId) => {
+      const thread = (await engine.threads.resolve(sessionId, threadId)).thread;
+      return thread ? { id: thread.id, title: thread.title, ...(thread.muted ? { muted: true } : {}) } : null;
+    },
     phoneNotify: (device, n) => {
       if (!companion) throw new RpError('CAPABILITY_FAILED', 'The phone companion is not ready yet', { reason: 'device-offline', lastSeen: null });
       return companion.notify(device, n);
@@ -585,7 +591,28 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     tmpDir: path.join(opts.userData, 'tmp'),
     logger,
   });
-  const messaging = new MessagingHandler({ channels: async () => (await settingsOf()).messaging.channels, runCommand: (tpl, vars, label) => commands.runTemplate(tpl, vars, label) });
+  // Chat threads (`sdk.chat.threads`) on the messaging side: Telegram forum topics, else "[Title]" labels.
+  const messagingThreadOf = (s: Session | undefined): MessagingThread | null =>
+    s?.thread ? { sessionId: s.id, id: s.thread.id, title: s.thread.title, ...(s.thread.muted ? { muted: true } : {}), ...(s.thread.topics ? { topics: s.thread.topics } : {}) } : null;
+  /** A thread of a character by its id; null for the main conversation or a thread that is gone. */
+  const threadByRef = async (ref: string, threadId: string | null | undefined): Promise<MessagingThread | null> => {
+    if (!threadId) return null;
+    const main = await engine.sessions.forCharacter(ref);
+    return main ? messagingThreadOf((await engine.sessions.threadsOf(main.id)).find((s) => s.thread?.id === threadId)) : null;
+  };
+  const telegramTopics = new TelegramTopics({
+    saveTopic: async (sessionId, channelName, topic) => {
+      const session = await engine.sessions.get(sessionId);
+      if (session?.thread) await engine.sessions.updateThread(sessionId, { topics: { ...(session.thread.topics ?? {}), [channelName]: topic } });
+    },
+    logger,
+  });
+  const messaging = new MessagingHandler({
+    channels: async () => (await settingsOf()).messaging.channels,
+    runCommand: (tpl, vars, label) => commands.runTemplate(tpl, vars, label),
+    threadOf: async (sessionId, threadId) => messagingThreadOf(await engine.threads.resolve(sessionId, threadId)),
+    topics: telegramTopics,
+  });
   // Credentials packs store with sdk.secrets / sdk.oauth: encrypted with the OS keyring, never handed back to pack code.
   const secretStore = new SecretStore({ file: path.join(opts.userData, 'secrets.json'), safeStorage, logger });
   const secrets = new SecretsHandler({ store: secretStore, askSecret: (question, placeholder, context) => ui.askSecret(question, placeholder, context) });
@@ -753,9 +780,10 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       mainWindow: () => windows.getMainWindow(),
       presence: () => senses.provider.snapshot(),
       ownChannel: (ref) => messaging.ownChannel(ref),
-      sendOwn: async (ref, text) => {
+      sendOwn: async (ref, text, threadId) => {
+        const thread = await threadByRef(ref, threadId);
         let ok = true;
-        for (const chunk of splitForTelegram(text)) ok = (await messaging.sendOwn(ref, chunk)) && ok;
+        for (const chunk of splitForTelegram(text)) ok = (await messaging.sendOwn(ref, chunk, thread)) && ok;
         return ok;
       },
       // A paired phone comes first: it is where the user reads when not at the desk.
@@ -777,6 +805,8 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     if (patch && 'toys' in patch) await toys.applySettings().catch((err: unknown) => logger.warn('[toys] applying settings failed', err));
     // On, off, another port or tunnel: the gateway follows at once.
     if (patch && ('companion' in patch || 'web' in patch)) await refreshCompanion();
+    // Another chat or bot: whether it is a forum is asked again.
+    if (patch && 'messaging' in patch) telegramTopics.reset();
     return engine.settings.get();
   };
   // Fetch the speech engine and a voice model in the background on start. The engine cannot say
@@ -960,6 +990,16 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
         }),
       emit: (event) => engine.hostEvents.emit(event),
       homeDir: (characterRef) => characterHomeDir(opts.userData, characterRef),
+      // A message in a thread's forum topic, or a reply to a "[Title]" message, goes into that thread.
+      threadFor: async (characterRef, channel, hint) => {
+        const main = await engine.sessions.forCharacter(characterRef);
+        if (!main) return undefined;
+        const threads = (await engine.sessions.threadsOf(main.id)).map(messagingThreadOf).filter((t): t is MessagingThread => t !== null);
+        const found = hint.topicId !== undefined ? threadFromTopic(channel, hint.topicId, threads) : threadFromLabel(hint.replyToText, threads);
+        if (!found) return undefined;
+        const topic = found.topics?.[channel.name];
+        return { sessionId: found.sessionId, threadId: found.id, title: found.title, ...(topic && topic.chatId === channel.chatId?.trim() ? { topicId: topic.topicId } : {}) };
+      },
     },
   });
   await telegram.refresh().catch((err: unknown) => logger.warn('[telegram] starting the inbox failed', err));

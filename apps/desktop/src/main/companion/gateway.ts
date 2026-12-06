@@ -50,6 +50,7 @@ import { COMPANION_KIND } from '../reply-route.js';
 import { decodeCursor, encodeCursor, isVisibleMessage, syncPage, wireMessage, wireSession } from './sync.js';
 import { parseWireFenceId } from '../capabilities/location.js';
 import type { PushNotifier, PushReason } from './push.js';
+import { chatButtonEvent } from '../chat-buttons.js';
 
 /** The channel kind of replies and messages that go through the companion (`MessageVia.kind`). */
 export { COMPANION_KIND };
@@ -972,20 +973,22 @@ export class CompanionGateway {
           this.deps.logger.info(`[companion] a button tap from ${device.name} on a message that is gone`);
           return;
         }
-        this.deps.emit({
-          name: 'message-button',
-          data: { characterRef: found.characterRef, channel: device.name, kind: COMPANION_KIND, id: event.data.buttonId, label: event.data.buttonId, messageId: event.data.messageId },
-          at,
-        });
+        // The label comes from the message's own buttons, and a button it does not have is no tap.
+        const tap = chatButtonEvent(found.session, found.message, event.data.buttonId, { kind: COMPANION_KIND, channel: device.name }, at);
+        if (!tap) {
+          this.deps.logger.info(`[companion] a tap from ${device.name} on a button the message does not have`);
+          return;
+        }
+        this.deps.emit(tap);
         return;
       }
     }
   }
 
-  private async findMessage(id: string): Promise<{ characterRef: string; message: ChatMessage } | undefined> {
+  private async findMessage(id: string): Promise<{ characterRef: string; session: Session; message: ChatMessage } | undefined> {
     for (const s of await this.deps.sessions.list()) {
       const m = (await this.deps.sessions.messages(s.id)).find((x) => x.id === id);
-      if (m) return { characterRef: s.characterRef, message: m };
+      if (m) return { characterRef: s.characterRef, session: s, message: m };
     }
     return undefined;
   }
@@ -1050,6 +1053,13 @@ export class CompanionGateway {
       case 'text-delta':
         this.pushDelta(event.sessionId, event.messageId, event.delta);
         return;
+      // A thread was opened, renamed, archived or muted: the phone's list follows.
+      case 'session-updated':
+        this.pushSession(event.session, []);
+        return;
+      case 'session-removed':
+        this.pushSession(undefined, [event.sessionId]);
+        return;
       default:
         return;
     }
@@ -1102,6 +1112,12 @@ export class CompanionGateway {
     if (conns.length === 0) return;
     const session = await this.deps.sessions.get(sessionId).catch(() => undefined);
     for (const c of conns) c.send({ t: 'sync.batch', requestId: null, sessions: session ? [wireSession(session)] : [], messages: [], removedMessageIds: ids, cursor: c.lastCursor, more: false });
+  }
+
+  private pushSession(session: Session | undefined, removed: string[]): void {
+    for (const c of this.readyConns()) {
+      c.send({ t: 'sync.batch', requestId: null, sessions: session ? [wireSession(session)] : [], messages: [], ...(removed.length ? { removedSessionIds: removed } : {}), cursor: c.lastCursor, more: false });
+    }
   }
 
   private pushDelta(sessionId: string, messageId: string, delta: string): void {

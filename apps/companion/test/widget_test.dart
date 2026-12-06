@@ -79,6 +79,36 @@ void main() {
     expect(h.core.queuedCount, 1);
   });
 
+  testWidgets('threads are listed under their conversation and open with their title', (tester) async {
+    final h = await _harness(tester);
+    await tester.runAsync(() => h.core.chat.applyBatch(SyncBatchFrame(
+          seq: 3,
+          requestId: null,
+          sessions: const [thread1],
+          messages: [msg('t1', session: 's-t1', content: 'Line one?', buttons: const [MessageButton(id: 'ready', label: 'Ready')])],
+          cursor: 'c2',
+          more: false,
+        )));
+    await tester.pumpWidget(CompanionApp(core: h.core));
+    await tester.pump();
+    // With a thread, the character starts collapsed: open it.
+    await tester.tap(find.text('Luna'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('thread-s-t1')), findsOneWidget);
+    expect(find.text('🎯'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('thread-s-t1')));
+    await tester.pumpAndSettle();
+    expect(find.text('Luna · 🎯 Practice'), findsOneWidget);
+    expect(h.core.presence.chatVisible, 's-t1');
+    // Its buttons work like any other.
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const Key('button-t1-ready')));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pump();
+    expect(h.core.queuedCount, 1);
+  });
+
   testWidgets('the composer sends, and the message waits as pending', (tester) async {
     final h = await _harness(tester);
     await tester.pumpWidget(CompanionApp(core: h.core));

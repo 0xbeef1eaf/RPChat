@@ -74,7 +74,8 @@ type Json = null|boolean|number|string|Json[]|{[k:string]:Json};
 ## Standard modules — exact method signatures (put these in `typings` with full TSDoc)
 
 chat (trusted)
-- `say(text: string): Promise<void>` — append an assistant message now (shown immediately, before the LLM's next text).
+- `say(text: string, opts?: { buttons?: Array<{ id; label }>; threadId?: string | null }): Promise<{ messageId: string; threadId: string | null }>` — append an assistant message now, optionally with up to 8 buttons (a tap raises `message-button`, `kind: 'chat' | 'companion'`).
+- `threads: { create, list, current, rename, archive, delete, summary }` — the character's side threads (child sessions; see living.md "Character threads"). Nested like `state.session`: dotted method names `threads.create` etc.
 - `emote(text: string): Promise<void>` — append an italic action line ("*smiles*").
 - `history(limit?: number): Promise<HistoryMessage[]>` — most recent messages, newest last, default 20, max 100.
 - `setStatus(text: string | null): Promise<void>` — one-line status shown under the character name (e.g. "thinking about dinner").

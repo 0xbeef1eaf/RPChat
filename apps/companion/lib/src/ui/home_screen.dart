@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
 
 import 'common.dart';
 import 'conversation_screen.dart';
@@ -68,9 +69,9 @@ class _CharacterTile extends StatelessWidget {
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
-      initiallyExpanded: sessions.length == 1,
+      initiallyExpanded: sessions.length == 1 && core.chat.threadsOf(sessions.first.id).isEmpty,
       children: [
-        for (final s in sessions)
+        for (final s in sessions) ...[
           ListTile(
             contentPadding: const EdgeInsets.only(left: 72, right: 16),
             title: Text(s.title.isEmpty ? 'Conversation' : s.title, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -78,7 +79,32 @@ class _CharacterTile extends StatelessWidget {
             trailing: Text('${s.messageCount}', style: Theme.of(context).textTheme.labelSmall),
             onTap: () => openConversation(context, s.id),
           ),
+          for (final t in core.chat.threadsOf(s.id)) _ThreadTile(thread: t),
+        ],
       ],
+    );
+  }
+}
+
+/// One of a character's threads, indented under its main conversation.
+class _ThreadTile extends StatelessWidget {
+  const _ThreadTile({required this.thread});
+  final Session thread;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = thread.thread!;
+    return ListTile(
+      key: Key('thread-${thread.id}'),
+      dense: true,
+      contentPadding: const EdgeInsets.only(left: 96, right: 16),
+      leading: SizedBox(width: 24, child: Center(child: Text(t.icon ?? '#'))),
+      title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: thread.lastMessagePreview == null ? null : Text(thread.lastMessagePreview!, maxLines: 1, overflow: TextOverflow.ellipsis),
+      trailing: t.muted == true
+          ? const Icon(Icons.notifications_off_outlined, size: 18, semanticLabel: 'Muted')
+          : Text('${thread.messageCount}', style: Theme.of(context).textTheme.labelSmall),
+      onTap: () => openConversation(context, thread.id),
     );
   }
 }

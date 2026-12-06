@@ -124,6 +124,10 @@ export function applyChatEvent(state: AppState, event: ChatEvent): AppState {
       const next = { ...cleared, messages: { ...cleared.messages, [event.sessionId]: [] } };
       return runtime ? patchRuntime(next, event.sessionId, { turnId: null, error: null, eventMarkers: [], exchanges: [] }) : next;
     }
+    case 'session-updated':
+      return upsertSession(state, event.session);
+    case 'session-removed':
+      return removeSession(state, event.sessionId);
     case 'memory-added':
       return { ...state, memoryVersion: state.memoryVersion + 1 };
     case 'mood-changed':

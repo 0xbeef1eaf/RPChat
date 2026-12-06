@@ -103,6 +103,23 @@ export interface Session {
   updatedAt: IsoTime;
   messageCount: number;
   lastMessagePreview?: string;
+  /** On a thread: the character's main session. */
+  parentId?: Id;
+  /** On a thread: what the phone shows of it. */
+  thread?: SessionThread;
+}
+
+/** One of a character's chat threads (sdk.chat.threads), shown under its main session. */
+export interface SessionThread {
+  /** The character's id for the thread. */
+  id: string;
+  title: string;
+  /** A short emoji shown next to the title. */
+  icon?: string;
+  /** Archived: hidden from the list; still readable. */
+  archived?: boolean;
+  /** Muted by the user: no notifications for it. */
+  muted?: boolean;
 }
 
 /** The channel a message came in on or was also sent to. */
@@ -267,6 +284,8 @@ export interface SyncBatchFrame {
   sessions: Session[];
   messages: Message[];
   removedMessageIds?: Id[];
+  /** Threads deleted on the desktop: drop them and their messages. */
+  removedSessionIds?: Id[];
   /** Opaque. Send it in the next sync.request. */
   cursor: string;
   /** True when the phone should ask again with the new cursor. */
@@ -739,6 +758,50 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           lastMessagePreview: {
             type: "string",
             maxLength: 500
+          },
+          parentId: {
+            description: "On a thread: the character's main session.",
+            $ref: "#/$defs/Id"
+          },
+          thread: {
+            description: "On a thread: what the phone shows of it.",
+            $ref: "#/$defs/SessionThread"
+          }
+        }
+      },
+      SessionThread: {
+        description: "One of a character's chat threads (sdk.chat.threads), shown under its main session.",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "id",
+          "title"
+        ],
+        properties: {
+          id: {
+            description: "The character's id for the thread.",
+            type: "string",
+            minLength: 1,
+            maxLength: 48
+          },
+          title: {
+            type: "string",
+            minLength: 1,
+            maxLength: 200
+          },
+          icon: {
+            description: "A short emoji shown next to the title.",
+            type: "string",
+            minLength: 1,
+            maxLength: 32
+          },
+          archived: {
+            description: "Archived: hidden from the list; still readable.",
+            type: "boolean"
+          },
+          muted: {
+            description: "Muted by the user: no notifications for it.",
+            type: "boolean"
           }
         }
       },
@@ -1343,6 +1406,13 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
             }
           },
           removedMessageIds: {
+            type: "array",
+            items: {
+              $ref: "defs.json#/$defs/Id"
+            }
+          },
+          removedSessionIds: {
+            description: "Threads deleted on the desktop: drop them and their messages.",
             type: "array",
             items: {
               $ref: "defs.json#/$defs/Id"

@@ -50,6 +50,18 @@ export function wireSession(s: Session): WireSession {
     updatedAt: s.updatedAt,
     messageCount: Math.max(0, Math.floor(s.messageCount ?? 0)),
     ...(s.lastMessagePreview ? { lastMessagePreview: clip(s.lastMessagePreview, 500) } : {}),
+    ...(s.parentId && s.thread ? { parentId: s.parentId, thread: wireThread(s.thread) } : {}),
+  };
+}
+
+/** What the phone sees of a thread: never its note or function list, which are for the model. */
+function wireThread(t: NonNullable<Session['thread']>): NonNullable<WireSession['thread']> {
+  return {
+    id: clip(t.id, 48),
+    title: clip(t.title, 200) || t.id,
+    ...(t.icon ? { icon: clip(t.icon, 32) } : {}),
+    ...(t.archived ? { archived: true } : {}),
+    ...(t.muted ? { muted: true } : {}),
   };
 }
 
@@ -79,6 +91,7 @@ export function wireMessage(m: ChatMessage, maxBytes = MESSAGE_MAX_BYTES): WireM
   const sv = via(m.sentVia);
   if (sv) out.sentVia = sv;
   if (m.error) out.error = { message: clip(m.error.message ?? 'error', 2000) };
+  if (m.role === 'assistant' && m.buttons?.length) out.buttons = m.buttons.slice(0, 8).map((b) => ({ id: b.id, label: clip(b.label, 40) || b.id }));
   // A message the phone sent: its own id, so it can swap the pending copy for this one.
   if (m.role === 'user' && m.via?.kind === 'companion' && typeof m.via.ref === 'string' && m.via.ref) out.clientMessageId = m.via.ref;
   let size = Buffer.byteLength(JSON.stringify(out));

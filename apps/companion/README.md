@@ -22,6 +22,9 @@ If the desktop revokes the phone, the app forgets the desktop, deletes its chats
 
 - **Chats.** Every character and session on the desktop. Messages render as Markdown. Replies
   stream in while the app is open. Buttons under a message work.
+- **Threads.** A character can open side threads next to its main conversation (a game, a
+  practice). They are listed under that conversation, with their icon. A muted thread shows no
+  notifications. Archived threads are hidden.
 - **Sending.** A message you type shows as pending until the desktop has it. Offline, it waits
   and goes out on the next connection.
 - **Notifications.** A new message from a character shows their name, the real text and their

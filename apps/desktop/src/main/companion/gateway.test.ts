@@ -70,7 +70,7 @@ async function rig(opts: { dir?: string; key?: KeyPair; push?: GatewayDeps['push
       's1',
       [
         msg('m1', 's1', '2026-01-01T00:01:00.000Z', { role: 'user', content: 'hi' }),
-        msg('m2', 's1', '2026-01-01T00:02:00.000Z', { origin: 'llm', turnId: 't1' }),
+        msg('m2', 's1', '2026-01-01T00:02:00.000Z', { origin: 'llm', turnId: 't1', buttons: [{ id: 'yes', label: 'Yes please' }] }),
         msg('w1', 's1', '2026-01-01T00:03:00.000Z', { role: 'system', content: '[self-wake] secret prompt' }),
         msg('m3', 's1', '2026-01-01T00:04:00.000Z', { via: { kind: 'telegram', channel: 'velvet', photos: ['x.jpg'] } }),
       ],
@@ -516,11 +516,46 @@ describe('reliable events', () => {
     await phone.ready(r);
     phone.send({ t: 'event', id: 'e1', name: 'button', data: { messageId: 'm2', buttonId: 'yes' }, at: Date.now() });
     await until(() => r.emitted.some((e) => e.name === 'message-button'));
-    expect(r.emitted.find((e) => e.name === 'message-button')).toMatchObject({ data: { characterRef: 'p/velvet', channel: 'Pixel 9', kind: 'companion', id: 'yes', messageId: 'm2' } });
+    // The label is the message's own, never the button id (the M1 gap).
+    expect(r.emitted.find((e) => e.name === 'message-button')).toMatchObject({ data: { characterRef: 'p/velvet', channel: 'Pixel 9', kind: 'companion', id: 'yes', label: 'Yes please', messageId: 'm2', threadId: null } });
     const file = path.join(r.dir, 'state', 'dev-Pixel9.json');
     await until(() => fs.existsSync(file) && (JSON.parse(fs.readFileSync(file, 'utf8')).outbox as OutboxState).lastReceived > 0);
     expect(fs.statSync(file).mode & 0o777).toBe(0o600);
     expect((JSON.parse(fs.readFileSync(file, 'utf8')).outbox as OutboxState).recentEventIds).toEqual(['e1']);
+  });
+});
+
+describe('threads and buttons', () => {
+  it('syncs thread fields and buttons, pushes thread changes, and drops a tap on a button the message lacks', async () => {
+    const r = await rig();
+    const thread: Session = {
+      id: 's3', characterRef: 'p/velvet', title: 'Practice', parentId: 's1', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:30:00.000Z', messageCount: 1,
+      thread: { id: 'practice', title: 'Practice', icon: '🎯', note: 'secret standing note', promptLibrary: ['score'], muted: true, topics: { velvet: { chatId: '-1', topicId: 7 } } },
+    };
+    r.sessions.push(thread);
+    r.messages.set('s3', [msg('p1', 's3', '2026-01-01T00:30:00.000Z', { content: 'Line one?', buttons: [{ id: 'ready', label: 'Ready' }] })]);
+    const phone = new FakePhone();
+    await phone.ready(r);
+    phone.send({ t: 'sync.request', requestId: 'all', cursor: null });
+    const batch = await phone.next('sync.batch', (f) => f.requestId === 'all');
+    const wired = batch.sessions.find((s) => s.id === 's3')!;
+    expect(wired).toMatchObject({ parentId: 's1', thread: { id: 'practice', title: 'Practice', icon: '🎯', muted: true } });
+    // The note, the function list and the topics stay on the desktop.
+    expect(JSON.stringify(wired)).not.toMatch(/secret|score|topicId/);
+    expect(batch.sessions.find((s) => s.id === 's1')!.thread).toBeUndefined();
+    expect(batch.messages.find((m) => m.id === 'p1')!.buttons).toEqual([{ id: 'ready', label: 'Ready' }]);
+
+    r.chat({ type: 'session-updated', sessionId: 's3', session: { ...thread, thread: { ...thread.thread!, archived: true } } });
+    expect((await phone.next('sync.batch', (f) => f.requestId === null && f.sessions.some((s) => s.id === 's3'))).sessions[0]!.thread).toMatchObject({ archived: true });
+    r.chat({ type: 'session-removed', sessionId: 's3' });
+    expect(await phone.next('sync.batch', (f) => f.requestId === null && (f.removedSessionIds ?? []).length > 0)).toMatchObject({ removedSessionIds: ['s3'] });
+
+    phone.send({ t: 'event', id: 'e1', name: 'button', data: { messageId: 'p1', buttonId: 'nope' }, at: Date.now() });
+    phone.send({ t: 'event', id: 'e2', name: 'button', data: { messageId: 'p1', buttonId: 'ready' }, at: Date.now() });
+    await until(() => r.emitted.some((e) => e.name === 'message-button'));
+    expect(r.emitted.filter((e) => e.name === 'message-button').map((e) => e.data)).toEqual([
+      { characterRef: 'p/velvet', channel: 'Pixel 9', kind: 'companion', id: 'ready', label: 'Ready', messageId: 'p1', threadId: 'practice' },
+    ]);
   });
 });
 
