@@ -464,11 +464,21 @@ export interface TunnelProcess {
 }
 
 export interface QuickTunnelOptions {
-  command?: string;
+  /** The cloudflared binary, or a function giving it at each start (the app's own copy first). */
+  command?: string | (() => string | undefined);
+  /** Log prefix, `[web-callbacks]` by default. */
+  label?: string;
+  /** A tunnel that was up stopped on its own (its URL is gone). */
+  onExit?(): void;
   spawn?: (command: string, args: string[]) => TunnelProcess;
   timeoutMs?: number;
   registerMs?: number;
   logger?: Pick<Logger, 'warn' | 'info'>;
+}
+
+/** Pure: the arguments of a quick tunnel to a local port. */
+export function quickTunnelArgs(port: number): string[] {
+  return ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`];
 }
 
 /**
@@ -509,7 +519,8 @@ export class QuickTunnel {
 
   private spawnTunnel(port: number): Promise<string> {
     const spawn = this.o.spawn ?? ((cmd: string, args: string[]) => nodeSpawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] }) as unknown as TunnelProcess);
-    const child = spawn(this.o.command ?? 'cloudflared', ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`]);
+    const command = (typeof this.o.command === 'function' ? this.o.command() : this.o.command) ?? 'cloudflared';
+    const child = spawn(command, quickTunnelArgs(port));
     this.child = child;
     return new Promise<string>((resolve, reject) => {
       let output = '';
@@ -525,7 +536,7 @@ export class QuickTunnel {
           reject(err);
         } else {
           this.current = url;
-          this.o.logger?.info(`[web-callbacks] quick tunnel up at ${url}`);
+          this.o.logger?.info(`${this.o.label ?? '[web-callbacks]'} quick tunnel up at ${url}`);
           resolve(url!);
         }
       };
@@ -550,7 +561,10 @@ export class QuickTunnel {
           this.child = undefined;
           this.starting = undefined;
           this.current = undefined;
-          if (settled) this.o.logger?.warn(`[web-callbacks] the quick tunnel stopped (${signal ?? `exit ${code}`}); it gets a new URL when it starts again`);
+          if (settled) {
+            this.o.logger?.warn(`${this.o.label ?? '[web-callbacks]'} the quick tunnel stopped (${signal ?? `exit ${code}`}); it gets a new URL when it starts again`);
+            this.o.onExit?.();
+          }
         }
         const tail = output.trim().split('\n').slice(-3).join(' | ');
         finish(new RpError('CAPABILITY_FAILED', `cloudflared exited (${signal ?? `code ${code}`}) before the tunnel was up${tail ? `: ${tail}` : ''}`));
@@ -568,6 +582,8 @@ export interface WebCallbacksDeps {
   confirm(owner: string, context: ActionContext): Promise<boolean>;
   cloudflaredAvailable(): boolean;
   tunnel?: Pick<QuickTunnel, 'start' | 'stop' | 'url'>;
+  /** The cloudflared binary at each start (the app's own copy first); `cloudflared` on PATH without it. */
+  cloudflaredCommand?: () => string | undefined;
   limiter?: RateLimiter;
   logger?: Pick<Logger, 'warn' | 'info'>;
   now?: () => Date;
@@ -608,7 +624,7 @@ export class WebCallbacks {
   private held = false;
 
   constructor(private readonly deps: WebCallbacksDeps) {
-    this.tunnel = deps.tunnel ?? new QuickTunnel({ ...(deps.logger ? { logger: deps.logger } : {}) });
+    this.tunnel = deps.tunnel ?? new QuickTunnel({ ...(deps.logger ? { logger: deps.logger } : {}), ...(deps.cloudflaredCommand ? { command: deps.cloudflaredCommand } : {}) });
     this.server = new CallbackServer({
       lookup: (token) => deps.store.lookup(token),
       onRequest: (r) => this.deliver(r),

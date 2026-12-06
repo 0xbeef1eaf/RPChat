@@ -58,9 +58,13 @@ A new main-process service next to the browser bridge and the callback server, i
 `apps/desktop/src/main/companion/`:
 
 - **Its own HTTP + WebSocket server.** It never shares the loopback server, which serves assets and
-  internal routes. It binds to the Tailscale address when one exists (`tailscale ip -4`; refreshed
-  on change), else to 127.0.0.1 for a user tunnel to forward. It is never bound to the LAN by
-  accident. Default port 47841, set in Settings → Companion.
+  internal routes. It binds to the Tailscale address when one exists (`tailscale ip -4`, counted
+  only when a local interface carries it, since a stopped Tailscale still prints its last address;
+  re-checked every minute), and to 127.0.0.1 when there is none or a tunnel is in use. If the
+  Tailscale address cannot be bound (EADDRNOTAVAIL, EADDRINUSE) it listens on 127.0.0.1 alone,
+  reports the error in the status, and tries again at the next check. It is never bound to the LAN
+  by accident. Default port 47841, set in Settings → Companion.
+- **Connection** (`settings.companion.connection`, `companion/tunnel.ts`), see §2.1.1.
 - **Pairing** (§3), a **device registry** (`userData/companion/devices.json`, mode 0600), and per
   device a **session** (the live socket) and an **outbox** of frames waiting for it.
 - **Push sender** (§4): APNs over HTTP/2 with an ES256 JWT, FCM HTTP v1 with a service-account
@@ -68,6 +72,45 @@ A new main-process service next to the browser bridge and the callback server, i
 - **Settings → Companion**: the endpoint the phone will use, a "Pair a phone" button that shows the
   QR code (`renderer/lib/qr.ts` already renders QR codes), the list of paired devices (name, last
   seen, abilities granted, Revoke), and push credentials (stored as secrets, never shown again).
+
+### 2.1.1 How the phone reaches the desktop
+
+| `connection` | Meaning |
+| --- | --- |
+| `auto` (default) | Cloudflare named tunnel when cloudflared is **authorised**, else Tailscale |
+| `tailscale` | Tailscale (plus the own / callback tunnel URL when set, as before) |
+| `cloudflare` | Cloudflare named tunnel |
+| `quick-tunnel` | Cloudflare quick tunnel (`trycloudflare.com`, new address on every start) |
+| `own-url` | `publicUrl`, the user's own tunnel to 127.0.0.1:port |
+
+**Authorised** means a tunnel token is stored (secret store, owner `rpchat:companion`, name
+`cloudflare-token`), or cloudflared is logged in: an origin certificate exists at
+`TUNNEL_ORIGIN_CERT` or `cert.pem` in `~/.cloudflared`, `~/.cloudflare-warp`, `~/cloudflare-warp`,
+`/etc/cloudflared` or `/usr/local/etc/cloudflared`. A token wins over a login.
+
+- **Token** (tunnel made in the Zero Trust dashboard, public hostname → `http://127.0.0.1:<port>`):
+  `cloudflared tunnel --no-autoupdate run` with the token in `TUNNEL_TOKEN`, never in argv. The
+  user types the hostname (`cloudflareHostname`); Settings suggests a random label for it.
+- **Logged in**: Settings → **Set up tunnel** runs `cloudflared tunnel list --name rpchat-companion`
+  (reuse) or `tunnel create rpchat-companion`, writes a missing credentials file with `tunnel token
+  --cred-file`, then `tunnel route dns <id> <label>.<zone>`. The label is `rp-` plus 12 random
+  base32 characters, minted once and kept (`cloudflareLabel`); only **New address** replaces it
+  (phones must pair again). The zone is looked up with the cert's own token (`GET /zones/<zoneID>`),
+  else typed once (`cloudflareZone`). The tunnel runs as `cloudflared tunnel --no-autoupdate run
+  --url http://127.0.0.1:<port> --credentials-file <certdir>/<id>.json <id>`. A failing `route dns`
+  shows cloudflared's own message.
+- **Quick tunnel**: `QuickTunnel` (shared with the web callbacks) at the gateway's port. Its URL
+  changes on every start; paired phones must pair again after a restart. Testing only.
+- cloudflared is restarted with backoff (1 s doubling to 60 s) when it exits and stopped when the
+  companion is switched off, the mode changes or the app quits. "Connected" comes from its
+  `Registered tunnel connection` log line; errors from `ERR` lines. The state and last error are in
+  `CompanionStatus.tunnel`.
+- **Endpoints in the QR code**: the connection in use first, then Tailscale as the fallback, then
+  the own / callback tunnel URL (`wss://<host>/companion`); 127.0.0.1 only when there is nothing
+  else. In a tunnel mode the gateway also listens on 127.0.0.1.
+- **cloudflared itself**: the app's own copy in `userData/bin/cloudflared` (Settings → **Install
+  cloudflared**: a pinned release, sha256-checked, mode 0755) is preferred over PATH, for the
+  companion and for the web callbacks' quick tunnel.
 
 ### 2.2 Phone: `apps/companion`
 
@@ -137,6 +180,8 @@ counters as nonces. Consequences:
 ## 4. Reaching a sleeping phone
 
 **Built** (APNs, FCM sender, iOS app; see "What the iOS and push work built" at the end).
+
+(How a phone reaches the desktop at all, through Cloudflare, Tailscale or a tunnel, is §2.1.1.)
 
 - **Android (default): foreground service.** A persistent notification ("rpchat connected", neutral
   text, user-hideable on Android 13+) keeps the socket open, with reconnect and backoff. No push

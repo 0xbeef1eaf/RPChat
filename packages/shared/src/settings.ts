@@ -313,9 +313,37 @@ export interface CompanionSettings {
   publicUrl: string;
   /** A paired phone not seen for this many days is forgotten. Default 30. */
   pairingExpiryDays: number;
+  /**
+   * How phones reach the gateway (docs/spec/companion.md §2.1). `auto` (the default): a Cloudflare
+   * named tunnel when cloudflared is authorised (a tunnel token is stored, or cloudflared is logged
+   * in), else Tailscale. Tailscale is always advertised as a fallback when it is up.
+   */
+  connection: CompanionConnection;
+  /** Pasted-token named tunnel: the public hostname set for it in the Cloudflare dashboard. */
+  cloudflareHostname: string;
+  /** Logged-in cloudflared: id of the `rpchat-companion` tunnel the app created or reused. */
+  cloudflareTunnelId: string;
+  /** Logged-in cloudflared: the random, stable DNS label (`rp-…`); changed only by "New address". */
+  cloudflareLabel: string;
+  /** Logged-in cloudflared: the zone picked at `cloudflared tunnel login` (looked up, or typed once). */
+  cloudflareZone: string;
 }
 
-export const DEFAULT_COMPANION_SETTINGS: CompanionSettings = { enabled: false, port: 47841, publicUrl: '', pairingExpiryDays: 30 };
+/** Settings → Companion → Connection. */
+export type CompanionConnection = 'auto' | 'tailscale' | 'cloudflare' | 'quick-tunnel' | 'own-url';
+export const COMPANION_CONNECTIONS: readonly CompanionConnection[] = ['auto', 'tailscale', 'cloudflare', 'quick-tunnel', 'own-url'];
+
+export const DEFAULT_COMPANION_SETTINGS: CompanionSettings = {
+  enabled: false,
+  port: 47841,
+  publicUrl: '',
+  pairingExpiryDays: 30,
+  connection: 'auto',
+  cloudflareHostname: '',
+  cloudflareTunnelId: '',
+  cloudflareLabel: '',
+  cloudflareZone: '',
+};
 
 export interface AppSettings {
   providers: ProviderConfig[];

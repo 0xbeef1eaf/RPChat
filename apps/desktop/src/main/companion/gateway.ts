@@ -2,8 +2,10 @@
  * `CompanionGateway`: the desktop end of the phone companion (docs/spec/companion.md §2.1).
  *
  * - Its own HTTP + WebSocket server, never the loopback one. It listens on the Tailscale IPv4
- *   when there is one (re-checked every minute), and on 127.0.0.1 when there is none or when the
- *   user set a companion tunnel URL. The callback server's tunnel reaches it through
+ *   when there is one (re-checked every minute), and on 127.0.0.1 when there is none, when a
+ *   tunnel is in use (Cloudflare named or quick tunnel, `tunnel.ts`) or when the user set a
+ *   companion tunnel URL. A Tailscale address that cannot be bound falls back to 127.0.0.1 and is
+ *   tried again at the next check. The callback server's tunnel reaches it through
  *   `handleUpgrade` (`/companion`).
  * - Every WebSocket message is binary and holds one Noise message. The phone is the IK
  *   initiator; this side is the responder (`@rp/companion-protocol`).
@@ -44,7 +46,7 @@ import {
 } from '@rp/companion-protocol';
 import type { ByeReason, EventFrame, Frame, HelloFrame, KeyPair, OutgoingFrame, PresenceFrame, ResultFrame, SyncRequestFrame, Transport, Character, Battery } from '@rp/companion-protocol';
 import { RpError } from '@rp/shared';
-import type { ChatEvent, ChatMessage, CompanionDeviceInfo, CompanionPairing, CompanionPushInput, CompanionPushStatus, CompanionSettings, CompanionStatus, HostEvent, Json, MessageVia, PresenceDevice, Session } from '@rp/shared';
+import type { ChatEvent, ChatMessage, CompanionActiveConnection, CompanionDeviceInfo, CompanionPairing, CompanionPushInput, CompanionPushStatus, CompanionSettings, CompanionStatus, CompanionTunnelStatus, HostEvent, Json, MessageVia, PresenceDevice, Session } from '@rp/shared';
 import { ChangeJournal, DeviceRegistry, DeviceStateStore, type PairedDevice } from './store.js';
 import { COMPANION_KIND } from '../reply-route.js';
 import { decodeCursor, encodeCursor, isVisibleMessage, syncPage, wireMessage, wireSession } from './sync.js';
@@ -128,6 +130,8 @@ export interface GatewayDeps {
   now?: () => number;
   /** Tests: where to listen instead of the Tailscale / loopback rule. */
   hosts?: string[];
+  /** The connection setting and cloudflared behind it (`tunnel.ts`); without it, Tailscale and the own URL only. */
+  tunnel?: GatewayTunnel;
   timing?: Partial<GatewayTiming>;
   /** Called when the status Settings shows has changed (a device came or went). */
   onStatusChange?(): void;
@@ -142,6 +146,17 @@ export interface GatewayDeps {
     summary(): Promise<CompanionPushStatus>;
     update(input: CompanionPushInput): Promise<unknown>;
   };
+}
+
+/** What the gateway needs of `CompanionTunnel`. */
+export interface GatewayTunnel {
+  resolve(c: CompanionSettings): Promise<{ active: CompanionActiveConnection }>;
+  apply(r: { active: CompanionActiveConnection } | null, port: number | null, c: CompanionSettings): Promise<void>;
+  endpoints(): { named?: string; quick?: string };
+  status(c: CompanionSettings): Promise<CompanionTunnelStatus>;
+  /** Waits for a quick tunnel that is starting. */
+  settled(): Promise<void>;
+  stop(): void;
 }
 
 interface PairingCode {
@@ -282,6 +297,7 @@ export class CompanionGateway {
   private pairingCode: PairingCode | undefined;
   private key: KeyPair | undefined;
   private tailscale: string | null = null;
+  private active: CompanionActiveConnection = 'tailscale';
   private port: number | null = null;
   private lastError: string | undefined;
   private enabled = false;
@@ -325,30 +341,58 @@ export class CompanionGateway {
       this.enabled = false;
       await this.closeServers();
       this.stopTailscaleWatch();
+      await this.deps.tunnel?.apply(null, null, companion);
       this.lastError = undefined;
       this.changed();
       return;
     }
     this.enabled = true;
+    // Watch first: whatever fails below, a Tailscale address that comes or goes is picked up.
+    this.watchTailscale();
     this.key ??= await this.deps.staticKey();
     this.tailscale = await this.deps.tailscaleIp().catch(() => null);
+    const resolved = await this.deps.tunnel?.resolve(companion).catch((err: unknown) => {
+      this.deps.logger.warn('[companion] reading the connection setting failed', err);
+      return undefined;
+    });
+    this.active = resolved?.active ?? 'tailscale';
     const port = validPort(companion.port) ? companion.port : DEFAULT_COMPANION_PORT;
-    const hosts = this.deps.hosts ?? bindHosts(this.tailscale, companion.publicUrl);
-    const current = this.servers.map((s) => s.host).sort().join(',');
-    if (current !== [...hosts].sort().join(',') || (this.port !== port && port !== 0)) {
-      await this.closeServers();
+    const tunnelled = this.active === 'cloudflare' || this.active === 'quick-tunnel' || Boolean(companion.publicUrl?.trim());
+    const hosts = this.deps.hosts ?? bindHosts(this.tailscale, tunnelled);
+    const current = this.servers.map((s) => s.host);
+    const missing = hosts.filter((h) => !current.includes(h));
+    const extra = current.some((h) => !hosts.includes(h));
+    let bindError: string | undefined;
+    if (extra || (this.port !== port && port !== 0 && this.servers.length > 0)) await this.closeServers();
+    if (extra || missing.length || !this.servers.length) {
+      const todo = hosts.filter((h) => !this.servers.some((s) => s.host === h));
       try {
-        for (const host of hosts) await this.listen(host, this.port && port === 0 ? this.port : port);
-        this.lastError = undefined;
-        this.deps.logger.info(`[companion] gateway listening on ${hosts.join(', ')} port ${this.port}`);
+        for (const host of todo) {
+          try {
+            await this.listen(host, port === 0 && this.port ? this.port : port);
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException).code;
+            // An address that is not ours (a stopped Tailscale) or taken: listen on loopback so
+            // tunnels still work, and try the address again at the next check.
+            if (host === LOOPBACK || (code !== 'EADDRNOTAVAIL' && code !== 'EADDRINUSE')) throw err;
+            bindError = `Could not listen on ${host} (${code}); listening on ${LOOPBACK} only for now`;
+            this.deps.logger.warn(`[companion] ${bindError}`);
+            if (!this.servers.some((s) => s.host === LOOPBACK) && !todo.includes(LOOPBACK)) todo.push(LOOPBACK);
+          }
+        }
+        this.lastError = bindError;
+        this.deps.logger.info(`[companion] gateway listening on ${this.servers.map((s) => s.host).join(', ')} port ${this.port}`);
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         this.lastError = code === 'EADDRINUSE' ? `Port ${port} is in use; pick another port` : `The gateway could not start: ${(err as Error).message}`;
         await this.closeServers();
+        await this.deps.tunnel?.apply(null, null, companion);
         throw err;
       }
+    } else {
+      this.lastError = undefined;
     }
-    this.watchTailscale();
+    await this.deps.tunnel?.apply(resolved ?? null, this.port, companion);
     this.changed();
   }
 
@@ -399,6 +443,9 @@ export class CompanionGateway {
           if (ip !== this.tailscale) {
             this.deps.logger.info(`[companion] Tailscale address changed (${this.tailscale ?? 'none'} → ${ip ?? 'none'})`);
             void this.refresh();
+          } else if (ip && !this.servers.some((s) => s.host === ip)) {
+            // The address is there but not bound (it failed before, or the start did): try again.
+            void this.refresh();
           }
         });
     }, this.timing.tailscaleCheckMs);
@@ -413,6 +460,7 @@ export class CompanionGateway {
   async dispose(): Promise<void> {
     this.enabled = false;
     this.stopTailscaleWatch();
+    this.deps.tunnel?.stop();
     this.unsubscribeChat?.();
     this.unsubscribeChat = undefined;
     await this.closeServers();
@@ -444,16 +492,19 @@ export class CompanionGateway {
 
   // ---- pairing and devices -------------------------------------------------------------
 
-  /** The endpoints a QR code lists: the tailnet first, then the tunnel. */
+  /** The endpoints a QR code lists: the connection in use first, then Tailscale as a fallback (`companionEndpoints`). */
   async endpoints(): Promise<string[]> {
     const { companion, callbackBaseUrl } = await this.deps.settings();
     const port = this.port ?? (validPort(companion.port) ? companion.port : DEFAULT_COMPANION_PORT);
-    const out: string[] = [];
-    if (this.tailscale) out.push(`ws://${this.tailscale}:${port}`);
-    const tunnel = tunnelEndpoint(companion.publicUrl || callbackBaseUrl);
-    if (tunnel) out.push(tunnel);
-    if (out.length === 0) out.push(`ws://127.0.0.1:${port}`);
-    return out;
+    const tunnels = this.deps.tunnel?.endpoints() ?? {};
+    return companionEndpoints({
+      active: this.active,
+      tailscale: this.tailscale,
+      port,
+      ...(tunnels.named ? { named: tunnels.named } : {}),
+      ...(tunnels.quick ? { quick: tunnels.quick } : {}),
+      own: tunnelEndpoint(companion.publicUrl || callbackBaseUrl),
+    });
   }
 
   /** A fresh one-time pairing code (replaces an open one). */
@@ -462,6 +513,7 @@ export class CompanionGateway {
     if (!companion.enabled) throw new RpError('CAPABILITY_FAILED', 'Switch the companion on first (Settings → Companion)');
     await this.refresh();
     if (!this.servers.length) throw new RpError('CAPABILITY_FAILED', this.lastError ?? 'The gateway is not running');
+    await this.deps.tunnel?.settled();
     const key = (this.key ??= await this.deps.staticKey());
     const code = generatePairingCode();
     const expiresAt = this.now() + PAIRING_CODE_TTL_MS;
@@ -514,6 +566,7 @@ export class CompanionGateway {
       devices: this.registry.list().map((d) => this.deviceInfo(d)),
       pairing: code ? { expiresAt: new Date(code.expiresAt).toISOString() } : null,
       ...(this.deps.pushCredentials ? { push: await this.deps.pushCredentials.summary() } : {}),
+      ...(this.deps.tunnel ? { tunnel: await this.deps.tunnel.status(companion) } : {}),
     };
   }
 
@@ -1165,10 +1218,28 @@ function clip(s: string, max: number): string {
   return s.length > max ? s.slice(0, max) : s;
 }
 
-/** Where to listen: the Tailscale address, plus loopback when there is none or a tunnel URL is set. */
-export function bindHosts(tailscale: string | null, publicUrl: string): string[] {
-  if (!tailscale) return ['127.0.0.1'];
-  return publicUrl.trim() ? [tailscale, '127.0.0.1'] : [tailscale];
+const LOOPBACK = '127.0.0.1';
+
+/**
+ * Where to listen: the Tailscale address, plus loopback when there is none or a tunnel is in use
+ * (tunnels connect locally). `tunnelled` may be the own tunnel URL (set means tunnelled).
+ */
+export function bindHosts(tailscale: string | null, tunnelled: boolean | string): string[] {
+  if (!tailscale) return [LOOPBACK];
+  const t = typeof tunnelled === 'string' ? Boolean(tunnelled.trim()) : tunnelled;
+  return t ? [tailscale, LOOPBACK] : [tailscale];
+}
+
+/**
+ * The endpoints a QR code lists, in order: the connection in use first, then Tailscale as the
+ * fallback, then the own / callback tunnel URL. 127.0.0.1 when there is nothing else.
+ */
+export function companionEndpoints(o: { active: CompanionActiveConnection; tailscale: string | null; port: number; named?: string; quick?: string; own?: string }): string[] {
+  const tail = o.tailscale ? `ws://${o.tailscale}:${o.port}` : undefined;
+  const order: Array<string | undefined> =
+    o.active === 'cloudflare' ? [o.named, tail, o.own] : o.active === 'quick-tunnel' ? [o.quick, tail, o.own] : o.active === 'own-url' ? [o.own, tail] : [tail, o.own];
+  const out = [...new Set(order.filter((e): e is string => Boolean(e)))];
+  return out.length ? out : [`ws://${LOOPBACK}:${o.port}`];
 }
 
 /** `https://host/base` → `wss://host/base/companion`; undefined for anything else. */
