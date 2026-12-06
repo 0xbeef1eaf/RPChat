@@ -86,3 +86,128 @@ export function startPlayback(
     },
   };
 }
+
+/** How often `keepPlaying` looks at an element that should be playing. */
+export const KEEP_PLAYING_CHECK_MS = 1000;
+/** Checks in a row with `currentTime` standing still (while not paused) before a video counts as frozen. */
+export const KEEP_PLAYING_FROZEN_CHECKS = 3;
+/** Delay before a `pause`/`ended` is answered, so nothing can turn pause → play → pause into a busy loop. */
+export const KEEP_PLAYING_RESUME_MS = 50;
+
+export interface KeepPlayingTimers extends PlaybackTimers {
+  setInterval(fn: () => void, ms: number): number;
+  clearInterval(handle: number): void;
+}
+
+const windowKeepTimers: KeepPlayingTimers = {
+  ...windowTimers,
+  setInterval: (fn, ms) => window.setInterval(fn, ms),
+  clearInterval: (handle) => window.clearInterval(handle),
+};
+
+/** What `keepPlaying` needs of a media element. */
+export type KeepPlayingElement = Pick<HTMLMediaElement, 'play' | 'paused' | 'ended' | 'currentTime' | 'readyState' | 'error'> & {
+  addEventListener(type: 'pause' | 'ended', listener: () => void): void;
+  removeEventListener(type: 'pause' | 'ended', listener: () => void): void;
+};
+
+/** `HTMLMediaElement.HAVE_METADATA`: duration and dimensions are known, so time is expected to move. */
+const HAVE_METADATA = 1;
+
+/**
+ * Keep a looping, muted element playing for as long as it is shown, whatever stops it: a `pause`
+ * from anywhere (the context menu, a media key, the browser parking an off-screen or hidden
+ * video, a compositor suspending the surface), an `ended` that `loop` should have prevented, a
+ * gesture refusal that outlasted `startPlayback`'s retries, or a decoder that stalls with the
+ * clock stuck. Each is met by starting playback again — `pause`/`ended` at once, the rest on the
+ * next check — and a page coming back into view is checked straight away.
+ *
+ * The one thing it does not fight is a broken file: once the element has an `error`, or `play()`
+ * fails for a reason other than a refusal (reported through `onFailure`, at most once), it stops.
+ */
+export function keepPlaying(element: KeepPlayingElement, onFailure: (message: string) => void, timers: KeepPlayingTimers = windowKeepTimers): PlaybackAttempt {
+  let stopped = false;
+  let attempt: PlaybackAttempt | undefined;
+  let pendingResume: number | undefined;
+  let lastTime: number | undefined;
+  let stillChecks = 0;
+
+  const stop = (): void => {
+    if (stopped) return;
+    stopped = true;
+    attempt?.cancel();
+    if (pendingResume !== undefined) timers.clearTimeout(pendingResume);
+    timers.clearInterval(interval);
+    element.removeEventListener('pause', onStopped);
+    element.removeEventListener('ended', onStopped);
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', check);
+  };
+
+  const resume = (): void => {
+    if (stopped) return;
+    if (element.error) {
+      // The element's own `error` event already says what went wrong; there is nothing to restart.
+      stop();
+      return;
+    }
+    attempt?.cancel();
+    attempt = startPlayback(
+      element,
+      (message) => {
+        if (stopped) return;
+        stop();
+        onFailure(message);
+      },
+      timers,
+    );
+  };
+
+  function onStopped(): void {
+    if (stopped || pendingResume !== undefined) return;
+    pendingResume = timers.setTimeout(() => {
+      pendingResume = undefined;
+      resume();
+    }, KEEP_PLAYING_RESUME_MS);
+  }
+
+  function check(): void {
+    if (stopped) return;
+    // Not skipped while the page says it is hidden: an overlay surface can claim that and still be on screen.
+    if (element.error) {
+      stop();
+      return;
+    }
+    if (element.paused || element.ended) {
+      stillChecks = 0;
+      lastTime = undefined;
+      resume();
+      return;
+    }
+    const time = element.currentTime;
+    if (element.readyState >= HAVE_METADATA && time === lastTime) {
+      stillChecks += 1;
+      if (stillChecks >= KEEP_PLAYING_FROZEN_CHECKS) {
+        // Playing on paper, frozen on screen: start the loop over and ask for playback again.
+        stillChecks = 0;
+        lastTime = undefined;
+        try {
+          element.currentTime = 0;
+        } catch {
+          // a seek that is refused leaves the clock where it was; play() below still nudges it
+        }
+        resume();
+        return;
+      }
+    } else {
+      stillChecks = 0;
+    }
+    lastTime = time;
+  }
+
+  element.addEventListener('pause', onStopped);
+  element.addEventListener('ended', onStopped);
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', check);
+  const interval = timers.setInterval(check, KEEP_PLAYING_CHECK_MS);
+  resume();
+  return { cancel: stop };
+}
