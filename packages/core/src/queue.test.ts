@@ -179,17 +179,19 @@ describe('queued messages', () => {
 
 describe('messages from a messaging channel (via)', () => {
   it('keeps where the message came from on the stored message and leaves typed ones unmarked', async () => {
-    t = await createTestEngine({ script: [{ text: 'Hi from the app.' }, { text: 'Hi, phone.' }] });
+    t = await createTestEngine({ script: [{ text: 'Hi from the app.' }, { text: 'Hi, phone.' }, { text: 'Nice photo.' }] });
     await t.engine.packs.install(MINIMAL_DIR);
     const session = await t.engine.sessions.create({ characterRef: ECHO_REF });
     await t.engine.chat.send(session.id, 'typed here');
     await t.engine.chat.send(session.id, 'from my phone', { via: { kind: 'telegram', channel: 'luna' } });
+    await t.engine.chat.send(session.id, '[photo: telegram/a.jpg]', { via: { kind: 'telegram', channel: 'luna', photos: ['telegram/a.jpg'] } });
     const users = (await t.engine.sessions.messages(session.id)).filter((m) => m.role === 'user');
     expect(users.map((m) => [m.content, m.via])).toEqual([
       ['typed here', undefined],
       ['from my phone', { kind: 'telegram', channel: 'luna' }],
+      ['[photo: telegram/a.jpg]', { kind: 'telegram', channel: 'luna', photos: ['telegram/a.jpg'] }],
     ]);
     const replies = (await t.engine.sessions.messages(session.id)).filter((m) => m.role === 'assistant' && m.turnId);
-    expect(replies.at(-1)?.content).toBe('Hi, phone.');
+    expect(replies.at(-1)?.content).toBe('Nice photo.');
   });
 });

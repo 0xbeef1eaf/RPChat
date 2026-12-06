@@ -80,6 +80,7 @@ export const MessageItem = memo(function MessageItem({ message, characterName, a
           {message.via ? (
             <span className="badge" title={`Sent from the "${message.via.channel}" channel; the reply went back there too`}>
               via {message.via.kind === 'telegram' ? 'Telegram' : message.via.kind}
+              {message.via.photos?.length ? ` · ${message.via.photos.length} photo${message.via.photos.length === 1 ? '' : 's'}` : ''}
             </span>
           ) : null}
           <span>{formatTime(message.createdAt)}</span>
