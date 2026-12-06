@@ -815,6 +815,13 @@ describe('phone sensors', () => {
     }
     await expect(phone.next('call', () => true, 200)).rejects.toThrow(/no call frame/);
 
+    // Turning something off is always allowed: a buzz or an overlay can be stopped while driving.
+    const stopped = r.gw.call('phone', 'vibrate', 'stop', {});
+    const stopCall = await phone.next('call');
+    expect([stopCall.ability, stopCall.method]).toEqual(['vibrate', 'stop']);
+    phone.send({ t: 'result', id: stopCall.id, ok: true, value: { stopped: true } });
+    await expect(stopped).resolves.toEqual({ stopped: true });
+
     // Notifications still go: they are words, not touch or sound.
     const shown = r.gw.call('phone', 'notifications', 'show', { id: 'n', title: 't', body: '', characterRef: 'p/velvet' });
     const call = await phone.next('call');

@@ -27,7 +27,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import {
   ACK_DELAY_MS,
   CLOSE_CODES,
-  DRIVING_BLOCKED_ABILITIES,
+  drivingRefuses,
   FRAME_INFO,
   HandshakeState,
   Outbox,
@@ -612,7 +612,7 @@ export class CompanionGateway {
     const conn = this.live.get(d.id);
     if (!conn) throw new RpError('CAPABILITY_FAILED', `${d.name} is offline`, { reason: 'device-offline', lastSeen: d.lastSeen });
     // The phone refuses these itself while driving (design §6.4); don't even ask.
-    if (this.presence.get(d.id)?.driving === true && DRIVING_BLOCKED_ABILITIES.includes(ability)) {
+    if (this.presence.get(d.id)?.driving === true && drivingRefuses(ability, method)) {
       throw new RpError('PERMISSION_DENIED', `${d.name} says the user is driving, so "${ability}" is refused`, { reason: 'driving', device: d.id });
     }
     if (!d.abilities.includes(ability)) throw new RpError('PERMISSION_DENIED', `"${ability}" is switched off on ${d.name}`, { reason: 'ability-off', device: d.id });

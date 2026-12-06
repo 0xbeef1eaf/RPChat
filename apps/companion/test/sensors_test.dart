@@ -139,6 +139,11 @@ void main() {
       }
       g.checkListed('notifications');
       g.checkListed('health');
+      // Stopping or reading is never refused, so a buzz or overlay can be turned off while driving.
+      for (final m in ['stop', 'hide', 'cancel', 'restore', 'status']) {
+        g.checkListed('vibrate', m);
+      }
+      expect(() => g.checkListed('vibrate', 'play'), throwsA(isA<AbilityError>()));
     });
 
     test('the call router refuses listed abilities while driving, without running them', () async {

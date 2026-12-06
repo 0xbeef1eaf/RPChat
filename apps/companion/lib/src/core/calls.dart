@@ -31,7 +31,7 @@ class CallRouter {
     if (ability == null) return _error(c.id, ErrorCodes.capabilityUnknown, 'no ability "${c.ability}" on this phone');
     try {
       // Toys, vibration, overlays and audio are refused while driving, even if the ability forgot to ask.
-      _guard.checkListed(c.ability);
+      _guard.checkListed(c.ability, c.method);
       final value = await ability.call(c.method, c.args);
       return ResultFrame(seq: 0, id: c.id, ok: true, value: value);
     } on AbilityError catch (e) {
