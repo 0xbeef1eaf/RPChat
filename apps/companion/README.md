@@ -1,0 +1,115 @@
+# Companion (phone app)
+
+The rpchat phone companion for Android, written in Flutter. It pairs with the desktop app and
+shows the same chats. Design: `docs/spec/companion.md`. Wire protocol:
+`packages/companion-protocol/README.md`.
+
+Milestone M1: pairing, chats (sync, send, streaming), notifications, Stop, and the background
+connection.
+
+## Pairing
+
+1. On the desktop, open **Settings → Companion → Pair a phone**. It shows a QR code.
+2. On the phone, open Companion and tap **Scan the code**.
+3. Confirm the pairing on the desktop.
+
+The phone and the desktop must reach each other: the same Tailscale tailnet, or a tunnel to the
+desktop. The QR code lists the addresses to try. A code works once, for 10 minutes.
+
+If the desktop revokes the phone, the app forgets the desktop, deletes its chats and says so.
+
+## What it does
+
+- **Chats.** Every character and session on the desktop. Messages render as Markdown. Replies
+  stream in while the app is open. Buttons under a message work.
+- **Sending.** A message you type shows as pending until the desktop has it. Offline, it waits
+  and goes out on the next connection.
+- **Notifications.** A new message from a character shows their name, the real text and their
+  avatar. Characters can also send notifications with buttons.
+- **Stop.** The red Stop button in every screen, the Stop action on the "Connected" notification
+  and the **Stop** Quick Settings tile all send Stop to the desktop. Offline, Stop is queued and
+  delivered as soon as the desktop is reachable.
+- **Background.** A foreground service keeps the connection open, with a quiet "Connected"
+  notification. You can switch it off in Settings.
+- **App lock** (optional, in Settings): fingerprint, face or the phone's PIN.
+
+## Lock screen
+
+Nothing is hidden or reworded. Notifications are marked private, so your phone decides what the
+lock screen shows. To hide message text there, set **Settings → Notifications → Sensitive
+notifications** (wording varies by phone) to hide content.
+
+## Permissions
+
+| Permission | Why |
+|---|---|
+| Notifications (asked after pairing, Android 13+) | To show messages and the "Connected" notification. |
+| Camera (asked when you scan) | Only to read the pairing QR code. |
+| Internet, network state | To reach the desktop. |
+| Foreground service, `remoteMessaging` type | To keep the connection open in the background. |
+| Run at startup | To reconnect after a reboot, if the background connection is on. |
+| Biometrics | Only for the optional app lock. |
+| Vibrate | For notification alerts. |
+
+The foreground service type is `remoteMessaging`: the service relays your messages between the
+desktop and the phone, which is what Android 14 defines that type for. `dataSync` would be the
+wrong type (this is not a bounded transfer) and Android 15 limits it to 6 hours a day.
+
+## Privacy on the phone
+
+- The phone's key is created once and kept in the Android Keystore (`flutter_secure_storage`).
+- Chats, the outgoing queue and settings are stored encrypted (ChaCha20-Poly1305) under a key
+  kept the same way.
+- Backups and device transfers are switched off for the app.
+- Everything to and from the desktop is end-to-end encrypted (Noise IK), even over plain `ws://`.
+
+## Building
+
+You need Flutter 3.50.1 (stable), JDK 17 and the Android SDK (compile SDK 37).
+
+```sh
+cd apps/companion
+flutter pub get
+flutter analyze
+flutter test
+flutter build apk --debug           # build/app/outputs/flutter-apk/app-debug.apk
+flutter build apk --release         # signed with the debug key unless android/key.properties exists
+```
+
+## Signing
+
+Release APKs must always be signed with the same key, or Android refuses to install an update.
+
+- CI (`.github/workflows/companion.yml`) reads four repository secrets:
+  `COMPANION_KEYSTORE_BASE64` (a PKCS12 keystore, base64), `COMPANION_KEYSTORE_PASSWORD`,
+  `COMPANION_KEY_PASSWORD` and `COMPANION_KEY_ALIAS`.
+- It decodes the keystore to a temporary file and writes `android/key.properties` for the build,
+  then deletes both. Neither is ever committed (`.gitignore` covers them).
+- `android/app/build.gradle.kts` signs release builds with `key.properties` when it exists, and
+  with the debug key when it does not (local builds, pull requests from forks).
+- CI checks the signature: a build that had the secrets but came out debug-signed fails.
+
+## Releases
+
+Each push to `main` that changes the app or the protocol builds an APK and attaches it to a
+**prerelease** tagged `companion-v0.1.<N>` (N = commits on main, also the Android version code).
+It is a prerelease so the desktop app's updater, which follows the latest full release, never
+sees it. To follow it in Obtainium, add this repository, turn on "include prereleases" and filter
+tags with `^companion-v`. Pull requests upload the APK as a workflow artifact only.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `lib/main.dart` | Start-up: stores, core, UI. |
+| `lib/src/protocol/` | `outbox.dart` (seq, ack, replay, dedupe), `connection.dart` (WebSocket, Noise, hello/welcome, ping, reconnect), `transport.dart`. |
+| `lib/src/core/` | `companion.dart` (what each frame does), `calls.dart` (desktop calls), `presence.dart`, `settings.dart`. |
+| `lib/src/chat/` | The synced chats and pending sends; the avatar (blob) cache. |
+| `lib/src/notify/` | What becomes a notification (`notices.dart`) and the Android side (`local_notifier.dart`). |
+| `lib/src/pairing/`, `lib/src/store/` | Identity, the stored pairing, encrypted storage. |
+| `lib/src/ui/` | The screens. |
+| `android/app/src/main/kotlin/` | The foreground service, the Stop tile and receiver, boot restart, and the device channel. |
+
+The Dart side runs in a Flutter engine that starts with the process (`MainApplication`), not with
+the screen. So the connection keeps going when the app is closed, and a Stop press in the
+notification or the tile reaches it even if the UI was never opened.

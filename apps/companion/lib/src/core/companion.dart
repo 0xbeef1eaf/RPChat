@@ -1,0 +1,527 @@
+/// The app's core: pairing, the connection, and what each desktop frame does. The UI reads it
+/// and calls its methods; it has no widgets of its own, so tests drive it with fakes.
+library;
+
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
+
+import '../chat/blob_cache.dart';
+import '../chat/chat_model.dart';
+import '../device/device_bridge.dart';
+import '../notify/notices.dart';
+import '../pairing/pairing.dart';
+import '../protocol/connection.dart';
+import '../protocol/outbox.dart';
+import '../protocol/transport.dart';
+import '../store/store.dart';
+import 'calls.dart';
+import 'ids.dart';
+import 'presence.dart';
+import 'settings.dart';
+
+const _outboxDoc = 'outbox';
+
+/// The outcome of [Companion.pair].
+class PairResult {
+  const PairResult.ok(this.desktopName) : error = null;
+  const PairResult.failed(this.error) : desktopName = null;
+  final String? desktopName;
+  final String? error;
+  bool get ok => error == null;
+}
+
+class Companion extends ChangeNotifier {
+  Companion({
+    required this.secrets,
+    required this.docs,
+    required this.blobs,
+    required this.notifier,
+    required this.device,
+    this.transport = const WebSocketTransport(),
+    this.timings = const ConnectionTimings(),
+    int Function()? now,
+  })  : chat = ChatModel(docs),
+        settings = Settings(docs),
+        _now = now ?? (() => DateTime.now().millisecondsSinceEpoch);
+
+  final SecretStore secrets;
+  final DocStore docs;
+  final BlobCache blobs;
+  final Notifier notifier;
+  final DeviceBridge device;
+  final Transport transport;
+  final ConnectionTimings timings;
+  final ChatModel chat;
+  final Settings settings;
+  final int Function() _now;
+
+  late final Identity identity;
+  late final PairingRepository _pairings = PairingRepository(secrets);
+  late final CallRouter calls = CallRouter(
+    notifier: notifier,
+    notificationsOn: () => settings.desktopNotifications,
+    avatarFor: _avatarPathForRef,
+  );
+
+  DeviceInfo _info = const DeviceInfo(model: 'Android phone', appVersion: '0.0.0');
+  Pairing? _pairing;
+  Connection? _conn;
+  Outbox _outbox = Outbox();
+  ConnectionPhase _phase = ConnectionPhase.idle;
+  String? _notice;
+  Presence _presence = const Presence();
+  Presence? _sentPresence;
+  bool _offlinePresenceQueued = false;
+  String? _syncRequestId;
+  bool _initialSync = false;
+  final List<StreamSubscription<Object?>> _subs = [];
+  bool _ready = false;
+
+  /// Notification taps that ask for a screen ("open this conversation"). The UI listens.
+  final _navigation = StreamController<String>.broadcast();
+  Stream<String> get openSessionRequests => _navigation.stream;
+
+  bool get ready => _ready;
+  Pairing? get pairing => _pairing;
+  bool get paired => _pairing != null;
+  ConnectionPhase get phase => _phase;
+  bool get online => _phase == ConnectionPhase.online;
+  Presence get presence => _presence;
+
+  /// A message for the user about something that happened (unpaired by the desktop, …).
+  String? get notice => _notice;
+  void dismissNotice() {
+    _notice = null;
+    notifyListeners();
+  }
+
+  /// Reliable frames waiting for the desktop.
+  int get queuedCount => _outbox.pendingCount;
+
+  Future<void> init() async {
+    identity = await Identity.load(secrets);
+    await settings.load();
+    _pairing = await _pairings.load();
+    await chat.load();
+    _outbox = await _loadOutbox();
+    try {
+      _info = await device.info();
+      final st = await device.state();
+      _presence = _presence.copyWith(screenOn: st.screenOn, battery: st.battery);
+    } on Object {
+      // Defaults are fine.
+    }
+    blobs.request = _requestBlob;
+    await notifier.init(_onTap);
+    _subs.add(device.events.listen(_onDeviceEvent, onError: (_) {}));
+    _ready = true;
+    notifyListeners();
+    if (_pairing != null) {
+      _connect();
+      await _applyService();
+    }
+    for (final s in await _safe(device.takeQueuedStops, const <SafeStopSource>[])) {
+      await safeStop(s);
+    }
+    final launch = await _safe(notifier.launchTap, null);
+    if (launch != null) _onTap(launch);
+  }
+
+  Future<T> _safe<T>(Future<T> Function() f, T fallback) async {
+    try {
+      return await f();
+    } on Object {
+      return fallback;
+    }
+  }
+
+  Future<Outbox> _loadOutbox() async {
+    final j = await docs.read(_outboxDoc);
+    if (j == null) return Outbox();
+    try {
+      return Outbox(state: OutboxState.fromJson(j));
+    } on Object {
+      return Outbox();
+    }
+  }
+
+  // ---- Pairing ----
+
+  /// Pairs with the desktop in a scanned QR code. Completes when the user said yes or no on the
+  /// desktop, or the attempt failed.
+  Future<PairResult> pair(String qrText) async {
+    final QrPayload qr;
+    try {
+      qr = parseQrPayload(qrText.trim());
+    } on PairingException {
+      return const PairResult.failed("That QR code isn't a pairing code from rpchat.");
+    }
+    await _stopConnection();
+    // A new pairing starts the seq counters over (README rule 1).
+    _outbox = Outbox();
+    await docs.write(_outboxDoc, _outbox.state().toJson());
+    final candidate = Pairing.fromQr(qr, _now());
+    final conn = _newConnection(candidate, pairingPayload: await pairingPayloadFor(qr, identity));
+    final welcome = Completer<WelcomeFrame?>();
+    final sub = conn.frames.listen((f) {
+      if (f is WelcomeFrame && !welcome.isCompleted) welcome.complete(f);
+    });
+    final phases = conn.phases.listen((p) {
+      if (p == ConnectionPhase.stopped && !welcome.isCompleted) welcome.complete(null);
+    });
+    _phase = ConnectionPhase.connecting;
+    notifyListeners();
+    conn.start();
+    final w = await welcome.future;
+    await sub.cancel();
+    await phases.cancel();
+    if (w == null) {
+      await conn.stop();
+      _phase = ConnectionPhase.idle;
+      notifyListeners();
+      return PairResult.failed(describeEnd(conn.end ?? ConnectionEnd.unreachable));
+    }
+    _pairing = candidate.withLastEndpoint(conn.endpoint ?? candidate.endpoints.first);
+    await _pairings.save(_pairing!);
+    await chat.clear();
+    _notice = null;
+    _attach(conn);
+    // The welcome that completed pairing is handled like any other.
+    await _onFrame(w);
+    await _applyService();
+    notifyListeners();
+    return PairResult.ok(w.name);
+  }
+
+  /// Forgets the desktop: the pairing, queued frames, cached chats and avatars.
+  Future<void> unpair({String? notice}) async {
+    await _stopConnection();
+    await _safe(() => device.setServiceRunning(false), null);
+    await _pairings.clear();
+    _pairing = null;
+    _outbox = Outbox();
+    await docs.clear();
+    await settings.update(); // keep the settings
+    await chat.clear();
+    await blobs.clear();
+    _phase = ConnectionPhase.idle;
+    _notice = notice;
+    notifyListeners();
+  }
+
+  // ---- Connection ----
+
+  Connection _newConnection(Pairing p, {Uint8List? pairingPayload}) => Connection(
+        transport: transport,
+        identity: identity.key,
+        target: ConnectionTarget(desktopKey: p.desktopKeyBytes, endpoints: p.orderedEndpoints),
+        outbox: _outbox,
+        persist: (s) => docs.write(_outboxDoc, s.toJson()),
+        hello: _hello,
+        pairingPayload: pairingPayload,
+        timings: timings,
+        onEndpoint: _rememberEndpoint,
+        onAcked: _onAcked,
+      );
+
+  void _connect() {
+    final p = _pairing;
+    if (p == null || _conn != null) return;
+    final conn = _newConnection(p);
+    _attach(conn);
+    conn.start();
+  }
+
+  void _attach(Connection conn) {
+    _conn = conn;
+    _subs.add(conn.frames.listen((f) => unawaited(_onFrame(f))));
+    _subs.add(conn.phases.listen((ph) => unawaited(_onPhase(conn, ph))));
+    _phase = conn.phase;
+  }
+
+  Future<void> _stopConnection() async {
+    final c = _conn;
+    _conn = null;
+    await c?.stop();
+  }
+
+  void _rememberEndpoint(String ep) {
+    final p = _pairing;
+    if (p == null || p.lastEndpoint == ep) return;
+    _pairing = p.withLastEndpoint(ep);
+    unawaited(_pairings.save(_pairing!));
+  }
+
+  /// Reconnect now if waiting (the app came to the front).
+  void kick() => _conn?.kick();
+
+  Future<HelloFrame> _hello() async => HelloFrame(
+        seq: 0,
+        deviceId: identity.deviceId,
+        name: _info.model,
+        platform: Platform.android,
+        appVersion: _info.appVersion,
+        protocol: protocolVersion,
+        abilities: calls.abilities(),
+        battery: _presence.battery,
+      );
+
+  Future<void> _onPhase(Connection conn, ConnectionPhase ph) async {
+    if (!identical(conn, _conn)) return;
+    _phase = ph;
+    if (ph != ConnectionPhase.online) {
+      chat.clearStreams();
+      _sentPresence = null;
+      _syncRequestId = null;
+    }
+    notifyListeners();
+    await _safe(() => device.setServiceStatus(ph == ConnectionPhase.online ? 'Connected' : 'Connecting…'), null);
+    if (ph == ConnectionPhase.stopped) {
+      _conn = null;
+      final end = conn.end;
+      if (end == ConnectionEnd.revoked || end == ConnectionEnd.unknownDevice) {
+        await unpair(notice: describeEnd(end!));
+      } else if (end != null) {
+        _notice = describeEnd(end);
+        notifyListeners();
+      }
+    }
+  }
+
+  void _onAcked() {
+    final waiting = {
+      for (final f in _outbox.pending)
+        if (f is SendFrame) f.clientMessageId,
+    };
+    final delivered = [
+      for (final p in chat.allPending)
+        if (!waiting.contains(p.clientMessageId)) p.clientMessageId,
+    ];
+    if (delivered.isNotEmpty) unawaited(chat.markDelivered(delivered));
+    notifyListeners();
+  }
+
+  Future<void> _onFrame(Frame f) async {
+    switch (f) {
+      case WelcomeFrame():
+        await chat.applyWelcome(f);
+        _offlinePresenceQueued = false;
+        await _sendPresence(force: true);
+        await _requestSync(chat.cursor);
+        unawaited(blobs.resume());
+        for (final c in f.characters) {
+          final a = c.avatar;
+          if (a != null) unawaited(blobs.get(a, timeout: const Duration(seconds: 30)));
+        }
+      case SyncBatchFrame():
+        await _onBatch(f);
+      case StreamDeltaFrame():
+        chat.applyDelta(f);
+      case CallFrame():
+        final r = await calls.handle(f);
+        await _sendQuiet(r);
+      case BlobChunkFrame():
+        blobs.onChunk(f);
+      default:
+        break;
+    }
+  }
+
+  Future<void> _requestSync(String? cursor) async {
+    final id = randomId('sync-');
+    _syncRequestId = id;
+    _initialSync = cursor == null;
+    await _sendQuiet(SyncRequestFrame(seq: 0, requestId: id, cursor: cursor));
+  }
+
+  Future<void> _onBatch(SyncBatchFrame b) async {
+    final mine = b.requestId != null && b.requestId == _syncRequestId;
+    final initial = mine && _initialSync;
+    final r = await chat.applyBatch(b);
+    if (mine && b.more) {
+      final id = randomId('sync-');
+      _syncRequestId = id;
+      await _sendQuiet(SyncRequestFrame(seq: 0, requestId: id, cursor: b.cursor));
+    } else if (mine) {
+      _syncRequestId = null;
+      _initialSync = false;
+    }
+    // One notification per conversation: its newest new message.
+    final latest = <String, Message>{};
+    for (final m in r.newMessages) {
+      latest[m.sessionId] = m;
+    }
+    for (final m in latest.values) {
+      final session = chat.session(m.sessionId);
+      final character = session == null ? null : chat.character(session.characterRef);
+      final name = character?.name ?? session?.title ?? 'New message';
+      final avatar = character?.avatar;
+      final path = avatar == null ? null : (await blobs.get(avatar, timeout: const Duration(seconds: 3)))?.path;
+      final n = noticeFor(
+        m,
+        characterName: name,
+        visibleSessionId: _presence.visibleSession,
+        appInForeground: _presence.foreground,
+        initialSync: initial,
+        avatarPath: path,
+      );
+      if (n != null) await _safe(() => notifier.showMessage(n), null);
+    }
+  }
+
+  Future<bool> _requestBlob(String id, int offset) async {
+    try {
+      await _sendQuiet(BlobRequestFrame(seq: 0, id: id, offset: offset == 0 ? null : offset), rethrowOffline: true);
+      return true;
+    } on NotOnlineException {
+      return false;
+    }
+  }
+
+  Future<String?> _avatarPathForRef(String ref) async {
+    final a = chat.character(ref)?.avatar;
+    if (a == null) return null;
+    return (await blobs.get(a, timeout: const Duration(seconds: 3)))?.path;
+  }
+
+  /// Sends an ephemeral frame if online; drops it otherwise.
+  Future<void> _sendQuiet(Frame f, {bool rethrowOffline = false}) async {
+    final c = _conn;
+    if (c == null || !c.online) {
+      if (rethrowOffline) throw NotOnlineException();
+      return;
+    }
+    try {
+      await c.send(f);
+    } on NotOnlineException {
+      if (rethrowOffline) rethrow;
+    }
+  }
+
+  /// Queues a reliable frame: it goes out now if online, else on the next connection.
+  Future<void> _sendReliable(Frame f) async {
+    final c = _conn;
+    if (c != null) {
+      await c.send(f);
+    } else if (_pairing != null) {
+      _outbox.send(f);
+      await docs.write(_outboxDoc, _outbox.state().toJson());
+    }
+    notifyListeners();
+  }
+
+  // ---- What the UI does ----
+
+  /// Sends a message typed on the phone. It shows as pending until a sync brings it back.
+  Future<void> sendText(String sessionId, String text) async {
+    final t = text.trim();
+    if (t.isEmpty || _pairing == null) return;
+    final id = randomId('cm-');
+    await chat.addPending(PendingSend(clientMessageId: id, sessionId: sessionId, text: t, createdAt: _now()));
+    await _sendReliable(SendFrame(seq: 0, sessionId: sessionId, clientMessageId: id, text: t));
+  }
+
+  Future<void> sendEvent(EventData data) async {
+    if (_pairing == null) return;
+    await _sendReliable(EventFrame(seq: 0, id: randomId('ev-'), data: data, at: _now()));
+  }
+
+  Future<void> pressButton(String messageId, String buttonId) =>
+      sendEvent(ButtonEventData(messageId: messageId, buttonId: buttonId));
+
+  /// Stop: always delivered, queued while offline.
+  Future<void> safeStop(SafeStopSource source) => sendEvent(SafeStopEventData(source: source));
+
+  void _onTap(NoticeTap t) {
+    switch (t) {
+      case OpenSession(:final sessionId):
+        _navigation.add(sessionId);
+      case DesktopAction():
+        unawaited(sendEvent(t.event));
+      case OpenDesktopNotice():
+        break;
+    }
+  }
+
+  /// Taps on desktop notification actions that came in while the app was not running.
+  Future<void> deliverQueuedTaps(List<NoticeTap> taps) async {
+    for (final t in taps) {
+      _onTap(t);
+    }
+  }
+
+  void _onDeviceEvent(DeviceEvent e) {
+    switch (e) {
+      case ScreenChanged(:final on):
+        _updatePresence(_presence.copyWith(screenOn: on));
+      case BatteryChanged(:final battery):
+        _updatePresence(_presence.copyWith(battery: battery));
+      case StopPressed(:final source):
+        unawaited(safeStop(source));
+    }
+  }
+
+  // ---- Presence ----
+
+  void setForeground(bool fg) {
+    final was = _presence.foreground;
+    _updatePresence(_presence.copyWith(foreground: fg));
+    if (!fg || was) return;
+    kick();
+    // The desktop skips stream.delta while the phone is in the background: catch up.
+    if (online && _syncRequestId == null) unawaited(_requestSync(chat.cursor));
+  }
+
+  void setVisibleChat(String? sessionId) {
+    _updatePresence(_presence.copyWith(chatVisible: () => sessionId));
+    if (sessionId != null && _presence.foreground) unawaited(_safe(() => notifier.cancelSession(sessionId), null));
+  }
+
+  void _updatePresence(Presence next) {
+    final old = _presence;
+    _presence = next;
+    if (online) {
+      unawaited(_sendPresence());
+    } else if (_pairing != null && !_offlinePresenceQueued && next.visiblyDiffersFrom(old)) {
+      // A change while offline still reaches the desktop, late, as an event (once per offline
+      // spell; the live frame after welcome carries the latest state).
+      _offlinePresenceQueued = true;
+      unawaited(sendEvent(next.toEvent()));
+    }
+  }
+
+  Future<void> _sendPresence({bool force = false}) async {
+    final sent = _sentPresence;
+    if (!force && sent != null && !_presence.differsFrom(sent)) return;
+    _sentPresence = _presence;
+    await _sendQuiet(_presence.toFrame());
+  }
+
+  // ---- Settings ----
+
+  Future<void> setServiceEnabled(bool on) async {
+    await settings.update(serviceEnabled: on);
+    await _applyService();
+  }
+
+  Future<void> setDesktopNotifications(bool on) => settings.update(desktopNotifications: on);
+
+  Future<void> _applyService() async {
+    final on = _pairing != null && settings.serviceEnabled;
+    await _safe(() => device.setServiceRunning(on), null);
+    if (on) await _safe(() => device.setServiceStatus(online ? 'Connected' : 'Connecting…'), null);
+  }
+
+  @override
+  void dispose() {
+    for (final s in _subs) {
+      unawaited(s.cancel());
+    }
+    unawaited(_conn?.stop());
+    unawaited(_navigation.close());
+    unawaited(blobs.close());
+    super.dispose();
+  }
+}

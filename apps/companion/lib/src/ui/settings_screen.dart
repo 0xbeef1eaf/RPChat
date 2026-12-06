@@ -1,0 +1,95 @@
+import 'package:local_auth/local_auth.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'common.dart';
+
+class SettingsScreen extends StatelessWidget {
+  const SettingsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final core = CompanionScope.of(context);
+    return Scaffold(
+      appBar: companionAppBar(context, title: const Text('Settings')),
+      body: ListenableBuilder(
+        listenable: Listenable.merge([core, core.settings]),
+        builder: (context, _) {
+          final s = core.settings;
+          return ListView(children: [
+            SwitchListTile(
+              key: const Key('setting-service'),
+              title: const Text('Stay connected in the background'),
+              subtitle: const Text('Keeps a quiet "Connected" notification so messages arrive while the app is closed.'),
+              value: s.serviceEnabled,
+              onChanged: core.setServiceEnabled,
+            ),
+            SwitchListTile(
+              key: const Key('setting-desktop-notifications'),
+              title: const Text('Notifications from the desktop'),
+              subtitle: const Text('Characters can send notifications with buttons to this phone.'),
+              value: s.desktopNotifications,
+              onChanged: core.setDesktopNotifications,
+            ),
+            SwitchListTile(
+              key: const Key('setting-lock'),
+              title: const Text('App lock'),
+              subtitle: const Text('Ask for your fingerprint, face or phone PIN when the app opens.'),
+              value: s.appLock,
+              onChanged: (on) async {
+                final messenger = ScaffoldMessenger.of(context);
+                if (on) {
+                  final auth = LocalAuthentication();
+                  final ok = await auth.isDeviceSupported() &&
+                      await auth.authenticate(localizedReason: 'Confirm to turn on the app lock');
+                  if (!ok) {
+                    messenger.showSnackBar(const SnackBar(content: Text('Set a screen lock on the phone first.')));
+                    return;
+                  }
+                }
+                await s.update(appLock: on);
+              },
+            ),
+            const Divider(),
+            ListTile(
+              title: const Text('Desktop'),
+              subtitle: Text(core.pairing?.name ?? 'Not paired'),
+            ),
+            ListTile(
+              title: const Text('Waiting to send'),
+              subtitle: Text('${core.queuedCount}'),
+            ),
+            ListTile(
+              title: const Text('This phone'),
+              subtitle: Text(core.identity.deviceId),
+            ),
+            if (core.paired)
+              ListTile(
+                key: const Key('unpair'),
+                leading: Icon(Icons.link_off, color: Theme.of(context).colorScheme.error),
+                title: const Text('Unpair'),
+                subtitle: const Text('Forget the desktop and delete the chats on this phone.'),
+                onTap: () async {
+                  final nav = Navigator.of(context);
+                  final yes = await showDialog<bool>(
+                    context: context,
+                    builder: (c) => AlertDialog(
+                      title: const Text('Unpair this phone?'),
+                      content: const Text('Chats on this phone are deleted. Revoke the phone on the desktop too.'),
+                      actions: [
+                        TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+                        TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Unpair')),
+                      ],
+                    ),
+                  );
+                  if (yes == true) {
+                    await core.unpair();
+                    nav.popUntil((r) => r.isFirst);
+                  }
+                },
+              ),
+          ]);
+        },
+      ),
+    );
+  }
+}

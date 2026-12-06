@@ -1,0 +1,255 @@
+/// The synced chats: characters (from welcome), sessions and messages (from sync.batch), live
+/// streams (stream.delta) and messages typed here that the desktop has not synced back yet.
+/// Persisted in the [DocStore] so the app opens offline.
+library;
+
+import 'package:flutter/foundation.dart';
+import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
+
+import '../core/ids.dart';
+import '../store/store.dart';
+
+/// A message typed on the phone, until it shows up in a sync.
+class PendingSend {
+  PendingSend({required this.clientMessageId, required this.sessionId, required this.text, required this.createdAt, this.delivered = false});
+
+  final String clientMessageId;
+  final String sessionId;
+  final String text;
+  final int createdAt;
+
+  /// The desktop acked the `send` frame.
+  bool delivered;
+
+  Map<String, Object?> toJson() =>
+      {'clientMessageId': clientMessageId, 'sessionId': sessionId, 'text': text, 'createdAt': createdAt, 'delivered': delivered};
+
+  factory PendingSend.fromJson(Map<String, Object?> j) => PendingSend(
+        clientMessageId: j['clientMessageId']! as String,
+        sessionId: j['sessionId']! as String,
+        text: j['text']! as String,
+        createdAt: j['createdAt']! as int,
+        delivered: j['delivered'] as bool? ?? false,
+      );
+}
+
+/// What a sync.batch changed.
+class BatchResult {
+  BatchResult(this.newMessages);
+
+  /// Messages this phone had not seen before, in batch order.
+  final List<Message> newMessages;
+}
+
+class ChatModel extends ChangeNotifier {
+  ChatModel(this._store);
+
+  final DocStore _store;
+
+  List<Character> _characters = const [];
+  final Map<String, Session> _sessions = {};
+  final Map<String, List<Message>> _messages = {};
+  final Map<String, String> _streams = {}; // messageId → text so far
+  final Map<String, String> _streamSession = {}; // messageId → sessionId
+  final List<PendingSend> _pending = [];
+  String? _cursor;
+  String? _desktopName;
+
+  static const _indexDoc = 'chat-index';
+  static const _pendingDoc = 'pending-sends';
+  static String _msgDoc(String sessionId) => 'msgs-${fileKey(sessionId)}';
+
+  /// At most this many messages are kept per session on the phone.
+  static const keepPerSession = 2000;
+
+  List<Character> get characters => _characters;
+  String? get cursor => _cursor;
+  String? get desktopName => _desktopName;
+
+  Character? character(String ref) {
+    for (final c in _characters) {
+      if (c.ref == ref) return c;
+    }
+    return null;
+  }
+
+  Session? session(String id) => _sessions[id];
+
+  /// A character's sessions, newest first.
+  List<Session> sessionsOf(String ref) =>
+      _sessions.values.where((s) => s.characterRef == ref).toList()..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+
+  /// Every character the desktop sent, plus any that only appear through a session.
+  List<String> get characterRefs {
+    final refs = [for (final c in _characters) c.ref];
+    for (final s in _sessions.values) {
+      if (!refs.contains(s.characterRef)) refs.add(s.characterRef);
+    }
+    return refs;
+  }
+
+  List<Message> messages(String sessionId) => List.unmodifiable(_messages[sessionId] ?? const []);
+
+  Message? message(String sessionId, String id) {
+    for (final m in _messages[sessionId] ?? const <Message>[]) {
+      if (m.id == id) return m;
+    }
+    return null;
+  }
+
+  /// Streams in progress for a session: messageId → text so far.
+  Map<String, String> streams(String sessionId) =>
+      {for (final e in _streams.entries) if (_streamSession[e.key] == sessionId) e.key: e.value};
+
+  List<PendingSend> get allPending => List.unmodifiable(_pending);
+
+  List<PendingSend> pending(String sessionId) => _pending.where((p) => p.sessionId == sessionId).toList();
+
+  Future<void> load() async {
+    final idx = await _store.read(_indexDoc);
+    if (idx is Map) {
+      try {
+        _characters = [for (final c in (idx['characters'] as List? ?? const [])) Character.fromJson(c)];
+        for (final s in (idx['sessions'] as List? ?? const [])) {
+          final session = Session.fromJson(s);
+          _sessions[session.id] = session;
+        }
+        _cursor = idx['cursor'] as String?;
+        _desktopName = idx['desktopName'] as String?;
+      } on Object {
+        _characters = const [];
+        _sessions.clear();
+        _cursor = null;
+      }
+    }
+    for (final id in _sessions.keys) {
+      final m = await _store.read(_msgDoc(id));
+      if (m is List) {
+        try {
+          _messages[id] = [for (final e in m) Message.fromJson(e)];
+        } on Object {
+          _messages.remove(id);
+        }
+      }
+    }
+    final p = await _store.read(_pendingDoc);
+    if (p is List) {
+      _pending
+        ..clear()
+        ..addAll([for (final e in p) PendingSend.fromJson((e as Map).cast<String, Object?>())]);
+    }
+    notifyListeners();
+  }
+
+  Future<void> _saveIndex() => _store.write(_indexDoc, {
+        'characters': [for (final c in _characters) c.toJson()],
+        'sessions': [for (final s in _sessions.values) s.toJson()],
+        'cursor': _cursor,
+        'desktopName': _desktopName,
+      });
+
+  Future<void> _savePending() => _store.write(_pendingDoc, [for (final p in _pending) p.toJson()]);
+
+  Future<void> applyWelcome(WelcomeFrame w) async {
+    _characters = w.characters;
+    _desktopName = w.name;
+    await _saveIndex();
+    notifyListeners();
+  }
+
+  /// Merges a batch. Returns the messages that are new to this phone.
+  Future<BatchResult> applyBatch(SyncBatchFrame b) async {
+    final touched = <String>{};
+    final fresh = <Message>[];
+    for (final s in b.sessions) {
+      _sessions[s.id] = s;
+    }
+    final removed = b.removedMessageIds?.toSet() ?? const <String>{};
+    if (removed.isNotEmpty) {
+      for (final e in _messages.entries) {
+        final before = e.value.length;
+        e.value.removeWhere((m) => removed.contains(m.id));
+        if (e.value.length != before) touched.add(e.key);
+      }
+    }
+    for (final m in b.messages) {
+      final list = _messages.putIfAbsent(m.sessionId, () => []);
+      final i = list.indexWhere((x) => x.id == m.id);
+      if (i >= 0) {
+        list[i] = m;
+      } else {
+        list.add(m);
+        fresh.add(m);
+      }
+      touched.add(m.sessionId);
+      if (_streams.remove(m.id) != null) _streamSession.remove(m.id);
+      _resolvePending(m);
+    }
+    for (final id in touched) {
+      final list = _messages[id]!..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+      if (list.length > keepPerSession) list.removeRange(0, list.length - keepPerSession);
+      await _store.write(_msgDoc(id), [for (final m in list) m.toJson()]);
+    }
+    _cursor = b.cursor;
+    await _saveIndex();
+    await _savePending();
+    notifyListeners();
+    return BatchResult(fresh);
+  }
+
+  /// A synced user message that came from this phone's `send` carries its clientMessageId and
+  /// replaces the pending copy.
+  void _resolvePending(Message m) {
+    final id = m.clientMessageId;
+    if (id != null) _pending.removeWhere((p) => p.clientMessageId == id);
+  }
+
+  void applyDelta(StreamDeltaFrame d) {
+    if (message(d.sessionId, d.messageId) != null) return;
+    _streams[d.messageId] = (_streams[d.messageId] ?? '') + d.delta;
+    _streamSession[d.messageId] = d.sessionId;
+    notifyListeners();
+  }
+
+  /// Streams die with the connection; the next sync brings the finished message.
+  void clearStreams() {
+    if (_streams.isEmpty) return;
+    _streams.clear();
+    _streamSession.clear();
+    notifyListeners();
+  }
+
+  Future<void> addPending(PendingSend p) async {
+    _pending.add(p);
+    await _savePending();
+    notifyListeners();
+  }
+
+  /// The desktop acked these sends.
+  Future<void> markDelivered(Iterable<String> clientMessageIds) async {
+    final ids = clientMessageIds.toSet();
+    var changed = false;
+    for (final p in _pending) {
+      if (!p.delivered && ids.contains(p.clientMessageId)) {
+        p.delivered = true;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    await _savePending();
+    notifyListeners();
+  }
+
+  /// Forgets everything (unpairing).
+  Future<void> clear() async {
+    _characters = const [];
+    _sessions.clear();
+    _messages.clear();
+    _streams.clear();
+    _streamSession.clear();
+    _pending.clear();
+    _cursor = null;
+    _desktopName = null;
+    notifyListeners();
+  }
+}

@@ -1,0 +1,189 @@
+name: Companion
+
+# The phone companion (apps/companion): analyze, test and build a release APK whenever the app or
+# the protocol it speaks changes.
+#
+# - Signing: with the repository secrets (COMPANION_KEYSTORE_BASE64, a PKCS12 keystore in base64,
+#   COMPANION_KEYSTORE_PASSWORD, COMPANION_KEY_PASSWORD, COMPANION_KEY_ALIAS) the APK is signed with
+#   the companion release key. Without them (pull requests from forks) Gradle falls back to the
+#   debug key, so the build still runs but the APK cannot update an installed release.
+# - Publishing: pushes to main attach the APK to a prerelease tagged companion-v<version>. It is a
+#   prerelease, never "latest", because the desktop's in-app updater follows the latest full
+#   release; Obtainium follows the companion with "include prereleases" and the tag filter
+#   ^companion-v. Pull requests only upload the APK as a workflow artifact.
+# - Versions: 0.1.<N>, N = commits on main, like the desktop's; N is also the Android versionCode,
+#   so every build installs over the previous one.
+on:
+  pull_request:
+    paths:
+      - apps/companion/**
+      - packages/companion-protocol/**
+      - .github/workflows/companion.yml
+  push:
+    branches: [main]
+    paths:
+      - apps/companion/**
+      - packages/companion-protocol/**
+      - .github/workflows/companion.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: companion-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Pinned Flutter release and the sha256 Google publishes for it in releases_linux.json.
+  FLUTTER_VERSION: 3.50.1
+  FLUTTER_SHA256: 4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678
+
+jobs:
+  build:
+    name: Analyze, test and build the APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      apk: ${{ steps.collect.outputs.apk }}
+      signed: ${{ steps.sign.outputs.signed }}
+    defaults:
+      run:
+        working-directory: apps/companion
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Cache the Flutter SDK, pub and Gradle
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/flutter
+            ~/.pub-cache
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-companion-${{ env.FLUTTER_VERSION }}-${{ hashFiles('apps/companion/pubspec.lock', 'apps/companion/android/**/*.kts') }}
+          restore-keys: |
+            ${{ runner.os }}-companion-${{ env.FLUTTER_VERSION }}-
+      # Third-party setup actions are not allowed in this repository: fetch the pinned tarball
+      # and check it against the pinned sha256.
+      - name: Install Flutter ${{ env.FLUTTER_VERSION }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          if [ ! -x flutter/bin/flutter ]; then
+            url="https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz"
+            curl -fsSL --retry 3 -o flutter.tar.xz "$url"
+            echo "${FLUTTER_SHA256}  flutter.tar.xz" | sha256sum -c -
+            tar -xJf flutter.tar.xz
+            rm flutter.tar.xz
+          fi
+          # The cached tree belongs to this runner user; git refuses it otherwise.
+          git config --global --add safe.directory "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Flutter setup
+        run: |
+          flutter --disable-analytics
+          flutter config --no-cli-animations
+          flutter --version
+      # The runner has the Android SDK; the plugins need compile SDK 37.
+      - name: Android SDK platform 37
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager" "platforms;android-37.0" > /dev/null || echo "::warning::sdkmanager could not install android-37.0; Gradle will try"
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+      - id: v
+        name: Version
+        run: |
+          n="$(git rev-list --count HEAD)"
+          echo "number=$n" >> "$GITHUB_OUTPUT"
+          echo "version=0.1.$n" >> "$GITHUB_OUTPUT"
+      - id: sign
+        name: Release key (when the secrets are available)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.COMPANION_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.COMPANION_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.COMPANION_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.COMPANION_KEY_ALIAS }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "No signing secrets (a fork's pull request): the APK is signed with the debug key."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          umask 077
+          ks="$RUNNER_TEMP/companion-release.p12"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$ks"
+          {
+            echo "storeFile=$ks"
+            echo "storeType=PKCS12"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyPassword=$KEY_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+          } > android/key.properties
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+      # One APK for phones (arm64 and 32-bit arm); x86 is only for emulators.
+      - name: Build the release APK
+        run: >-
+          flutter build apk --release --target-platform android-arm,android-arm64
+          --build-name=${{ steps.v.outputs.version }} --build-number=${{ steps.v.outputs.number }}
+      - name: Remove the key
+        if: always()
+        run: rm -f android/key.properties "$RUNNER_TEMP/companion-release.p12"
+      - id: collect
+        name: Check the signature and collect the APK
+        run: |
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner"
+          name="companion-${{ steps.v.outputs.version }}.apk"
+          mkdir -p "$RUNNER_TEMP/out"
+          cp build/app/outputs/flutter-apk/app-release.apk "$RUNNER_TEMP/out/$name"
+          "$apksigner" verify --print-certs "$RUNNER_TEMP/out/$name" | tee "$RUNNER_TEMP/certs.txt"
+          if [ "${{ steps.sign.outputs.signed }}" = true ] && grep -q "CN=Android Debug" "$RUNNER_TEMP/certs.txt"; then
+            echo "::error::the release key was configured but the APK is signed with the debug key"; exit 1
+          fi
+          (cd "$RUNNER_TEMP/out" && sha256sum "$name" > "$name.sha256" && cat "$name.sha256")
+          echo "apk=$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: companion-apk
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish the prerelease
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build.outputs.signed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: companion-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: companion-apk
+          path: out
+      - uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
+        with:
+          tag_name: companion-v${{ needs.build.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: Companion ${{ needs.build.outputs.version }}
+          prerelease: true
+          make_latest: false
+          files: out/*
+          body: |
+            The phone companion for Android, built from `${{ github.sha }}`.
+
+            - Install `${{ needs.build.outputs.apk }}` (sideload, or follow this repository in Obtainium with "include prereleases" and the tag filter `^companion-v`).
+            - Signed with the companion release key, so it installs over earlier companion builds.
+            - The `.sha256` file holds the APK's checksum.

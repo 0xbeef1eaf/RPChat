@@ -1,0 +1,22 @@
+package app.rpchat.companion
+
+import android.content.Context
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.FlutterEngineCache
+import io.flutter.embedding.engine.dart.DartExecutor
+
+/** The one Flutter engine of the process, running `main()` from lib/main.dart. */
+object CompanionEngine {
+    const val ID = "main"
+
+    @Synchronized
+    fun ensure(context: Context): FlutterEngine {
+        FlutterEngineCache.getInstance().get(ID)?.let { return it }
+        val app = context.applicationContext
+        val engine = FlutterEngine(app)
+        DeviceChannel.attach(app, engine.dartExecutor.binaryMessenger)
+        engine.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
+        FlutterEngineCache.getInstance().put(ID, engine)
+        return engine
+    }
+}
