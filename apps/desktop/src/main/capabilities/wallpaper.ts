@@ -22,6 +22,21 @@ export interface WallpaperHandlerDeps {
   /** Persist a wallpaper path read before the first `set` (only called while `restoreFile()` is empty). */
   remember?(file: string): Promise<void>;
   logger?: Pick<Console, 'info' | 'warn'>;
+  /**
+   * `{ device: "phone" }`: the paired phone's wallpaper through the companion
+   * (`wallpaper.set` / `wallpaper.restore`). Rejects with `device-offline` when it is not connected.
+   */
+  phone?: {
+    set(device: string, packId: string, asset: string, screen: 'home' | 'lock' | 'both'): Promise<unknown>;
+    restore(device: string): Promise<{ restored?: Record<string, string> } | unknown>;
+  };
+}
+
+/** `options.device`: undefined (or "desktop") for the desktop, else "phone" or a device id or name. */
+function deviceOf(v: unknown): string | undefined {
+  if (v === undefined || v === null || v === 'desktop') return undefined;
+  if (typeof v !== 'string' || !v.trim() || v.length > 128) throw new RpError('INVALID_ARGUMENT', 'device must be "phone", "desktop" or a paired device id');
+  return v.trim();
 }
 
 /**
@@ -58,8 +73,11 @@ export class WallpaperHandler implements CapabilityHandler {
     switch (method) {
       case 'set':
         return this.set(context, args[0], args[1]);
-      case 'restore':
+      case 'restore': {
+        const device = deviceOf(args[0] && typeof args[0] === 'object' && !Array.isArray(args[0]) ? (args[0] as Record<string, unknown>)['device'] : undefined);
+        if (device) return this.phoneRestore(device);
         return this.restore();
+      }
       case 'current':
         return { asset: this.current };
       default:
@@ -67,11 +85,28 @@ export class WallpaperHandler implements CapabilityHandler {
     }
   }
 
-  private async set(context: ActionContext, assetArg: unknown, optionsArg: unknown): Promise<{ asset: string }> {
+  private phoneOf(): NonNullable<WallpaperHandlerDeps['phone']> {
+    if (!this.deps.phone) throw new RpError('CAPABILITY_FAILED', 'No phone companion in this app', { reason: 'no-device' });
+    return this.deps.phone;
+  }
+
+  private async phoneRestore(device: string): Promise<boolean> {
+    const r = (await this.phoneOf().restore(device)) as { restored?: Record<string, string> } | undefined;
+    return Object.keys(r?.restored ?? {}).length > 0;
+  }
+
+  private async set(context: ActionContext, assetArg: unknown, optionsArg: unknown): Promise<{ asset: string; device?: string; screen?: string }> {
     if (typeof assetArg !== 'string' || assetArg.length === 0) throw new RpError('INVALID_ARGUMENT', 'asset must be a pack-relative path');
     const pack = this.deps.packs.getLoaded(context.packId);
     const file = resolveAssetPath(pack.root, assetArg);
-    const options = optionsArg && typeof optionsArg === 'object' ? (optionsArg as { monitor?: MonitorSelector }) : {};
+    const options = optionsArg && typeof optionsArg === 'object' ? (optionsArg as { monitor?: MonitorSelector; device?: unknown; screen?: unknown }) : {};
+    const device = deviceOf(options.device);
+    if (device) {
+      const screen = options.screen ?? 'home';
+      if (screen !== 'home' && screen !== 'lock' && screen !== 'both') throw new RpError('INVALID_ARGUMENT', 'screen must be "home", "lock" or "both"');
+      await this.phoneOf().set(device, context.packId, assetArg, screen);
+      return { asset: assetArg, device, screen };
+    }
     let monitor = '';
     if (options.monitor !== undefined && options.monitor !== null) {
       try {

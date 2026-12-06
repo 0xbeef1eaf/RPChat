@@ -7,6 +7,7 @@ import 'package:companion/src/core/companion.dart';
 import 'package:companion/src/device/device_bridge.dart';
 import 'package:companion/src/location/location_service.dart';
 import 'package:companion/src/health/health_source.dart';
+import 'package:companion/src/device/phone_actions.dart';
 import 'package:companion/src/notify/notices.dart';
 import 'package:companion/src/pairing/pairing.dart';
 import 'package:companion/src/protocol/connection.dart';
@@ -77,6 +78,81 @@ class FakeDevice implements DeviceBridge {
   Future<void> pushDone({required bool synced, required bool shown}) async => pushDones.add((synced: synced, shown: shown));
 }
 
+/// The Kotlin side of the phone actions, recorded.
+class FakePhone implements PhoneActions {
+  PhoneCaps capsNow = const PhoneCaps(
+      hasVibrator: true, amplitudeControl: true, policyAccess: true, canDrawOverlays: true, exactAlarms: true, wallpaper: true);
+  final List<(List<int>, List<int>)> vibrations = [];
+  int cancelledVibrations = 0;
+  final Map<int, (int, String)> alarms = {};
+  int silenced = 0;
+  int filter = InterruptionFilter.all;
+  final List<int> filters = [];
+  final List<(String, String)> wallpapers = [];
+  final Map<String, String> wallpaperOf = {'home': 'original-home', 'lock': 'original-lock'};
+  final Map<String, String> saved = {};
+  bool canSaveWallpaper = true;
+  final List<String> restored = [];
+  bool calling = false;
+  final List<Map<String, Object?>> overlays = [];
+  int hidden = 0;
+
+  @override
+  Future<PhoneCaps> caps() async => capsNow;
+  @override
+  Future<void> vibrate(List<int> timings, List<int> amplitudes) async => vibrations.add((timings, amplitudes));
+  @override
+  Future<void> cancelVibration() async => cancelledVibrations++;
+  @override
+  Future<void> setAlarm({required int id, required int atMs, required String label}) async => alarms[id] = (atMs, label);
+  @override
+  Future<void> cancelAlarm(int id) async => alarms.remove(id);
+  @override
+  Future<void> silenceAlarm() async => silenced++;
+  @override
+  Future<int> interruptionFilter() async => filter;
+  @override
+  Future<void> setInterruptionFilter(int f) async {
+    filter = f;
+    filters.add(f);
+  }
+
+  @override
+  Future<void> openPolicySettings() async {}
+  @override
+  Future<void> openOverlaySettings() async {}
+  @override
+  Future<bool> saveWallpaper(String screen) async {
+    if (!canSaveWallpaper) return false;
+    saved[screen] = wallpaperOf[screen]!;
+    return true;
+  }
+
+  @override
+  Future<void> setWallpaper(String path, String screen) async {
+    wallpapers.add((path, screen));
+    for (final s in screen == 'both' ? ['home', 'lock'] : [screen]) {
+      wallpaperOf[s] = path;
+    }
+  }
+
+  @override
+  Future<String> restoreWallpaper(String screen) async {
+    restored.add(screen);
+    final s = saved.remove(screen);
+    wallpaperOf[screen] = s ?? 'default';
+    return s == null ? 'default' : 'saved';
+  }
+
+  @override
+  Future<bool> inCall() async => calling;
+  @override
+  Future<void> showOverlay({String? imagePath, String? text, required int durationMs, required double opacity}) async =>
+      overlays.add({'imagePath': imagePath, 'text': text, 'durationMs': durationMs, 'opacity': opacity});
+  @override
+  Future<void> hideOverlay() async => hidden++;
+}
+
 const testTimings = ConnectionTimings(
   connectTimeout: Duration(seconds: 2),
   handshakeTimeout: Duration(seconds: 2),
@@ -89,7 +165,7 @@ const testTimings = ConnectionTimings(
 
 /// A [Companion] wired to fakes and an in-memory desktop.
 class Harness {
-  Harness._(this.desktop, this.secrets, this.docs, this.notifier, this.device, this.core, this.tmp);
+  Harness._(this.desktop, this.secrets, this.docs, this.notifier, this.device, this.core, this.tmp, this.phone);
 
   final FakeDesktop desktop;
   final MemorySecretStore secrets;
@@ -98,6 +174,7 @@ class Harness {
   final FakeDevice device;
   final Companion core;
   final Directory tmp;
+  final FakePhone phone;
 
   static Future<Harness> create({
     bool paired = true,
@@ -129,7 +206,9 @@ class Harness {
       dev.platform = Platform.ios;
       dev.push = iosPush;
     }
+    final phone = FakePhone();
     final core = Companion(
+      phone: phone,
       secrets: s,
       docs: docStore,
       blobs: BlobCache(Directory('${tmp.path}/blobs')),
@@ -141,7 +220,7 @@ class Harness {
       timings: testTimings,
       location: location?.call(docStore),
     );
-    return Harness._(d, s, docStore, n, dev, core, tmp);
+    return Harness._(d, s, docStore, n, dev, core, tmp, phone);
   }
 
   Future<void> online() async {

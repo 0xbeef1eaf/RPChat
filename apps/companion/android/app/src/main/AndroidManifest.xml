@@ -26,6 +26,18 @@
          only when the user turns it on in the Calendar screen. -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <!-- Acting on the phone itself; each ability also has its own switch in the app, off by default.
+         Do Not Disturb (access granted by the user in the system settings): -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- One-off alarms: USE_EXACT_ALARM on Android 13+, SCHEDULE_EXACT_ALARM before (granted there). -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <!-- Overlays ("display over other apps", granted by the user in the system settings). -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Vibration patterns and notification alerts. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Changing the wallpaper. -->
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <!-- Merged from plugins: CAMERA (mobile_scanner, QR pairing only) and USE_BIOMETRIC
          (local_auth, the optional app lock). -->
 
@@ -93,6 +105,7 @@
         <!-- Geofence crossings from the Geofencing API (a PendingIntent of this app only). -->
         <receiver android:name=".GeofenceReceiver" android:exported="false" />
         <receiver android:name=".ActivityTransitionReceiver" android:exported="false" />
+        <receiver android:name=".AlarmReceiver" android:exported="false" />
 
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>

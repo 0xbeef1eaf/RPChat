@@ -9,11 +9,19 @@ export const phoneModule: CapabilityModuleSpec = {
   id: 'phone',
   version: '1.0.0',
   title: 'Phone',
-  summary: "Things only the user's paired phone (the rpchat companion app) can do: health data (steps and workouts).",
+  summary: "Things only the user's paired phone (the rpchat companion app) can do: health data (steps and workouts), vibration patterns, one-off alarms, Do Not Disturb, short overlays.",
   permission: 'pack',
   apiTypeName: 'PhoneApi',
   typings: `/** Which paired phone: "phone" (the default: the one seen most recently) or a device id or name from sdk.presence.status().devices. */
 type PhoneDevice = "phone" | string;
+
+/** One step of a phone vibration pattern: the same shape as sdk.toys.pattern steps. */
+interface PhoneVibrateStep {
+  /** 0..1 (0 = off). Phones without strength control play any non-zero step at full strength. */
+  strength: number;
+  /** How long to hold it, ms (at least 50). */
+  durationMs: number;
+}
 
 /** Steps and workouts from the phone's Health Connect (from sdk.phone.health()). */
 interface PhoneHealth {
@@ -39,6 +47,9 @@ interface PhoneHealth {
  * details { reason: "device-offline", lastSeen }: nothing is queued. Check
  * sdk.presence.status().devices first when it matters. An ability the user has not switched on in
  * the app fails with PERMISSION_DENIED.
+ *
+ * Actions (vibrate, alarm, focus, flash) are refused while the phone thinks the user is driving:
+ * PERMISSION_DENIED, details.reason "driving". The user's Stop button undoes all of them at once.
  */
 interface PhoneApi {
   /**
@@ -51,12 +62,56 @@ interface PhoneApi {
    * @example const h = await sdk.phone.health({ since: new Date(Date.now() - 86400000).toISOString(), kinds: ["steps"] }); return h.steps?.total;
    */
   health(opts: { since: string | number; kinds?: Array<"steps" | "workouts">; device?: PhoneDevice }): Promise<PhoneHealth>;
+  /**
+   * Play a vibration pattern on the phone's own vibrator (the pulse code). Returns at once; the phone
+   * plays it. The phone cuts every run at the user's cap (60 s unless they changed it).
+   * @param steps 1..100 steps.
+   * @param opts repeat: true loops until the cap, a number plays that many times (default once).
+   * @returns durationMs: what really plays; clamped: true when the cap shortened it; amplitude: whether
+   *   strengths are honoured. hushed: true (nothing played) in the quiet window after Stop.
+   * @example await sdk.phone.vibrate([{ strength: 1, durationMs: 150 }, { strength: 0, durationMs: 150 }], { repeat: 2 });
+   */
+  vibrate(steps: PhoneVibrateStep[], opts?: { repeat?: boolean | number; device?: PhoneDevice }): Promise<{ durationMs: number; clamped: boolean; amplitude: boolean; device?: string; hushed?: true }>;
+  /** Stop a vibration still playing on the phone. */
+  stopVibrate(opts?: { device?: PhoneDevice }): Promise<{ stopped: boolean }>;
+  /**
+   * Set a one-off alarm on the phone, up to 7 days ahead. It rings from the companion app (with
+   * the label as its title), not the clock app. Keep the label discreet: it shows on the screen.
+   * @param opts at: when (ISO time or ms since the epoch); label: at most 40 characters.
+   * @returns The alarm id (for cancelAlarm) and when it rings (ms). hushed: true in the quiet window after Stop.
+   * @example await sdk.phone.alarm({ at: "2026-12-07T07:00:00+01:00", label: "Morning" });
+   */
+  alarm(opts: { at: string | number; label?: string; device?: PhoneDevice }): Promise<{ id: number; at: number; device?: string; hushed?: true }>;
+  /** Cancel an alarm set with alarm(). */
+  cancelAlarm(id: number, opts?: { device?: PhoneDevice }): Promise<{ cancelled: boolean }>;
+  /**
+   * Turn Do Not Disturb ("priority only") on for a while, or off again. It always ends on its own:
+   * after untilMs (default 1 hour, 1 minute to 12 hours) or when the user presses Stop. Turning it
+   * off only undoes a mode you turned on. Needs the Do Not Disturb access the user grants on the phone.
+   * @returns until: when it ends (ms), while on.
+   * @example await sdk.phone.focus({ on: true, untilMs: 45 * 60_000 });
+   */
+  focus(opts: { on: boolean; untilMs?: number; device?: PhoneDevice }): Promise<{ on: boolean; until?: number }>;
+  /**
+   * A short overlay above whatever is on the phone's screen: a pack image or a few words, for at
+   * most 5 seconds and at most 0.8 opacity. It never takes touches. Off by default on the phone, and
+   * also refused during a call (details.reason "on-call").
+   * @param content asset: a pack image; or text (at most 200 characters). durationMs: default 1500.
+   * @example await sdk.phone.flash({ text: "Good girl", durationMs: 800 });
+   */
+  flash(content: { asset?: AssetRef | string; text?: string; durationMs?: number; opacity?: number }, opts?: { device?: PhoneDevice }): Promise<{ durationMs: number; clamped: boolean; opacity: number; device?: string; hushed?: true }>;
 }`,
   docs: `Abilities of the user's paired phone (the rpchat companion app).
 
 - Every method fails fast when the phone is offline (\`CAPABILITY_FAILED\`, \`details.reason: "device-offline"\`). Nothing is queued.
 - Each ability is switched on in the app by the user. Off, it fails with \`PERMISSION_DENIED\`.
 - \`health\` reads steps and workouts only. It is private: use it for what the user agreed to (a step goal, a workout check-in), and do not repeat the numbers to anyone else.
+- **Safety lives on the phone.** It refuses everything while the user is driving (\`details.reason: "driving"\`), caps vibration time itself, and its Stop button stops vibration, takes overlays down, ends Do Not Disturb and puts the wallpaper back.
+- **After Stop** the host keeps you quiet for 15 minutes: \`vibrate\`, \`alarm\` and \`flash\` return \`{ hushed: true }\` and do nothing.
+- \`vibrate\` uses the same steps as \`sdk.toys.pattern\`, so the pulse code works on a toy or the phone alike.
+- \`alarm\` labels show on the phone's screen when it rings: keep them discreet.
+- \`flash\` is for private moments only. Check the user's situation before using it.
+- Wallpaper is \`sdk.wallpaper.set(asset, { device: "phone", screen })\`.
 
 \`\`\`ts
 const phone = (await sdk.presence.status()).devices.find((d) => d.online);
@@ -66,5 +121,11 @@ return { steps: h.steps?.total, workouts: h.workouts?.length };
 \`\`\``,
   methods: {
     health: { description: "Read the user's steps and workouts from their phone (Health Connect).", dangerous: true },
+    vibrate: { description: "Play a vibration pattern on the user's phone.", dangerous: true },
+    stopVibrate: { description: "Stop a vibration on the user's phone." },
+    alarm: { description: "Set a one-off alarm on the user's phone.", dangerous: true },
+    cancelAlarm: { description: 'Cancel an alarm set on the phone.' },
+    focus: { description: "Turn Do Not Disturb on or off on the user's phone.", dangerous: true },
+    flash: { description: "Show a short overlay above other apps on the user's phone.", dangerous: true },
   },
 };

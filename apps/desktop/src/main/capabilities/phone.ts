@@ -1,16 +1,24 @@
 /**
  * `sdk.phone`: abilities of the paired phone (docs/spec/companion.md §6.1), each one a
  * `CompanionGateway.call(device, ability, method, args)`. One case per method, so methods added
- * in parallel merge cleanly.
+ * in parallel merge cleanly. The phone checks everything again (its switches, its caps, driving);
+ * this side checks arguments, the hush after Stop, and shares pack images as one-use blobs.
  */
-import type { CapabilityHandler, Json } from '@rp/shared';
-import { RpError } from '@rp/shared';
+import type { ActionContext, CapabilityHandler, Json } from '@rp/shared';
+import { RpError, characterRef } from '@rp/shared';
 
 export interface PhoneHandlerDeps {
   /** `CompanionGateway.call`; rejects with `device-offline` when the phone is not connected. */
   call?: (device: string, ability: string, method: string, args: Record<string, unknown>, timeoutMs?: number) => Promise<unknown>;
   now?: () => number;
+  /** A pack image the phone may fetch for one call (`CompanionGateway.shareBlob`): `{ blob, device }` to call with. */
+  shareAsset?: (device: string, packId: string, asset: string) => { blob: string; device: string };
+  /** The quiet window after Stop: false makes vibrate, alarm and flash a no-op (`hushed: true`). */
+  allowNotify?: (characterRef: string) => boolean;
 }
+
+/** The gateway calls the handler needs, wired by the engine. */
+export type PhoneCalls = Required<Pick<PhoneHandlerDeps, 'call' | 'shareAsset'>>;
 
 export const HEALTH_MAX_DAYS = 30;
 export const HEALTH_KINDS = ['steps', 'workouts'] as const;
@@ -26,7 +34,7 @@ function optsOf(v: unknown): Record<string, unknown> {
 /** `opts.device`: "phone" (the default) or a device id or name. */
 export function phoneDevice(v: unknown): string {
   if (v === undefined || v === null) return 'phone';
-  if (typeof v !== 'string' || !v.trim() || v.length > 128) throw new RpError('INVALID_ARGUMENT', 'device must be "phone" or a paired device id or name');
+  if (typeof v !== 'string' || !v.trim() || v.length > 128 || v === 'desktop') throw new RpError('INVALID_ARGUMENT', 'device must be "phone" or a paired device id or name');
   return v.trim();
 }
 
@@ -84,6 +92,54 @@ export function cleanHealth(raw: unknown, since: number, kinds: string[]): Json 
   return out;
 }
 
+export const PHONE_STEP_MIN_MS = 50;
+export const PHONE_PATTERN_MAX_STEPS = 100;
+export const PHONE_ALARM_LABEL_MAX = 40;
+export const PHONE_FLASH_TEXT_MAX = 200;
+/** A wallpaper or overlay image travels by blob first: give the phone time to fetch it. */
+export const PHONE_BLOB_CALL_TIMEOUT_MS = 60_000;
+
+function obj(v: Json | undefined, what: string): Record<string, Json> {
+  if (v === undefined || v === null) return {};
+  if (typeof v !== 'object' || Array.isArray(v)) throw new RpError('INVALID_ARGUMENT', `${what} must be an object`);
+  return v;
+}
+
+function result(v: unknown, device: string): Json {
+  return (v && typeof v === 'object' && !Array.isArray(v) ? { ...(v as Record<string, Json>), device } : { value: (v ?? null) as Json, device }) as Json;
+}
+
+/** Steps checked like sdk.toys.pattern; the phone applies its own cap on top. */
+export function phoneSteps(raw: Json | undefined): Array<{ strength: number; durationMs: number }> {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > PHONE_PATTERN_MAX_STEPS) throw new RpError('INVALID_ARGUMENT', `steps must be an array of 1..${PHONE_PATTERN_MAX_STEPS} { strength, durationMs }`);
+  return raw.map((s, i) => {
+    const step = obj(s, `steps[${i}]`);
+    const strength = step['strength'];
+    const durationMs = step['durationMs'];
+    if (typeof strength !== 'number' || !Number.isFinite(strength) || strength < 0 || strength > 1) throw new RpError('INVALID_ARGUMENT', `steps[${i}].strength must be a number from 0 to 1`);
+    if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs <= 0) throw new RpError('INVALID_ARGUMENT', `steps[${i}].durationMs must be a positive number of milliseconds`);
+    return { strength, durationMs: Math.max(PHONE_STEP_MIN_MS, Math.round(durationMs)) };
+  });
+}
+
+/** `at` as ms since the epoch, from an ISO time or a number. */
+export function alarmTime(v: Json | undefined): number {
+  const ms = typeof v === 'number' ? v : typeof v === 'string' ? Date.parse(v) : NaN;
+  if (!Number.isFinite(ms)) throw new RpError('INVALID_ARGUMENT', 'at must be an ISO time or ms since the epoch');
+  return Math.round(ms);
+}
+
+/** An AssetRef (`{ path }`) or a pack-relative path; undefined when absent. */
+export function assetPath(v: Json | undefined): string | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v === 'string' && v.trim()) return v.trim();
+  if (typeof v === 'object' && !Array.isArray(v) && typeof v['path'] === 'string' && v['path'].trim()) {
+    if (v['source'] !== undefined && v['source'] !== 'pack') throw new RpError('INVALID_ARGUMENT', 'only pack assets can be sent to the phone');
+    return v['path'].trim();
+  }
+  throw new RpError('INVALID_ARGUMENT', 'asset must be an AssetRef or a pack-relative path');
+}
+
 export class PhoneHandler implements CapabilityHandler {
   readonly moduleId = 'phone';
 
@@ -94,7 +150,16 @@ export class PhoneHandler implements CapabilityHandler {
     return this.deps.call;
   }
 
-  async invoke(method: string, args: Json[]): Promise<Json | void> {
+  private share(device: string, packId: string, asset: string): { blob: string; device: string } {
+    if (!this.deps.shareAsset) throw new RpError('CAPABILITY_FAILED', 'No phone companion in this app', { reason: 'no-device' });
+    return this.deps.shareAsset(device, packId, asset);
+  }
+
+  private hushed(context: ActionContext | undefined): boolean {
+    return context !== undefined && this.deps.allowNotify !== undefined && !this.deps.allowNotify(characterRef(context.packId, context.characterId));
+  }
+
+  async invoke(method: string, args: Json[], context?: ActionContext): Promise<Json | void> {
     switch (method) {
       case 'health': {
         const opts = optsOf(args[0]);
@@ -103,6 +168,77 @@ export class PhoneHandler implements CapabilityHandler {
         const kinds = healthKinds(opts['kinds']);
         const value = await this.call(phoneDevice(opts['device']), 'health', 'read', { since: new Date(since).toISOString(), kinds }, HEALTH_TIMEOUT_MS);
         return cleanHealth(value, since, kinds);
+      }
+      case 'vibrate': {
+        const steps = phoneSteps(args[0]);
+        const opts = obj(args[1], 'opts');
+        const repeat = opts['repeat'];
+        if (!(repeat === undefined || repeat === null || typeof repeat === 'boolean' || (typeof repeat === 'number' && Number.isInteger(repeat) && repeat >= 1 && repeat <= 10_000))) {
+          throw new RpError('INVALID_ARGUMENT', 'repeat must be true, false or a whole number of plays from 1');
+        }
+        const device = phoneDevice(opts['device']);
+        if (this.hushed(context)) return { durationMs: 0, clamped: false, amplitude: false, hushed: true };
+        return result(await this.call(device, 'vibrate', 'play', { steps, ...(repeat !== undefined && repeat !== null ? { repeat } : {}) }), device);
+      }
+      case 'stopVibrate': {
+        const device = phoneDevice(obj(args[0], 'opts')['device']);
+        return result(await this.call(device, 'vibrate', 'stop', {}), device);
+      }
+      case 'alarm': {
+        const opts = obj(args[0], 'opts');
+        const at = alarmTime(opts['at']);
+        const now = this.deps.now?.() ?? Date.now();
+        if (at <= now) throw new RpError('INVALID_ARGUMENT', 'at must be in the future');
+        const label = opts['label'];
+        if (label !== undefined && label !== null && typeof label !== 'string') throw new RpError('INVALID_ARGUMENT', 'label must be a string');
+        const text = typeof label === 'string' ? label.trim().slice(0, PHONE_ALARM_LABEL_MAX) : '';
+        const device = phoneDevice(opts['device']);
+        if (this.hushed(context)) return { id: 0, at, hushed: true };
+        return result(await this.call(device, 'alarm', 'set', { at, label: text }), device);
+      }
+      case 'cancelAlarm': {
+        const id = args[0];
+        if (typeof id !== 'number' || !Number.isInteger(id)) throw new RpError('INVALID_ARGUMENT', 'id must be the number alarm() returned');
+        const device = phoneDevice(obj(args[1], 'opts')['device']);
+        return result(await this.call(device, 'alarm', 'cancel', { id }), device);
+      }
+      case 'focus': {
+        const opts = obj(args[0], 'opts');
+        if (typeof opts['on'] !== 'boolean') throw new RpError('INVALID_ARGUMENT', 'on must be true or false');
+        const untilMs = opts['untilMs'];
+        if (untilMs !== undefined && untilMs !== null && (typeof untilMs !== 'number' || !Number.isFinite(untilMs) || untilMs <= 0)) {
+          throw new RpError('INVALID_ARGUMENT', 'untilMs must be a positive number of milliseconds');
+        }
+        const device = phoneDevice(opts['device']);
+        return result(await this.call(device, 'focus', 'set', { on: opts['on'], ...(typeof untilMs === 'number' ? { untilMs: Math.round(untilMs) } : {}) }), device);
+      }
+      case 'flash': {
+        if (!context) throw new RpError('INVALID_ARGUMENT', 'flash needs a pack context');
+        const content = obj(args[0], 'content');
+        const device = phoneDevice(obj(args[1], 'opts')['device']);
+        const asset = assetPath(content['asset']);
+        const text = content['text'];
+        if (text !== undefined && text !== null && typeof text !== 'string') throw new RpError('INVALID_ARGUMENT', 'text must be a string');
+        const words = typeof text === 'string' ? text.trim() : '';
+        if (Boolean(asset) === Boolean(words)) throw new RpError('INVALID_ARGUMENT', 'give either asset or text');
+        if (words.length > PHONE_FLASH_TEXT_MAX) throw new RpError('INVALID_ARGUMENT', `text must be at most ${PHONE_FLASH_TEXT_MAX} characters`);
+        const call: Record<string, unknown> = {};
+        for (const k of ['durationMs', 'opacity'] as const) {
+          const v = content[k];
+          if (v === undefined || v === null) continue;
+          if (typeof v !== 'number' || !Number.isFinite(v)) throw new RpError('INVALID_ARGUMENT', `${k} must be a number`);
+          call[k] = v;
+        }
+        if (this.hushed(context)) return { durationMs: 0, clamped: false, opacity: 0, hushed: true };
+        let target = device;
+        if (asset) {
+          const shared = this.share(device, context.packId, asset);
+          call['blob'] = shared.blob;
+          target = shared.device;
+        } else {
+          call['text'] = words;
+        }
+        return result(await this.call(target, 'overlay', 'show', call, asset ? PHONE_BLOB_CALL_TIMEOUT_MS : undefined), device);
       }
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `phone.${method} does not exist`);

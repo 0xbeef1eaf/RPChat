@@ -15,6 +15,7 @@ import '../device/device_bridge.dart';
 import '../location/geofence_platform.dart';
 import '../location/location_service.dart';
 import '../health/health_source.dart';
+import '../device/phone_actions.dart';
 import '../notify/notices.dart';
 import '../pairing/pairing.dart';
 import '../protocol/connection.dart';
@@ -23,7 +24,10 @@ import '../protocol/transport.dart';
 import '../sensors/phone_sensors.dart';
 import '../store/store.dart';
 import '../todo/todo_model.dart';
+import '../abilities/focus.dart';
+import '../abilities/overlay.dart';
 import '../abilities/registry.dart';
+import '../abilities/vibrate.dart';
 import 'calls.dart';
 import 'driving_guard.dart';
 import 'ids.dart';
@@ -53,6 +57,7 @@ class Companion extends ChangeNotifier {
     required this.device,
     this.sensors,
     this.health,
+    this.phone = const PlatformPhoneActions(),
     this.transport = const WebSocketTransport(),
     this.timings = const ConnectionTimings(),
     PhoneCalendar phoneCalendar = const NoPhoneCalendar(),
@@ -77,6 +82,9 @@ class Companion extends ChangeNotifier {
 
   /// Health Connect. Null: the `health` ability does not exist.
   final HealthSource? health;
+  /// The vibrator, alarms, Do Not Disturb, wallpaper and overlay.
+  final PhoneActions phone;
+
   final Transport transport;
   final ConnectionTimings timings;
   final ChatModel chat;
@@ -107,11 +115,20 @@ class Companion extends ChangeNotifier {
       healthReady: () => _healthReady,
       calendar: calendar,
       phoneCalendar: phoneCalendar,
+      phone: phone,
+      phoneCaps: () => _caps,
+      docs: docs,
+      fetchBlob: (id, timeout) => blobs.get(id, timeout: timeout),
+      now: _now,
     )),
     guard: drivingGuard,
   );
   bool _healthReady = false;
   bool _healthAvailable = false;
+  PhoneCaps _caps = const PhoneCaps();
+
+  /// What the phone can do right now (hardware, and permissions granted in the system settings).
+  PhoneCaps get phoneCaps => _caps;
 
   DeviceInfo _info = DeviceInfo.fallback;
 
@@ -185,6 +202,8 @@ class Companion extends ChangeNotifier {
       // Defaults are fine.
     }
     blobs.request = _requestBlob;
+    await refreshPhoneCaps();
+    await calls.start();
     await notifier.init(_onTap);
     _subs.add(device.events.listen(_onDeviceEvent, onError: (_) {}));
     _reminders = Timer.periodic(todoReminderCheck, (_) => unawaited(checkTodoReminders()));
@@ -275,6 +294,8 @@ class Companion extends ChangeNotifier {
   Future<void> unpair({String? notice}) async {
     await _stopConnection();
     await _safe(() => device.setServiceRunning(false), null);
+    // Nothing the desktop set (Do Not Disturb, a wallpaper, …) outlives the pairing.
+    await calls.safeStop();
     await _pairings.clear();
     _pairing = null;
     _applySpeedAllowed();
@@ -347,6 +368,7 @@ class Companion extends ChangeNotifier {
   void kick() => _conn?.kick();
 
   Future<HelloFrame> _hello() async {
+    await refreshPhoneCaps();
     // The first hello after start waits briefly for the token, so the desktop can push from then on.
     final lookup = _pushLookup;
     if (lookup != null) await lookup.timeout(const Duration(seconds: 3), onTimeout: () {});
@@ -357,7 +379,7 @@ class Companion extends ChangeNotifier {
       platform: _info.platform,
       appVersion: _info.appVersion,
       protocol: protocolVersion,
-      abilities: calls.abilities(),
+      abilities: _offered = calls.abilities(),
       battery: _presence.battery,
       push: _push,
     );
@@ -402,6 +424,9 @@ class Companion extends ChangeNotifier {
     _wakes--;
     if (isIos && _wakes == 0 && !_presence.foreground) await _stopConnection();
   }
+
+  /// The abilities the last hello offered.
+  List<String> _offered = const [];
 
   Future<void> _onPhase(Connection conn, ConnectionPhase ph) async {
     if (!identical(conn, _conn)) return;
@@ -627,8 +652,15 @@ class Companion extends ChangeNotifier {
 
   Future<void> setCalendarEnabled(bool on) => settings.update(calendar: on);
 
-  /// Stop: always delivered, queued while offline.
-  Future<void> safeStop(SafeStopSource source) => sendEvent(SafeStopEventData(source: source));
+  /// Stop: always delivered, queued while offline. On the phone it stops the vibration, takes
+  /// overlays down, ends the Do Not Disturb it set and puts the wallpaper back, at once.
+  Future<void> safeStop(SafeStopSource source) async {
+    await Future.wait([calls.safeStop(), sendEvent(SafeStopEventData(source: source))]);
+  }
+
+  /// Panic hide: clears what the desktop left on the phone (vibration, overlays, Do Not
+  /// Disturb, wallpaper back to the saved one). The neutral screen is the UI's part.
+  Future<void> panicHide() => calls.safeStop();
 
   void _onTap(NoticeTap t) {
     switch (t) {
@@ -686,6 +718,8 @@ class Companion extends ChangeNotifier {
     kick();
     // The user may be back from the system settings with a different location permission.
     unawaited(_refreshLocationAccess());
+    // Back from the system settings, a permission may have been granted.
+    unawaited(_safe(() => _offerAbilitiesAgain(), null));
     // The desktop skips stream.delta while the phone is in the background: catch up.
     if (online && _syncRequestId == null) unawaited(_requestSync(chat.cursor));
   }
@@ -804,6 +838,45 @@ class Companion extends ChangeNotifier {
     await _stopConnection();
     _connect();
     notifyListeners();
+  }
+
+  /// The switches of the phone-action abilities. The desktop learns the new list at once.
+  Future<void> setPhoneAbilities({
+    bool? alarms,
+    bool? focus,
+    bool? overlay,
+    bool? vibrate,
+    int? vibrateMaxMs,
+    bool? wallpaper,
+    bool? wallpaperLockScreen,
+  }) async {
+    await settings.update(
+      phoneAlarms: alarms,
+      phoneFocus: focus,
+      phoneOverlay: overlay,
+      phoneVibrate: vibrate,
+      vibrateMaxMs: vibrateMaxMs,
+      phoneWallpaper: wallpaper,
+      wallpaperLockScreen: wallpaperLockScreen,
+    );
+    // Turning one off ends what it is doing now (the wallpaper stays until restore or Stop).
+    if (focus == false) await _safe(() async => calls.find<FocusAbility>()?.onSafeStop(), null);
+    if (overlay == false) await _safe(() async => calls.find<OverlayAbility>()?.onSafeStop(), null);
+    if (vibrate == false) await _safe(() async => calls.find<VibrateAbility>()?.onSafeStop(), null);
+    await _offerAbilitiesAgain();
+  }
+
+  Future<void> refreshPhoneCaps() async {
+    _caps = await _safe(phone.caps, _caps);
+    notifyListeners();
+  }
+
+  /// hello is the only place abilities are offered: reconnect when the list changed.
+  Future<void> _offerAbilitiesAgain() async {
+    await refreshPhoneCaps();
+    if (!online || listEquals(calls.abilities(), _offered)) return;
+    await _stopConnection();
+    _connect();
   }
 
   Future<void> _applyService() async {
