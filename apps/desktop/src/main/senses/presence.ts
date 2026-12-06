@@ -1,7 +1,7 @@
 /**
  * Presence sensing (docs/spec/living.md §4): samples the host, derives edge
  * events (`user-idle`/`user-back`, `app-idle`/`app-back`, `battery-low`, `screen-*`,
- * `song-changed`, `window-changed`, `app-launched`) and implements core's `SensesProvider`.
+ * `song-changed`, `window-changed`, `app-launched`, `call-*`, `screen-share-*`, `camera-*`) and implements core's `SensesProvider`.
  * Edge detection is pure (`detectEdges`) so it is unit-tested with a fake sampler.
  *
  * Two idle timers run side by side and never reset each other: the **system** one
@@ -11,6 +11,7 @@
  * for an hour, which is `atKeyboard` but not `inApp`.
  */
 import type { HostEvent, HostEventName, Json, NowPlaying, PresenceSnapshot } from '@rp/shared';
+import { UNKNOWN_CALL_STATE, type CallState } from './calls.js';
 
 export interface ActiveWindow {
   title: string;
@@ -43,6 +44,12 @@ export interface PresenceSample {
   batteryPercent: number | null;
   activeWindow: ActiveWindow | null;
   nowPlaying: NowPlaying | null;
+  /** The chat window is shown and not minimised; null when unknown. */
+  chatVisible: boolean | null;
+  /** The chat window has focus; null when unknown. */
+  chatFocused: boolean | null;
+  /** Other apps using the microphone, camera or screen (`calls.ts`). */
+  calls: CallState;
 }
 
 export interface PresenceSampler {
@@ -62,6 +69,10 @@ export interface EdgeState {
   windowKey: string | null;
   seenApps: string[];
   songKey: string | null;
+  /** `inCall`, `screenSharing` and the camera's user, each with its own start and its run of misses. */
+  call: FlagState;
+  share: FlagState;
+  camera: FlagState;
   /** False until the first sample has been seen (no change events for the first one). */
   primed: boolean;
 }
@@ -84,8 +95,89 @@ export interface EdgeOptions {
 /** Default pace of repeated `user-idle` / `app-idle` events while the user stays away. */
 export const IDLE_REPEAT_MS = 30_000;
 
+/**
+ * One on/off signal sampled from the host (a call, a screen share, the camera's user). `value` is
+ * null until the first known sample, which is the baseline and raises nothing.
+ */
+export interface FlagState {
+  /** The current value: `true`/an app name while on, `false` while off, null while unknown. */
+  value: string | boolean | null;
+  /** ISO time the current "on" began. */
+  since?: string;
+  /** Consecutive "off" samples while on. */
+  misses: number;
+}
+
+/**
+ * How many "off" samples in a row end a call, share or camera use. Browsers drop and reopen a
+ * capture when the device changes; one missed poll must not read as "the call is over" and let a
+ * widget onto a screen that is still being shared.
+ */
+export const FLAG_END_SAMPLES = 2;
+
+const FLAG_OFF: FlagState = { value: null, misses: 0 };
+
 export function initialEdgeState(): EdgeState {
-  return { idle: false, appIdle: false, batteryLow: false, locked: null, windowKey: null, seenApps: [], songKey: null, primed: false };
+  return { idle: false, appIdle: false, batteryLow: false, locked: null, windowKey: null, seenApps: [], songKey: null, call: FLAG_OFF, share: FLAG_OFF, camera: FLAG_OFF, primed: false };
+}
+
+/**
+ * The edges of one flag. `value` is false for off, true or a name for on, null for unknown (ignored).
+ * Returns the new state and what happened: 'started' (off → on, or on with another name), 'ended'
+ * (off for `FLAG_END_SAMPLES` samples; `previous` and `durationMs` describe what ended) or nothing.
+ */
+export function flagEdges(
+  state: FlagState,
+  value: string | boolean | null,
+  at: string,
+): { state: FlagState; edge?: 'started' | 'ended'; previous?: string | boolean; durationMs?: number } {
+  if (value === null) return { state };
+  if (state.value === null) return { state: value === false ? { value, misses: 0 } : { value, since: at, misses: 0 } };
+  const wasOn = state.value !== false;
+  if (value !== false) {
+    if (!wasOn || value !== state.value) {
+      const out: { state: FlagState; edge: 'started'; previous?: string | boolean } = { state: { value, since: at, misses: 0 }, edge: 'started' };
+      if (wasOn) out.previous = state.value;
+      return out;
+    }
+    return { state: { ...state, misses: 0 } };
+  }
+  if (!wasOn) return { state };
+  const misses = state.misses + 1;
+  if (misses < FLAG_END_SAMPLES) return { state: { ...state, misses } };
+  const out: { state: FlagState; edge: 'ended'; previous: string | boolean; durationMs?: number } = { state: { value: false, misses: 0 }, edge: 'ended', previous: state.value };
+  if (state.since) out.durationMs = Math.max(0, Date.parse(at) - Date.parse(state.since));
+  return out;
+}
+
+/** `call-*`, `screen-share-*` and `camera-*` from one sample. */
+function callEdges(state: EdgeState, next: EdgeState, calls: CallState, at: string): HostEvent[] {
+  const events: HostEvent[] = [];
+  const withDuration = (d: number | undefined): Record<string, Json> => (d === undefined ? {} : { durationMs: d });
+
+  const call = flagEdges(state.call, calls.inCall, at);
+  next.call = call.state;
+  if (call.edge === 'started') {
+    events.push({ name: 'call-started', data: { apps: [...new Set([...calls.micApps, ...calls.cameraApps])], mic: calls.micApps.length > 0, camera: calls.cameraInUseBy !== null }, at });
+  } else if (call.edge === 'ended') {
+    events.push({ name: 'call-ended', data: withDuration(call.durationMs), at });
+  }
+
+  const share = flagEdges(state.share, calls.screenSharing, at);
+  next.share = share.state;
+  if (share.edge === 'started') events.push({ name: 'screen-share-started', data: { apps: [...calls.shareApps] }, at });
+  else if (share.edge === 'ended') events.push({ name: 'screen-share-ended', data: withDuration(share.durationMs), at });
+
+  const camera = flagEdges(state.camera, calls.cameraKnown ? (calls.cameraInUseBy ?? false) : null, at);
+  next.camera = camera.state;
+  if (camera.edge === 'started') {
+    const data: Record<string, Json> = { app: String(camera.state.value) };
+    if (typeof camera.previous === 'string') data.previous = camera.previous;
+    events.push({ name: 'camera-started', data, at });
+  } else if (camera.edge === 'ended') {
+    events.push({ name: 'camera-ended', data: { app: String(camera.previous), ...withDuration(camera.durationMs) }, at });
+  }
+  return events;
 }
 
 /** One idle timer's state: away or not, and the value its last event reported. */
@@ -209,6 +301,8 @@ export function detectEdges(state: EdgeState, sample: PresenceSample, opts: Edge
     if (state.primed && sample.nowPlaying && sk) events.push({ name: 'song-changed', data: { ...sample.nowPlaying }, at });
   }
 
+  events.push(...callEdges(state, next, sample.calls ?? UNKNOWN_CALL_STATE, at));
+
   next.primed = true;
   return { state: next, events };
 }
@@ -248,6 +342,11 @@ export function toSnapshot(sample: PresenceSample, thresholds: IdleThresholds, n
     onBattery: sample.onBattery,
     batteryPercent: sample.batteryPercent,
     nowPlaying: sample.nowPlaying,
+    chatVisible: sample.chatVisible ?? null,
+    chatFocused: sample.chatFocused ?? null,
+    inCall: sample.calls?.inCall ?? null,
+    screenSharing: sample.calls?.screenSharing ?? null,
+    cameraInUseBy: sample.calls?.cameraInUseBy ?? null,
     sinceLastMessageMs: null,
     localTime: localTimeOf(now),
     dayPart: dayPartOf(now),
@@ -266,6 +365,12 @@ export const HOST_SAMPLED_EVENTS: ReadonlySet<HostEventName> = new Set<HostEvent
   'screen-locked',
   'screen-unlocked',
   'song-changed',
+  'call-started',
+  'call-ended',
+  'screen-share-started',
+  'screen-share-ended',
+  'camera-started',
+  'camera-ended',
 ]);
 
 export interface PresenceProviderOptions {
@@ -378,7 +483,18 @@ export class PresenceProvider {
 
   /** Instant active-window change (Hyprland `activewindow>>`): runs edge detection so a later poll does not repeat it. */
   pushActiveWindow(window: ActiveWindow | null): void {
-    const base = this.last?.sample ?? { idleMs: 0, appIdleMs: 0, screenLocked: null, onBattery: null, batteryPercent: null, activeWindow: null, nowPlaying: null };
+    const base: PresenceSample = this.last?.sample ?? {
+      idleMs: 0,
+      appIdleMs: 0,
+      screenLocked: null,
+      onBattery: null,
+      batteryPercent: null,
+      activeWindow: null,
+      nowPlaying: null,
+      chatVisible: null,
+      chatFocused: null,
+      calls: UNKNOWN_CALL_STATE,
+    };
     const sample: PresenceSample = { ...base, activeWindow: window };
     if (this.last) this.last = { at: this.last.at, sample };
     this.applyEdges(sample, { onlyWindow: true });
@@ -406,7 +522,9 @@ export class PresenceProvider {
       .then((s) => (this.cachedThresholds = { idleThresholdMs: s.idleThresholdMs, appIdleThresholdMs: s.appIdleThresholdMs }))
       .catch(() => undefined);
     const { state, events } = detectEdges(this.state, sample, thresholds, at);
-    this.state = state;
+    // A window push reuses the last sample: counting its call state again would be a second "miss"
+    // for a call that was only sampled once, ending it early with the event filtered out below.
+    this.state = opts.onlyWindow ? { ...state, call: this.state.call, share: this.state.share, camera: this.state.camera } : state;
     const out = (opts.onlyWindow ? events.filter((e) => e.name === 'window-changed' || e.name === 'app-launched') : events).map((e) => this.withOwnership(e, sample.activeWindow));
     for (const e of out) this.push(e);
     return out;

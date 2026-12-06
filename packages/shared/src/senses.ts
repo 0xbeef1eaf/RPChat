@@ -20,6 +20,16 @@ export interface PresenceSnapshot {
   onBattery: boolean | null;
   batteryPercent: number | null;
   nowPlaying: NowPlaying | null;
+  /** The rpchat chat window is shown and not minimised (it may still be behind other windows). null when unknown. */
+  chatVisible: boolean | null;
+  /** The chat window has keyboard focus. null when unknown. */
+  chatFocused: boolean | null;
+  /** Another app is using the microphone or the camera (rpchat's own captures do not count). null when unknown. */
+  inCall: boolean | null;
+  /** The screen is being shared or recorded through the desktop portal by another app. null when unknown. */
+  screenSharing: boolean | null;
+  /** The app using the camera, or null when nobody is (or it cannot be told). */
+  cameraInUseBy: string | null;
   /** Milliseconds since the user's last chat message in this session (null if none). */
   sinceLastMessageMs: number | null;
   localTime: string;
@@ -64,7 +74,7 @@ export type HostEventName =
   | 'widget-message'     // data: { widgetId, message }
   | 'avatar-clicked'     // data: {}
   | 'chat-shown'         // data: { hiddenMs? }  the rpchat window became visible (started, tray, notification click)
-  | 'chat-hidden'        // data: { shownMs? }   the rpchat window went away (tray, close to tray, closed)
+  | 'chat-hidden'        // data: { shownMs?, reason }  the rpchat window went away (reason: 'hidden' to the tray, 'minimized', 'closed')
   | 'routine-changed'    // data: { from, to, label? }
   | 'browser-navigated'  // data: { tabId, url, title }   a browser tab finished loading a page (needs the browser extension)
   | 'browser-message'    // data: { tabId, url, message }  code you injected with sdk.browser.eval called window.__rpchat.post(message)
@@ -78,7 +88,13 @@ export type HostEventName =
   | 'message-button'     // data: { characterRef, channel, kind, id, label, messageId }  the user tapped a button under one of this character's messages (sdk.messaging buttons) in its own Telegram thread; no model turn
   | 'notify-action'      // data: { characterRef, id, label, notificationId }  the user clicked an action button on a notification this character showed (sdk.ui.notify actions)
   | 'tray-action'        // data: { characterRef, id, label }  the user picked one of this character's items in the tray menu (sdk.ui.tray.setMenu)
-  | 'vt-changed';        // data: { vt, previous, ourVt, ours }  the user switched virtual terminal (ctrl+alt+F<n>); `ours` is whether rpchat's VT is the one in front now (Linux)
+  | 'vt-changed'         // data: { vt, previous, ourVt, ours }  the user switched virtual terminal (ctrl+alt+F<n>); `ours` is whether rpchat's VT is the one in front now (Linux)
+  | 'call-started'       // data: { apps, mic, camera }  another app started using the microphone or camera
+  | 'call-ended'         // data: { durationMs? }        no other app uses the microphone or camera any more
+  | 'screen-share-started' // data: { apps }            another app started sharing or recording the screen
+  | 'screen-share-ended' // data: { durationMs? }        the screen share stopped
+  | 'camera-started'     // data: { app }                another app started using the camera (again when it moves to a different app)
+  | 'camera-ended';      // data: { app, durationMs? }   the camera is free again
 
 /** Subscribable event names: host events plus character-raised `custom:<name>` events. */
 export type EventName = HostEventName | `custom:${string}`;

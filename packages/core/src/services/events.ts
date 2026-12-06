@@ -12,6 +12,7 @@ export const HOST_EVENT_NAMES: readonly HostEventName[] = [
   'routine-changed', 'browser-navigated', 'browser-message', 'media-clicked', 'media-closed', 'guard-attempt', 'vt-changed', 'message-received',
   'voice-heard', 'app-started',
   'message-button', 'notify-action', 'tray-action',
+  'call-started', 'call-ended', 'screen-share-started', 'screen-share-ended', 'camera-started', 'camera-ended',
 ];
 /**
  * Discrete user interactions: every one of them is meaningful (a second click, the next widget

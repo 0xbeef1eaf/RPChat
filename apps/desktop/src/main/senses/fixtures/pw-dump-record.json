@@ -1,0 +1,190 @@
+[
+ {
+  "id": 33,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.language": "en_GB.UTF-8",
+    "application.name": "WirePlumber",
+    "application.process.binary": "wireplumber",
+    "application.process.id": 1857,
+    "application.version": "0.5.19"
+   }
+  }
+ },
+ {
+  "id": 57,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "audio.channels": 2,
+    "audio.position": "[ FL, FR ]",
+    "client.id": 33,
+    "clock.quantum-limit": 8192,
+    "device.api": "alsa",
+    "device.bus": "pci",
+    "device.class": "sound",
+    "device.id": 46,
+    "factory.id": 19,
+    "factory.name": "api.alsa.pcm.sink",
+    "iec958.codecs": "[\"PCM\"]",
+    "library.name": "audioconvert/libspa-audioconvert",
+    "media.class": "Audio/Sink",
+    "node.description": "GA104 High Definition Audio Controller Digital Stereo (HDMI) [AG326UD]",
+    "node.driver": true,
+    "node.loop.name": "data-loop.0",
+    "node.name": "alsa_output.pci-0000_09_00.1.hdmi-stereo",
+    "node.nick": "AG326UD",
+    "node.pause-on-idle": false,
+    "object.id": 57,
+    "object.path": "alsa:acp:NVidia:4:playback",
+    "object.serial": 57,
+    "port.group": "playback",
+    "priority.driver": 696,
+    "priority.session": 696
+   }
+  }
+ },
+ {
+  "id": 58,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "running",
+   "props": {
+    "audio.channels": 2,
+    "audio.position": "[ FL, FR ]",
+    "client.id": 33,
+    "clock.quantum-limit": 8192,
+    "device.api": "alsa",
+    "device.bus": "usb",
+    "device.class": "sound",
+    "device.id": 47,
+    "factory.id": 19,
+    "factory.name": "api.alsa.pcm.source",
+    "library.name": "audioconvert/libspa-audioconvert",
+    "media.class": "Audio/Source",
+    "node.description": "HD Pro Webcam C920 Analog Stereo",
+    "node.driver": true,
+    "node.loop.name": "data-loop.0",
+    "node.max-latency": "16384/32000",
+    "node.name": "alsa_input.usb-046d_HD_Pro_Webcam_C920_4490B49F-02.analog-stereo",
+    "node.nick": "HD Pro Webcam C920",
+    "node.pause-on-idle": false,
+    "object.id": 58,
+    "object.path": "alsa:acp:C920:0:capture",
+    "object.serial": 58,
+    "port.group": "capture",
+    "priority.driver": 2109,
+    "priority.session": 2109
+   }
+  }
+ },
+ {
+  "id": 65,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "api.v4l2.cap.bus_info": "usb-0000:0b:00.3-2.2",
+    "api.v4l2.cap.capabilities": "0x84a00001",
+    "api.v4l2.cap.card": "HD Pro Webcam C920",
+    "api.v4l2.cap.device-caps": "0x04200001",
+    "api.v4l2.cap.driver": "uvcvideo",
+    "api.v4l2.cap.version": "7.3.6",
+    "api.v4l2.path": "/dev/video0",
+    "client.id": 33,
+    "clock.quantum-limit": 8192,
+    "device.api": "v4l2",
+    "device.devids": "[ 20736 ]",
+    "device.id": 52,
+    "device.product.id": "0x082d",
+    "device.vendor.id": "0x046d",
+    "factory.id": 11,
+    "factory.name": "api.v4l2.source",
+    "media.class": "Video/Source",
+    "media.role": "Camera",
+    "node.description": "HD Pro Webcam C920 (V4L2)",
+    "node.driver": true,
+    "node.loop.name": "data-loop.0",
+    "node.name": "v4l2_input.pci-0000_0b_00.3-usb-0_2.2_1.0",
+    "node.nick": "HD Pro Webcam C920",
+    "node.pause-on-idle": false,
+    "object.id": 65,
+    "object.path": "v4l2:/dev/video0",
+    "object.serial": 65,
+    "priority.session": 1000
+   }
+  }
+ },
+ {
+  "id": 70,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.language": "en_GB.UTF-8",
+    "application.name": "pw-cat",
+    "application.process.binary": "pw-cat",
+    "application.process.id": 83109,
+    "application.process.session-id": 3
+   }
+  }
+ },
+ {
+  "id": 74,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "running",
+   "props": {
+    "application.name": "pw-record",
+    "client.id": 70,
+    "clock.quantum-limit": 8192,
+    "factory.id": 9,
+    "library.name": "audioconvert/libspa-audioconvert",
+    "media.category": "Capture",
+    "media.class": "Stream/Input/Audio",
+    "media.filename": "rec.wav",
+    "media.name": "rec.wav",
+    "media.role": "Music",
+    "media.type": "Audio",
+    "node.async": true,
+    "node.autoconnect": true,
+    "node.driver-id": 58,
+    "node.loop.class": "main",
+    "node.loop.name": "main-loop",
+    "node.name": "pw-record",
+    "node.rate": "1/48000",
+    "node.want-driver": true,
+    "object.id": 74,
+    "object.register": false,
+    "object.serial": 94,
+    "port.group": "stream.0",
+    "stream.is-live": true
+   }
+  }
+ },
+ {
+  "id": 76,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 58,
+   "output-port-id": 63,
+   "input-node-id": 74,
+   "input-port-id": 73,
+   "state": "active",
+   "error": null
+  }
+ },
+ {
+  "id": 78,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 58,
+   "output-port-id": 64,
+   "input-node-id": 74,
+   "input-port-id": 72,
+   "state": "active",
+   "error": null
+  }
+ }
+]

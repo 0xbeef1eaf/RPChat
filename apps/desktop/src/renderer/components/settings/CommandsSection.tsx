@@ -35,6 +35,7 @@ const GROUPS: TemplateGroup[] = [
     templates: [
       { name: 'activeWindow', label: 'Active window', placeholders: '', help: 'Print the active window as JSON {title, app, class?} or "title<TAB>app" on stdout. Without it (and outside Hyprland) the active window is reported as unknown.' },
       { name: 'nowPlaying', label: 'Now playing', placeholders: '', help: 'Print JSON {title, artist, album, app, status}. Without it nothing-playing is reported.' },
+      { name: 'callState', label: 'Calls and screen sharing', placeholders: '', help: 'Print JSON {inCall, screenSharing, cameraInUseBy}; leave a key out when you cannot tell. Empty: on Linux the app asks PipeWire and checks who has /dev/video* open.' },
       { name: 'screenshot', label: 'Screenshot', placeholders: '{file} {monitor}', help: 'Write a PNG to {file}. Required on Wayland; elsewhere Electron captures the screen itself.' },
     ],
   },
