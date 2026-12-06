@@ -128,6 +128,8 @@ class Harness {
 
   Future<void> dispose() async {
     core.dispose();
+    // Background avatar fetches may still be touching the temp folder.
+    await core.blobs.close();
     await tmp.delete(recursive: true);
   }
 }

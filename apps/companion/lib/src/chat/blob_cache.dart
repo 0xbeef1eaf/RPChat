@@ -25,6 +25,15 @@ class BlobCache extends ChangeNotifier {
   final Map<String, List<Completer<File?>>> _waiters = {};
   final Set<String> _inFlight = {};
   final Map<String, Future<void>> _writes = {};
+  final Set<Future<void>> _fetches = {};
+  bool _closed = false;
+
+  /// Stop fetching and wait for the file work already running (the app is going away, or a test
+  /// is about to delete [dir]).
+  Future<void> close() async {
+    _closed = true;
+    await Future.wait([..._fetches, ..._writes.values]);
+  }
 
   File _file(String id) => File('${dir.path}/${fileKey(id)}');
   File _part(String id) => File('${dir.path}/${fileKey(id)}.part');
@@ -55,7 +64,14 @@ class BlobCache extends ChangeNotifier {
     if (!await _file(id).exists()) await _fetch(id);
   }
 
-  Future<void> _fetch(String id) async {
+  Future<void> _fetch(String id) {
+    if (_closed) return Future.value();
+    final f = _fetchNow(id);
+    _fetches.add(f);
+    return f.whenComplete(() => _fetches.remove(f));
+  }
+
+  Future<void> _fetchNow(String id) async {
     if (_inFlight.contains(id)) return;
     final send = request;
     if (send == null) return;
@@ -76,6 +92,7 @@ class BlobCache extends ChangeNotifier {
   }
 
   void onChunk(BlobChunkFrame c) {
+    if (_closed) return;
     final prev = _writes[c.id] ?? Future.value();
     _writes[c.id] = prev.then((_) => _apply(c)).catchError((Object _) => _finish(c.id, null));
   }

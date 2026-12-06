@@ -521,6 +521,7 @@ class Companion extends ChangeNotifier {
     }
     unawaited(_conn?.stop());
     unawaited(_navigation.close());
+    unawaited(blobs.close());
     super.dispose();
   }
 }
