@@ -211,7 +211,7 @@ next).
 | Location now | `sdk.location.current({ device: "phone", round? })` | `round: 3` (the default) rounds to about 100 m **on the phone**, before anything leaves it; coordinates go to the calling code only, never into the transcript |
 | Distance | `sdk.location.distanceFrom("home" \| "here" \| geofenceId)` | km rounded to 0.1, computed on the phone; no coordinates leave it |
 | Geofences | `sdk.location.geofence.add/remove/list` | §6.3 |
-| Notifications with buttons | `sdk.ui.notify(..., { device: "phone", actions })` | lock-screen-safe text by default; `notify-action` with `by: "phone"` |
+| Notifications with buttons | `sdk.ui.notify(..., { device: "phone", actions })` | marked sensitive so the OS hides it on the lock screen per her settings (§6.4); `notify-action` with `by: "phone"` |
 | Presence | `sdk.presence.status().devices[]` | `{ id, kind: 'phone', online, lastSeen, chatVisible, foreground, driving, onCall, headphones, battery }` |
 | Audio | `sdk.media.playAudio(asset, { device: "phone", fadeOutMs? })`, `playPlaylist` too | headphones-only by default; respects silent mode; volume cap |
 | TTS voice | `sdk.voice.speak(text, { device: "phone" })` | synthesised on the desktop, played on the phone (same rules as audio) |
@@ -261,13 +261,15 @@ camera at another screen. `sdk.vision.meta()` reports the signed fields for such
 
 - **A neutral app.** Icon and name are neutral (user-chosen from a few), with an app PIN or
   biometric lock.
-- **The lock screen** (user decision, 2026-12-06):
-  - **No app-wide default text.** A notification on the lock screen shows the character's **default
-    avatar** as its icon, with the character's `lockScreenTitle` when the pack sets one (in
-    `character.json`), else the character's name.
-  - The user can override the title per character in Settings → Companion.
-  - The message text appears only once the phone is unlocked (Android's public notification
-    version; on iOS, "show previews when unlocked").
+- **Notifications and the lock screen** (user decisions, 2026-12-06):
+  - **Nothing is censored or disguised.** The notification carries the character's name and the real
+    text, with the character's **default avatar** as its icon.
+  - **The OS decides what the lock screen shows.** Every notification is marked sensitive:
+    - Android: `VISIBILITY_PRIVATE`, with the content kept intact;
+    - iOS: the system's preview setting.
+  - Whether a locked phone shows the text is therefore the user's own phone setting ("hide sensitive
+    content" / "show previews when unlocked"). There is no default title and no per-character
+    title.
 - **The Stop button** is always one tap away (in the app, its notification and a quick tile). It
   stops toys, audio, vibration and overlays on the phone at once.
   - **Always delivered.** It raises `safe-stop` `{ by: 'phone', at }` for every character on the
@@ -435,7 +437,8 @@ modules gain `device` options.
 The user decided (2026-12-06):
 - the framework is Flutter (§9.1);
 - every character is available on the phone (§5.1);
-- the lock screen has no default text and uses the character's default avatar (§6.4);
+- notifications are not censored: they carry the real text and the character's default avatar, and
+  are marked sensitive so the phone's own settings decide what the lock screen shows (§6.4);
 - release builds are signed with a key kept in GitHub secrets (§9.2).
 
 Answered by the Velvet pack (2026-12-06) and folded in above:
