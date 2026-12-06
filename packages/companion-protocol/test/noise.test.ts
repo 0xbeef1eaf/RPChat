@@ -155,3 +155,14 @@ describe('CipherState', () => {
     expect(() => new CipherState().encrypt(Uint8Array.of(1))).toThrow(/no key/);
   });
 });
+
+describe('runs inside Electron', () => {
+  it("does not use node:crypto's chacha20-poly1305, which Electron's BoringSSL lacks", async () => {
+    // Electron 44 answers createCipheriv('chacha20-poly1305') with "Unknown cipher", so a desktop
+    // built on it could not finish a handshake although every test here passed under plain Node.
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync(new URL('../src/noise.ts', import.meta.url), 'utf8');
+    expect(src).not.toMatch(/createCipheriv|createDecipheriv/);
+    expect(src).toMatch(/@noble\/ciphers/);
+  });
+});

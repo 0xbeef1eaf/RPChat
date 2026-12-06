@@ -13,7 +13,7 @@ Both are generated from, or tested against, the same files, so they cannot drift
 | `scripts/generate.ts` | Generates the TypeScript and Dart code from the schema. |
 | `src/generated/frames.ts` | Generated: TypeScript types, the frame table, validators. |
 | `src/validator.ts` | The small validator the generated code uses. |
-| `src/noise.ts` | Noise IK on `node:crypto`. |
+| `src/noise.ts` | Noise IK: X25519, SHA-256 and HMAC from `node:crypto`; ChaCha20-Poly1305 from `@noble/ciphers` (Electron's BoringSSL has no `chacha20-poly1305` cipher). |
 | `src/pairing.ts` | The QR payload and the pairing proof. |
 | `src/codec.ts` | Frames to bytes and back, size limits, blob chunks. |
 | `src/outbox.ts` | Reliable delivery: seq, ack, replay, dedupe. |

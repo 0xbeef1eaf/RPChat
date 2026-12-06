@@ -12,6 +12,8 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show debugPrint;
+
 import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
 
 import 'outbox.dart';
@@ -163,6 +165,11 @@ class Connection {
   /// Why it stopped, when it stopped on its own.
   ConnectionEnd? get end => _end;
 
+  /// Why each endpoint failed on the last pass, newest pass only: `<endpoint>: <stage>: <error>`.
+  /// Shown under "Couldn't reach the desktop" and written to the log.
+  List<String> get lastFailures => List.unmodifiable(_failures);
+  final List<String> _failures = [];
+
   /// Frames from the desktop, after dedupe. `welcome` included; ack, ping and pong are not.
   Stream<Frame> get frames => _frames.stream;
 
@@ -276,18 +283,25 @@ class Connection {
 
   /// Tries each endpoint in turn: socket, then the Noise handshake. Null when none worked.
   Future<_Session?> _open() async {
+    _failures.clear();
     for (final ep in _orderedEndpoints()) {
       if (_stopRequested) return null;
       _set(ConnectionPhase.connecting);
       TransportSocket? sock;
+      var stage = 'connect';
       try {
         sock = await transport.connect(Uri.parse(ep), timeout: timings.connectTimeout);
+        stage = 'handshake';
         _set(ConnectionPhase.handshaking);
         final s = await _handshake(sock).timeout(timings.handshakeTimeout);
         _preferred = ep;
         onEndpoint?.call(ep);
         return s;
-      } on Object {
+      } on Object catch (e) {
+        final closed = sock?.closeCode;
+        final why = '$ep: $stage: ${describeConnectError(e)}${closed != null ? ' (closed $closed)' : ''}';
+        _failures.add(why);
+        debugPrint('[companion] $why');
         unawaited(sock?.close(CloseCodes.normal));
         // A refused handshake still tells us why (4001/4002/4004): stop trying other endpoints.
         final code = sock?.closeCode;
@@ -460,4 +474,29 @@ class _Session {
       unawaited(transmit(c.outbox.ackFrame(), c.outbox.state()).catchError((_) {}));
     });
   }
+}
+
+/// Pure: a short, readable reason for a failed connect or handshake (what kind of failure, then
+/// the platform's words), for the pairing screen and the log.
+String describeConnectError(Object e) {
+  final text = e.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+  final lower = text.toLowerCase();
+  String kind;
+  if (e is TimeoutException || lower.contains('timed out') || lower.contains('timeout')) {
+    kind = 'timed out';
+  } else if (lower.contains('failed host lookup') || lower.contains('no address associated') || lower.contains('nodename nor servname')) {
+    kind = 'name not found (DNS)';
+  } else if (lower.contains('handshakeexception') || lower.contains('certificate') || lower.contains('tls')) {
+    kind = 'secure connection failed (TLS)';
+  } else if (lower.contains('connection refused')) {
+    kind = 'refused';
+  } else if (lower.contains('network is unreachable') || lower.contains('no route to host')) {
+    kind = 'no route';
+  } else if (lower.contains('was not upgraded to websocket') || lower.contains('websocketexception')) {
+    kind = 'not a WebSocket answer';
+  } else {
+    kind = 'failed';
+  }
+  final detail = text.length > 160 ? '${text.substring(0, 157)}…' : text;
+  return '$kind — $detail';
 }

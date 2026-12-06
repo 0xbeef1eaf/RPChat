@@ -1,5 +1,7 @@
 // The connection state machine against an in-memory desktop running the real Noise responder.
 
+import 'dart:async';
+
 import 'package:companion/src/protocol/connection.dart';
 import 'package:companion/src/protocol/outbox.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -265,5 +267,16 @@ void main() {
     expect(ds[0], inInclusiveRange(800, 1200));
     expect(ds[3], inInclusiveRange(6400, 9600));
     expect(ds[9], inInclusiveRange(48000, 72000));
+  });
+
+  group('describeConnectError', () {
+    test('names the kind of failure, then the platform words', () {
+      expect(describeConnectError(TimeoutException('x')), startsWith('timed out'));
+      expect(describeConnectError(Exception('SocketException: Failed host lookup: rp.example')), startsWith('name not found (DNS)'));
+      expect(describeConnectError(Exception('HandshakeException: CERTIFICATE_VERIFY_FAILED')), startsWith('secure connection failed (TLS)'));
+      expect(describeConnectError(Exception('Connection refused')), startsWith('refused'));
+      expect(describeConnectError(Exception('NoiseException: closed during the handshake')), startsWith('failed'));
+      expect(describeConnectError(Exception('x' * 400)).length, lessThan(200));
+    });
   });
 }

@@ -10,7 +10,8 @@
  *     -> e, es, s, ss
  *     <- e, ee, se
  */
-import { createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, type KeyObject } from 'node:crypto';
+import { chacha20poly1305 } from '@noble/ciphers/chacha.js';
+import { createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, type KeyObject } from 'node:crypto';
 
 export const PROTOCOL_NAME = 'Noise_IK_25519_ChaChaPoly_SHA256';
 /** The prologue both sides mix in. A peer with another prologue fails the handshake. */
@@ -127,9 +128,10 @@ export class CipherState {
   encryptWithAd(ad: Uint8Array, plaintext: Uint8Array): Uint8Array {
     if (!this.#k) return new Uint8Array(plaintext);
     if (this.#n >= MAX_NONCE) throw new NoiseError('nonce exhausted');
-    const c = createCipheriv('chacha20-poly1305', this.#k, nonceBytes(this.#n), { authTagLength: TAG });
-    c.setAAD(ad, { plaintextLength: plaintext.length });
-    const out = Buffer.concat([c.update(plaintext), c.final(), c.getAuthTag()]);
+    // Not node:crypto's 'chacha20-poly1305': Electron's Node is built on BoringSSL, which has no such
+    // cipher ("Unknown cipher"), so the desktop could not finish a single handshake. @noble/ciphers
+    // is an audited, dependency-free implementation that behaves the same under Node and Electron.
+    const out = chacha20poly1305(this.#k, nonceBytes(this.#n), ad).encrypt(plaintext);
     this.#n += 1n;
     return new Uint8Array(out);
   }
@@ -138,12 +140,9 @@ export class CipherState {
     if (!this.#k) return new Uint8Array(ciphertext);
     if (this.#n >= MAX_NONCE) throw new NoiseError('nonce exhausted');
     if (ciphertext.length < TAG) throw new NoiseError('ciphertext shorter than the tag');
-    const d = createDecipheriv('chacha20-poly1305', this.#k, nonceBytes(this.#n), { authTagLength: TAG });
-    d.setAAD(ad, { plaintextLength: ciphertext.length - TAG });
-    d.setAuthTag(ciphertext.subarray(ciphertext.length - TAG));
-    let out: Buffer;
+    let out: Uint8Array;
     try {
-      out = Buffer.concat([d.update(ciphertext.subarray(0, ciphertext.length - TAG)), d.final()]);
+      out = chacha20poly1305(this.#k, nonceBytes(this.#n), ad).decrypt(ciphertext);
     } catch {
       throw new NoiseError('decryption failed');
     }
