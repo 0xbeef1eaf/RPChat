@@ -1,0 +1,131 @@
+// The screens, driven against a real core with fakes and an unreachable desktop.
+import 'package:companion/src/ui/app.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
+
+import 'support/fakes.dart';
+
+Future<Harness> _harness(WidgetTester tester, {bool paired = true}) async {
+  late Harness h;
+  await tester.runAsync(() async {
+    h = await Harness.create(paired: paired);
+    h.desktop.up = false;
+    await h.core.init();
+    if (paired) {
+      await h.core.chat.applyWelcome(const WelcomeFrame(
+          seq: 1, name: 'Desk', protocol: 1, characters: [Character(ref: 'p/luna', name: 'Luna', avatar: 'avatar:p/luna')], serverTime: 0));
+      await h.core.chat.applyBatch(SyncBatchFrame(
+        seq: 2,
+        requestId: null,
+        sessions: const [session1],
+        messages: [
+          msg('m1', content: 'Hello **darling**'),
+          msg('m2', content: 'Did you finish?', buttons: const [MessageButton(id: 'done', label: 'Done'), MessageButton(id: 'not-yet', label: 'Not yet')]),
+        ],
+        cursor: 'c1',
+        more: false,
+      ));
+    }
+  });
+  addTearDown(() => tester.runAsync(h.dispose));
+  return h;
+}
+
+Future<void> _openConversation(WidgetTester tester) async {
+  // A character with one conversation starts expanded.
+  if (find.text('Evening').hitTestable().evaluate().length < 2) {
+    await tester.tap(find.text('Luna'));
+    await tester.pumpAndSettle();
+  }
+  await tester.tap(find.text('Evening').last); // the first is the character's subtitle
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('unpaired: the pairing screen', (tester) async {
+    final h = await _harness(tester, paired: false);
+    await tester.pumpWidget(CompanionApp(core: h.core));
+    await tester.pump();
+    expect(find.text('Pair with your desktop'), findsOneWidget);
+    expect(find.byKey(const Key('scan')), findsOneWidget);
+  });
+
+  testWidgets('every character is listed; a conversation renders Markdown and has Stop', (tester) async {
+    final h = await _harness(tester);
+    await tester.pumpWidget(CompanionApp(core: h.core));
+    await tester.pump();
+    expect(find.text('Luna'), findsOneWidget);
+    expect(find.byKey(const Key('stop-button')), findsOneWidget);
+    await _openConversation(tester);
+    // Markdown: the bold part is its own span, the asterisks are gone.
+    expect(find.textContaining('**'), findsNothing);
+    expect(find.textContaining('darling', findRichText: true), findsOneWidget);
+    expect(find.byKey(const Key('stop-button')), findsOneWidget);
+    expect(h.core.presence.chatVisible, 's-1');
+  });
+
+  testWidgets('a message button sends the button event', (tester) async {
+    final h = await _harness(tester);
+    await tester.pumpWidget(CompanionApp(core: h.core));
+    await tester.pump();
+    await _openConversation(tester);
+    expect(find.text('Not yet'), findsOneWidget);
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const Key('button-m2-done')));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pump();
+    expect(h.core.queuedCount, 1);
+  });
+
+  testWidgets('the composer sends, and the message waits as pending', (tester) async {
+    final h = await _harness(tester);
+    await tester.pumpWidget(CompanionApp(core: h.core));
+    await tester.pump();
+    await _openConversation(tester);
+    await tester.enterText(find.byKey(const Key('composer')), 'On my way');
+    await tester.pump();
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const Key('send')));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pump();
+    expect(find.text('On my way'), findsOneWidget);
+    expect(find.text('Waiting for the desktop'), findsOneWidget);
+    expect(h.core.chat.pending('s-1').single.text, 'On my way');
+  });
+
+  testWidgets('Stop while offline is queued and says so', (tester) async {
+    final h = await _harness(tester);
+    await tester.pumpWidget(CompanionApp(core: h.core));
+    await tester.pump();
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const Key('stop-button')));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pump();
+    expect(find.textContaining('Stop queued'), findsOneWidget);
+    expect(h.core.queuedCount, 1);
+  });
+
+  testWidgets('the app lock hides the chats until unlocked, but Stop stays reachable', (tester) async {
+    final h = await _harness(tester);
+    await tester.runAsync(() => h.core.settings.update(appLock: true));
+    var asked = 0;
+    var allow = false;
+    await tester.pumpWidget(CompanionApp(core: h.core, authenticate: () async {
+      asked++;
+      return allow;
+    }));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Luna'), findsNothing);
+    expect(find.byKey(const Key('stop-button')), findsOneWidget);
+    expect(asked, 1);
+    allow = true;
+    await tester.tap(find.byKey(const Key('unlock')));
+    await tester.pumpAndSettle();
+    expect(find.text('Luna'), findsOneWidget);
+  });
+}

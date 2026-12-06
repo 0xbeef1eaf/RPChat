@@ -1,0 +1,138 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:companion/src/chat/blob_cache.dart';
+import 'package:companion/src/core/companion.dart';
+import 'package:companion/src/device/device_bridge.dart';
+import 'package:companion/src/notify/notices.dart';
+import 'package:companion/src/pairing/pairing.dart';
+import 'package:companion/src/protocol/connection.dart';
+import 'package:companion/src/store/store.dart';
+import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
+
+import 'fake_desktop.dart';
+
+class FakeNotifier implements Notifier {
+  final List<MessageNotice> messages = [];
+  final List<DesktopNotice> desktop = [];
+  final List<String> cancelled = [];
+  bool allowed = true;
+  void Function(NoticeTap)? onTap;
+  NoticeTap? launch;
+
+  @override
+  Future<void> init(void Function(NoticeTap tap) onTap) async => this.onTap = onTap;
+  @override
+  Future<bool> permitted() async => allowed;
+  @override
+  Future<bool> requestPermission() async => allowed;
+  @override
+  Future<void> showMessage(MessageNotice n) async => messages.add(n);
+  @override
+  Future<void> showDesktop(DesktopNotice n) async => desktop.add(n);
+  @override
+  Future<void> cancelSession(String sessionId) async => cancelled.add(sessionId);
+  @override
+  Future<NoticeTap?> launchTap() async => launch;
+}
+
+class FakeDevice implements DeviceBridge {
+  final events$ = StreamController<DeviceEvent>.broadcast();
+  final List<SafeStopSource> queued = [];
+  final List<bool> service = [];
+  final List<String> status = [];
+
+  @override
+  Stream<DeviceEvent> get events => events$.stream;
+  @override
+  Future<DeviceInfo> info() async => const DeviceInfo(model: 'Pixel 9', appVersion: '0.1.0');
+  @override
+  Future<DeviceState> state() async => const DeviceState(screenOn: true, battery: Battery(level: 0.5, charging: false));
+  @override
+  Future<List<SafeStopSource>> takeQueuedStops() async {
+    final l = [...queued];
+    queued.clear();
+    return l;
+  }
+
+  @override
+  Future<void> setServiceRunning(bool on) async => service.add(on);
+  @override
+  Future<void> setServiceStatus(String text) async => status.add(text);
+}
+
+const testTimings = ConnectionTimings(
+  connectTimeout: Duration(seconds: 2),
+  handshakeTimeout: Duration(seconds: 2),
+  welcomeTimeout: Duration(seconds: 2),
+  pairingWelcomeTimeout: Duration(seconds: 3),
+  pingInterval: Duration(seconds: 20),
+  pongTimeout: Duration(seconds: 5),
+  slowRetry: Duration(milliseconds: 100),
+);
+
+/// A [Companion] wired to fakes and an in-memory desktop.
+class Harness {
+  Harness._(this.desktop, this.secrets, this.docs, this.notifier, this.device, this.core, this.tmp);
+
+  final FakeDesktop desktop;
+  final MemorySecretStore secrets;
+  final MemoryDocStore docs;
+  final FakeNotifier notifier;
+  final FakeDevice device;
+  final Companion core;
+  final Directory tmp;
+
+  static Future<Harness> create({bool paired = true, MemorySecretStore? secrets, MemoryDocStore? docs, FakeDesktop? desktop}) async {
+    final d = desktop ?? await FakeDesktop.create();
+    final s = secrets ?? MemorySecretStore();
+    final docStore = docs ?? MemoryDocStore();
+    final tmp = await Directory.systemTemp.createTemp('companion-test');
+    if (paired && await s.read('pairing') == null) {
+      final key = await NoiseKeyPair.generate();
+      await s.write('static-key', base64.encode(key.privateKey));
+      await s.write(
+          'pairing',
+          jsonEncode(Pairing(desktopKey: toBase64Url(d.key.publicKey), endpoints: const ['ws://desk:47841'], name: 'Desk', pairedAt: 1)
+              .toJson()));
+      d.paired.add(toBase64Url(key.publicKey));
+    }
+    final n = FakeNotifier();
+    final dev = FakeDevice();
+    final core = Companion(
+      secrets: s,
+      docs: docStore,
+      blobs: BlobCache(Directory('${tmp.path}/blobs')),
+      notifier: n,
+      device: dev,
+      transport: FakeTransport(d),
+      timings: testTimings,
+    );
+    return Harness._(d, s, docStore, n, dev, core, tmp);
+  }
+
+  Future<void> online() async {
+    if (core.online) return;
+    final c = Completer<void>();
+    void l() {
+      if (core.online && !c.isCompleted) c.complete();
+    }
+
+    core.addListener(l);
+    await c.future.timeout(const Duration(seconds: 5));
+    core.removeListener(l);
+  }
+
+  Future<void> settle([int ms = 60]) => Future<void>.delayed(Duration(milliseconds: ms));
+
+  Future<void> dispose() async {
+    core.dispose();
+    await tmp.delete(recursive: true);
+  }
+}
+
+Message msg(String id, {String session = 's-1', MessageRole role = MessageRole.assistant, String content = 'Hello there', String at = '2026-12-06T10:00:00Z', String? clientMessageId, List<MessageButton>? buttons}) =>
+    Message(id: id, sessionId: session, role: role, content: content, createdAt: at, clientMessageId: clientMessageId, buttons: buttons);
+
+const session1 = Session(id: 's-1', characterRef: 'p/luna', title: 'Evening', createdAt: '2026-12-06T09:00:00Z', updatedAt: '2026-12-06T10:00:00Z', messageCount: 1);
