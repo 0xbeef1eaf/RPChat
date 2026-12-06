@@ -231,7 +231,8 @@ truncated }`; the body is text, capped at `maxBytes` (default 256 KiB, max 1 MiB
 - **Wildcards.** In the same list the user can add sites ahead of time, for one pack or for every
   pack (`packId: "*"`), and use patterns: `*.example.com` covers every subdomain of example.com
   (not example.com itself, as in the web allowlist). Patterns are normalised by
-  `normaliseFetchPattern` (`@rp/shared`): no paths, no bare `*`, no `*.com`, nothing on this
+  `normaliseFetchPattern` (`@rp/shared`): `*` alone covers every website (any scheme http/https and
+  port, never this computer); otherwise no paths, no `*.com`, nothing on this
   computer. A pack never asks for a pattern; its question is always about the one site it reads.
 - When the site redirects to another site (a sign-in page, usually), the body is withheld:
   `body` is empty and `redirectedTo` names the other site.
