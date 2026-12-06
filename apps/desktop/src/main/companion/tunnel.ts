@@ -26,6 +26,7 @@ import {
   parseCreatedTunnel,
   parseOriginCert,
   parseTunnelList,
+  removeStaleAddresses,
   restartDelayMs,
   setupArgs,
   tokenRunPlan,
@@ -122,6 +123,11 @@ export class CompanionTunnel {
   private quickTimer: unknown;
   private planError: string | undefined;
   private refreshGateway: (() => Promise<void>) | undefined;
+  /** The last DNS cleanup's warning (an old address that could not be removed). */
+  private dnsWarning: string | undefined;
+  private dnsCleanup: Promise<void> | undefined;
+  /** `<tunnelId> <hostname>` pairs already swept this session, so a restart of cloudflared does not repeat it. */
+  private readonly swept = new Set<string>();
 
   constructor(private readonly deps: CompanionTunnelDeps) {
     this.runner = new CloudflaredRunner({
@@ -228,6 +234,8 @@ export class CompanionTunnel {
         this.planError = `The tunnel's credentials file is missing (${creds}): press "Set up tunnel" again`;
         return undefined;
       }
+      // Reusing the tunnel: sweep old addresses once per session (e.g. one left by an older version).
+      if (!this.swept.has(`${c.cloudflareTunnelId} ${r.hostname}`)) this.cleanupOldAddresses(r.originCert, c.cloudflareTunnelId, c.cloudflareZone, r.hostname);
       return loginRunPlan({ tunnelId: c.cloudflareTunnelId, credentialsFile: creds, port });
     }
     this.planError = 'Cloudflare is not authorised: paste a tunnel token, or run "cloudflared tunnel login"';
@@ -328,6 +336,7 @@ export class CompanionTunnel {
       state: c.enabled ? state : 'off',
       ...(error && c.enabled ? { error } : {}),
       ...(this.quick.url && r.active === 'quick-tunnel' ? { quickUrl: this.quick.url } : {}),
+      ...(this.dnsWarning && r.flavour === 'login' ? { dnsWarning: this.dnsWarning } : {}),
       cloudflared,
     };
   }
@@ -389,6 +398,7 @@ export class CompanionTunnel {
 
     // The label: generated once and kept, unless the user asked for a new address.
     let label = c.cloudflareLabel;
+    const previous = c.cloudflareZone && TUNNEL_LABEL_PATTERN.test(label ?? '') ? `${label}.${c.cloudflareZone}` : undefined;
     if (fresh || !TUNNEL_LABEL_PATTERN.test(label ?? '')) {
       label = this.label();
       await this.deps.saveSettings({ cloudflareLabel: label });
@@ -411,14 +421,54 @@ export class CompanionTunnel {
     await run(setupArgs.route(cert, tunnelId, hostname));
     await this.deps.saveSettings({ cloudflareTunnelId: tunnelId, cloudflareLabel: label, cloudflareZone: zone });
     this.deps.logger.info(`[companion] ${hostname} routes to the tunnel ${tunnelId}`);
+    this.cleanupOldAddresses(cert, tunnelId, zone, hostname, fresh ? previous : undefined);
     this.resolved = undefined;
     await this.refreshGateway?.();
   }
 
-  private async zoneFromCert(certFile: string): Promise<string | null> {
+  private async readCert(certFile: string) {
     const pem = await (this.deps.readFile ?? ((f: string) => fs.promises.readFile(f, 'utf8')))(certFile).catch(() => '');
-    const cert = parseOriginCert(pem);
+    return parseOriginCert(pem);
+  }
+
+  private async zoneFromCert(certFile: string): Promise<string | null> {
+    const cert = await this.readCert(certFile);
     return cert ? lookupZoneName(cert, this.deps.fetchImpl ?? fetch) : null;
+  }
+
+  /**
+   * In the background, delete this tunnel's old `rp-…` addresses from Cloudflare DNS (cloudflared's
+   * CLI cannot), using the API token in cert.pem. Never fails the tunnel: a problem becomes a warning
+   * in the status. Runs after the cleanup before it, so two never race.
+   */
+  private cleanupOldAddresses(certFile: string, tunnelId: string, zone: string, hostname: string, previous?: string): void {
+    this.swept.add(`${tunnelId} ${hostname}`);
+    const before = this.dnsCleanup ?? Promise.resolve();
+    const run = before.then(async () => {
+      const result = await removeStaleAddresses({
+        cert: await this.readCert(certFile),
+        tunnelId,
+        zone,
+        current: hostname,
+        ...(previous ? { previous } : {}),
+        ...(this.deps.fetchImpl ? { fetchImpl: this.deps.fetchImpl } : {}),
+        logger: this.deps.logger,
+      });
+      this.dnsWarning = result.warning;
+      this.deps.onChange?.();
+    });
+    const settled = run.catch((err: unknown) => {
+      this.deps.logger.warn(`[companion] Cloudflare DNS cleanup failed: ${(err as Error).message}`);
+    });
+    this.dnsCleanup = settled;
+    void settled.finally(() => {
+      if (this.dnsCleanup === settled) this.dnsCleanup = undefined;
+    });
+  }
+
+  /** Waits for a DNS cleanup that is running (tests). */
+  async dnsSettled(): Promise<void> {
+    while (this.dnsCleanup) await this.dnsCleanup;
   }
 }
 

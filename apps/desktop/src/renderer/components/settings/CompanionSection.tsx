@@ -378,6 +378,12 @@ export function CompanionSection({ settings, onPatch }: CompanionSectionProps) {
                     <dd>{tunnel.error}</dd>
                   </>
                 ) : null}
+                {tunnel.dnsWarning ? (
+                  <>
+                    <dt>Old address</dt>
+                    <dd>{tunnel.dnsWarning}</dd>
+                  </>
+                ) : null}
               </>
             ) : null}
             <dt>Tailscale</dt>

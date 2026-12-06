@@ -37,6 +37,10 @@ interface RigOptions {
   /** Shared across rigs to simulate a restart (settings kept on disk). */
   store?: { settings: CompanionSettings };
   random?: () => Uint8Array;
+  /** Cloudflare DNS: the records listed, and how a DELETE answers (default 200). */
+  dns?: Array<{ id: string; type: string; name: string; content: string }>;
+  dnsList?: 'ok' | 403;
+  logs?: string[];
 }
 
 function rig(o: RigOptions = {}) {
@@ -60,8 +64,17 @@ function rig(o: RigOptions = {}) {
     return { code: 1, stdout: '', stderr: 'unknown' };
   };
   const fetches: string[] = [];
-  const fetchImpl = (async (url: string) => {
+  const deleted: string[] = [];
+  const fetchImpl = (async (url: string, init?: RequestInit) => {
     fetches.push(url);
+    if (url.includes('/dns_records')) {
+      if (init?.method === 'DELETE') {
+        deleted.push(url.split('/').pop()!);
+        return new Response(JSON.stringify({ success: true, result: { id: url.split('/').pop() } }));
+      }
+      if (o.dnsList === 403) return new Response(JSON.stringify({ success: false, errors: [{ code: 10000, message: 'Authentication error' }] }), { status: 403 });
+      return new Response(JSON.stringify({ success: true, result: o.dns ?? [], result_info: { page: 1, total_pages: 1 } }));
+    }
     return o.zoneLookup ? new Response(JSON.stringify({ success: true, result: { name: o.zoneLookup } })) : new Response('{"success":false}', { status: 403 });
   }) as unknown as typeof fetch;
   let refreshes = 0;
@@ -83,12 +96,12 @@ function rig(o: RigOptions = {}) {
     },
     timers: { set: () => 0, clear: () => undefined },
     quick: { start: async () => 'https://a-b.trycloudflare.com', stop: () => undefined, url: undefined } as QuickLike,
-    logger: silent,
+    logger: o.logs ? { info: (m: string) => o.logs!.push(`info ${m}`), warn: (m: string) => o.logs!.push(`warn ${m}`) } : silent,
   });
   t.setRefresh(async () => {
     refreshes += 1;
   });
-  return { t, store, secrets, commands, fetches, files, refreshes: () => refreshes };
+  return { t, store, secrets, commands, fetches, deleted, files, refreshes: () => refreshes, zoneFetches: () => fetches.filter((f) => !f.includes('/dns_records')) };
 }
 
 describe('labels', () => {
@@ -145,7 +158,7 @@ describe('CompanionTunnel', () => {
     const label = r.store.settings.cloudflareLabel;
     expect(label).toMatch(TUNNEL_LABEL_PATTERN);
     expect(r.store.settings).toMatchObject({ cloudflareTunnelId: TID, cloudflareZone: 'example.com' });
-    expect(r.fetches).toEqual([`https://api.cloudflare.com/client/v4/zones/${ZONE}`]);
+    expect(r.zoneFetches()).toEqual([`https://api.cloudflare.com/client/v4/zones/${ZONE}`]);
     expect(r.commands).toEqual([
       ['tunnel', '--origincert', CERT, 'list', '--output', 'json', '--name', 'rpchat-companion'],
       ['tunnel', '--origincert', CERT, 'create', '--output', 'json', 'rpchat-companion'],
@@ -164,7 +177,7 @@ describe('CompanionTunnel', () => {
     const again = rig({ store: first.store, files, list: JSON.stringify([{ id: TID, name: 'rpchat-companion' }]), zoneLookup: null });
     await again.t.setup();
     expect(again.store.settings.cloudflareLabel).toBe(label);
-    expect(again.fetches).toEqual([]);
+    expect(again.zoneFetches()).toEqual([]);
     expect(again.commands.map((c) => c[3])).toEqual(['list', 'route']);
     expect(again.commands[1]).toEqual(['tunnel', '--origincert', CERT, 'route', 'dns', TID, `${label}.example.com`]);
 
@@ -224,6 +237,51 @@ describe('CompanionTunnel', () => {
     const r = rig({ settings: { cloudflareHostname: 'phone.example.com' } });
     await r.secrets.set(TOKEN_OWNER, TOKEN_NAME, TOKEN);
     expect(await r.t.resolve(r.store.settings)).toMatchObject({ flavour: 'token', hostname: 'phone.example.com' });
+  });
+});
+
+describe('old addresses in Cloudflare DNS', () => {
+  const OLD = 'rp-olvl65k266ra';
+  const target = `${TID}.cfargotunnel.com`;
+  const files = () => new Set<string>([`/home/u/.cloudflared/${TID}.json`]);
+  const existing = JSON.stringify([{ id: TID, name: 'rpchat-companion' }]);
+
+  it('New address routes the new name, then removes the old one in the background', async () => {
+    const logs: string[] = [];
+    const r = rig({ files: files(), list: existing, logs, settings: { cloudflareTunnelId: TID, cloudflareLabel: OLD, cloudflareZone: 'example.com' }, dns: [{ id: 'rec1', type: 'CNAME', name: `${OLD}.example.com`, content: target }] });
+    await r.t.newAddress();
+    await r.t.dnsSettled();
+    const fresh = r.store.settings.cloudflareLabel;
+    expect(fresh).not.toBe(OLD);
+    expect(r.commands.at(-1)).toEqual(['tunnel', '--origincert', CERT, 'route', 'dns', TID, `${fresh}.example.com`]);
+    expect(r.fetches[0]).toBe(`https://api.cloudflare.com/client/v4/zones/${ZONE}/dns_records?type=CNAME&content=${encodeURIComponent(target)}&per_page=100&page=1`);
+    expect(r.deleted).toEqual(['rec1']);
+    expect(logs).toContain(`info [companion] removed old address ${OLD}.example.com from Cloudflare DNS`);
+    expect((await r.t.status(r.store.settings)).dnsWarning).toBeUndefined();
+  });
+
+  it('Set up tunnel with an existing tunnel sweeps a leftover too', async () => {
+    const r = rig({ files: files(), list: existing, settings: { cloudflareTunnelId: TID, cloudflareLabel: 'rp-lb3lzfyfrwfv', cloudflareZone: 'example.com' }, dns: [
+      { id: 'cur', type: 'CNAME', name: 'rp-lb3lzfyfrwfv.example.com', content: target },
+      { id: 'old', type: 'CNAME', name: `${OLD}.example.com`, content: target },
+    ] });
+    await r.t.setup();
+    await r.t.dnsSettled();
+    expect(r.deleted).toEqual(['old']);
+  });
+
+  it('a failure is a status message, never a thrown error, and never shows the token', async () => {
+    const logs: string[] = [];
+    const r = rig({ files: files(), list: existing, logs, dnsList: 403, settings: { cloudflareTunnelId: TID, cloudflareLabel: OLD, cloudflareZone: 'example.com' } });
+    await expect(r.t.newAddress()).resolves.toBeUndefined();
+    await r.t.dnsSettled();
+    const status = await r.t.status(r.store.settings);
+    expect(status.dnsWarning).toMatch(new RegExp(`^Could not remove the old address ${OLD}\\.example\\.com \\(.*HTTP 403.*\\); delete it in the Cloudflare DNS tab$`));
+    expect(logs.some((l) => l.startsWith('warn') && l.includes(OLD))).toBe(true);
+    expect(r.deleted).toEqual([]);
+    // 'tok' is the test cert's token.
+    expect(JSON.stringify(status)).not.toMatch(/\btok\b/);
+    expect(logs.join('\n')).not.toMatch(/\btok\b/);
   });
 });
 

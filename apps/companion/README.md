@@ -34,7 +34,11 @@ install it with your package manager.
 The app makes a tunnel called `rpchat-companion`. It gives it a random name on your domain, like
 `rp-k3j9x2m4p7qa.example.com`. The name stays the same across restarts and updates, so paired
 phones keep working. If the app can't look your domain up, it asks for it once.
-**New address** makes a new random name. Paired phones must then be paired again.
+**New address** makes a new random name. Paired phones must then be paired again. The app deletes
+the old name from your Cloudflare DNS by itself. It also clears out old names left from before
+whenever you press **Set up tunnel** or the app starts the tunnel. It only ever deletes its own
+`rp-…` names that point at this tunnel. If it can't (for example, cloudflared's login may not edit
+DNS), Settings → Companion says which name to delete in the **DNS** tab of the Cloudflare dashboard.
 
 **Cloudflare tunnel with a token (from the dashboard).**
 

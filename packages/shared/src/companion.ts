@@ -78,6 +78,8 @@ export interface CompanionTunnelStatus {
   error?: string;
   /** The quick tunnel's current URL. */
   quickUrl?: string;
+  /** The logged-in setup: an old address the app could not remove from Cloudflare DNS, and what to do. */
+  dnsWarning?: string;
   /** The cloudflared binary the app uses, and the app's own install of it. */
   cloudflared: CloudflaredInfo;
 }

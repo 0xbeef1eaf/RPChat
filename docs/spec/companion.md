@@ -97,7 +97,15 @@ A new main-process service next to the browser bridge and the callback server, i
   (reuse) or `tunnel create rpchat-companion`, writes a missing credentials file with `tunnel token
   --cred-file`, then `tunnel route dns <id> <label>.<zone>`. The label is `rp-` plus 12 random
   base32 characters, minted once and kept (`cloudflareLabel`); only **New address** replaces it
-  (phones must pair again). The zone is looked up with the cert's own token (`GET /zones/<zoneID>`),
+  (phones must pair again). cloudflared's CLI cannot delete DNS records, so after **New address**
+  and on every **Set up tunnel** or reuse of the tunnel (once per session) the app deletes its own
+  old addresses through the DNS API with the cert's token: `GET /zones/<zoneID>/dns_records?type=
+  CNAME&content=<id>.cfargotunnel.com` (all pages), then `DELETE …/dns_records/<recordId>` for each
+  record that is a CNAME to exactly `<id>.cfargotunnel.com`, is named `^rp-[a-z2-7]{12}\.<zone>$`
+  and is not the current hostname. Nothing else is touched. It runs in the background; a record
+  already gone (404, code 81044) counts as removed. A real failure (no token, 401/403, network,
+  other errors) never fails the tunnel: it is logged and shown in `CompanionStatus.tunnel.dnsWarning`
+  ("Could not remove the old address rp-…; delete it in the Cloudflare DNS tab"). The zone is looked up with the cert's own token (`GET /zones/<zoneID>`),
   else typed once (`cloudflareZone`). The tunnel runs as `cloudflared tunnel --no-autoupdate run
   --url http://127.0.0.1:<port> --credentials-file <certdir>/<id>.json <id>`. A failing `route dns`
   shows cloudflared's own message.
