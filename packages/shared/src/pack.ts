@@ -153,6 +153,8 @@ export interface AssetEntry {
   tags: string[];
   /** Author-written one-liner from `media.json`, if any. */
   description?: string;
+  /** Tempo in beats per minute from `media.json`, if the author gave one (audio and video). */
+  bpm?: number;
   /**
    * `avatar` for a character's card avatar and `avatarSet` expression frames; `voice` for a
    * `.qvoice` speaker profile (`voice.reference`). They stay resolvable by path (the avatar overlay,
@@ -170,6 +172,8 @@ export interface MediaManifestEntry {
   match: string;
   tags?: string[];
   description?: string;
+  /** Tempo in beats per minute for matching audio/video, so a character can time things to it. */
+  bpm?: number;
 }
 
 /**

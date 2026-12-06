@@ -22,6 +22,13 @@ describe('mediaManifestSchema', () => {
     expect(normalizeTags(['Z', 'a', 'a', 'bad tag', ''])).toEqual(['a', 'z']);
   });
 
+  it('takes a bpm between 20 and 400, rounded to two decimals', () => {
+    expect(validateMediaManifest({ entries: [{ match: 'media/audio/a.mp3', bpm: 128.456 }] }).entries[0]!.bpm).toBe(128.46);
+    expect(mediaManifestSchema.safeParse({ entries: [{ match: 'x', bpm: 10 }] }).success).toBe(false);
+    expect(mediaManifestSchema.safeParse({ entries: [{ match: 'x', bpm: 401 }] }).success).toBe(false);
+    expect(mediaManifestSchema.safeParse({ entries: [{ match: 'x', bpm: '120' }] }).success).toBe(false);
+  });
+
   it('rejects invalid tags, too many tags and long descriptions', () => {
     expect(mediaManifestSchema.safeParse({ entries: [{ match: 'x', tags: ['has space'] }] }).success).toBe(false);
     expect(mediaManifestSchema.safeParse({ entries: [{ match: 'x', tags: ['-lead'] }] }).success).toBe(false);

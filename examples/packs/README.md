@@ -175,6 +175,28 @@ file name:
   every other directory segment counts. Set `folderTags: false` to opt out.
 - `validatePack` warns about entries that match no asset and vocabulary tags
   no asset uses; neither stops the pack from loading.
+- An entry can set `bpm` (beats per minute, 20 to 400) for music. When
+  several matching entries set one, the last one wins. It shows up as `bpm` on
+  the assets `sdk.pack.listAssets()` and `findAssets()` return, and in
+  `sdk.media.analyze(asset)`. Nothing measures the tempo for you: if you want
+  drills timed to a song, write its bpm here.
+
+```jsonc
+{
+  "entries": [
+    { "match": "media/audio/dance", "tags": ["dance"], "bpm": 120 },
+    { "match": "media/audio/dance/slow-burn.mp3", "bpm": 92 }
+  ]
+}
+```
+
+A character can then play the songs as a playlist and keep time:
+
+```ts
+const songs = await sdk.pack.findAssets({ tags: ["dance"] });
+await sdk.media.playPlaylist(songs, { crossfadeMs: 3000 });
+// each new song raises "media-track" { index, asset, mediaId }; look up its bpm in songs[index]
+```
 
 In the sandbox, `sdk.pack.listAssets()` returns each asset with its tags and
 description, and `sdk.pack.tags()` summarises the vocabulary with counts.
@@ -473,7 +495,7 @@ Standard modules (v1):
 | `state`  | trusted    | `get/set/delete/keys` (per character, persistent), `session.get/set/delete/keys`                 |
 | `pack`   | trusted    | `asset(path)`, `listAssets(prefix?)`, `tags()`, `readText(path)`, `info()`                       |
 | `timers` | trusted    | `schedule(delayMs, payload, opts?)`, `cancel(id)`, `list()`                                      |
-| `media`  | pack       | `showImage(asset, opts?)`, `playVideo(asset, opts?)`, `playAudio(asset, opts?)`, `overlay(asset, opts?)` (whole-screen, click-through), `close(id)`, `closeAll()`, `list()` |
+| `media`  | pack       | `showImage(asset, opts?)`, `playVideo(asset, opts?)`, `playAudio(asset, opts?)`, `overlay(asset, opts?)` (whole-screen, click-through), `close(id)`, `closeAll()`, `list()`, `playPlaylist(assets, { crossfadeMs, loop, volume })`, `stopPlaylist()`, `analyze(asset)` (length and bpm), `control({ action, value? })` (the user's own player), `openUri(uri)` (Spotify and music-service links only) |
 | `ui`     | pack       | `notify(title, body?, { urgency?, actions? })` (buttons raise `notify-action`), `confirm(question)`, `choose(question, options[])`, `tray.setMenu(items)` (your items in the tray menu; a pick raises `tray-action`) |
 | `messaging` | pack    | `notify(text, { buttons? })` (your own thread; a tap on a Telegram button raises `message-button`, no model turn), `send(channel, text, opts?)`, `channels()` |
 | `webcam` | pack       | `takeImage()`, `takeVideo(seconds)` — saved under `webcam/` in the character home, returned as a `source: 'home'` AssetRef that `sdk.media` can show; `motion({ durationMs })` — how much the picture moves, per second, measured on the device |

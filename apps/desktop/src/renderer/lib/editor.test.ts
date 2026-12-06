@@ -91,6 +91,12 @@ describe('media.json ⇄ edit model', () => {
     expect(fromEditModel(toEditModel(out, assets))).toEqual(out);
   });
 
+  it('keeps bpm through an edit and save', () => {
+    const withBpm = { entries: [{ match: 'media/audio/**', bpm: 120 }, { match: 'media/audio/chime.wav', bpm: 90 }] };
+    const out = fromEditModel(toEditModel(withBpm, ['media/audio/chime.wav']));
+    expect(out.entries).toEqual([{ match: 'media/audio/**', bpm: 120 }, { match: 'media/audio/chime.wav', bpm: 90 }]);
+  });
+
   it('handles an absent manifest and folderTags=false', () => {
     const model = toEditModel(undefined, ['a.png']);
     expect(model).toEqual({ perAsset: { 'a.png': { tags: [], description: '' } }, rules: [], vocabulary: {}, folderTags: true });

@@ -145,6 +145,26 @@ describe('CapabilityDispatcher', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it('normalises every asset of media.playPlaylist, audio only, and the asset of media.analyze', async () => {
+    const luna = await loadPack(LUNA_DIR);
+    const packs = { tryGetLoaded: (id: string) => (id === LUNA_ID ? luna : undefined) };
+    const calls: Json[][] = [];
+    const { dispatcher } = setup('allow', { moduleId: 'media', invoke: async (_m, args) => { calls.push(args); return null; } }, packs);
+    const ctx = { ...context, packId: LUNA_ID, packRoot: luna.root };
+    const ref = { path: 'media/audio/chime.wav', kind: 'audio', mime: 'audio/wav', bytes: 1, tags: [] };
+
+    expect(await dispatcher.invoke({ callId: '1', module: 'media', method: 'playPlaylist', args: [['audio/chime.wav', ref as unknown as Json, 'home:a.mp3'], { loop: true }], context: ctx })).toMatchObject({ ok: true });
+    expect(calls).toEqual([[['media/audio/chime.wav', 'media/audio/chime.wav', 'home:a.mp3'], { loop: true }]]);
+    const image = await dispatcher.invoke({ callId: '2', module: 'media', method: 'playPlaylist', args: [['audio/chime.wav', 'images/luna-wave.png']], context: ctx });
+    expect(image).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT', message: expect.stringContaining('needs an audio asset') } });
+    expect(await dispatcher.invoke({ callId: '3', module: 'media', method: 'playPlaylist', args: [[]], context: ctx })).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } });
+    expect(await dispatcher.invoke({ callId: '4', module: 'media', method: 'playPlaylist', args: ['audio/chime.wav'], context: ctx })).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } });
+    expect(await dispatcher.invoke({ callId: '5', module: 'media', method: 'analyze', args: ['video/testcard.webm'], context: ctx })).toMatchObject({ ok: true });
+    expect(await dispatcher.invoke({ callId: '6', module: 'media', method: 'analyze', args: ['images/luna-wave.png'], context: ctx })).toMatchObject({ ok: false });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual(['media/video/testcard.webm']);
+  });
+
   it('passes a character-home ref (an sdk.webcam capture) to sdk.media as a home: path, by ref or by string', async () => {
     const luna = await loadPack(LUNA_DIR);
     const packs = { tryGetLoaded: (id: string) => (id === LUNA_ID ? luna : undefined) };

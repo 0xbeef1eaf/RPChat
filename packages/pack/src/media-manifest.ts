@@ -33,10 +33,20 @@ const descriptionSchema = z
 /** `match` may contain `*`, `**` and `?`; it is otherwise a safe pack-relative path. */
 const matchSchema = relativePathSchema;
 
+/** Beats per minute: anything a song can plausibly have, kept to two decimals. */
+export const MIN_BPM = 20;
+export const MAX_BPM = 400;
+const bpmSchema = z
+  .number()
+  .min(MIN_BPM, `bpm must be at least ${MIN_BPM}`)
+  .max(MAX_BPM, `bpm must be at most ${MAX_BPM}`)
+  .transform((n) => Math.round(n * 100) / 100);
+
 const mediaManifestEntrySchema = z.object({
   match: matchSchema,
   tags: tagListSchema.optional(),
   description: descriptionSchema.optional(),
+  bpm: bpmSchema.optional(),
 });
 
 /** Vocabulary keys are normalised like tags; values are short meanings. */

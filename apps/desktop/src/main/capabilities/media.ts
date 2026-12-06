@@ -43,7 +43,7 @@ import type {
   MonitorSelector,
   OverlayOptions,
   OverlayUpdate,
-  PlayAudioOptions,
+  AudioPageOptions,
   PlayVideoOptions,
   ShowImageOptions,
 } from '@rp/shared';
@@ -54,6 +54,10 @@ import type { DisplayBackend, OverlayClosedDetail, OverlayHandle, OverlaySpec, O
 import { clampOpacity, nearestLayer, resolveOverlayOptions } from '../display/backend.js';
 import { selectMonitor } from '../display/placement.js';
 import type { RemoteMediaFiles } from './remote-media.js';
+import { fileDurationMs } from './audio-duration.js';
+import { Playlist, parsePlaylistOptions } from './playlist.js';
+import type { MediaControl } from './media-control.js';
+import { hasExecutable, spawnCapture } from '../commands.js';
 
 export interface MediaHandle {
   id: string;
@@ -91,6 +95,44 @@ export interface MediaManagerDeps {
    * Absent leaves every video to the page, which is what it was before conversion existed.
    */
   video?: { playable(file: string): Promise<{ file: string; url: string } | undefined> };
+  /**
+   * Length in ms of a file whose headers `audio-duration.ts` cannot read (raw AAC, WebM). Absent
+   * asks `ffprobe` when it is on PATH; null when nothing knows.
+   */
+  probeDuration?: (file: string) => Promise<number | null>;
+}
+
+/** What `sdk.media.analyze` returns. */
+export interface MediaAnalysis {
+  asset: string;
+  kind: MediaKind;
+  /** Length in ms, null when it cannot be read. */
+  durationMs: number | null;
+  /** Beats per minute from the pack's media.json, null when the author set none. */
+  bpm: number | null;
+}
+
+/** What `sdk.media.playPlaylist` returns. */
+export interface PlaylistHandle {
+  id: string;
+  count: number;
+  /** The first track's media id. */
+  mediaId: string | undefined;
+}
+
+/** Longest a fade on the audio page may be. */
+const MAX_FADE_MS = 30_000;
+
+/** `ffprobe`'s view of a file's length, null without ffprobe or when it does not know. */
+export async function ffprobeDurationMs(file: string): Promise<number | null> {
+  if (!hasExecutable('ffprobe')) return null;
+  try {
+    const r = await spawnCapture('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', file], { timeoutMs: 10_000 });
+    const seconds = Number.parseFloat(r.stdout.trim());
+    return r.code === 0 && Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 1000) : null;
+  } catch {
+    return null;
+  }
 }
 
 interface Managed {
@@ -206,6 +248,8 @@ export class MediaManager {
   /** Admission decisions run one at a time, so two calls racing cannot both take the last slot. */
   private admitting: Promise<unknown> = Promise.resolve();
   private audioListening: OverlayWindowLike | undefined;
+  /** At most one playlist per character (keyed by owner). */
+  private readonly playlists = new Map<string, Playlist>();
 
   constructor(private readonly deps: MediaManagerDeps) {}
 
@@ -415,16 +459,20 @@ export class MediaManager {
 
   private async startAudio(pending: Pending): Promise<MediaHandle> {
     const { id, context, asset } = pending;
-    const options = pending.options as PlayAudioOptions;
+    const options = pending.options as AudioPageOptions;
     const win = this.deps.audioWindow();
     this.listenAudio(win);
     await win.whenReady();
     const item: MediaItem = { id, kind: 'audio', asset, packId: context.packId, startedAt: new Date().toISOString(), state: 'open' };
     const managed: Managed = { item, owner: pending.owner, sessionId: context.sessionId, handles: [], offs: [], request: pending };
     this.items.set(id, managed);
-    const page: PlayAudioOptions = {};
+    const page: AudioPageOptions = {};
     if (typeof options.volume === 'number') page.volume = options.volume;
     if (options.loop !== undefined) page.loop = Boolean(options.loop);
+    for (const key of ['fadeInMs', 'fadeOutMs'] as const) {
+      const v = options[key];
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) page[key] = Math.min(Math.round(v), MAX_FADE_MS);
+    }
     const { url } = await this.locate(context, asset);
     win.send({ type: 'play-audio', id, url, options: page });
     const duration = durationOf(options);
@@ -637,7 +685,70 @@ export class MediaManager {
     for (const handle of managed.handles) await handle.close().catch((err) => this.deps.logger.debug('[media] close failed', err));
   }
 
+  /**
+   * Play `assets` (already normalised audio asset strings) one after another. A character has one
+   * playlist at a time: a new one stops the old. Resolves once the first track has started (or queued).
+   */
+  async playPlaylist(context: ActionContext, assets: string[], rawOptions: unknown): Promise<PlaylistHandle> {
+    if (!Array.isArray(assets) || assets.length === 0 || !assets.every((a) => typeof a === 'string' && a.length > 0)) {
+      throw new RpError('INVALID_ARGUMENT', 'playPlaylist needs a non-empty array of audio assets');
+    }
+    const options = parsePlaylistOptions(rawOptions);
+    const owner = characterRef(context.packId, context.characterId);
+    await this.stopPlaylist(owner);
+    const id = randomUUID();
+    const playlist = new Playlist(id, owner, assets, options, {
+      start: async (asset, track) => (await this.playAudio(context, asset, track)).id,
+      stop: (mediaId) => this.close(mediaId),
+      durationMs: async (asset) => this.durationOf(context, asset),
+      emit: (name, data) => {
+        if (!this.deps.emit) return;
+        try {
+          this.deps.emit({ name, data: { ...data, packId: context.packId, characterRef: owner }, at: new Date().toISOString() });
+        } catch (err) {
+          this.deps.logger.debug(`[media] ${name} listener failed`, err);
+        }
+      },
+      onFinished: (doneId) => {
+        if (this.playlists.get(owner)?.id === doneId) this.playlists.delete(owner);
+      },
+    });
+    this.playlists.set(owner, playlist);
+    await playlist.begin();
+    return { id, count: assets.length, mediaId: playlist.playing.mediaId };
+  }
+
+  /** Stop the character's playlist (only if it is `id`, when given). True when one was stopped. */
+  async stopPlaylist(owner: string, id?: string): Promise<boolean> {
+    const playlist = this.playlists.get(owner);
+    if (!playlist || (id !== undefined && playlist.id !== id)) return false;
+    this.playlists.delete(owner);
+    await playlist.stop();
+    return true;
+  }
+
+  /** Length and tempo of an audio/video asset (normalised by the dispatcher). */
+  async analyze(context: ActionContext, asset: string): Promise<MediaAnalysis> {
+    if (typeof asset !== 'string' || asset.length === 0) throw new RpError('INVALID_ARGUMENT', 'Asset path must be a string');
+    const durationMs = await this.durationOf(context, asset);
+    let bpm: number | null = null;
+    if (parseAssetSource(asset).source === 'pack') {
+      const entry = this.deps.packs.getLoaded(context.packId).assets.find((a) => a.path === asset);
+      if (typeof entry?.bpm === 'number') bpm = entry.bpm;
+    }
+    const kind = assetKindFor(parseAssetSource(asset).path);
+    return { asset, kind: kind === 'video' ? 'video' : 'audio', durationMs, bpm };
+  }
+
+  private async durationOf(context: ActionContext, asset: string): Promise<number | null> {
+    const { file } = await this.locate(context, asset);
+    const fromHeaders = await fileDurationMs(file).catch(() => null);
+    if (fromHeaders !== null) return fromHeaders;
+    return (this.deps.probeDuration ?? ffprobeDurationMs)(file).catch(() => null);
+  }
+
   async closeAll(owner?: string): Promise<void> {
+    for (const key of [...this.playlists.keys()]) if (owner === undefined || key === owner) await this.stopPlaylist(key);
     for (const p of [...this.queue]) if (owner === undefined || p.owner === owner) await this.close(p.id);
     for (const [id, m] of [...this.items]) if (owner === undefined || m.owner === owner) await this.close(id);
   }
@@ -708,6 +819,7 @@ export class MediaManager {
     if (managed.timer) clearTimeout(managed.timer);
     for (const off of managed.offs.splice(0)) off();
     this.emitEvent('media-closed', subjectOf(managed), { reason });
+    if (managed.item.kind === 'audio') this.playlists.get(managed.owner)?.onClosed(id, reason);
     // A slot of this kind just came free: whatever is waiting for one starts now.
     this.pump(managed.item.kind);
   }
@@ -808,7 +920,10 @@ function durationOf(options: { durationMs?: unknown }): number | undefined {
 export class MediaHandler implements CapabilityHandler {
   readonly moduleId = 'media';
 
-  constructor(private readonly media: MediaManager) {}
+  constructor(
+    private readonly media: MediaManager,
+    private readonly control?: MediaControl,
+  ) {}
 
   async invoke(method: string, args: Json[], context: ActionContext): Promise<Json | void> {
     const owner = characterRef(context.packId, context.characterId);
@@ -832,9 +947,27 @@ export class MediaHandler implements CapabilityHandler {
         return;
       case 'list':
         return this.media.list(owner) as unknown as Json;
+      case 'playPlaylist':
+        return (await this.media.playPlaylist(context, args[0] as unknown as string[], args[1])) as unknown as Json;
+      case 'stopPlaylist': {
+        const id = args[0] === undefined || args[0] === null ? undefined : idArg(args[0]);
+        return this.media.stopPlaylist(owner, id);
+      }
+      case 'analyze':
+        return (await this.media.analyze(context, args[0] as string)) as unknown as Json;
+      case 'control':
+        return (await this.controller().control(args[0])) as unknown as Json;
+      case 'openUri':
+        await this.controller().openUri(args[0]);
+        return;
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.media.${method}`);
     }
+  }
+
+  private controller(): MediaControl {
+    if (!this.control) throw new RpError('CAPABILITY_FAILED', 'Media player control is not available in this app');
+    return this.control;
   }
 
   async dispose(): Promise<void> {

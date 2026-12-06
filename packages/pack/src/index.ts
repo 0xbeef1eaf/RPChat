@@ -45,7 +45,7 @@ export {
 
 export { globToRegExp, isGlob, matchesGlob } from './glob.js';
 
-export { mediaManifestSchema, validateMediaManifest } from './media-manifest.js';
+export { mediaManifestSchema, validateMediaManifest, MIN_BPM, MAX_BPM } from './media-manifest.js';
 
 export {
   MAX_DESCRIPTION_LENGTH,

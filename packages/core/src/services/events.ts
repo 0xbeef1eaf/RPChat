@@ -9,7 +9,7 @@ import { KeyedQueue } from '../keyed-queue.js';
 export const HOST_EVENT_NAMES: readonly HostEventName[] = [
   'user-idle', 'user-back', 'app-idle', 'app-back', 'window-changed', 'app-launched', 'file-added', 'battery-low', 'screen-locked',
   'screen-unlocked', 'song-changed', 'time', 'widget-message', 'avatar-clicked', 'chat-shown', 'chat-hidden',
-  'routine-changed', 'browser-navigated', 'browser-message', 'media-clicked', 'media-closed', 'guard-attempt', 'vt-changed', 'message-received',
+  'routine-changed', 'browser-navigated', 'browser-message', 'media-clicked', 'media-started', 'media-closed', 'media-track', 'media-playlist-ended', 'guard-attempt', 'vt-changed', 'message-received',
   'voice-heard', 'app-started',
   'message-button', 'notify-action', 'tray-action',
   'call-started', 'call-ended', 'screen-share-started', 'screen-share-ended', 'camera-started', 'camera-ended',

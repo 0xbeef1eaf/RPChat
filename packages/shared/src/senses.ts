@@ -80,6 +80,8 @@ export type HostEventName =
   | 'browser-message'    // data: { tabId, url, message }  code you injected with sdk.browser.eval called window.__rpchat.post(message)
   | 'media-clicked'      // data: { mediaId, asset, packId, kind }          the user clicked a shown image/video overlay
   | 'media-started'      // data: { mediaId, asset, packId, kind }          a queued media item reached the front of its queue and started
+  | 'media-track'        // data: { playlistId, index, asset, mediaId, count }  a track of an sdk.media playlist started
+  | 'media-playlist-ended' // data: { playlistId, reason }                  an sdk.media playlist is over (reason: ended | stopped | error)
   | 'media-closed'       // data: { mediaId, asset, packId, kind, reason }  a media item went away (reason: MediaCloseReason)
   | 'guard-attempt'      // data: GuardAttempt { kind, target, command, pid, blocked, … }  the session guard logged/blocked an attempt (Linux, rpchatd)
   | 'message-received'   // data: { characterRef, channel, kind, text, photos: Array<{ path, mime, bytes, asFile, caption? }>, location?: { lat, lon, accuracyM?, live } }  (path relative to the character's home; the coordinates are never in the chat text, which says "[location shared]")  the user wrote in this character's own messaging thread (a Telegram reply); it also arrives in the chat as a user message and the reply goes back to the thread

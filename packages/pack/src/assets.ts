@@ -134,7 +134,7 @@ export function folderTagsFor(assetPath: string, mediaRoot: string = DEFAULT_MED
 /**
  * Fills `tags` (and `description`) on each asset from folder names and the
  * matching `media.json` entries. Tags are merged, deduplicated and sorted; when
- * several entries set a description, the last one wins. Returns new entries.
+ * several entries set a description (or a bpm), the last one wins. Returns new entries.
  */
 export function applyMediaTags(
   assets: readonly AssetEntry[],
@@ -146,14 +146,18 @@ export function applyMediaTags(
   return assets.map((asset) => {
     const tags = new Set<string>(useFolderTags ? folderTagsFor(asset.path, mediaRoot) : []);
     let description = asset.description;
+    let bpm = asset.bpm;
     for (const { entry, re } of rules) {
       if (!re.test(asset.path)) continue;
       for (const t of entry.tags ?? []) tags.add(t);
       if (entry.description !== undefined) description = entry.description;
+      if (entry.bpm !== undefined) bpm = entry.bpm;
     }
     const out: AssetEntry = { ...asset, tags: [...tags].sort() };
     if (description !== undefined) out.description = description;
     else delete out.description;
+    if (bpm !== undefined) out.bpm = bpm;
+    else delete out.bpm;
     return out;
   });
 }

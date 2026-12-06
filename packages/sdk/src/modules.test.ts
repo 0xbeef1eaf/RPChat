@@ -13,7 +13,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   llm: { permission: 'trusted', methods: ['ask', 'wake', 'wakeBudget', 'setPromptLibrary'] },
   memory: { permission: 'trusted', methods: ['remember', 'recall', 'recent', 'update', 'forget'] },
   display: { permission: 'trusted', methods: ['monitors', 'backend'] },
-  media: { permission: 'pack', methods: ['showImage', 'playVideo', 'playAudio', 'overlay', 'update', 'close', 'closeAll', 'list'] },
+  media: { permission: 'pack', methods: ['showImage', 'playVideo', 'playAudio', 'overlay', 'update', 'close', 'closeAll', 'list', 'playPlaylist', 'stopPlaylist', 'analyze', 'control', 'openUri'] },
   ui: { permission: 'pack', methods: ['notify', 'confirm', 'choose', 'ask', 'pickFile', 'pickFolder', 'tray.setMenu'] },
   wallpaper: { permission: 'pack', methods: ['set', 'restore', 'current'] },
   browser: {
@@ -55,6 +55,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
 /** Method-level overrides required by docs/spec/living.md §1: (P) = permission 'prompt', (D) = dangerous. */
 const OVERRIDES: Record<string, { prompt?: string[]; dangerous?: string[] }> = {
   wallpaper: { dangerous: ['set'] },
+  media: { dangerous: ['openUri'] },
   browser: { dangerous: ['open', 'openTab', 'close', 'navigate', 'click', 'type', 'screenshot', 'block', 'imageEffect', 'setHomePage', 'addBookmark', 'removeBookmark', 'eval'] },
   screen: { dangerous: ['look'] },
   web: { dangerous: ['fetch'] },
