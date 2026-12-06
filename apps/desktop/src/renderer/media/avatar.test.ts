@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AvatarState } from '@rp/shared';
-import { applyAvatarCommand, bubbleRemainingMs, lookTransform } from './avatar';
+import { applyAvatarCommand, bubbleRemainingMs, isVideoAvatarUrl, lookTransform } from './avatar';
 
 const base: AvatarState = {
   visible: true,
@@ -62,5 +62,24 @@ describe('avatar page reducer', () => {
     expect(near.rotate).toBe(0);
     expect(near.dy).toBe(3);
     expect(lookTransform({ x: 0, y: 0 }, { x: -800, y: 0 }).rotate).toBe(-6);
+  });
+});
+
+describe('isVideoAvatarUrl', () => {
+  it('plays a webm avatar as video, whichever URL form carries it', () => {
+    expect(isVideoAvatarUrl('rp-asset://com.example.pack/characters/luna/idle.webm')).toBe(true);
+    expect(isVideoAvatarUrl('rp-asset://com.example.pack/characters/luna/Idle.WEBM')).toBe(true);
+    expect(isVideoAvatarUrl('http://127.0.0.1:41234/t/abc/asset/com.example.pack/characters/luna/idle.webm')).toBe(true);
+    expect(isVideoAvatarUrl('http://127.0.0.1:41234/t/abc/asset/com.example.pack/idle.webm?v=2#t')).toBe(true);
+  });
+
+  it('draws everything else as an image', () => {
+    expect(isVideoAvatarUrl(undefined)).toBe(false);
+    expect(isVideoAvatarUrl('')).toBe(false);
+    expect(isVideoAvatarUrl('rp-asset://com.example.pack/characters/luna/neutral.png')).toBe(false);
+    expect(isVideoAvatarUrl('rp-asset://com.example.pack/characters/luna/wave.gif')).toBe(false);
+    expect(isVideoAvatarUrl('rp-asset://com.example.pack/webm/neutral.png')).toBe(false);
+    expect(isVideoAvatarUrl('rp-asset://com.example.pack/characters/luna/.webm')).toBe(false);
+    expect(isVideoAvatarUrl('rp-asset://com.example.pack/a.png?file=b.webm')).toBe(false);
   });
 });

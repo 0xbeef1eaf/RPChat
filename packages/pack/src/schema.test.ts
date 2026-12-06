@@ -192,9 +192,13 @@ describe('characterDefinitionSchema', () => {
     expect(characterDefinitionSchema.safeParse({ ...goodCharacter(), mood: { baseline: 2 } }).success).toBe(false);
   });
 
-  it('requires the avatar to be an image by extension', () => {
+  it('requires the avatar to be an image or a webm animation by extension', () => {
     expect(characterDefinitionSchema.safeParse({ ...goodCharacter(), avatar: 'avatar.txt' }).success).toBe(false);
     expect(characterDefinitionSchema.safeParse({ ...goodCharacter(), avatar: 'img/avatar.WEBP' }).success).toBe(true);
+    expect(characterDefinitionSchema.safeParse({ ...goodCharacter(), avatar: 'img/idle.webm' }).success).toBe(true);
+    expect(characterDefinitionSchema.safeParse({ ...goodCharacter(), avatar: 'img/idle.WEBM' }).success).toBe(true);
+    // Other video is not an avatar: no alpha channel, and nothing promises it decodes everywhere.
+    expect(characterDefinitionSchema.safeParse({ ...goodCharacter(), avatar: 'img/idle.mp4' }).success).toBe(false);
   });
 
   it('accepts promptFunctions as module ids and single functions, and keeps it', () => {

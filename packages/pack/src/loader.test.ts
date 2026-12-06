@@ -207,6 +207,15 @@ describe('validatePack / loadPack problems', () => {
     expect(result.problems[0]).toContain('Invalid pack.json');
   });
 
+  it('loads a webm animation as the avatar', async () => {
+    const files = minimalPackFiles();
+    files['characters/a/character.json'] = JSON.stringify({ id: 'a', name: 'A', persona: 'persona.md', avatar: 'idle.webm' });
+    files['characters/a/idle.webm'] = 'webm';
+    const pack = await loadPack(await packWith(files));
+    expect(pack.characters[0]!.avatarPath).toBe('characters/a/idle.webm');
+    expect(pack.assets.find((a) => a.path === 'characters/a/idle.webm')).toMatchObject({ kind: 'video', role: 'avatar' });
+  });
+
   it('reports missing character dirs, persona, avatar and behaviour files', async () => {
     const files = minimalPackFiles();
     files['characters/a/character.json'] = JSON.stringify({

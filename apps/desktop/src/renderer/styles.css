@@ -1952,6 +1952,7 @@ textarea.code.invalid {
   align-items: center;
 }
 .avatar-pick img,
+.avatar-pick video,
 .expr-thumb {
   width: 72px;
   height: 72px;
