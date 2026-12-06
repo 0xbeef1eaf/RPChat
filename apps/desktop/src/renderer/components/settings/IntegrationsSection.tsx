@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import type { AppSettings, MessagingChannel, TelegramChat } from '@rp/shared';
+import { useCallback, useEffect, useState } from 'react';
+import type { AppSettings, MessagingChannel, TelegramChat, WebCallbackStatus } from '@rp/shared';
 import { api, errorMessage } from '../../api';
 import { channelForEditing, channelForSaving, channelOwner, channelSummary } from '../../lib/messaging';
 import { useAppState } from '../../store/store';
@@ -46,6 +46,7 @@ export function IntegrationsSection({ settings, onPatch, NumberField }: Integrat
           </div>
           <NumberField id="web-max" label="Max response size (KiB)" path="web.maxBytes" value={Math.round(web.maxBytes / 1024)} min={16} onCommit={(v) => onPatch({ web: { ...web, maxBytes: Math.round(v) * 1024 } })} />
         </div>
+        <CallbacksEditor settings={settings} onPatch={onPatch} NumberField={NumberField} />
       </section>
 
       <section>
@@ -67,6 +68,106 @@ export function IntegrationsSection({ settings, onPatch, NumberField }: Integrat
         </p>
         <ChannelsEditor channels={channels} onChange={(list) => onPatch({ messaging: { ...settings.messaging, channels: list } })} />
       </section>
+    </div>
+  );
+}
+
+/**
+ * `sdk.web.callbackUrl`: where the public URLs come from, the local port a tunnel forwards to, and
+ * every live callback with a Revoke button.
+ */
+function CallbacksEditor({ settings, onPatch, NumberField }: IntegrationsSectionProps) {
+  const web = settings.web;
+  const characters = useAppState((s) => s.characters);
+  const [status, setStatus] = useState<WebCallbackStatus | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [base, setBase] = useState(web.callbackBaseUrl);
+  useEffect(() => setBase(web.callbackBaseUrl), [web.callbackBaseUrl]);
+
+  const refresh = useCallback(async () => {
+    try {
+      setStatus(await api().settings.webCallbacks());
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }, []);
+  useEffect(() => {
+    void refresh();
+  }, [refresh, web.callbackBaseUrl, web.callbackPort]);
+
+  const revoke = async (characterRef: string, id: string) => {
+    try {
+      setStatus(await api().settings.revokeWebCallback(characterRef, id));
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  };
+  const nameOf = (ref: string) => characters.find((c) => c.ref === ref)?.name ?? ref;
+  const port = status?.port ?? web.callbackPort;
+  const source =
+    status?.source === 'settings'
+      ? 'your base URL'
+      : status?.source === 'cloudflared'
+        ? 'a Cloudflare quick tunnel (a new address each time the app starts)'
+        : status?.cloudflaredAvailable
+          ? 'a Cloudflare quick tunnel, started when a character first asks'
+          : 'nothing yet: set a base URL or install cloudflared';
+
+  return (
+    <div className="stack" style={{ marginTop: 14 }}>
+      <h4>Callback URLs</h4>
+      <p className="field-hint">
+        A character can ask for a public address with <code>sdk.web.callbackUrl</code>, so a service can call it back (a webhook, a QR
+        pairing). You are asked the first time. Requests go to a small server on <code>127.0.0.1:{port}</code> that serves nothing else.
+        To use your own tunnel, forward it to that port and paste its https address below (Tailscale: <code>tailscale funnel {port}</code>;
+        ngrok: <code>ngrok http {port}</code>). Leave it empty to use a Cloudflare quick tunnel when <code>cloudflared</code> is installed. Its
+        address changes every time the app starts.
+      </p>
+      <div className="field-grid">
+        <div className="field">
+          <label htmlFor="web-cb-base">Base URL</label>
+          <input
+            id="web-cb-base"
+            type="url"
+            className="mono"
+            value={base}
+            placeholder="https://my-machine.tail1234.ts.net"
+            onChange={(e) => setBase(e.target.value)}
+            onBlur={() => {
+              if (base.trim() !== web.callbackBaseUrl) void onPatch({ web: { ...web, callbackBaseUrl: base.trim() } });
+            }}
+          />
+        </div>
+        <NumberField id="web-cb-port" label="Callback port" path="web.callbackPort" value={web.callbackPort} min={1024} onCommit={(v) => onPatch({ web: { ...web, callbackPort: Math.round(v) } })} />
+      </div>
+      <span className="field-hint">
+        Public addresses come from {source}.{status?.baseUrl ? <> Now: <code>{status.baseUrl}</code></> : null}
+      </span>
+      {status?.error || error ? <div className="callout callout-danger">{status?.error ?? error}</div> : null}
+      {status && status.callbacks.length === 0 ? <span className="muted small">No callback URLs.</span> : null}
+      {status?.callbacks.map((c) => (
+        <div key={`${c.characterRef} ${c.id}`} className="provider-row">
+          <div className="item-text">
+            <span className="item-title">
+              {nameOf(c.characterRef)} · {c.id}
+            </span>
+            <span className="item-sub mono">{c.url ?? 'no public address right now'}</span>
+            <span className="item-sub">
+              {c.calls} call{c.calls === 1 ? '' : 's'}
+              {c.lastCalledAt ? `, last ${new Date(c.lastCalledAt).toLocaleString()}` : ''}
+            </span>
+          </div>
+          <button type="button" className="btn btn-sm btn-danger" onClick={() => revoke(c.characterRef, c.id)}>
+            Revoke
+          </button>
+        </div>
+      ))}
+      <div>
+        <button type="button" className="btn btn-sm" onClick={() => void refresh()}>
+          Refresh
+        </button>
+      </div>
     </div>
   );
 }

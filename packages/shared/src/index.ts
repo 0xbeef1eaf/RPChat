@@ -23,3 +23,4 @@ export * from './updates.js';
 export * from './ipc.js';
 export * from './browser.js';
 export * from './secrets.js';
+export * from './web-callbacks.js';

@@ -311,6 +311,14 @@ export interface AppSettings {
     allowlist: string[];
     /** Max response bytes. Default 512 KiB. */
     maxBytes: number;
+    /**
+     * Public https base URL of the user's own tunnel (Tailscale Funnel, ngrok, a Cloudflare named
+     * tunnel) that forwards to `callbackPort`. `sdk.web.callbackUrl` hands out `<base>/cb/<token>`.
+     * Empty: a Cloudflare quick tunnel is started when `cloudflared` is installed.
+     */
+    callbackBaseUrl: string;
+    /** Local port of the callback server (127.0.0.1, serves only `/cb/<token>`). Default 47831. */
+    callbackPort: number;
   };
   desktop: {
     /** Apps `sdk.desktop.launch` may start (executable names). Empty = any app. */
@@ -446,7 +454,7 @@ export const DEFAULT_SETTINGS: Omit<AppSettings, 'runLimits'> & { runLimits?: Ru
   },
   voice: { defaultModel: '', numThreads: 4, disabled: false, autoDownload: true },
   senses: { includeInPrompt: true, pollMs: 5000, idleThresholdMs: 120_000, appIdleThresholdMs: 300_000, calendarSources: [], watchDirs: [], liveSnapshotAutoRefresh: false },
-  web: { allowlist: [], maxBytes: 512 * 1024 },
+  web: { allowlist: [], maxBytes: 512 * 1024, callbackBaseUrl: '', callbackPort: 47831 },
   desktop: { launchAllowlist: [] },
   browser: { bridgePort: 47821, trustedExtensionIds: [], allowBlocking: true, allowEval: true, allowHistory: true, autoLaunch: true, homePage: '', extraPolicyDirs: [], fetchOrigins: [] },
   messaging: { channels: [] },
