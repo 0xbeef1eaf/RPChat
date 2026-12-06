@@ -23,7 +23,8 @@ import { FilesHandler, HomeAssetRoots, characterHomeDir } from './capabilities/f
 import { CryptoHandler, CryptoService } from './capabilities/crypto.js';
 import { WebcamHandler } from './capabilities/webcam.js';
 import { MessagingHandler, fetchTelegramChats } from './capabilities/messaging.js';
-import { TelegramInbox, telegramChatsWithInbox } from './capabilities/telegram-inbox.js';
+import { TelegramInbox, splitForTelegram, telegramChatsWithInbox } from './capabilities/telegram-inbox.js';
+import { createReplyChannel } from './reply-route.js';
 import { PresenceHandler } from './capabilities/presence.js';
 import { ScreenHandler } from './capabilities/screen.js';
 import { SYNTH_TIMEOUT_MS, TTS_PACK_ID, VOICES_DIRNAME, VoiceHandler, readVoiceModels } from './capabilities/voice.js';
@@ -599,6 +600,17 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     localEmbedder: localEmbedderFor,
     // `senses` is the phase-2 `EngineOptions.senses` (SensesProvider); spread so older core builds ignore it.
     ...({ senses: senses.provider } as object),
+    // `sdk.llm.wake(prompt, { replyTo })`: the woken turn's reply also goes to the character's own thread.
+    replies: createReplyChannel({
+      mainWindow: () => windows.getMainWindow(),
+      presence: () => senses.provider.snapshot(),
+      ownChannel: (ref) => messaging.ownChannel(ref),
+      sendOwn: async (ref, text) => {
+        let ok = true;
+        for (const chunk of splitForTelegram(text)) ok = (await messaging.sendOwn(ref, chunk)) && ok;
+        return ok;
+      },
+    }),
   });
 
   // Every settings read (ours and core's) goes through the policy; updates cannot touch managed paths.

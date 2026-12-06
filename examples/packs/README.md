@@ -250,8 +250,8 @@ same sandbox and with the same permissions as code the model writes:
 |------------------|-----------------------------------------------------------------------|-------------------------------------------------|------------------------------------------------|
 | `onInstall`      | once, right after the user installed the pack                         | `null`                                          | ignored                                        |
 | `onSessionStart` | when a new chat session starts, before the first model turn           | `null`                                          | ignored (use `sdk.llm.wake` to open)           |
-| `onUserMessage`  | after each user message, before the model turn                        | `{ text, source? }` — `source` `{ kind, channel, photos? }` only for a message from a messaging thread (a Telegram reply), absent when typed in the app | `{ skipLlm: true }` to fully script the reply  |
-| `onTimer`        | when a timer scheduled with `sdk.timers.schedule` fires               | `{ timer: { id, payload, label? } }`            | ignored                                        |
+| `onUserMessage`  | after each user message, before the model turn                        | `{ text, source? }` — `source` `{ kind, channel, photos? }` only for a message from a messaging thread (a Telegram reply), absent when typed in the app | `{ skipLlm: true }` (or `suppressReply: true`) to fully script the reply; `{ turnNote }`, `{ promptLibrary }`, `{ replyTo }` to shape it (below) |
+| `onTimer`        | when a timer scheduled with `sdk.timers.schedule` fires               | `{ timer: { id, payload, label?, late?, scheduledAt?, missed? } }` (`late` and the rest only when it fired late) | ignored                                        |
 | `onEvent`        | when a host event fires that no `sdk.events.on` subscription handled  | `{ event, data }`                               | ignored                                        |
 | `onSessionEnd`   | when the session is closed                                            | `null`                                          | ignored                                        |
 
@@ -261,6 +261,19 @@ Messages the user sent while your character was still answering are delivered
 together: `onUserMessage` runs once for each of them, in the order they were
 sent, and the single reply that follows is skipped only if every one of them
 returned `{ skipLlm: true }`.
+
+`onUserMessage` can also shape the reply without scripting it:
+
+- `{ turnNote: "Answer as Daddi, one or two lines." }` adds a short note to the
+  model's context for this reply only. It is never shown to the user.
+- `{ promptLibrary: ["send", "quietOrder"] }` lists only those of your `lib`
+  functions in the prompt for this reply (`null` lists all of them). Use
+  `sdk.llm.setPromptLibrary` to change the list for the whole session.
+- `{ replyTo: "messaging" | "auto" }` also sends the reply to the character's
+  own messaging thread, like `sdk.llm.wake`'s option of the same name.
+
+In a batch, the notes are kept in order, the last `promptLibrary` wins, and
+`replyTo` goes to the thread if any message asked for it.
 
 If no `onTimer` script exists, a firing timer instead wakes the model with a
 system message describing the timer payload.
