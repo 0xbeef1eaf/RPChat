@@ -1,64 +1,38 @@
-/// Answers `call` frames from the desktop. M1 has one ability: notifications.
+/// Answers `call` frames from the desktop by handing them to the matching ability
+/// (`lib/src/abilities/`).
 library;
 
 import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
 
-import '../notify/notices.dart';
+import '../abilities/ability.dart';
 
-/// The ability name the desktop calls, and that `hello.abilities` offers.
-const notificationsAbility = 'notifications';
-
-abstract final class ErrorCodes {
-  static const permissionDenied = 'PERMISSION_DENIED';
-  static const capabilityUnknown = 'CAPABILITY_UNKNOWN';
-  static const capabilityFailed = 'CAPABILITY_FAILED';
-  static const invalidArgument = 'INVALID_ARGUMENT';
-  static const internal = 'INTERNAL';
-}
+export '../abilities/ability.dart' show AbilityError, ErrorCodes;
+export '../abilities/notifications.dart' show notificationsAbility;
 
 class CallRouter {
-  CallRouter({required this.notifier, required this.notificationsOn, required this.avatarFor});
+  CallRouter(this._abilities);
 
-  final Notifier notifier;
-
-  /// The user's switch for "the desktop may show notifications here".
-  final bool Function() notificationsOn;
-
-  /// The cached default avatar of a character, for the large icon.
-  final Future<String?> Function(String characterRef) avatarFor;
+  final List<Ability> _abilities;
 
   /// The abilities to offer in hello.
-  List<String> abilities() => notificationsOn() ? const [notificationsAbility] : const [];
+  List<String> abilities() => [for (final a in _abilities) if (a.enabled) a.name];
 
-  ResultFrame _error(String id, String code, String message) =>
-      ResultFrame(seq: 0, id: id, ok: false, error: ErrorInfo(code: code, message: message));
+  ResultFrame _error(String id, String code, String message, [Map<String, Object?>? details]) =>
+      ResultFrame(seq: 0, id: id, ok: false, error: ErrorInfo(code: code, message: message, details: details));
 
   Future<ResultFrame> handle(CallFrame c) async {
-    if (c.ability != notificationsAbility) {
-      return _error(c.id, ErrorCodes.capabilityUnknown, 'no ability "${c.ability}" on this phone');
+    Ability? ability;
+    for (final a in _abilities) {
+      if (a.name == c.ability) ability = a;
     }
-    if (c.method != 'show') {
-      return _error(c.id, ErrorCodes.capabilityUnknown, 'no method "${c.method}" in ${c.ability}');
-    }
-    if (!notificationsOn()) {
-      return _error(c.id, ErrorCodes.permissionDenied, 'notifications from the desktop are switched off on the phone');
-    }
-    final DesktopNotice notice;
+    if (ability == null) return _error(c.id, ErrorCodes.capabilityUnknown, 'no ability "${c.ability}" on this phone');
     try {
-      notice = parseShowArgs(c.args);
-    } on InvalidArgs catch (e) {
-      return _error(c.id, ErrorCodes.invalidArgument, e.message);
-    }
-    if (!await notifier.permitted()) {
-      return _error(c.id, ErrorCodes.permissionDenied, 'Android notifications are not allowed for this app');
-    }
-    try {
-      final ref = notice.characterRef;
-      final avatar = ref == null ? null : await avatarFor(ref);
-      await notifier.showDesktop(notice.withAvatar(avatar));
+      final value = await ability.call(c.method, c.args);
+      return ResultFrame(seq: 0, id: c.id, ok: true, value: value);
+    } on AbilityError catch (e) {
+      return _error(c.id, e.code, e.message, e.details);
     } on Object catch (e) {
-      return _error(c.id, ErrorCodes.capabilityFailed, 'could not show the notification: $e');
+      return _error(c.id, ErrorCodes.internal, '${c.ability}.${c.method} failed: $e');
     }
-    return ResultFrame(seq: 0, id: c.id, ok: true, value: const {'shown': true});
   }
 }
