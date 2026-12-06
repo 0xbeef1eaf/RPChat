@@ -478,7 +478,7 @@ final class MessageButton {
 
 /// A chat message (the visible fields of the desktop's ChatMessage).
 final class Message {
-  const Message({required this.id, required this.sessionId, required this.role, required this.content, required this.createdAt, this.kind, this.origin, this.turnId, this.via, this.sentVia, this.error, this.buttons, this.truncated});
+  const Message({required this.id, required this.sessionId, required this.role, required this.content, required this.createdAt, this.kind, this.origin, this.turnId, this.via, this.sentVia, this.error, this.buttons, this.truncated, this.clientMessageId});
 
   final String id;
 
@@ -509,7 +509,10 @@ final class Message {
   /// True when content was cut to fit one frame.
   final bool? truncated;
 
-  static const _keys = <String>{'id', 'sessionId', 'role', 'content', 'createdAt', 'kind', 'origin', 'turnId', 'via', 'sentVia', 'error', 'buttons', 'truncated'};
+  /// On a user message that came from a phone's send: the clientMessageId that phone chose, so it can replace its pending copy.
+  final String? clientMessageId;
+
+  static const _keys = <String>{'id', 'sessionId', 'role', 'content', 'createdAt', 'kind', 'origin', 'turnId', 'via', 'sentVia', 'error', 'buttons', 'truncated', 'clientMessageId'};
   static const _required = <String>{'id', 'sessionId', 'role', 'content', 'createdAt'};
 
   factory Message.fromJson(Object? json, [String path = r'$']) {
@@ -528,6 +531,7 @@ final class Message {
       error: m.containsKey('error') ? MessageError.fromJson(m['error'], '$path.error') : null,
       buttons: m.containsKey('buttons') ? checkList(m['buttons'], '$path.buttons', (e, ep) => MessageButton.fromJson(e, ep), maxItems: 8) : null,
       truncated: m.containsKey('truncated') ? checkBool(m['truncated'], '$path.truncated') : null,
+      clientMessageId: m.containsKey('clientMessageId') ? checkString(m['clientMessageId'], '$path.clientMessageId', minLength: 1, maxLength: 128) : null,
     );
   }
 
@@ -545,6 +549,7 @@ final class Message {
         if (error != null) 'error': error!.toJson(),
         if (buttons != null) 'buttons': buttons!.map((e) => e.toJson()).toList(),
         if (truncated != null) 'truncated': truncated!,
+        if (clientMessageId != null) 'clientMessageId': clientMessageId!,
       };
 }
 

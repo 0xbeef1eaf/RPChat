@@ -117,6 +117,8 @@ export interface Message {
   buttons?: MessageButton[];
   /** True when content was cut to fit one frame. */
   truncated?: boolean;
+  /** On a user message that came from a phone's send: the clientMessageId that phone chose, so it can replace its pending copy. */
+  clientMessageId?: Id;
 }
 
 export interface ErrorInfo {
@@ -751,6 +753,10 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           truncated: {
             description: "True when content was cut to fit one frame.",
             type: "boolean"
+          },
+          clientMessageId: {
+            description: "On a user message that came from a phone's send: the clientMessageId that phone chose, so it can replace its pending copy.",
+            $ref: "#/$defs/Id"
           }
         }
       },

@@ -131,7 +131,7 @@ Every frame has:
 
 A message in `sync.batch` has the visible fields of the desktop's `ChatMessage`: `id`, `sessionId`,
 `role`, `content`, `createdAt`, `kind?`, `origin?`, `turnId?`, `via?`, `sentVia?`,
-`error?: { message }`, `buttons?: [{ id, label }]` (up to 8), and `truncated?`.
+`error?: { message }`, `buttons?: [{ id, label }]` (up to 8), `truncated?`, and `clientMessageId?` (on a user message that came from a phone's `send`: the id that phone chose, so it can swap its pending copy for the real one).
 
 ### Events (M1)
 

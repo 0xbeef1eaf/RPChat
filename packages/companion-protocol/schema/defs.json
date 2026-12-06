@@ -130,6 +130,10 @@
         "truncated": {
           "description": "True when content was cut to fit one frame.",
           "type": "boolean"
+        },
+        "clientMessageId": {
+          "description": "On a user message that came from a phone's send: the clientMessageId that phone chose, so it can replace its pending copy.",
+          "$ref": "#/$defs/Id"
         }
       }
     },
