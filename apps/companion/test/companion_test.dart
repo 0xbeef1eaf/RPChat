@@ -36,7 +36,7 @@ void main() {
       final f = await hello;
       expect(f.name, 'Pixel 9');
       expect(f.platform, Platform.android);
-      expect(f.abilities, [notificationsAbility]);
+      expect(f.abilities, [notificationsAbility, todoAbility]);
       expect(f.battery?.level, 0.5);
       expect(h.device.service, [true], reason: 'the foreground service starts when paired');
     });

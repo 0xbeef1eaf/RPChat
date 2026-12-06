@@ -1045,6 +1045,17 @@ textarea:disabled {
   gap: 10px;
 }
 
+/* To-do list under the chat (sdk.todo) */
+.todo-title {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
 /* Model traffic drawer (Settings → General → Debug) */
 .traffic-row {
   gap: 6px;

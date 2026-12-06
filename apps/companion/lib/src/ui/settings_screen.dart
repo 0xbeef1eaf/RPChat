@@ -31,6 +31,13 @@ class SettingsScreen extends StatelessWidget {
               onChanged: core.setDesktopNotifications,
             ),
             SwitchListTile(
+              key: const Key('setting-todo-reminders'),
+              title: const Text('To-do reminders'),
+              subtitle: const Text('A notification when a to-do item is due. It shows the discreet title when the character set one.'),
+              value: s.todoReminders,
+              onChanged: core.setTodoReminders,
+            ),
+            SwitchListTile(
               key: const Key('setting-lock'),
               title: const Text('App lock'),
               subtitle: const Text('Ask for your fingerprint, face or phone PIN when the app opens.'),

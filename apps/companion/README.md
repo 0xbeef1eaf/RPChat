@@ -26,6 +26,14 @@ If the desktop revokes the phone, the app forgets the desktop, deletes its chats
   and goes out on the next connection.
 - **Notifications.** A new message from a character shows their name, the real text and their
   avatar. Characters can also send notifications with buttons.
+- **To-do.** The To-do tab lists each character's open to-do items. It shows the discreet title
+  when the character set one. Tap the box to tick an item. Open it for notes, steps, **Snooze**
+  (when the character allows it) and **Can't do it**. Items with steps have a set timer: tap after
+  each set, then a rest countdown runs. Items that need a webcam photo are ticked on the computer.
+  Photo proof needs the camera update: until then, the item is ticked without a photo and the
+  character is told. There is no home-screen widget yet.
+- **To-do reminders.** When an item is due, a notification shows its title (or its discreet
+  title). Switch it off in Settings.
 - **Stop.** The red Stop button in every screen, the Stop action on the "Connected" notification
   and the **Stop** Quick Settings tile all send Stop to the desktop. Offline, Stop is queued and
   delivered as soon as the desktop is reachable.
@@ -106,6 +114,7 @@ upload a debug-signed APK as a workflow artifact only.
 | `lib/src/protocol/` | `outbox.dart` (seq, ack, replay, dedupe), `connection.dart` (WebSocket, Noise, hello/welcome, ping, reconnect), `transport.dart`. |
 | `lib/src/core/` | `companion.dart` (what each frame does), `calls.dart` (desktop calls), `presence.dart`, `settings.dart`. |
 | `lib/src/chat/` | The synced chats and pending sends; the avatar (blob) cache. |
+| `lib/src/todo/` | The to-do lists (`todo_model.dart`: the lists, the rules, reminders) and the set timer (`set_timer.dart`). |
 | `lib/src/notify/` | What becomes a notification (`notices.dart`) and the Android side (`local_notifier.dart`). |
 | `lib/src/pairing/`, `lib/src/store/` | Identity, the stored pairing, encrypted storage. |
 | `lib/src/ui/` | The screens. |

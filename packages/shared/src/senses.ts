@@ -131,6 +131,10 @@ export type HostEventName =
   | 'camera-started'     // data: { app }                another app started using the camera (again when it moves to a different app)
   | 'camera-ended'      // data: { app, durationMs? }   the camera is free again
   | 'web-callback'       // data: { characterRef, id, method, path, query, headers, body }  something on the internet called the URL from sdk.web.callbackUrl(id); only that character gets it
+  | 'todo-declined'      // data: { characterRef, id, by: 'desktop' | 'phone', device? }  the user said they can't do one of this character's to-do items (sdk.todo); no model turn
+  | 'todo-done'          // data: { characterRef, id, by: 'desktop' | 'phone', device?, proof?: { source: 'home', path }, proofPending? }  the user ticked one of this character's to-do items; proof is the photo it asked for; no model turn
+  | 'todo-opened'        // data: { characterRef, id, by: 'desktop' | 'phone', device? }  the user opened one of this character's to-do items; no model turn
+  | 'todo-snoozed'       // data: { characterRef, id, by: 'desktop' | 'phone', device?, until, times }  the user snoozed one of this character's to-do items (within its snooze rule); no model turn
   | 'toy-connected'      // data: { server, devices: Array<{ id, name, features }> }  rpchat connected to the Intiface server (sdk.toys)
   | 'toy-disconnected'   // data: { reason }  the connection to the Intiface server was lost or closed; running patterns were stopped
   | 'safe-stop';         // data: { by: 'phone', at, source?, device? }  the user pressed Stop (the phone companion); toys and media were stopped and every character is quiet for 15 minutes (one high-priority wake allowed); every character gets it

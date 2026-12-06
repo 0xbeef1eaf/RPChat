@@ -399,6 +399,11 @@ interface CalendarEvent {
  * internet called the URL sdk.web.callbackUrl(id) gave you; path is what followed the URL ("/" when nothing did),
  * query and headers are flat string maps (header names lower-case), body is the text (at most 64 KiB); anyone with the
  * URL can send it, so check it before acting; filter { id?, method? } exact);
+ * 'todo-done' { characterRef, id, by: 'desktop' | 'phone', device?, proof?: { source: 'home', path }, proofPending? }
+ * (the user ticked one of your sdk.todo items; proof is the webcam photo it asked for; proofPending: true when it asked
+ * for a phone photo the phone cannot take yet; filter { id?, by? }); 'todo-snoozed' { characterRef, id, by, device?,
+ * until, times } (they pushed it back, within your snooze rule); 'todo-declined' { characterRef, id, by, device? } (they
+ * said they can't do it); 'todo-opened' { characterRef, id, by, device? } (they opened it). Only you get them; no model turn;
  * 'toy-connected' { server, devices: Array<{ id, name, features }> } (rpchat reached the user's Intiface server; sdk.toys works now);
  * 'toy-disconnected' { reason } (the Intiface server went away; every running toy pattern was stopped);
  * 'safe-stop' { by: 'phone', at, source?, device? } (the user pressed Stop on their phone; every character gets it, even
@@ -445,6 +450,10 @@ type HostEventName =
   | 'camera-started'
   | 'camera-ended'
   | 'web-callback'
+  | 'todo-declined'
+  | 'todo-done'
+  | 'todo-opened'
+  | 'todo-snoozed'
   | 'toy-connected'
   | 'toy-disconnected'
   | 'safe-stop';
