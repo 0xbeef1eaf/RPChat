@@ -19,7 +19,7 @@ import { AVATAR_STATE_FILENAME, AvatarFileStore } from './capabilities/avatar-st
 import { BrowserHandler } from './capabilities/browser.js';
 import { CalendarHandler } from './capabilities/calendar.js';
 import { DesktopHandler } from './capabilities/desktop.js';
-import { FilesHandler, HomeAssetRoots } from './capabilities/files.js';
+import { FilesHandler, HomeAssetRoots, characterHomeDir } from './capabilities/files.js';
 import { CryptoHandler, CryptoService } from './capabilities/crypto.js';
 import { WebcamHandler } from './capabilities/webcam.js';
 import { MessagingHandler, fetchTelegramChats } from './capabilities/messaging.js';
@@ -787,6 +787,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
           if (event.type === 'message-added' && event.sessionId === sessionId) listener(event.message);
         }),
       emit: (event) => engine.hostEvents.emit(event),
+      homeDir: (characterRef) => characterHomeDir(opts.userData, characterRef),
     },
   });
   await telegram.refresh().catch((err: unknown) => logger.warn('[telegram] starting the inbox failed', err));

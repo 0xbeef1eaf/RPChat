@@ -115,6 +115,8 @@ export interface MessageVia {
   kind: string;
   /** The messaging channel's name in Settings → Integrations. */
   channel: string;
+  /** Photos that came with it, saved in the character's home folder (paths relative to it, e.g. `telegram/….jpg`). */
+  photos?: string[];
 }
 
 /**
