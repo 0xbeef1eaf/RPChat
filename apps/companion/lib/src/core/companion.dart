@@ -3,6 +3,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
@@ -24,10 +25,13 @@ import '../protocol/transport.dart';
 import '../sensors/phone_sensors.dart';
 import '../store/store.dart';
 import '../todo/todo_model.dart';
+import '../abilities/audio.dart';
 import '../abilities/focus.dart';
 import '../abilities/overlay.dart';
 import '../abilities/registry.dart';
 import '../abilities/vibrate.dart';
+import '../audio/audio_cache.dart';
+import '../audio/audio_platform.dart';
 import 'calls.dart';
 import 'driving_guard.dart';
 import 'ids.dart';
@@ -61,9 +65,11 @@ class Companion extends ChangeNotifier {
     this.transport = const WebSocketTransport(),
     this.timings = const ConnectionTimings(),
     PhoneCalendar phoneCalendar = const NoPhoneCalendar(),
+    AudioPlatform? audio,
     int Function()? now,
     LocationService? location,
-  })  : chat = ChatModel(docs),
+  })  : audio = audio ?? JustAudioPlatform(),
+        chat = ChatModel(docs),
         settings = Settings(docs),
         todo = TodoModel(docs),
         location = location ?? LocationService(docs: docs, now: now),
@@ -87,6 +93,9 @@ class Companion extends ChangeNotifier {
 
   final Transport transport;
   final ConnectionTimings timings;
+
+  /// Players and the audio route for the `audio` ability (touched only when audio plays).
+  final AudioPlatform audio;
   final ChatModel chat;
   final Settings settings;
 
@@ -111,6 +120,11 @@ class Companion extends ChangeNotifier {
       todo: todo,
       location: location,
       drivingGuard: drivingGuard,
+      audio: audio,
+      // Under the blob folder, so unpairing deletes it too.
+      audioCache: AudioCache(Directory('${blobs.dir.path}/audio'), blobs),
+      sendEvent: sendEvent,
+      headphones: () => sensors?.current.headphones,
       health: health,
       healthReady: () => _healthReady,
       calendar: calendar,
@@ -880,6 +894,12 @@ class Companion extends ChangeNotifier {
     if (!online || listEquals(calls.abilities(), _offered)) return;
     await _stopConnection();
     _connect();
+  }
+
+  /// Audio from the desktop. Switching it off stops what plays.
+  Future<void> setPhoneAudio(bool on) async {
+    await settings.update(phoneAudio: on);
+    if (!on) await _safe(() async => calls.find<AudioAbility>()?.onSafeStop(), null);
   }
 
   Future<void> _applyService() async {

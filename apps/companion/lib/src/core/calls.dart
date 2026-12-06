@@ -8,6 +8,7 @@ import '../abilities/ability.dart';
 import 'driving_guard.dart';
 
 export '../abilities/ability.dart' show AbilityError, ErrorCodes;
+export '../abilities/audio.dart' show audioAbility;
 export '../abilities/notifications.dart' show notificationsAbility;
 export '../abilities/todo.dart' show todoAbility;
 

@@ -32,7 +32,7 @@
     "MessageRole": { "type": "string", "enum": ["user", "assistant", "system"] },
     "MessageKind": { "type": "string", "enum": ["text", "emote"] },
     "MessageOrigin": { "type": "string", "enum": ["llm", "behaviour", "timer", "event", "routine", "greeting"] },
-    "EventName": { "type": "string", "enum": ["button", "notify-action", "safe-stop", "presence", "todo-action", "geofence", "calendar-edit", "calendar-answer"] },
+    "EventName": { "type": "string", "enum": ["button", "notify-action", "safe-stop", "presence", "todo-action", "geofence", "calendar-edit", "calendar-answer", "audio-track", "audio-ended"] },
     "TodoActionKind": { "description": "What the user did with a to-do item (sdk.todo).", "type": "string", "enum": ["done", "snooze", "decline", "open"] },
     "GeofenceId": {
       "description": "A geofence on the phone: the character ref, a colon, then the pack's own id (location ability).",
@@ -41,6 +41,10 @@
     "GeofenceTransition": { "type": "string", "enum": ["enter", "exit", "dwell"] },
     "CalendarEditKind": { "type": "string", "enum": ["block", "override"] },
     "SafeStopSource": { "type": "string", "enum": ["app", "notification", "tile"] },
+    "AudioEndReason": {
+      "description": "Why phone audio stopped: it ran out, the desktop stopped it, its durationMs ran out, it failed, or the headphones went away.",
+      "type": "string", "enum": ["ended", "stopped", "timeout", "error", "headphones"]
+    },
     "DrivingSource": { "description": "What told the phone it is driving: activity recognition, or speed from location.", "type": "string", "enum": ["activity", "speed"] },
     "ByeReason": {
       "type": "string",

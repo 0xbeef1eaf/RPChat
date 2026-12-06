@@ -28,7 +28,7 @@ void main() {
   tearDown(() => h.dispose());
 
   group('connecting and syncing', () {
-    test('hello names the phone and offers notifications', () async {
+    test('hello names the phone and offers its abilities', () async {
       h = await Harness.create();
       serveDesktop(h.desktop);
       final hello = h.desktop.next<HelloFrame>();
@@ -36,7 +36,7 @@ void main() {
       final f = await hello;
       expect(f.name, 'Pixel 9');
       expect(f.platform, Platform.android);
-      expect(f.abilities, containsAll([notificationsAbility, todoAbility]));
+      expect(f.abilities, containsAll([audioAbility, notificationsAbility, todoAbility]));
       expect(f.battery?.level, 0.5);
       expect(h.device.service, [true], reason: 'the foreground service starts when paired');
     });

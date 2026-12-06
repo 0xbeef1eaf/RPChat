@@ -49,6 +49,15 @@ class Settings extends ChangeNotifier {
   bool phoneWallpaper = false;
   bool wallpaperLockScreen = false;
 
+  /// Let the desktop play audio on this phone (the `audio` ability).
+  bool phoneAudio = true;
+
+  /// Play desktop audio through the speaker when no headphones are connected.
+  bool audioSpeaker = false;
+
+  /// The loudest desktop audio may play, 0.1..1 of the phone's media volume.
+  double audioVolumeCap = 0.8;
+
   Future<void> load() async {
     final j = await _store.read('settings');
     if (j is Map) {
@@ -67,6 +76,9 @@ class Settings extends ChangeNotifier {
       vibrateMaxMs = j['vibrateMaxMs'] as int? ?? 60000;
       phoneWallpaper = j['phoneWallpaper'] as bool? ?? false;
       wallpaperLockScreen = j['wallpaperLockScreen'] as bool? ?? false;
+      phoneAudio = j['phoneAudio'] as bool? ?? true;
+      audioSpeaker = j['audioSpeaker'] as bool? ?? false;
+      audioVolumeCap = ((j['audioVolumeCap'] as num?)?.toDouble() ?? 0.8).clamp(0.1, 1.0);
     }
     notifyListeners();
   }
@@ -87,6 +99,9 @@ class Settings extends ChangeNotifier {
     int? vibrateMaxMs,
     bool? phoneWallpaper,
     bool? wallpaperLockScreen,
+    bool? phoneAudio,
+    bool? audioSpeaker,
+    double? audioVolumeCap,
   }) async {
     this.serviceEnabled = serviceEnabled ?? this.serviceEnabled;
     this.appLock = appLock ?? this.appLock;
@@ -103,6 +118,9 @@ class Settings extends ChangeNotifier {
     this.vibrateMaxMs = vibrateMaxMs ?? this.vibrateMaxMs;
     this.phoneWallpaper = phoneWallpaper ?? this.phoneWallpaper;
     this.wallpaperLockScreen = wallpaperLockScreen ?? this.wallpaperLockScreen;
+    this.phoneAudio = phoneAudio ?? this.phoneAudio;
+    this.audioSpeaker = audioSpeaker ?? this.audioSpeaker;
+    this.audioVolumeCap = (audioVolumeCap ?? this.audioVolumeCap).clamp(0.1, 1.0);
     await _store.write('settings', {
       'serviceEnabled': this.serviceEnabled,
       'appLock': this.appLock,
@@ -119,6 +137,9 @@ class Settings extends ChangeNotifier {
       'vibrateMaxMs': this.vibrateMaxMs,
       'phoneWallpaper': this.phoneWallpaper,
       'wallpaperLockScreen': this.wallpaperLockScreen,
+      'phoneAudio': this.phoneAudio,
+      'audioSpeaker': this.audioSpeaker,
+      'audioVolumeCap': this.audioVolumeCap,
     });
     notifyListeners();
   }

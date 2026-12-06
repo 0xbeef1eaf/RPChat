@@ -580,6 +580,16 @@ The phone app talks to the desktop's `CompanionGateway` (docs/spec/companion.md)
   first `priority: "high"` wake of each character. A second Stop starts a fresh window. The window and
   the used high wakes are saved in storage (`state` scope `host`, key `hush`) and read back at engine
   start, so a restart inside the 15 minutes keeps the characters quiet.
+- **Audio on the phone** (media 1.9.0, voice 1.2.0). `sdk.media.playAudio(asset, { device: "phone", volume?, loop?, durationMs?, fadeOutMs? })`
+  and `sdk.media.playPlaylist(assets, { device: "phone", crossfadeMs?, loop?, volume? })` play on the phone;
+  `sdk.voice.speak(text, { device: "phone" })` synthesises here and plays there (it needs a voice model or a
+  `tts` command that writes `{file}`). The phone refuses without headphones (unless the user allows the
+  speaker), in silent or vibrate mode without headphones, and while driving: `CAPABILITY_FAILED` or
+  `PERMISSION_DENIED` with `details.reason` (`headphones`, `silent`, `driving`, `busy`, `fetch-failed`, …).
+  Handles carry `device`; `media-closed`, `media-track` and `media-playlist-ended` carry `device` too, and
+  `media-closed` has `cause: 'headphones'` when unplugging stopped it. A phone playlist is one media item.
+  The phone's Stop button stops all of it at once. Details: docs/spec/companion.md, "Audio on the phone".
+
 ## Phone companion: location (M2)
 
 - **`sdk.location`** (`capabilities/location.ts`, `LocationHandler`) calls the phone's `location`

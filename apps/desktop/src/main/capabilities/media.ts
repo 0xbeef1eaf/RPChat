@@ -19,6 +19,12 @@
  * `media-started`. `close()` works on a queued item too: it leaves the queue and reports
  * `media-closed` without ever having been shown. A cap of `0` is no cap, which is the default, so
  * nothing queues unless someone asked for a limit.
+ *
+ * `playAudio` and `playPlaylist` with `{ device: "phone" }` (or a device id or name) play on a paired
+ * phone instead (`companion/phone-audio.ts`). Such an item is listed, closed and counted in
+ * `closeAll` like any other, carries `device` in its handle and its events, and is not subject to
+ * the desktop's audio caps. A phone playlist is one item for the whole list: the phone moves from
+ * track to track itself, and its `media-track` events carry that one `mediaId`.
  */
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -58,6 +64,7 @@ import { fileDurationMs } from './audio-duration.js';
 import { Playlist, parsePlaylistOptions } from './playlist.js';
 import type { MediaControl } from './media-control.js';
 import { hasExecutable, spawnCapture } from '../commands.js';
+import type { AudioEndReason, PhonePlayListener, PhonePlayOptions, PhonePlayResult, PhoneTrack } from '../companion/phone-audio.js';
 
 export interface MediaHandle {
   id: string;
@@ -65,6 +72,8 @@ export interface MediaHandle {
   asset: string;
   /** `queued` means it is waiting behind other media of its kind and will open by itself. */
   state: MediaState;
+  /** The phone's name, for audio playing on a phone. */
+  device?: string;
 }
 
 /**
@@ -100,6 +109,8 @@ export interface MediaManagerDeps {
    * asks `ffprobe` when it is on PATH; null when nothing knows.
    */
   probeDuration?: (file: string) => Promise<number | null>;
+  /** Audio on a paired phone (`{ device: "phone" }`). Absent: such calls fail with `no-device`. */
+  phone?: PhoneAudioPort;
 }
 
 /** What `sdk.media.analyze` returns. */
@@ -118,6 +129,38 @@ export interface PlaylistHandle {
   count: number;
   /** The first track's media id. */
   mediaId: string | undefined;
+  /** The phone's name, for a playlist on a phone. */
+  device?: string;
+}
+
+/** `companion/phone-audio.ts` as `MediaManager` uses it. */
+export interface PhoneAudioPort {
+  play(device: string, tracks: PhoneTrack[], options: PhonePlayOptions, listener: PhonePlayListener, kind: 'play' | 'playlist'): Promise<PhonePlayResult>;
+  stop(playId: string): Promise<void>;
+}
+
+/** An audio item playing on a phone. */
+interface PhoneItem {
+  item: MediaItem;
+  owner: string;
+  device: string;
+  playId: string | undefined;
+  /** Set for a phone playlist. */
+  playlist?: { id: string; assets: string[] };
+  /** `close` ran (maybe before the phone answered). */
+  closed?: boolean;
+}
+
+/** `opts.device`: undefined (or "desktop") for this machine, else "phone" or a device id or name. */
+export function deviceOption(v: unknown): string | undefined {
+  if (v === undefined || v === null || v === 'desktop') return undefined;
+  if (typeof v !== 'string' || !v.trim() || v.length > 128) throw new RpError('INVALID_ARGUMENT', 'device must be "phone", "desktop" or a paired device id');
+  return v.trim();
+}
+
+/** Pure: the `media-closed` reason for how phone audio ended. */
+export function phoneCloseReason(r: AudioEndReason): MediaCloseReason {
+  return r === 'ended' ? 'ended' : r === 'timeout' ? 'timeout' : r === 'error' ? 'error' : 'api';
 }
 
 /** Longest a fade on the audio page may be. */
@@ -250,6 +293,8 @@ export class MediaManager {
   private audioListening: OverlayWindowLike | undefined;
   /** At most one playlist per character (keyed by owner). */
   private readonly playlists = new Map<string, Playlist>();
+  /** Audio playing on a phone, by media id. */
+  private readonly phoneItems = new Map<string, PhoneItem>();
 
   constructor(private readonly deps: MediaManagerDeps) {}
 
@@ -453,6 +498,9 @@ export class MediaManager {
 
   async playAudio(context: ActionContext, asset: string, rawOptions: unknown): Promise<MediaHandle> {
     if (typeof asset !== 'string' || asset.length === 0) throw new RpError('INVALID_ARGUMENT', 'Asset path must be a string');
+    const options = asObject<Record<string, unknown>>(rawOptions);
+    const device = deviceOption(options.device);
+    if (device) return this.playOnPhone(context, device, [asset], options);
     await this.locate(context, asset);
     return this.admit({ id: randomUUID(), kind: 'audio', mode: 'audio', asset, context, owner: characterRef(context.packId, context.characterId), options: asObject(rawOptions), queuedAt: new Date().toISOString() });
   }
@@ -665,8 +713,84 @@ export class MediaManager {
     }
   }
 
+  /**
+   * Plays `assets` on a phone: one sound, or a playlist when `playlist` is given. Resolves once the
+   * phone plays the first track; its refusal (headphones, silent mode, driving, offline) rejects.
+   */
+  private async playOnPhone(context: ActionContext, device: string, assets: string[], options: Record<string, unknown>, playlist?: { id: string }): Promise<MediaHandle> {
+    const phone = this.deps.phone;
+    if (!phone) throw new RpError('CAPABILITY_FAILED', 'No phone companion in this app', { reason: 'no-device' });
+    const tracks: PhoneTrack[] = [];
+    for (const asset of assets) tracks.push({ file: (await this.locate(context, asset)).file });
+    const id = randomUUID();
+    const owner = characterRef(context.packId, context.characterId);
+    const item: MediaItem = { id, kind: 'audio', asset: assets[0] as string, packId: context.packId, startedAt: new Date().toISOString(), state: 'open' };
+    const entry: PhoneItem = { item, owner, device, playId: undefined, ...(playlist ? { playlist: { id: playlist.id, assets } } : {}) };
+    // In the map before the call: the first track's event may arrive before the answer.
+    this.phoneItems.set(id, entry);
+    const opts: PhonePlayOptions = {};
+    for (const key of ['volume', 'fadeInMs', 'fadeOutMs', 'durationMs', 'crossfadeMs'] as const) if (typeof options[key] === 'number') opts[key] = options[key] as number;
+    if (options.loop !== undefined) opts.loop = Boolean(options.loop);
+    try {
+      const r = await phone.play(device, tracks, opts, {
+        onStart: (info) => {
+          entry.device = info.device;
+          entry.playId = info.playId;
+        },
+        onTrack: (index) => this.onPhoneTrack(id, index),
+        onEnded: (reason) => this.onPhoneEnded(id, reason),
+      }, playlist ? 'playlist' : 'play');
+      entry.device = r.device;
+      entry.playId = r.playId;
+      // Closed while the phone was still starting it: stop it now that it has an id.
+      if (entry.closed) await phone.stop(r.playId);
+    } catch (err) {
+      this.phoneItems.delete(id);
+      throw err;
+    }
+    return { ...toHandle(item), device: entry.device };
+  }
+
+  private onPhoneTrack(id: string, index: number): void {
+    const entry = this.phoneItems.get(id);
+    if (!entry?.playlist) return;
+    const asset = entry.playlist.assets[index];
+    if (asset === undefined) return;
+    entry.item.asset = asset;
+    this.emitRaw('media-track', entry, { playlistId: entry.playlist.id, index, asset, mediaId: id, count: entry.playlist.assets.length });
+  }
+
+  private onPhoneEnded(id: string, reason: AudioEndReason): void {
+    const entry = this.phoneItems.get(id);
+    if (!entry) return;
+    this.finishPhone(entry, phoneCloseReason(reason), reason === 'ended' ? 'ended' : reason === 'error' ? 'error' : 'stopped', reason === 'headphones' ? { cause: 'headphones' } : {});
+  }
+
+  /** Forget a phone item and report `media-closed` (and `media-playlist-ended` for a playlist). */
+  private finishPhone(entry: PhoneItem, reason: MediaCloseReason, listReason: 'ended' | 'stopped' | 'error', extra: Record<string, Json> = {}): void {
+    if (!this.phoneItems.delete(entry.item.id)) return;
+    this.emitEvent('media-closed', { id: entry.item.id, asset: entry.item.asset, packId: entry.item.packId, kind: 'audio', owner: entry.owner }, { reason, device: entry.device, ...extra });
+    if (entry.playlist) this.emitRaw('media-playlist-ended', entry, { playlistId: entry.playlist.id, reason: listReason, ...extra });
+  }
+
+  private emitRaw(name: 'media-track' | 'media-playlist-ended', entry: PhoneItem, data: Record<string, Json>): void {
+    if (!this.deps.emit) return;
+    try {
+      this.deps.emit({ name, data: { ...data, device: entry.device, packId: entry.item.packId, characterRef: entry.owner }, at: new Date().toISOString() });
+    } catch (err) {
+      this.deps.logger.debug(`[media] ${name} listener failed`, err);
+    }
+  }
+
   /** Close an item; `reason` is what `media-closed` reports (`api` for a character's or the app's own close). */
   async close(id: string, reason: MediaCloseReason = 'api'): Promise<void> {
+    const onPhone = this.phoneItems.get(id);
+    if (onPhone) {
+      onPhone.closed = true;
+      this.finishPhone(onPhone, reason, 'stopped');
+      if (onPhone.playId) await this.deps.phone?.stop(onPhone.playId);
+      return;
+    }
     const queued = this.queue.findIndex((q) => q.id === id);
     if (queued >= 0) {
       const [pending] = this.queue.splice(queued, 1);
@@ -697,6 +821,11 @@ export class MediaManager {
     const owner = characterRef(context.packId, context.characterId);
     await this.stopPlaylist(owner);
     const id = randomUUID();
+    const device = deviceOption(asObject<Record<string, unknown>>(rawOptions).device);
+    if (device) {
+      const handle = await this.playOnPhone(context, device, assets, { ...options }, { id });
+      return { id, count: assets.length, mediaId: handle.id, ...(handle.device ? { device: handle.device } : {}) };
+    }
     const playlist = new Playlist(id, owner, assets, options, {
       start: async (asset, track) => (await this.playAudio(context, asset, track)).id,
       stop: (mediaId) => this.close(mediaId),
@@ -720,6 +849,11 @@ export class MediaManager {
 
   /** Stop the character's playlist (only if it is `id`, when given). True when one was stopped. */
   async stopPlaylist(owner: string, id?: string): Promise<boolean> {
+    for (const entry of this.phoneItems.values()) {
+      if (entry.owner !== owner || !entry.playlist || (id !== undefined && entry.playlist.id !== id)) continue;
+      await this.close(entry.item.id);
+      return true;
+    }
     const playlist = this.playlists.get(owner);
     if (!playlist || (id !== undefined && playlist.id !== id)) return false;
     this.playlists.delete(owner);
@@ -751,12 +885,17 @@ export class MediaManager {
     for (const key of [...this.playlists.keys()]) if (owner === undefined || key === owner) await this.stopPlaylist(key);
     for (const p of [...this.queue]) if (owner === undefined || p.owner === owner) await this.close(p.id);
     for (const [id, m] of [...this.items]) if (owner === undefined || m.owner === owner) await this.close(id);
+    for (const [id, p] of [...this.phoneItems]) if (owner === undefined || p.owner === owner) await this.close(id);
   }
 
   /** Open items first, then the ones still waiting, each in the order they were asked for. */
   list(owner?: string): MediaHandle[] {
     const mine = <T extends { owner: string }>(x: T) => owner === undefined || x.owner === owner;
-    return [...[...this.items.values()].filter(mine).map((m) => toHandle(m.item)), ...this.queue.filter(mine).map(pendingHandle)];
+    return [
+      ...[...this.items.values()].filter(mine).map((m) => toHandle(m.item)),
+      ...[...this.phoneItems.values()].filter(mine).map((p) => ({ ...toHandle(p.item), device: p.device })),
+      ...this.queue.filter(mine).map(pendingHandle),
+    ];
   }
 
   /**

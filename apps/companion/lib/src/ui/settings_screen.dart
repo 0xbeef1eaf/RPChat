@@ -89,6 +89,31 @@ class SettingsScreen extends StatelessWidget {
               onChanged: core.setCalendarEnabled,
             ),
             SwitchListTile(
+              key: const Key('setting-phone-audio'),
+              title: const Text('Audio from the desktop'),
+              subtitle: const Text('Characters can play sounds, music and their voice on this phone. Headphones only, unless you allow the speaker.'),
+              value: s.phoneAudio,
+              onChanged: core.setPhoneAudio,
+            ),
+            SwitchListTile(
+              key: const Key('setting-audio-speaker'),
+              title: const Text('Allow the speaker'),
+              subtitle: const Text('Play desktop audio out loud when no headphones are connected. Never in silent or vibrate mode.'),
+              value: s.audioSpeaker,
+              onChanged: s.phoneAudio ? (on) => s.update(audioSpeaker: on) : null,
+            ),
+            ListTile(
+              key: const Key('setting-audio-cap'),
+              title: Text('Volume cap: ${(s.audioVolumeCap * 100).round()}%'),
+              subtitle: Slider(
+                value: s.audioVolumeCap,
+                min: 0.1,
+                max: 1,
+                divisions: 9,
+                onChanged: s.phoneAudio ? (v) => s.update(audioVolumeCap: v) : null,
+              ),
+            ),
+            SwitchListTile(
               key: const Key('setting-lock'),
               title: const Text('App lock'),
               subtitle: const Text('Ask for your fingerprint, face or phone PIN when the app opens.'),

@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const mediaModule: CapabilityModuleSpec = {
   id: 'media',
-  version: '1.8.0',
+  version: '1.9.0',
   title: 'Media playback',
   summary: 'Show images and play video/audio from the pack or your own home folder in an overlay window on the user\'s screen, or wash one over whole screens; play pack audio as a playlist; control the user\'s own media player.',
   permission: 'pack',
@@ -23,6 +23,8 @@ interface PlaylistOptions {
   loop?: boolean;
   /** Volume of every track, 0..1. */
   volume?: number;
+  /** "phone" (or a paired device's id or name) plays the list on the user's phone, like playAudio's device. */
+  device?: "desktop" | "phone" | string;
 }
 
 /** A playing playlist. Its tracks are ordinary audio items: sdk.media.list() shows the current one. */
@@ -32,6 +34,8 @@ interface PlaylistHandle {
   count: number;
   /** The media id of the first track. */
   mediaId?: string;
+  /** The phone's name, when it plays on a phone. */
+  device?: string;
 }
 
 /** What sdk.media.analyze knows about an audio or video asset. */
@@ -89,10 +93,12 @@ interface MediaApi {
   /**
    * Play an audio asset (no window). Resolves as soon as playback starts.
    * @param asset An AssetRef, a pack-relative path or a "home:<path>" one (mp3/ogg/wav).
-   * @param options volume (0..1), loop, durationMs (stop after this long even if still playing; add loop to fill the time).
+   * @param options volume (0..1), loop, durationMs (stop after this long even if still playing; add loop to fill the time),
+   *   fadeOutMs (fade to silence at the end), device ("phone": play it on the user's phone, headphones only by default).
    * @returns Handle of the playing audio; close() stops it.
    * @example const song = await sdk.media.playAudio("media/audio/lullaby.mp3", { volume: 0.5 });
    * @example await sdk.media.playAudio("media/audio/rain.ogg", { loop: true, durationMs: 60000 }); // a minute of rain
+   * @example await sdk.media.playAudio("media/audio/sleep.mp3", { device: "phone", loop: true, durationMs: 1800000, fadeOutMs: 20000 });
    */
   playAudio(asset: AssetRef | string, options?: PlayAudioOptions): Promise<MediaHandle>;
   /**
@@ -178,7 +184,7 @@ interface MediaApi {
 - Placement: \`monitor\` ('primary', 'cursor', an index or a name from \`sdk.display.monitors()\`), an anchor \`position\`, or exact \`x\`/\`y\` (fractions 0..1 or px). With none of these each window lands on a random monitor at a random spot that stays fully on it, so you do not need to place things unless it matters ('primary' or 'cursor' pin the monitor). Size works the same way: without \`width\`/\`height\` each image or video is drawn a random size between 5% and 50% of the monitor, keeping its aspect ratio; give \`width\` (and optionally \`height\` as a cap) when the size matters. \`layer\` picks stacking: 'top' (default) or 'overlay' float above windows; 'bottom' sits behind windows but above the wallpaper (use it for ambient art); 'background' shares the wallpaper's layer and is usually hidden by the wallpaper daemon. \`opacity\` fades; \`clickThrough: true\` lets the user keep working through the overlay — combine it with a background layer for decorations, never for things they must click.
 - \`overlay(asset, { monitor, opacity, durationMs, volume, loop, muted })\` is the whole-screen version: an image or video covering every screen (\`monitor: 'all'\`, the default) or one of them, on the \`overlay\` layer, always click-through so the user keeps working through it. Its shape does not have to match the screen's — the picture is fitted in keeping its aspect ratio and copies repeat outwards from the centred one. Keep \`opacity\` under 0.5 (default 0.25): this covers everything the user is doing, and higher values are for when they asked for them. A video starts at volume 0.5, loops while a \`durationMs\` runs, and only one screen plays sound. \`update()\` on it only fades it; \`close()\` takes it off every screen at once.
 - Clicks and closes are events: a click on an image/video raises \`media-clicked\` \`{ mediaId, asset, packId, kind }\` and every item that goes away raises \`media-closed\` \`{ mediaId, asset, packId, kind, reason: 'click' | 'timeout' | 'ended' | 'api' | 'error' }\`; subscribe with \`sdk.events.on\` (filter \`{ mediaId }\` or \`{ asset }\`) to build clickable things — targets, choices, mini games. \`closeOnClick: false\` keeps an image up after a click.
-- **Playlists.** \`playPlaylist(assets, { crossfadeMs, loop, volume })\` plays audio assets in order, each as a normal audio item. Every track that starts raises \`media-track\` \`{ playlistId, index, asset, mediaId, count }\`, so you can react to song changes. The list ends (\`media-playlist-ended\` \`{ playlistId, reason: 'ended' | 'stopped' | 'error' }\`) after the last track, unless \`loop\` is on. A track that fails is skipped. Closing the current track (\`close\`, \`closeAll\`) stops the whole list, and so does \`stopPlaylist()\`. You have one playlist at a time. With \`crossfadeMs\` the next track fades in while the current one fades out; tracks shorter than twice the fade just play back to back. If the user capped audio to one sound at a time, tracks still play in order but without the overlap. Playlists do not come back after an app restart. **Tempo:** A pack author can give media a \`bpm\` in \`media.json\`; it shows up on the AssetRefs from \`sdk.pack.listAssets\`/\`findAssets\`. \`analyze(asset)\` returns \`{ durationMs, bpm }\`: the length is read from the file (mp3, ogg, opus, wav, flac, m4a; other formats need ffprobe installed), the bpm only from \`media.json\`. Nothing detects the beat from the sound.
+- **Playlists.** \`playPlaylist(assets, { crossfadeMs, loop, volume })\` plays audio assets in order, each as a normal audio item. Every track that starts raises \`media-track\` \`{ playlistId, index, asset, mediaId, count }\`, so you can react to song changes. The list ends (\`media-playlist-ended\` \`{ playlistId, reason: 'ended' | 'stopped' | 'error' }\`) after the last track, unless \`loop\` is on. A track that fails is skipped. Closing the current track (\`close\`, \`closeAll\`) stops the whole list, and so does \`stopPlaylist()\`. You have one playlist at a time. With \`crossfadeMs\` the next track fades in while the current one fades out; tracks shorter than twice the fade just play back to back. If the user capped audio to one sound at a time, tracks still play in order but without the overlap. Playlists do not come back after an app restart. **On the phone:** \`playAudio(asset, { device: "phone", volume, loop, durationMs, fadeOutMs })\` and \`playPlaylist(assets, { device: "phone", crossfadeMs, loop, volume })\` play on the user's paired phone (the rpchat companion app) instead, and keep playing with its screen off. The phone sets the rules: headphones only unless the user allows the speaker, nothing in silent or vibrate mode without headphones, a volume cap, and nothing while driving. A refusal is an error you can catch (PERMISSION_DENIED, or CAPABILITY_FAILED with \`details.reason\` such as \`headphones\`, \`silent\`, \`driving\` or \`device-offline\`); an offline phone fails at once and nothing is queued. The handle and the events carry \`device\` (the phone's name). A phone playlist is one media item: every \`media-track\` has the same \`mediaId\`. Unplugging the headphones stops it (\`media-closed\` with \`cause: 'headphones'\`), and so does the phone's Stop button. **Tempo:** A pack author can give media a \`bpm\` in \`media.json\`; it shows up on the AssetRefs from \`sdk.pack.listAssets\`/\`findAssets\`. \`analyze(asset)\` returns \`{ durationMs, bpm }\`: the length is read from the file (mp3, ogg, opus, wav, flac, m4a; other formats need ffprobe installed), the bpm only from \`media.json\`. Nothing detects the beat from the sound.
 - **The user's own player.** \`control({ action, value? })\` plays, pauses, toggles, skips (\`next\`/\`previous\`) or sets the volume (\`value\` 0..1) of the media player the user has running, and resolves with what plays afterwards (\`NowPlaying\` or null). It runs the Media control command in Settings → Commands (playerctl by default on Linux); without one it throws CAPABILITY_FAILED, and with no player running NOT_FOUND. \`openUri(uri)\` opens a \`spotify:\` URI or an https link to a known music service in the app that handles it; it refuses anything else. Both act on the user's own music, so use them when it fits the moment and say what you did.
 - Check \`sdk.display.backend()\` once per session to learn which of these the desktop honours; unsupported options degrade gracefully instead of failing. Only a display backend that cannot open an overlay at all throws CAPABILITY_FAILED (the message says why).
 

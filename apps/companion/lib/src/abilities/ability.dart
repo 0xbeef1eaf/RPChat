@@ -24,6 +24,11 @@ class AbilityError implements Exception {
   String toString() => 'AbilityError($code: $message)';
 }
 
+/// An ability with something running that the phone's Stop button must end (audio, vibration, …).
+abstract interface class SafeStoppable {
+  Future<void> safeStop();
+}
+
 abstract class Ability {
   /// The name the desktop calls, and that `hello.abilities` offers.
   String get name;

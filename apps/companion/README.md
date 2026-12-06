@@ -5,7 +5,7 @@ shows the same chats. Design: `docs/spec/companion.md`. Wire protocol:
 `packages/companion-protocol/README.md`.
 
 Milestone M1: pairing, chats (sync, send, streaming), notifications, Stop, and the background
-connection. Then: phone sensors (driving, calls, headphones, screen) and health data.
+connection. Then: phone sensors (driving, calls, headphones, screen) and health data. M5 adds audio from the desktop.
 
 ## Pairing
 
@@ -88,6 +88,12 @@ If the desktop revokes the phone, the app forgets the desktop, deletes its chats
 - **Stop.** The red Stop button in every screen, the Stop action on the "Connected" notification
   and the **Stop** Quick Settings tile all send Stop to the desktop. Offline, Stop is queued and
   delivered as soon as the desktop is reachable.
+- **Audio.** Characters can play sounds, music and their voice on the phone. It plays only with
+  headphones (wired, USB or Bluetooth), unless you turn on **Allow the speaker**. In silent or
+  vibrate mode it needs headphones either way. It never plays while you drive, and never louder than
+  the **Volume cap**. Unplugging the headphones stops it. Stop stops it at once. It keeps playing
+  with the screen off while the background connection is on. Files are kept by content, so a sound
+  played before is not downloaded again.
 - **Background.** A foreground service keeps the connection open, with a quiet "Connected"
   notification. You can switch it off in Settings.
 - **App lock** (optional, in Settings): fingerprint, face or the phone's PIN.
@@ -339,9 +345,10 @@ upload a debug-signed APK as a workflow artifact only.
 | `lib/main.dart` | Start-up: stores, core, UI. |
 | `lib/src/protocol/` | `outbox.dart` (seq, ack, replay, dedupe), `connection.dart` (WebSocket, Noise, hello/welcome, ping, reconnect), `transport.dart`. |
 | `lib/src/core/` | `companion.dart` (what each frame does), `calls.dart` (desktop calls), `presence.dart`, `settings.dart`, `driving_guard.dart`. |
-| `lib/src/abilities/` | One file per ability (`notifications.dart`, `health.dart`), listed in `registry.dart`. |
+| `lib/src/abilities/` | One file per ability (`notifications.dart`, `health.dart`, `audio.dart`), listed in `registry.dart`. |
 | `lib/src/sensors/` | Driving, calls and headphones: `driving_detector.dart` (the rules), `phone_sensors.dart` (debounce, guard), `sensor_bridge.dart` (Kotlin side), `speed_source.dart` (geolocator). |
 | `lib/src/health/` | Health Connect (the `health` plugin). |
+| `lib/src/audio/` | The audio ability's parts: `audio_play.dart` (fades, playlists, crossfade), `audio_cache.dart` (files by hash), `audio_platform.dart` (just_audio and audio_session). |
 | `lib/src/chat/` | The synced chats and pending sends; the avatar (blob) cache. |
 | `lib/src/todo/` | The to-do lists (`todo_model.dart`: the lists, the rules, reminders) and the set timer (`set_timer.dart`). |
 | `lib/src/notify/` | What becomes a notification (`notices.dart`) and the Android side (`local_notifier.dart`). |
