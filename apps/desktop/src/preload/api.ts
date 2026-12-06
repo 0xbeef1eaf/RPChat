@@ -25,6 +25,7 @@ export const INVOKE_METHODS: { [K in Namespaces]: ReadonlyArray<keyof IpcApi[K] 
   senses: ['snapshot', 'ownCalendars'],
   companion: ['status', 'pair', 'cancelPairing', 'revoke'],
   toys: ['status', 'connect', 'stopAll'],
+  todo: ['list', 'act', 'remove'],
   sessions: ['list', 'create', 'get', 'update', 'remove', 'messages', 'removeMessage', 'clearMessages', 'resetState'],
   chat: ['send', 'retry', 'abort', 'queued', 'unqueue'],
   permissions: ['respond'],
@@ -63,6 +64,7 @@ export const EVENT_METHODS: { [K in Namespaces]?: Partial<Record<keyof IpcApi[K]
   media: { onCommand: IPC_EVENT_CHANNELS.mediaCommand },
   updates: { onStatus: IPC_EVENT_CHANNELS.updateStatus },
   browser: { onStatus: IPC_EVENT_CHANNELS.browserStatus },
+  todo: { onChanged: IPC_EVENT_CHANNELS.todoChanged },
 };
 
 export function channelFor(namespace: string, method: string): string {

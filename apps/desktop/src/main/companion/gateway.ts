@@ -13,7 +13,7 @@
  * - Per device: an `Outbox` whose state is persisted, so reliable frames (`send`, `event`) are
  *   delivered once across reconnects and restarts.
  * - Chat sync, live updates, `send` into the chat, ability calls (`notifications.show`) and the
- *   phone's events (`button`, `notify-action`, `safe-stop`, `presence`).
+ *   phone's events (`button`, `notify-action`, `safe-stop`, `presence`, `todo-action`).
  */
 import { randomUUID } from 'node:crypto';
 import * as http from 'node:http';
@@ -125,6 +125,10 @@ export interface GatewayDeps {
   timing?: Partial<GatewayTiming>;
   /** Called when the status Settings shows has changed (a device came or went). */
   onStatusChange?(): void;
+  /** A phone finished connecting (after `welcome`): the to-do sync sends it the lists. */
+  onDeviceReady?(deviceId: string): void;
+  /** The user acted on a to-do item on the phone (`todo-action`). */
+  todoAction?(action: { characterRef: string; id: string; action: 'done' | 'snooze' | 'decline' | 'open'; device: string; deviceId: string }): Promise<void>;
 }
 
 interface PairingCode {
@@ -548,6 +552,11 @@ export class CompanionGateway {
 
   // ---- ability calls ------------------------------------------------------------------
 
+  /** The ids of the connected phones that offer an ability right now. */
+  liveDevices(ability: string): string[] {
+    return [...this.live.values()].filter((c) => c.device?.abilities.includes(ability)).map((c) => c.device!.id);
+  }
+
   /** The device a call goes to: `"phone"` (the most recently seen phone) or a device id or name. */
   private target(device: string): PairedDevice | undefined {
     const all = this.registry.list();
@@ -809,6 +818,11 @@ export class CompanionGateway {
       if (this.now() - conn.lastFrameAt >= this.timing.idleMs) conn.bye('idle', CLOSE_CODES.normal);
     });
     this.changed();
+    try {
+      this.deps.onDeviceReady?.(device.id);
+    } catch (err) {
+      this.deps.logger.warn('[companion] a device-ready listener failed', err);
+    }
   }
 
   private async onFrame(conn: Connection, frame: Frame): Promise<void> {
@@ -897,6 +911,12 @@ export class CompanionGateway {
           data: { characterRef: shown.characterRef, id: event.data.actionId, label, notificationId: event.data.notificationId, by: 'phone', device: device.name },
           at,
         });
+        return;
+      }
+      case 'todo-action': {
+        if (!this.deps.todoAction) return;
+        const { characterRef, id, action } = event.data;
+        await this.deps.todoAction({ characterRef, id, action, device: device.name, deviceId: device.id }).catch((err: unknown) => this.deps.logger.info(`[companion] a to-do ${action} from ${device.name} was not applied: ${(err as Error).message}`));
         return;
       }
       case 'button': {

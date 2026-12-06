@@ -143,6 +143,7 @@ The `data` of an event is checked against `schema/events.json`, by event name.
 | `notify-action` | `{ notificationId, actionId }`: a tap on a notification action. |
 | `safe-stop` | `{ source: "app" \| "notification" \| "tile" }`: the Stop button. |
 | `presence` | `{ foreground, chatVisible, screenOn, battery? }`: a change that must arrive even late. |
+| `todo-action` | `{ characterRef, id, action: "done" \| "snooze" \| "decline" \| "open" }`: the user acted on a to-do item (`sdk.todo`). |
 
 The `presence` frame is the live state, and the latest one wins. The `presence` event is for a
 change that happened offline and must still be delivered.
@@ -247,6 +248,27 @@ Shows a notification for a character. The desktop sends it for `sdk.ui.notify(..
 - The desktop waits 15 s for the `result` (`call.timeoutMs`), then fails the call with
   `SANDBOX_TIMEOUT`.
 
+### `todo.*` (`sdk.todo`)
+
+The characters' to-do lists. The desktop owns them; the phone keeps a copy of the open items.
+
+| Method | `args` | What the phone does |
+|---|---|---|
+| `retain` | `{ characterRefs: string[] }` | Drops every list not named. Sent first on each connection. |
+| `sync` | `{ characterRef, items }` | Replaces that character's list. |
+| `upsert` | `{ characterRef, items }` | Adds or replaces these items (the rest of a list too big for one frame). |
+| `remove` | `{ characterRef, ids: string[] }` | Drops these items. |
+
+An item: `{ id, title, discreetTitle?, notes?, due?, steps?: [{ id, title, sets?, reps?, restSec? }],
+proof: "none" | "webcam" | "photo", locked, snooze?: { maxTimes, minutes }, snoozedTimes, snoozedUntil? }`.
+Times are ISO 8601. Answer `{ ok: true, value: { ok: true } }`, or `INVALID_ARGUMENT` for bad args.
+
+- Show `discreetTitle` wherever it is set, reminders included.
+- The user's actions go back as the reliable `event` `todo-action` `{ characterRef, id, action }`.
+  The phone may apply them to its copy at once; the desktop sends the list again after each change,
+  and also when it refuses an action (the item is gone, no snoozes left).
+- A `webcam` item needs the desktop webcam: do not tick it on the phone.
+
 ### Events the desktop acts on
 
 | `event` | What the desktop does |
@@ -255,6 +277,7 @@ Shows a notification for a character. The desktop sends it for `sdk.ui.notify(..
 | `notify-action` | Raises `notify-action` `{ characterRef, id: actionId, label, notificationId, by: "phone", device }`. Unknown notification ids are dropped. |
 | `safe-stop` | Stops every toy and all media, hushes every character for 15 minutes, and raises `safe-stop` `{ by: "phone", at, source, device }` for every character. |
 | `presence` | Updates the device's presence, unless a newer one already arrived. |
+| `todo-action` | Applies the action to the character's to-do list as the user on the phone and raises `todo-done` / `todo-snoozed` / `todo-declined` / `todo-opened` `{ characterRef, id, by: "phone", device, … }`. A refused action is dropped and the list is sent again. |
 
 `send` raises `message-received` `{ characterRef, channel: <device name>, kind: "companion", text, photos: [] }`
 and goes into the chat with `via: { kind: "companion", channel: <device name> }`.

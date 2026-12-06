@@ -119,6 +119,7 @@ sealed class EventData {
         EventName.notifyAction => NotifyActionEventData.fromJson(json, path),
         EventName.safeStop => SafeStopEventData.fromJson(json, path),
         EventName.presence => PresenceEventData.fromJson(json, path),
+        EventName.todoAction => TodoActionEventData.fromJson(json, path),
       };
 }
 
@@ -224,7 +225,8 @@ enum EventName {
   button('button'),
   notifyAction('notify-action'),
   safeStop('safe-stop'),
-  presence('presence');
+  presence('presence'),
+  todoAction('todo-action');
 
   const EventName(this.wire);
 
@@ -236,7 +238,28 @@ enum EventName {
     for (final v in values) {
       if (v.wire == s) return v;
     }
-    fail(path, 'must be one of button, notify-action, safe-stop, presence');
+    fail(path, 'must be one of button, notify-action, safe-stop, presence, todo-action');
+  }
+}
+
+/// What the user did with a to-do item (sdk.todo).
+enum TodoActionKind {
+  done('done'),
+  snooze('snooze'),
+  decline('decline'),
+  open('open');
+
+  const TodoActionKind(this.wire);
+
+  /// The value on the wire.
+  final String wire;
+
+  static TodoActionKind fromJson(Object? json, [String path = r'$']) {
+    final s = checkString(json, path);
+    for (final v in values) {
+      if (v.wire == s) return v;
+    }
+    fail(path, 'must be one of done, snooze, decline, open');
   }
 }
 
@@ -701,6 +724,41 @@ final class PresenceEventData extends EventData {
         'chatVisible': chatVisible,
         'screenOn': screenOn,
         if (battery != null) 'battery': battery!.toJson(),
+      };
+}
+
+/// The user ticked, snoozed, declined or opened a to-do item (sdk.todo) on the phone.
+final class TodoActionEventData extends EventData {
+  const TodoActionEventData({required this.characterRef, required this.id, required this.action});
+
+  /// The character ref, `<packId>/<characterId>`.
+  final String characterRef;
+
+  /// The item id.
+  final String id;
+
+  final TodoActionKind action;
+
+  @override
+  EventName get name => EventName.todoAction;
+
+  static const _keys = <String>{'characterRef', 'id', 'action'};
+  static const _required = <String>{'characterRef', 'id', 'action'};
+
+  factory TodoActionEventData.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return TodoActionEventData(
+      characterRef: checkString(m['characterRef'], '$path.characterRef', minLength: 3, maxLength: 200),
+      id: checkString(m['id'], '$path.id', pattern: r'^[A-Za-z0-9_.:-]{1,64}$'),
+      action: TodoActionKind.fromJson(m['action'], '$path.action'),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        'characterRef': characterRef,
+        'id': id,
+        'action': action.wire,
       };
 }
 

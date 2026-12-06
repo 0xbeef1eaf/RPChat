@@ -25,6 +25,8 @@ import { FilesHandler, HomeAssetRoots, characterHomeDir } from './capabilities/f
 import { CryptoHandler, CryptoService } from './capabilities/crypto.js';
 import { WebcamHandler } from './capabilities/webcam.js';
 import { ToysHandler } from './capabilities/toys.js';
+import { TodoHandler, TodoStore } from './capabilities/todo.js';
+import { TodoPhoneSync } from './companion/todo-sync.js';
 import { MessagingHandler, fetchTelegramChats } from './capabilities/messaging.js';
 import { TelegramInbox, splitForTelegram, telegramChatsWithInbox } from './capabilities/telegram-inbox.js';
 import { createReplyChannel } from './reply-route.js';
@@ -133,6 +135,8 @@ export interface AppServices {
   toys: ToysHandler;
   /** Replies from the user's phone in each character's own Telegram thread (telegram-inbox.ts). */
   telegram: TelegramInbox;
+  /** `sdk.todo`: each character's to-do list (userData/todo); cleared on reset and uninstall like `secrets`. */
+  todo: TodoStore;
   /** The characters' own tray menu items (`sdk.ui.tray.setMenu`); cleared like `secrets`. */
   trayMenu: TrayMenuStore;
   /** `sdk.web.callbackUrl` tokens, server and tunnel; cleared like the secrets. */
@@ -534,6 +538,25 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   const desktop = new DesktopHandler({ commands, ...(hypr ? { hypr } : {}), launchAllowlist: async () => (await settingsOf()).desktop.launchAllowlist, logger });
   const files = new FilesHandler({ userData: opts.userData, openPath: (p) => shell.openPath(p) });
   const webcam = new WebcamHandler({ commands, userData: opts.userData });
+  // `sdk.todo`: the lists, their tray counts and (below, once the gateway exists) the phone sync.
+  const todo = new TodoStore({
+    dir: path.join(opts.userData, 'todo'),
+    emit: (event) => engine.hostEvents.emit(event),
+    takeWebcamImage: async (ref) => {
+      const { packId, characterId } = parseCharacterRef(ref);
+      const shot = (await webcam.invoke('takeImage', [], { packId, characterId, sessionId: '', packRoot: '', trigger: { kind: 'sandbox', runId: 'todo-proof' } })) as { path: string };
+      return { source: 'home', path: shot.path };
+    },
+    logger,
+  });
+  const todoCount = async (ref: string): Promise<void> => {
+    const { packId, characterId } = parseCharacterRef(ref);
+    trayMenu.setTodoCount(ref, characterOf(packId, characterId).name, await todo.openCount(ref));
+  };
+  todo.onChange((ref) => {
+    void todoCount(ref).catch((err: unknown) => logger.warn('[todo] could not update the tray count', err));
+    windows.sendToMain(IPC_EVENT_CHANNELS.todoChanged, ref);
+  });
   const toys = new ToysHandler({
     settings: async () => (await settingsOf()).toys,
     emit,
@@ -706,6 +729,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       webcam,
       vision,
       toys,
+      new TodoHandler(todo),
     ],
     permissionPrompter,
     appVersion: opts.appVersion,
@@ -992,8 +1016,27 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       emit: (event) => engine.hostEvents.emit(event),
       logger,
     }),
+    onDeviceReady: (deviceId) => void todoSync.deviceReady(deviceId),
+    todoAction: async (a) => {
+      try {
+        await todo.act(a.characterRef, a.id, a.action, { by: 'phone', device: a.device });
+      } catch (err) {
+        // Not applied (gone, closed, no snoozes left): put the phone's copy right again.
+        void todoSync.listChanged(a.characterRef);
+        throw err;
+      }
+    },
     logger,
   });
+  const todoSync = new TodoPhoneSync({ lists: () => todo.all(), list: (ref) => todo.list(ref), gateway: companion, logger });
+  todo.onChange((ref) => void todoSync.listChanged(ref));
+  // The tray counts of the lists saved before this start (the packs are loaded by now).
+  void todo
+    .all()
+    .then(async (lists) => {
+      for (const l of lists) await todoCount(l.characterRef);
+    })
+    .catch((err: unknown) => logger.warn('[todo] could not read the to-do lists', err));
   senses.provider.setDeviceSource((sessionId) => companion?.presenceDevices(sessionId) ?? []);
   // A tunnel to the callback server reaches the gateway on its `/companion` path.
   webCallbacks.setUpgradeHandler((req, socket, head) => companion?.handleUpgrade(req, socket, head) ?? false);
@@ -1062,6 +1105,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     webCallbacks,
     companion,
     toys,
+    todo,
     telegram,
     trayMenu,
     telegramChats: (token) => telegramChatsWithInbox(token, telegram, fetchTelegramChats),

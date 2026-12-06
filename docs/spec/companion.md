@@ -297,6 +297,10 @@ camera at another screen. `sdk.vision.meta()` reports the signed fields for such
 
 ### 7.1 `sdk.todo`
 
+**Built** (desktop, phone and SDK; see "What `sdk.todo` built" at the end). Not built yet: photo
+proof from the phone camera (waits for `sdk.phone.capture`), the home-screen widget, and the beat
+track in the set timer.
+
 A host-stored list per character, built on the desktop first and useful without a phone:
 
 - **The API:** `add({ id?, title, notes?, due?, steps?, proof?: "photo" | "webcam" | "none", locked?,
@@ -476,3 +480,42 @@ Answered by the Velvet pack (2026-12-06) and folded in above:
 Not in M1 yet: push (APNs/FCM, §4), voice messages and photos from the phone, buttons kept on chat
 messages (a phone `button` tap uses the button id as its label), and the other abilities of §6.
 
+
+## What `sdk.todo` built (§7.1)
+
+- **SDK:** `sdk.todo` 1.0.0 (`pack`): `add`, `update`, `complete`, `remove`, `list({ open? })`.
+  Adding an existing id updates that item, so a pack's setup can run again safely.
+- **Storage:** desktop, not core: `apps/desktop/src/main/capabilities/todo.ts` (`TodoStore`), one
+  file per character at `userData/todo/<pack>-<character>.json`. The desktop draws the list, counts
+  it in the tray, takes the webcam proof and syncs the phone, so the store lives next to them, like
+  the tray menu and the own calendar. At most 200 open items; the 100 latest closed ones are kept.
+  Cleared on a character reset and on pack uninstall.
+- **Events:** `todo-done` `{ characterRef, id, by, device?, proof?, proofPending? }`, `todo-snoozed`
+  `{ …, until, times }`, `todo-declined`, `todo-opened`. Only that character gets them
+  (`data.characterRef`), with no model turn and no debounce.
+- **Desktop UI:** **To-do** in the chat header (with the open count) opens the list: tick, snooze
+  within the rule, "Can't do it", delete (not for locked items), the steps and the proof marker. The
+  tray heading reads "Velvet: 3 to do" (`TrayMenuStore.setTodoCount`; counts are not saved).
+- **Proof:** `webcam` takes `webcam.takeImage` on a desktop tick; the event carries the photo and a
+  failed capture leaves the item open. On the phone a webcam item cannot be ticked. `photo` is ticked
+  without the photo and flagged `proofPending: true`, from either side (follow-up below).
+- **Phone sync:** the phone offers the `todo` ability. The desktop calls `retain { characterRefs }`
+  and then `sync { characterRef, items }` (open items, `upsert` for the rest of a list too big for one
+  frame) when a phone connects, and `sync` again whenever a list changes. An offline phone is skipped
+  and catches up on its next connection. Ticks come back as the reliable `todo-action` event
+  `{ characterRef, id, action: 'done' | 'snooze' | 'decline' | 'open' }`; one the desktop refuses (the
+  item is gone, no snoozes left) is dropped and the phone's list is sent again.
+- **Phone app:** a To-do tab next to Chats, with the discreet title wherever it is set; an item page
+  with notes, steps and the actions; a set timer (a tap per set, a rest countdown, step by step;
+  `SetTimerHooks` is where a beat track would plug in); reminders as notifications when an item is
+  due (Settings → To-do reminders, on by default), private like the others.
+
+Follow-ups:
+
+- **Photo proof from the phone camera.** Needs `sdk.phone.capture` and its `upload.*` frames. Then a
+  phone tick on a `photo` item takes the photo first, and a desktop tick asks the paired phone.
+- **Home-screen widget.** Skipped: it needs native Android widget code and a way to read the
+  encrypted store outside the app's engine.
+- **Beat track** in the set timer (`media.playPlaylist` with `bpm`, #148), through `SetTimerHooks`.
+- **Delete on the phone.** The phone has no delete: there is no event for it. The desktop can delete
+  unlocked items.
