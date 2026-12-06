@@ -49,6 +49,18 @@
         }
       },
       "at": 1765044040000
+    },
+    {
+      "t": "event",
+      "seq": 12,
+      "id": "ev-geo-1",
+      "name": "geofence",
+      "data": {
+        "id": "com.example.velvet/luna:tether",
+        "transition": "exit",
+        "at": 1765044090000
+      },
+      "at": 1765044090000
     }
   ],
   "invalid": [
@@ -101,6 +113,52 @@
           "source": "app"
         },
         "at": -5
+      }
+    },
+    {
+      "why": "geofence data never carries coordinates",
+      "frame": {
+        "t": "event",
+        "seq": 7,
+        "id": "e",
+        "name": "geofence",
+        "data": {
+          "id": "com.example.velvet/luna:tether",
+          "transition": "enter",
+          "at": 1,
+          "lat": 52.1
+        },
+        "at": 1
+      }
+    },
+    {
+      "why": "geofence id has no character prefix",
+      "frame": {
+        "t": "event",
+        "seq": 7,
+        "id": "e",
+        "name": "geofence",
+        "data": {
+          "id": "tether",
+          "transition": "enter",
+          "at": 1
+        },
+        "at": 1
+      }
+    },
+    {
+      "why": "geofence transition is not in the enum",
+      "frame": {
+        "t": "event",
+        "seq": 7,
+        "id": "e",
+        "name": "geofence",
+        "data": {
+          "id": "com.example.velvet/luna:tether",
+          "transition": "near",
+          "at": 1
+        },
+        "at": 1
       }
     }
   ]

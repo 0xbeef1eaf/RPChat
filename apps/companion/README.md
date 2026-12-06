@@ -40,6 +40,25 @@ If the desktop revokes the phone, the app forgets the desktop, deletes its chats
 - **Background.** A foreground service keeps the connection open, with a quiet "Connected"
   notification. You can switch it off in Settings.
 - **App lock** (optional, in Settings): fingerprint, face or the phone's PIN.
+- **Location** (optional, off until you turn it on in Settings). See below.
+
+## Location
+
+Turn on **Settings → Location for characters** to let characters use this phone's location.
+
+- **Where you are.** A character can ask where the phone is. The phone rounds it first, to about
+  100 m by default, before it leaves the phone.
+- **Home.** Tap **Set home to here** once, at home. Home stays on this phone. It is never sent.
+  Characters can only ask how far you are from it.
+- **Geofences.** A character can ask the phone to watch a circle: around home, around where you
+  are now, or around a place. Android watches it, so it costs almost no battery. When you cross it,
+  the character only hears "entered", "left" or "stayed", never where you are. Offline, crossings
+  wait and arrive later with their real time.
+- **You stay in control.** Settings lists every active geofence. Remove one, or **Clear all**.
+  Turning location off removes every geofence, and characters can no longer ask.
+- **Two steps on Android.** First Android asks to allow location while the app is in use. That is
+  enough for "where are you". Geofences also need **Allow all the time**: the app explains this and
+  opens the right settings page. Choose **Location → Allow all the time**, then come back.
 
 ## Lock screen
 
@@ -58,6 +77,11 @@ notifications** (wording varies by phone) to hide content.
 | Run at startup | To reconnect after a reboot, if the background connection is on. |
 | Biometrics | Only for the optional app lock. |
 | Vibrate | For notification alerts. |
+| Location, fine and coarse (asked when you turn on Location) | For characters to ask where you are, and for geofences. |
+| Background location, "Allow all the time" (asked as a second step) | Only for geofences: Android watches them while the app is closed. |
+
+There is no location foreground service. Android's Geofencing API watches the fences itself and wakes
+the app on a crossing; "where are you" runs while the app is open or with "Allow all the time".
 
 The foreground service type is `remoteMessaging`: the service relays your messages between the
 desktop and the phone, which is what Android 14 defines that type for. `dataSync` would be the
@@ -117,8 +141,10 @@ upload a debug-signed APK as a workflow artifact only.
 | `lib/src/todo/` | The to-do lists (`todo_model.dart`: the lists, the rules, reminders) and the set timer (`set_timer.dart`). |
 | `lib/src/notify/` | What becomes a notification (`notices.dart`) and the Android side (`local_notifier.dart`). |
 | `lib/src/pairing/`, `lib/src/store/` | Identity, the stored pairing, encrypted storage. |
+| `lib/src/abilities/` | One file per ability the desktop can call (`notifications.dart`, `location.dart`), listed in `registry.dart`. |
+| `lib/src/location/` | Rounding and distance (`geo.dart`), the fence list (`fences.dart`), home and the OS fences (`location_service.dart`), and the platform side (`location_platform.dart`: geolocator and permission_handler; `geofence_platform.dart`: the Kotlin channel). |
 | `lib/src/ui/` | The screens. |
-| `android/app/src/main/kotlin/` | The foreground service, the Stop tile and receiver, boot restart, and the device channel. |
+| `android/app/src/main/kotlin/` | The foreground service, the Stop tile and receiver, boot restart, the device channel, and geofences (`GeofenceChannel.kt` around `GeofencingClient`, `GeofenceReceiver.kt`, `GeofenceQueue.kt`). |
 
 The Dart side runs in a Flutter engine that starts with the process (`MainApplication`), not with
 the screen. So the connection keeps going when the app is closed, and a Stop press in the

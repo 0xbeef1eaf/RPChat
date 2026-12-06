@@ -137,6 +137,7 @@ export type HostEventName =
   | 'todo-snoozed'       // data: { characterRef, id, by: 'desktop' | 'phone', device?, until, times }  the user snoozed one of this character's to-do items (within its snooze rule); no model turn
   | 'toy-connected'      // data: { server, devices: Array<{ id, name, features }> }  rpchat connected to the Intiface server (sdk.toys)
   | 'toy-disconnected'   // data: { reason }  the connection to the Intiface server was lost or closed; running patterns were stopped
+  | 'geofence'          // data: { characterRef, id, transition: 'enter' | 'exit' | 'dwell', at, device }  the phone crossed one of this character's geofences (sdk.location.geofence); no coordinates; only that character gets it, late if the phone was offline (at is when it happened)
   | 'safe-stop';         // data: { by: 'phone', at, source?, device? }  the user pressed Stop (the phone companion); toys and media were stopped and every character is quiet for 15 minutes (one high-priority wake allowed); every character gets it
 
 /** Subscribable event names: host events plus character-raised `custom:<name>` events. */

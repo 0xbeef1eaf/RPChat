@@ -1,7 +1,8 @@
 # Phone companion (round 3 design)
 
 Status: **M1 desktop side built** (the gateway, pairing, chat sync, routing, `presence.devices`,
-notifications on the phone, `safe-stop`; see "What M1 built" at the end). The rest is design. Covers
+notifications on the phone, `safe-stop`; see "What M1 built" at the end). **Location built** (M2:
+`sdk.location`, geofences; see "What M2 built: location"). The rest is design. Covers
 requests 35 (the companion), 36 (character threads) and 37
 (`sdk.todo`) from the Velvet pack's `docs/sandbox-requests.md`. Round 2 (PRs #144–#151) shaped
 its APIs so this can be added without changing pack code; the "Round 2 hooks" section lists where.
@@ -210,9 +211,9 @@ next).
 |---|---|---|
 | Toys over the phone's Bluetooth | `sdk.toys.*({ device: "phone" })` | the companion embeds a Buttplug client and enforces its own caps. **Possible today without the companion:** Intiface Central's mobile app as the remote server in Settings → Toys (#151), over Tailscale — to be confirmed. |
 | Camera with trusted time and place | `sdk.phone.capture({ kind: "photo" \| "video", seconds?, facing?: "front" \| "back", overlay? })` | taken in-app only, never from the gallery; `overlay` is text shown in the viewfinder (§6.2); returns a home asset plus `{ takenAt, location?, signature }` |
-| Location now | `sdk.location.current({ device: "phone", round? })` | `round: 3` (the default) rounds to about 100 m **on the phone**, before anything leaves it; coordinates go to the calling code only, never into the transcript |
-| Distance | `sdk.location.distanceFrom("home" \| "here" \| geofenceId)` | km rounded to 0.1, computed on the phone; no coordinates leave it |
-| Geofences | `sdk.location.geofence.add/remove/list` | §6.3 |
+| Location now (**built**) | `sdk.location.current({ device: "phone", round? })` | `round: 3` (the default) rounds to about 100 m **on the phone**, before anything leaves it; coordinates go to the calling code only, never into the transcript |
+| Distance (**built**) | `sdk.location.distanceFrom("home" \| "here" \| geofenceId)` | km rounded to 0.1, computed on the phone; no coordinates leave it |
+| Geofences (**built**) | `sdk.location.geofence.add/remove/list` | §6.3 |
 | Notifications with buttons | `sdk.ui.notify(..., { device: "phone", actions })` | marked sensitive so the OS hides it on the lock screen per her settings (§6.4); `notify-action` with `by: "phone"` |
 | Presence | `sdk.presence.status().devices[]` | `{ id, kind: 'phone', online, lastSeen, chatVisible, foreground, driving, onCall, headphones, battery }` |
 | Audio | `sdk.media.playAudio(asset, { device: "phone", fadeOutMs? })`, `playPlaylist` too | headphones-only by default; respects silent mode; volume cap |
@@ -242,6 +243,8 @@ produced these bytes at this time, which is the honest limit; a determined user 
 camera at another screen. `sdk.vision.meta()` reports the signed fields for such files.
 
 ### 6.3 Geofences
+
+Built (Android); see "What M2 built: location".
 
 - **The API:** `sdk.location.geofence.add({ id, center: "home" | "here" | { lat, lon }, radiusM, on:
   ["enter", "exit", "dwell"], dwellMs?, expiresAt? })`, plus `remove` and `list`. `"here"` is her
@@ -519,3 +522,31 @@ Follow-ups:
 - **Beat track** in the set timer (`media.playPlaylist` with `bpm`, #148), through `SetTimerHooks`.
 - **Delete on the phone.** The phone has no delete: there is no event for it. The desktop can delete
   unlocked items.
+
+## What M2 built: location
+
+- **`sdk.location`** (`packages/sdk/src/modules/location.ts`, permission `pack`; `current` is marked
+  dangerous): `current`, `distanceFrom`, `geofence.add/remove/list`. `device` defaults to `"phone"`.
+  The desktop side is `apps/desktop/src/main/capabilities/location.ts`, through
+  `CompanionGateway.call(device, 'location', …)`.
+- **Rounding on the phone.** `current` rounds to `round` decimals (default 3) before the fix leaves the
+  phone. `accuracyM` is never finer than the rounding.
+- **Fences per character.** Phone ids are `<characterRef>:<id>`. The desktop adds and strips the
+  prefix, so packs never see or clash with each other's fences.
+- **The phone** (`apps/companion/lib/src/abilities/location.dart`, `lib/src/location/`): `geolocator`
+  for the fix, `permission_handler` for the two Android steps, and a small Kotlin wrapper around
+  `GeofencingClient` for real OS geofences (no polling). "home" is set in Settings ("Set home to
+  here") and never sent; "here" is resolved when a fence is added. At most 90 fences, oldest dropped
+  first; expired ones go. Radii under 150 m are refused, on both sides.
+- **Crossings.** `GeofenceReceiver` writes each crossing to a native queue at once. Dart puts it in the
+  outbox as the reliable `geofence` event `{ id, transition, at }`, then acknowledges it. The event id
+  comes from the queue entry, so a crossing read twice is dropped by the desktop. The desktop raises
+  host event `geofence` `{ characterRef, id, transition, at, device }` for that character only.
+- **Settings on the phone.** A Location switch (off by default), the permission state with a guided
+  "Allow all the time" step, "Set home to here", and the active fences with remove and "Clear all".
+  Turning location off removes every fence and reconnects, so `hello` stops offering `location`.
+- **Fences come back** after a reboot: the app registers them again at start, without an initial
+  trigger, so nothing fires twice.
+
+Not built yet: iOS region monitoring (20 fences, "Always" permission), and speed from location for
+`driving` (§6.4).

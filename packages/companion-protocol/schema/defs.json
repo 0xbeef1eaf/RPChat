@@ -31,8 +31,13 @@
     "MessageRole": { "type": "string", "enum": ["user", "assistant", "system"] },
     "MessageKind": { "type": "string", "enum": ["text", "emote"] },
     "MessageOrigin": { "type": "string", "enum": ["llm", "behaviour", "timer", "event", "routine", "greeting"] },
-    "EventName": { "type": "string", "enum": ["button", "notify-action", "safe-stop", "presence", "todo-action"] },
+    "EventName": { "type": "string", "enum": ["button", "notify-action", "safe-stop", "presence", "todo-action", "geofence"] },
     "TodoActionKind": { "description": "What the user did with a to-do item (sdk.todo).", "type": "string", "enum": ["done", "snooze", "decline", "open"] },
+    "GeofenceId": {
+      "description": "A geofence on the phone: the character ref, a colon, then the pack's own id (location ability).",
+      "type": "string", "pattern": "^[A-Za-z0-9_./-]{1,50}:[A-Za-z0-9_.-]{1,48}$"
+    },
+    "GeofenceTransition": { "type": "string", "enum": ["enter", "exit", "dwell"] },
     "SafeStopSource": { "type": "string", "enum": ["app", "notification", "tile"] },
     "ByeReason": {
       "type": "string",

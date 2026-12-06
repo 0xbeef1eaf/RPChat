@@ -33,6 +33,7 @@ import { createReplyChannel } from './reply-route.js';
 import { CompanionGateway } from './companion/gateway.js';
 import { loadStaticKey, tailscaleIp } from './companion/host.js';
 import { createSafeStop } from './companion/safe-stop.js';
+import { LocationHandler } from './capabilities/location.js';
 import { PresenceHandler } from './capabilities/presence.js';
 import { ScreenHandler } from './capabilities/screen.js';
 import { SYNTH_TIMEOUT_MS, TTS_PACK_ID, VOICES_DIRNAME, VoiceHandler, readVoiceModels } from './capabilities/voice.js';
@@ -562,6 +563,13 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     emit,
     logger,
   });
+  // `sdk.location`: the phone's location and geofences, through the companion's `location` ability.
+  const location = new LocationHandler({
+    call: (device, ability, method, args, timeoutMs) => {
+      if (!companion) throw new RpError('CAPABILITY_FAILED', 'The phone companion is not ready yet', { reason: 'device-offline', lastSeen: null });
+      return companion.call(device, ability, method, args, timeoutMs);
+    },
+  });
   const vision = new VisionHandler({
     packs,
     homes,
@@ -730,6 +738,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       vision,
       toys,
       new TodoHandler(todo),
+      location,
     ],
     permissionPrompter,
     appVersion: opts.appVersion,
