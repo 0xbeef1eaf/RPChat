@@ -168,7 +168,8 @@ Characters, their behaviours and their media are distributed as shareable
 
 Start with [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), then the specs in
 `docs/spec/` (`overlay.md`, `overlay-helper.md`, `memory.md`, `autonomy.md`,
-and one per package).
+and one per package). `docs/spec/companion.md` is the design for the phone
+companion app (not built yet).
 
 ## Getting started
 
