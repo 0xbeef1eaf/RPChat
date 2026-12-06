@@ -6,7 +6,7 @@ import type { CharacterSummary, InstalledPackRecord, MediaManifest, PackManifest
 import type { VoicePreview, VoiceStudioState } from './voice.js';
 import type { AppSettings, CommandTemplate, CommandTemplates } from './settings.js';
 import type { EmbeddingStatus, MemoryEntry, MemoryImportance } from './memory.js';
-import type { EventSubscription, MoodState, PresenceSnapshot, RoutineEntry, RoutineStatus, TelegramChat } from './senses.js';
+import type { EventSubscription, MoodState, OwnCalendarInfo, PresenceSnapshot, RoutineEntry, RoutineStatus, TelegramChat } from './senses.js';
 import type { BehaviourTemplate, CreateProjectInput, EditorProject, EditorProjectSummary, EditorValidation, MediaTagSuggestion, SaveCharacterInput, SaveLibraryFileInput, ScriptKind, ScriptProblem, TagMediaOptions } from './editor.js';
 import type { PluginInfo } from './plugin.js';
 import type { AppRestrictions, ChainAuthorStatus, ChainLink, GuardAttemptRecord, ManagedSettingsPaths, PolicyChain, PolicyFile, PolicySnapshot, RemoteLink, SealMode, SystemIntegrationStatus } from './system.js';
@@ -221,6 +221,8 @@ export interface IpcApi {
   senses: {
     /** Current presence snapshot as the host sees it (for the settings/debug view). */
     snapshot(): Promise<PresenceSnapshot>;
+    /** The characters' own calendars (`sdk.calendar.create`), with the URL and file to subscribe to. */
+    ownCalendars(): Promise<OwnCalendarInfo[]>;
   };
   sessions: {
     list(): Promise<Session[]>;

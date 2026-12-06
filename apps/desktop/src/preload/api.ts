@@ -22,7 +22,7 @@ export const INVOKE_METHODS: { [K in Namespaces]: ReadonlyArray<keyof IpcApi[K] 
   capabilities: ['list', 'typings'],
   characters: ['list', 'status', 'resetState'],
   events: ['list', 'remove'],
-  senses: ['snapshot'],
+  senses: ['snapshot', 'ownCalendars'],
   sessions: ['list', 'create', 'get', 'update', 'remove', 'messages', 'removeMessage', 'clearMessages', 'resetState'],
   chat: ['send', 'retry', 'abort', 'queued', 'unqueue'],
   permissions: ['respond'],

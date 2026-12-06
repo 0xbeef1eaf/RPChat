@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyWidgetCommand, drainWidgetOutbox, MAX_WIDGET_MESSAGE_BYTES, validateWidgetMessage, type WidgetEntry } from './widget';
+import { applyWidgetCommand, drainWidgetOutbox, MAX_WIDGET_MESSAGE_BYTES, nextWidgetFrames, settleWidgetFrames, validateWidgetMessage, type WidgetEntry, type WidgetFrame } from './widget';
 
 const spec = { id: 'w1', title: 'Clock', html: '<b>hi</b>', width: 200, height: 100 };
 
@@ -58,5 +58,41 @@ describe('validateWidgetMessage', () => {
     expect(validateWidgetMessage({ n: Number.POSITIVE_INFINITY }).ok).toBe(false);
     expect(validateWidgetMessage(undefined).ok).toBe(false);
     expect(validateWidgetMessage('x'.repeat(MAX_WIDGET_MESSAGE_BYTES + 1)).ok).toBe(false);
+  });
+});
+
+describe('widget navigation', () => {
+  it('a navigation reloads the page with its transition, even with the same HTML; a plain update has none', () => {
+    let list: WidgetEntry[] = applyWidgetCommand([], { type: 'widget-show', id: 'w1', widget: spec, options: {} });
+    list = applyWidgetCommand(list, { type: 'widget-update', id: 'w1', html: spec.html, transition: 'slide' });
+    expect(list[0]).toMatchObject({ revision: 1, transition: 'slide' });
+    list = applyWidgetCommand(list, { type: 'widget-update', id: 'w1', html: '<p>3</p>' });
+    expect(list[0]?.revision).toBe(2);
+    expect(list[0]?.transition).toBeUndefined();
+    list = applyWidgetCommand(list, { type: 'widget-update', id: 'w1', html: '<p>4</p>', transition: 'none' });
+    expect(list[0]?.revision).toBe(3);
+    expect(list[0]?.transition).toBeUndefined();
+    list = applyWidgetCommand(list, { type: 'widget-update', id: 'w1', html: '<p>4</p>' });
+    expect(list[0]?.revision).toBe(3);
+  });
+
+  it('keeps the old page while the new one comes in, then drops it', () => {
+    const start: WidgetFrame[] = [{ revision: 0, html: 'a', phase: 'shown', transition: 'none' }];
+    expect(nextWidgetFrames(start, 0, 'a', 'fade')).toBe(start);
+    const fading = nextWidgetFrames(start, 1, 'b', 'fade');
+    expect(fading).toEqual([
+      { revision: 0, html: 'a', phase: 'leave', transition: 'fade' },
+      { revision: 1, html: 'b', phase: 'enter', transition: 'fade' },
+    ]);
+    // a second navigation mid-transition: the page that was coming in leaves, the oldest goes at once
+    const again = nextWidgetFrames(fading, 2, 'c', 'slide');
+    expect(again.map((f) => [f.revision, f.phase])).toEqual([
+      [1, 'leave'],
+      [2, 'enter'],
+    ]);
+    expect(settleWidgetFrames(again, 1)).toBe(again);
+    expect(settleWidgetFrames(again, 2)).toEqual([{ revision: 2, html: 'c', phase: 'shown', transition: 'none' }]);
+    expect(nextWidgetFrames(start, 1, 'b', undefined)).toEqual([{ revision: 1, html: 'b', phase: 'shown', transition: 'none' }]);
+    expect(nextWidgetFrames(start, 1, 'b', 'none')).toEqual([{ revision: 1, html: 'b', phase: 'shown', transition: 'none' }]);
   });
 });

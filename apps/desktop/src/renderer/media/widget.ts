@@ -1,5 +1,5 @@
 /** Pure state and validation for the `widget` overlay page. */
-import type { Json, MediaCommand, MediaItemId, OverlayOptions, WidgetSpec } from '@rp/shared';
+import type { Json, MediaCommand, MediaItemId, OverlayOptions, WidgetSpec, WidgetTransition } from '@rp/shared';
 
 export const MAX_WIDGET_MESSAGE_BYTES = 16 * 1024;
 
@@ -14,8 +14,10 @@ export interface WidgetEntry {
    * and no backing colour, so a transparent page stays transparent. Escape does not dismiss it.
    */
   bare: boolean;
-  /** Bumped when `html` changes so the iframe reloads. */
+  /** Bumped when `html` changes (or a page is navigated to) so the iframe reloads. */
   revision: number;
+  /** How the page of the current revision comes in (`sdk.widgets.navigate`); absent: at once. */
+  transition?: WidgetTransition;
   /** Messages queued for the iframe (delivered by the view, then acknowledged via `drainWidgetOutbox`). */
   outbox: Array<{ seq: number; message: Json }>;
   nextSeq: number;
@@ -50,9 +52,13 @@ export function applyWidgetCommand(list: WidgetEntry[], command: WidgetCommand):
     case 'widget-update': {
       if (idx === -1) return list;
       const current = list[idx]!;
-      const htmlChanged = command.html !== undefined && command.html !== current.widget.html;
+      // A navigation is a new page even when the HTML is the same; a plain update reloads only on new HTML.
+      const navigated = command.transition !== undefined && command.html !== undefined;
+      const htmlChanged = navigated || (command.html !== undefined && command.html !== current.widget.html);
+      const { transition: _previous, ...rest } = current;
       const entry: WidgetEntry = {
-        ...current,
+        ...(htmlChanged ? rest : current),
+        ...(htmlChanged && command.transition !== undefined && command.transition !== 'none' ? { transition: command.transition } : {}),
         widget: { ...current.widget, html: command.html ?? current.widget.html, title: command.title ?? current.widget.title },
         revision: htmlChanged ? current.revision + 1 : current.revision,
         outbox: command.postMessage !== undefined ? [...current.outbox, { seq: current.nextSeq, message: command.postMessage }] : current.outbox,
@@ -91,4 +97,40 @@ export function validateWidgetMessage(data: unknown): { ok: true; message: Json 
   if (text === undefined) return { ok: false, reason: 'undefined message' };
   if (new TextEncoder().encode(text).byteLength > MAX_WIDGET_MESSAGE_BYTES) return { ok: false, reason: 'message too large' };
   return { ok: true, message: JSON.parse(text) as Json };
+}
+
+/** How long each transition runs, ms (media.css has the same numbers). */
+export const WIDGET_TRANSITION_MS: Record<Exclude<WidgetTransition, 'none'>, number> = { fade: 220, slide: 280 };
+
+/**
+ * One iframe on a widget page. During a transition there are two: the page leaving and the page
+ * coming in. Only the newest page talks to the pack (messages in and out).
+ */
+export interface WidgetFrame {
+  revision: number;
+  html: string;
+  phase: 'shown' | 'enter' | 'leave';
+  transition: WidgetTransition;
+}
+
+/**
+ * The frames for a widget at `revision`. A new revision with a transition keeps the page on screen
+ * as the leaving frame (any older leaving frame goes at once); without one the new page replaces it.
+ * Same revision: the frames as they are (the same array, so React state does not churn).
+ */
+export function nextWidgetFrames(frames: readonly WidgetFrame[], revision: number, html: string, transition: WidgetTransition | undefined): WidgetFrame[] {
+  const top = frames[frames.length - 1];
+  if (top && top.revision === revision) return frames as WidgetFrame[];
+  if (!top || transition === undefined || transition === 'none') return [{ revision, html, phase: 'shown', transition: 'none' }];
+  return [
+    { ...top, phase: 'leave', transition },
+    { revision, html, phase: 'enter', transition },
+  ];
+}
+
+/** The transition into `revision` is over: drop the leaving page, show the new one plainly. */
+export function settleWidgetFrames(frames: readonly WidgetFrame[], revision: number): WidgetFrame[] {
+  const top = frames[frames.length - 1];
+  if (!top || top.revision !== revision || (frames.length === 1 && top.phase === 'shown')) return frames as WidgetFrame[];
+  return [{ ...top, phase: 'shown', transition: 'none' }];
 }

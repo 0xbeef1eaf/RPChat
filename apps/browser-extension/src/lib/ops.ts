@@ -30,6 +30,11 @@ export const PAGE_MESSAGE_RATE = { count: 20, windowMs: 10_000 };
 export const HISTORY_DEFAULT_RESULTS = 100;
 export const HISTORY_MAX_RESULTS = 500;
 export const HISTORY_DEFAULT_RANGE_MS = 7 * 24 * 60 * 60 * 1000;
+/** `net.fetch`: body cap when the app gives none, the most it may ask for, and how long one request may take. */
+export const NET_FETCH_DEFAULT_BYTES = 256 * 1024;
+export const NET_FETCH_MAX_BYTES = 1024 * 1024;
+export const NET_FETCH_TIMEOUT_MS = 30_000;
+const NET_FETCH_ACCEPT = 'text/html,application/json;q=0.9,*/*;q=0.8';
 /** `chrome.storage.local` key of the character's home page (read by newtab.html). */
 export const HOME_PAGE_KEY = 'homePage';
 
@@ -100,6 +105,50 @@ export interface ChromeLike {
   };
 }
 
+/** The slice of `fetch` `net.fetch` uses (injectable for tests). */
+export type FetchLike = (
+  url: string,
+  init: { method: 'GET'; credentials: 'include'; redirect: 'follow'; cache: 'no-store'; headers: Record<string, string>; signal: AbortSignal },
+) => Promise<{ status: number; url: string; headers: { get(name: string): string | null }; body?: ReadableStream<Uint8Array> | null; text(): Promise<string> }>;
+
+/**
+ * Read at most `maxBytes` of a response body as UTF-8 text (a character cut at the end is
+ * dropped), and say whether there was more. The rest of the body is not downloaded.
+ */
+export async function readCappedText(res: { body?: ReadableStream<Uint8Array> | null; text(): Promise<string> }, maxBytes: number): Promise<{ text: string; truncated: boolean }> {
+  if (!res.body) {
+    const all = await res.text();
+    const bytes = new TextEncoder().encode(all);
+    if (bytes.byteLength <= maxBytes) return { text: all, truncated: false };
+    return { text: new TextDecoder().decode(bytes.subarray(0, maxBytes)).replace(/\uFFFD$/, ''), truncated: true };
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  let truncated = false;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (size + value.byteLength > maxBytes) {
+      chunks.push(value.subarray(0, maxBytes - size));
+      size = maxBytes;
+      truncated = true;
+      await reader.cancel().catch(() => undefined);
+      break;
+    }
+    chunks.push(value);
+    size += value.byteLength;
+  }
+  const all = new Uint8Array(size);
+  let offset = 0;
+  for (const c of chunks) {
+    all.set(c, offset);
+    offset += c.byteLength;
+  }
+  const text = new TextDecoder().decode(all);
+  return { text: truncated ? text.replace(/\uFFFD$/, '') : text, truncated };
+}
+
 export interface HistoryItem {
   url: string;
   title: string;
@@ -128,7 +177,7 @@ function urlArg(args: Record<string, unknown>): string {
 export class BridgeOps {
   constructor(
     private readonly chrome: ChromeLike,
-    private readonly opts: { loadWaitMs?: number; now?: () => number } = {},
+    private readonly opts: { loadWaitMs?: number; now?: () => number; fetch?: FetchLike; fetchTimeoutMs?: number } = {},
   ) {}
 
   private readonly pageMessageTimes = new Map<number, number[]>();
@@ -195,8 +244,34 @@ export class BridgeOps {
       'bookmarks.remove': (a) => this.removeBookmark(a),
       'history.search': (a) => this.historySearch(a),
       'history.visits': (a) => this.historyVisits(urlArg(a)),
+      'net.fetch': (a) => this.netFetch(a),
       'history.recent': (a) => this.historyRecent(positiveInt(a['maxResults'], 20, HISTORY_MAX_RESULTS)),
     };
+  }
+
+  /**
+   * `net.fetch`: a GET from the service worker with the browser's cookies for the site (the
+   * extension's host permission lets them through), no tab involved. Only http(s); the only header
+   * set is Accept. The app checks which sites a character may read before it asks.
+   */
+  async netFetch(a: Record<string, unknown>): Promise<unknown> {
+    const url = urlArg({ url: a['url'] });
+    const accept = typeof a['accept'] === 'string' && /^[\x20-\x7e]{1,200}$/.test(a['accept']) ? a['accept'] : NET_FETCH_ACCEPT;
+    const maxBytes = positiveInt(a['maxBytes'], NET_FETCH_DEFAULT_BYTES, NET_FETCH_MAX_BYTES);
+    const doFetch: FetchLike = this.opts.fetch ?? ((u, init) => fetch(u, init));
+    const timeoutMs = this.opts.fetchTimeoutMs ?? NET_FETCH_TIMEOUT_MS;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await doFetch(url, { method: 'GET', credentials: 'include', redirect: 'follow', cache: 'no-store', headers: { Accept: accept }, signal: controller.signal });
+      const { text, truncated } = await readCappedText(res, maxBytes);
+      return { status: res.status, url: res.url || url, contentType: res.headers.get('content-type') ?? '', body: text, truncated };
+    } catch (err) {
+      if (controller.signal.aborted) throw new BridgeError('TIMEOUT', `The site did not answer within ${Math.round(timeoutMs / 1000)} s`);
+      throw new BridgeError('FETCH_FAILED', `Could not fetch ${url.slice(0, 120)}: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async list(): Promise<TabInfo[]> {

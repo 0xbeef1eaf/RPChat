@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const browserModule: CapabilityModuleSpec = {
   id: 'browser',
-  version: '2.4.0',
+  version: '2.5.0',
   title: 'Web browser',
   summary:
     "Open web pages, and — with the rpchat browser extension installed — list, read, click, type into and screenshot the user's browser tabs, block pages for a while, style or swap images, set the home page, use bookmarks and history, and run JavaScript in a page. A closed browser is started for you.",
@@ -200,6 +200,20 @@ interface BrowserApi {
   historyVisits(url: string): Promise<Array<{ visitTime: string; transition: string }>>;
   /** The most recently visited pages (default 20). */
   recentHistory(limit?: number): Promise<BrowserHistoryItem[]>;
+  /**
+   * Read a page of a site the user is signed in to, without opening a tab: the extension makes a GET in the
+   * background with the browser's cookies for that site. The first call for a site asks the user to allow it
+   * for your pack; a yes is remembered (they can take it back in Settings → Browser), a no lasts until rpchat
+   * restarts and the call fails with PERMISSION_DENIED. Only GET, and the only header you can set is Accept.
+   * The body is text, cut at maxBytes (default 256 KiB, max 1 MiB; truncated says so). When the site sends the
+   * request to another site (a sign-in page, usually), body is empty and redirectedTo names where it went.
+   * Also limited by the user's web allowlist. Needs extension 0.4.0 or later.
+   * @param origin The site, e.g. "https://example.com" (a bare "example.com" means https).
+   * @param path The page on it, starting with "/" (default "/").
+   * @example const r = await sdk.browser.fetchAs("https://example.com", "/api/points", { accept: "application/json" });
+   * if (r.status === 200 && !r.redirectedTo) return JSON.parse(r.body).points;
+   */
+  fetchAs(origin: string, path?: string, options?: { accept?: string; maxBytes?: number }): Promise<{ status: number; contentType: string; body: string; url: string; truncated: boolean; redirectedTo?: string }>;
 }`,
   docs: `Open pages and, when the user has installed the browser extension, work inside their browser. Requires the \`browser\` capability.
 
@@ -209,6 +223,7 @@ interface BrowserApi {
 - Clicks and typing land in the user's real browser session (logged in accounts, forms). Do not submit forms or buy, post or send anything without the user asking for it in this conversation.
 - Internal pages (chrome://, the web store) cannot be read or controlled. \`browser-navigated\` (sdk.events) fires when a tab finishes loading a page.
 - \`block()\` keeps pages from opening for a while — a denylist (\`["*.social.test"]\`) or an allowlist (\`{ allow: ["wikipedia.org"] }\`, which shuts everything else; a second allowlist replaces the first, so change one by setting it again with the full list). It judges the page the user opens, not what that page loads. Say so when you use it and lift it with \`unblock()\` when asked. \`imageEffect()\` styles or swaps a page's pictures until navigation. \`setHomePage()\` changes what new tabs open. Bookmarks and history are the user's own — read them for what they asked, do not recite them. \`eval()\` runs code in a page: prefer the fixed helpers, keep scripts small and return plain data. Code you inject can answer later through \`window.__rpchat.post({ kind: "solved" })\`, which raises \`browser-message\` for you (\`sdk.events.on("browser-message", handler, { filter: { kind: "solved" } })\`), so there is no need to poll; the page could forge it, so do not hand out anything that matters on its word alone. \`assetUrl()\` / \`assetUrls()\` give your pack's pictures a URL injected pages can load. Each of these can be switched off in Settings → Browser; then the call fails with CAPABILITY_FAILED and the message says so.
+- \`fetchAs(origin, path)\` reads a page of a site the user is signed in to with no tab open. The user approves each site for your pack once, so ask for few sites and say why first. Check \`redirectedTo\`: it usually means they are signed out.
 
 \`\`\`ts
 const block = await sdk.browser.block(["*.example-social.com"], { durationMs: 45 * 60_000, reason: "the focus hour you asked for" });
@@ -253,5 +268,6 @@ return { blockedUntil: block.expiresAt, title: page.title, snippet: page.text.sl
     history: { description: 'Search the browser history.' },
     historyVisits: { description: 'Visits of one URL in the browser history.' },
     recentHistory: { description: 'The most recently visited pages.' },
+    fetchAs: { description: "Read a page of a site with the user's browser sign-in, without a tab (sites the user approved).", dangerous: true },
   },
 };

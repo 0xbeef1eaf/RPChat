@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { BookmarkNodeLike } from './lib/bookmarks.js';
-import { BridgeOps, PAGE_MESSAGE_MAX_BYTES, PAGE_MESSAGE_RATE } from './lib/ops.js';
-import type { ChromeLike, TabLike, TabsUpdatedListener } from './lib/ops.js';
+import { BridgeOps, NET_FETCH_MAX_BYTES, PAGE_MESSAGE_MAX_BYTES, PAGE_MESSAGE_RATE, readCappedText } from './lib/ops.js';
+import type { ChromeLike, FetchLike, TabLike, TabsUpdatedListener } from './lib/ops.js';
 import { dispatch } from './lib/protocol.js';
 import { RULES_ALARM, RULES_STORAGE_KEY } from './lib/rules.js';
 
@@ -563,5 +563,50 @@ describe('BridgeOps: blocking, effects, eval, home, bookmarks, history', () => {
     expect(await ops.historyVisits('https://a.test/')).toEqual([{ visitTime: expect.any(String), transition: 'link' }, { visitTime: expect.any(String), transition: 'typed' }]);
     expect(await dispatch({ id: 'v', op: 'history.visits', args: { url: 'chrome://history' } }, h)).toMatchObject({ ok: false, error: { code: 'INVALID_URL' } });
     expect((await ops.historyRecent(2)).map((i) => i.url)).toEqual(['https://a.test/', 'https://b.test/x']);
+  });
+});
+
+describe('BridgeOps: net.fetch', () => {
+  function streamOf(parts: string[]): ReadableStream<Uint8Array> {
+    const enc = new TextEncoder();
+    return new ReadableStream({
+      start(controller) {
+        for (const p of parts) controller.enqueue(enc.encode(p));
+        controller.close();
+      },
+    });
+  }
+
+  it('GETs with the browser cookies, Accept only, and reports status, type and final URL', async () => {
+    const seen: Array<{ url: string; init: Parameters<FetchLike>[1] }> = [];
+    const fetchImpl: FetchLike = async (url, init) => {
+      seen.push({ url, init });
+      return { status: 200, url: 'https://a.test/after', headers: { get: (n) => (n === 'content-type' ? 'text/html' : null) }, body: streamOf(['<p>', 'hi</p>']), text: async () => '' };
+    };
+    const ops = new BridgeOps({} as ChromeLike, { fetch: fetchImpl });
+    const res = await dispatch({ id: '1', op: 'net.fetch', args: { url: 'https://a.test/x', accept: 'application/json', maxBytes: 1000 } }, ops.handlers());
+    expect(res).toEqual({ id: '1', ok: true, value: { status: 200, url: 'https://a.test/after', contentType: 'text/html', body: '<p>hi</p>', truncated: false } });
+    expect(seen[0]!.url).toBe('https://a.test/x');
+    expect(seen[0]!.init).toMatchObject({ method: 'GET', credentials: 'include', redirect: 'follow', headers: { Accept: 'application/json' } });
+    expect(Object.keys(seen[0]!.init.headers)).toEqual(['Accept']);
+  });
+
+  it('refuses non-http URLs and reports failures and timeouts', async () => {
+    const ops = new BridgeOps({} as ChromeLike, { fetch: async () => Promise.reject(new Error('net::ERR_NAME_NOT_RESOLVED')) });
+    expect(await dispatch({ id: '1', op: 'net.fetch', args: { url: 'file:///etc/passwd', allowFile: true } }, ops.handlers())).toMatchObject({ ok: false, error: { code: 'INVALID_URL' } });
+    expect(await dispatch({ id: '2', op: 'net.fetch', args: { url: 'https://a.test/' } }, ops.handlers())).toMatchObject({ ok: false, error: { code: 'FETCH_FAILED' } });
+    const slow = new BridgeOps({} as ChromeLike, {
+      fetchTimeoutMs: 10,
+      fetch: (_url, init) => new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted')))),
+    });
+    expect(await dispatch({ id: '3', op: 'net.fetch', args: { url: 'https://a.test/' } }, slow.handlers())).toMatchObject({ ok: false, error: { code: 'TIMEOUT' } });
+  });
+
+  it('reads at most maxBytes and never cuts a character in half', async () => {
+    expect(await readCappedText({ body: streamOf(['abc', 'def', 'ghi']), text: async () => '' }, 5)).toEqual({ text: 'abcde', truncated: true });
+    expect(await readCappedText({ body: streamOf(['aé']), text: async () => '' }, 2)).toEqual({ text: 'a', truncated: true });
+    expect(await readCappedText({ body: null, text: async () => 'hello' }, 3)).toEqual({ text: 'hel', truncated: true });
+    expect(await readCappedText({ body: null, text: async () => 'hi' }, 3)).toEqual({ text: 'hi', truncated: false });
+    expect(NET_FETCH_MAX_BYTES).toBe(1024 * 1024);
   });
 });

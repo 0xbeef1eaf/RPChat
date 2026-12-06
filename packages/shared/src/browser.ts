@@ -10,6 +10,18 @@ export const BROWSER_BRIDGE_DEFAULT_PORT = 47821;
 /** Chrome extension ids are 32 characters, `a`–`p` (hex of the key hash mapped onto letters). */
 export const EXTENSION_ID_RE = /^[a-p]{32}$/;
 
+/**
+ * A site a pack may read with the user's browser sign-in (`sdk.browser.fetchAs`), approved by the
+ * user the first time the pack asked (`settings.browser.fetchOrigins`).
+ */
+export interface BrowserFetchOrigin {
+  packId: string;
+  /** `https://example.com` (scheme, host and port only). */
+  origin: string;
+  /** ISO date-time of the approval. */
+  approvedAt: string;
+}
+
 export interface BrowserTabInfo {
   id: number;
   windowId: number;

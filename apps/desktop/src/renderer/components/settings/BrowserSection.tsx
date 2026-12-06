@@ -26,6 +26,7 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
   const [installDialog, setInstallDialog] = useState(false);
   const [removeDialog, setRemoveDialog] = useState(false);
   const browser = settings.browser;
+  const fetchOrigins = browser.fetchOrigins ?? [];
   const blockingManaged = useManaged('browser.allowBlocking');
   const evalManaged = useManaged('browser.allowEval');
   const historyManaged = useManaged('browser.allowHistory');
@@ -338,6 +339,42 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
               yours to change or clear it.
             </span>
           </div>
+        </div>
+
+        <div className="card">
+          <div className="row" style={{ marginBottom: 6 }}>
+            <h3 className="grow">Sites read with your sign-in</h3>
+            <span className="badge">{fetchOrigins.length}</span>
+          </div>
+          <p className="muted small" style={{ margin: '0 0 8px' }}>
+            A character can read pages of these sites in the background, signed in as you, with no tab open (<code>sdk.browser.fetchAs</code>). You
+            allowed each one when its pack first asked. Remove a site and the pack has to ask again.
+          </p>
+          {fetchOrigins.length === 0 ? (
+            <p className="muted small">No site allowed yet.</p>
+          ) : (
+            <ul className="plain-list" style={{ margin: 0, padding: 0, listStyle: 'none' }}>
+              {fetchOrigins.map((f) => (
+                <li key={`${f.packId} ${f.origin}`} className="row" style={{ gap: 8, padding: '4px 0' }}>
+                  <span className="grow stack" style={{ gap: 2 }}>
+                    <code style={{ overflowWrap: 'anywhere' }}>{f.origin}</code>
+                    <span className="muted small">
+                      for {f.packId}
+                      {f.approvedAt ? ` · since ${new Date(f.approvedAt).toLocaleDateString()}` : ''}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busy}
+                    onClick={() => void patchBrowser({ fetchOrigins: fetchOrigins.filter((x) => !(x.packId === f.packId && x.origin === f.origin)) })}
+                  >
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
 
         <div className="card">
