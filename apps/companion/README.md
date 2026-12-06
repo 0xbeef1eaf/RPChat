@@ -91,11 +91,12 @@ Release APKs must always be signed with the same key, or Android refuses to inst
 
 ## Releases
 
-Each push to `main` that changes the app or the protocol builds an APK and attaches it to a
-**prerelease** tagged `companion-v0.1.<N>` (N = commits on main, also the Android version code).
-It is a prerelease so the desktop app's updater, which follows the latest full release, never
-sees it. To follow it in Obtainium, add this repository, turn on "include prereleases" and filter
-tags with `^companion-v`. Pull requests upload the APK as a workflow artifact only.
+Every desktop release carries the matching APK. On each push to `main`, the Release workflow
+builds the companion at the desktop's version (`0.1.<N>`, N = commits on main, also the Android
+version code), signs it with the release key, and attaches `companion-0.1.<N>.apk` and its
+`.sha256` to the same `RPChat 0.1.<N>` release. To follow it in Obtainium, add this repository and
+pick the `companion-*.apk` asset (an asset filter such as `companion-.*\.apk$`). Pull requests
+upload a debug-signed APK as a workflow artifact only.
 
 ## Layout
 

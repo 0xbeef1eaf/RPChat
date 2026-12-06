@@ -1,31 +1,39 @@
 name: Companion
 
-# The phone companion (apps/companion): analyze, test and build a release APK whenever the app or
-# the protocol it speaks changes.
+# The phone companion (apps/companion): analyze, test and build an APK. Pull requests that touch
+# the app or its protocol run it directly; the Release workflow calls it (workflow_call) for every
+# release, so each desktop release carries the matching APK.
 #
 # - Signing: with the repository secrets (COMPANION_KEYSTORE_BASE64, a PKCS12 keystore in base64,
 #   COMPANION_KEYSTORE_PASSWORD, COMPANION_KEY_PASSWORD, COMPANION_KEY_ALIAS) the APK is signed with
 #   the companion release key, on pushes to main only. Pull requests, this repo's included, never get
 #   the secrets: Gradle falls back to the debug key, so the build still runs but the APK cannot
 #   update an installed release.
-# - Publishing: pushes to main attach the APK to a prerelease tagged companion-v<version>. It is a
-#   prerelease, never "latest", because the desktop's in-app updater follows the latest full
-#   release; Obtainium follows the companion with "include prereleases" and the tag filter
-#   ^companion-v. Pull requests only upload the APK as a workflow artifact.
-# - Versions: 0.1.<N>, N = commits on main, like the desktop's; N is also the Android versionCode,
-#   so every build installs over the previous one.
+# - Publishing: none here. The Release workflow attaches companion-<version>.apk (and its .sha256)
+#   to the desktop release of the same commit, RPChat <version>. Pull requests only upload the APK
+#   as a workflow artifact.
+# - Versions: the desktop release's version when called from Release (major.minor from package.json,
+#   N = commits on main), else 0.1.<N>; N is also the Android versionCode, so every build installs
+#   over the previous one.
 on:
   pull_request:
     paths:
       - apps/companion/**
       - packages/companion-protocol/**
       - .github/workflows/companion.yml
-  push:
-    branches: [main]
-    paths:
-      - apps/companion/**
-      - packages/companion-protocol/**
-      - .github/workflows/companion.yml
+  workflow_call:
+    inputs:
+      version:
+        description: The desktop release's version (e.g. 0.1.310); the APK gets the same.
+        type: string
+        required: false
+    outputs:
+      apk:
+        description: File name of the APK in the companion-apk artifact.
+        value: ${{ jobs.build.outputs.apk }}
+      signed:
+        description: Whether the APK is signed with the release key.
+        value: ${{ jobs.build.outputs.signed }}
   workflow_dispatch:
 
 permissions:
@@ -102,19 +110,21 @@ jobs:
       - run: flutter test
       - id: v
         name: Version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           n="$(git rev-list --count HEAD)"
           echo "number=$n" >> "$GITHUB_OUTPUT"
-          echo "version=0.1.$n" >> "$GITHUB_OUTPUT"
+          echo "version=${INPUT_VERSION:-0.1.$n}" >> "$GITHUB_OUTPUT"
       - id: sign
         # The key reaches the job only on a push to main: pull requests (this repo's included) build
         # with the debug key, so code that has not been merged never runs with the key in reach.
         name: Release key (pushes to main only)
         env:
-          KEYSTORE_BASE64: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.COMPANION_KEYSTORE_BASE64 || '' }}
-          KEYSTORE_PASSWORD: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.COMPANION_KEYSTORE_PASSWORD || '' }}
-          KEY_PASSWORD: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.COMPANION_KEY_PASSWORD || '' }}
-          KEY_ALIAS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.COMPANION_KEY_ALIAS || '' }}
+          KEYSTORE_BASE64: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && secrets.COMPANION_KEYSTORE_BASE64 || '' }}
+          KEYSTORE_PASSWORD: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && secrets.COMPANION_KEYSTORE_PASSWORD || '' }}
+          KEY_PASSWORD: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && secrets.COMPANION_KEY_PASSWORD || '' }}
+          KEY_ALIAS: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && secrets.COMPANION_KEY_ALIAS || '' }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
             echo "Not a push to main (or no signing secrets): the APK is signed with the debug key."
@@ -159,34 +169,3 @@ jobs:
           path: ${{ runner.temp }}/out/
           if-no-files-found: error
           retention-days: 14
-
-  publish:
-    name: Publish the prerelease
-    needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build.outputs.signed == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    concurrency:
-      group: companion-release
-      cancel-in-progress: false
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: companion-apk
-          path: out
-      - uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
-        with:
-          tag_name: companion-v${{ needs.build.outputs.version }}
-          target_commitish: ${{ github.sha }}
-          name: Companion ${{ needs.build.outputs.version }}
-          prerelease: true
-          make_latest: false
-          files: out/*
-          body: |
-            The phone companion for Android, built from `${{ github.sha }}`.
-
-            - Install `${{ needs.build.outputs.apk }}` (sideload, or follow this repository in Obtainium with "include prereleases" and the tag filter `^companion-v`).
-            - Signed with the companion release key, so it installs over earlier companion builds.
-            - The `.sha256` file holds the APK's checksum.
