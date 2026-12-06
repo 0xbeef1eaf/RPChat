@@ -222,7 +222,7 @@ export class MessagingHandler implements CapabilityHandler {
   async sendOwn(ref: string, text: string): Promise<boolean> {
     const own = await this.ownChannel(ref);
     if (!own || text.trim().length === 0) return false;
-    return this.deliver(own, text);
+    return (await this.deliver(own, ref, text, undefined)).ok;
   }
 
   /** `notify(text)`: deliver to this character's own channel — its own thread — and nowhere else. */
