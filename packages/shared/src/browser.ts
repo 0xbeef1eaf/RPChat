@@ -10,6 +10,23 @@ export const BROWSER_BRIDGE_DEFAULT_PORT = 47821;
 /** Chrome extension ids are 32 characters, `a`–`p` (hex of the key hash mapped onto letters). */
 export const EXTENSION_ID_RE = /^[a-p]{32}$/;
 
+/**
+ * A site a pack may read with the user's browser sign-in (`sdk.browser.fetchAs`), approved by the
+ * user the first time the pack asked (`settings.browser.fetchOrigins`).
+ */
+export interface BrowserFetchOrigin {
+  /** The pack it is for, or `*` for every pack. */
+  packId: string;
+  /**
+   * `https://example.com` (scheme, host and port only), or a pattern the user added in Settings:
+   * `https://*.example.com` matches every subdomain of example.com (not example.com itself, as in
+   * the web allowlist).
+   */
+  origin: string;
+  /** ISO date-time of the approval. */
+  approvedAt: string;
+}
+
 export interface BrowserTabInfo {
   id: number;
   windowId: number;
@@ -18,6 +35,20 @@ export interface BrowserTabInfo {
   title: string;
   active: boolean;
   index: number;
+}
+
+/** What asking the connected extension to update itself came to (`IpcApi.browser.updateExtension`). */
+export interface BrowserExtensionUpdate {
+  /**
+   * `current`: it already runs the bundled version. `update_available`: the browser found it and
+   * the extension reloads onto it. `no_update` / `throttled`: the browser's answer (throttled: it
+   * checked too recently; it tries again on its own). `unsupported`: the connected extension is
+   * too old to update on request (before 0.4.0); the browser still updates it within a few hours.
+   */
+  status: 'current' | 'update_available' | 'no_update' | 'throttled' | 'unsupported' | 'not-connected' | 'failed';
+  from?: string;
+  to?: string;
+  message?: string;
 }
 
 export interface BrowserBridgeStatus {
@@ -37,6 +68,8 @@ export interface BrowserBridgeStatus {
   installedExtensionId?: string;
   /** Version of the bundled extension (its manifest). */
   extensionVersion?: string;
+  /** Version the connected extension reported; older than `extensionVersion` until the browser updates it. */
+  connectedVersion?: string;
   /** `http://127.0.0.1:<port>/extension/update.xml` — what the policy points the browser at. */
   updateUrl: string;
   /** Absolute path of the unpacked extension for "Load unpacked"; absent when not bundled. */
@@ -85,4 +118,48 @@ export interface BrowserPolicyJson {
   LoopbackNetworkAllowedForUrls: string[];
   LocalNetworkAccessAllowedForUrls: string[];
   '3rdparty': { extensions: Record<string, { policy: { port: number } }> };
+}
+
+/** `packId` of an approval that applies to every pack. */
+export const ANY_PACK = '*';
+
+function isLoopbackHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '0.0.0.0' || /^127\./.test(h) || h.endsWith('.local');
+}
+
+/**
+ * Pure: a site pattern typed into Settings → Browser → "Sites read with your sign-in", normalised:
+ * `example.com` → `https://example.com`, `*.example.com` → `https://*.example.com`, `http://…` kept.
+ * Returns undefined for anything else: a path, a bare `*`, a wildcard over a top-level domain
+ * (`*.com`), a wildcard anywhere but the front, or this computer.
+ */
+export function normaliseFetchPattern(raw: string): string | undefined {
+  const text = raw.trim().toLowerCase();
+  if (!text) return undefined;
+  const m = /^(?:(https?):\/\/)?(\*\.)?([a-z0-9.-]+)(?::(\d{1,5}))?\/?$/.exec(text);
+  if (!m) return undefined;
+  const [, scheme = 'https', star, host = '', port] = m;
+  if (host.includes('*') || host.startsWith('.') || host.endsWith('.') || host.includes('..')) return undefined;
+  if (star && !host.includes('.')) return undefined;
+  if (isLoopbackHost(host)) return undefined;
+  if (port !== undefined && (Number(port) < 1 || Number(port) > 65535)) return undefined;
+  const defaultPort = scheme === 'https' ? '443' : '80';
+  return `${scheme}://${star ?? ''}${host}${port && port !== defaultPort ? `:${port}` : ''}`;
+}
+
+/** Pure: whether an approval's `origin` (an exact origin or a `*.` pattern) covers `origin`. */
+export function fetchPatternMatches(pattern: string, origin: string): boolean {
+  if (!pattern.includes('*')) return pattern === origin;
+  let site: URL;
+  let pat: URL;
+  try {
+    site = new URL(origin);
+    pat = new URL(pattern.replace('://*.', '://wildcard.'));
+  } catch {
+    return false;
+  }
+  if (site.protocol !== pat.protocol || site.port !== pat.port) return false;
+  const suffix = pat.hostname.slice('wildcard.'.length);
+  return suffix.length > 0 && site.hostname.endsWith(`.${suffix}`);
 }

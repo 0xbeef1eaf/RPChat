@@ -24,7 +24,8 @@ export function unfoldLines(text: string): string[] {
 }
 
 export function unescapeText(v: string): string {
-  return v.replace(/\\n/gi, '\n').replace(/\\,/g, ',').replace(/\;/g, ';').replace(/\\\\/g, '\\');
+  // One pass, so an escaped backslash before "n" stays a backslash and an "n".
+  return v.replace(/\\([\\;,nN])/g, (_m, c: string) => (c === 'n' || c === 'N' ? '\n' : c));
 }
 
 interface Prop {

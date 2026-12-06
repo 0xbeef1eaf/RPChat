@@ -25,9 +25,10 @@ import type {
   UiPromptAnswer,
   UiSnapshot,
 } from '@rp/shared';
-import { IPC_EVENT_CHANNELS, RpError } from '@rp/shared';
+import { IPC_EVENT_CHANNELS, RpError, parseCharacterRef } from '@rp/shared';
 import type { Engine, Logger } from '@rp/core';
 import { resolveAssetUrl } from './asset-protocol.js';
+import { webcalUrl } from './capabilities/own-calendar.js';
 import { LAUNCHING_TEMPLATES, notConfigured } from './commands.js';
 import type { AppServices } from './engine.js';
 import { phase2, unavailable } from './phase2.js';
@@ -191,6 +192,8 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         // A reset starts the character over: the credentials it stored go with its state.
         await services.secrets.clearOwner(ref);
         await services.trayMenu.clearOwner(ref);
+        const { packId, characterId } = parseCharacterRef(ref);
+        await services.ownCalendars.clearOwner(packId, characterId).catch((err) => logger.warn('[calendar] could not empty the calendar on reset', err));
       },
     },
     events: {
@@ -207,6 +210,11 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
     },
     senses: {
       snapshot: () => services.senses.provider.snapshot(),
+      ownCalendars: async () =>
+        (await services.ownCalendars.all()).map((f) => {
+          const url = services.ownCalendarUrl(f.token);
+          return { packId: f.packId, characterId: f.characterId, name: f.name, events: f.events.length, url, webcalUrl: webcalUrl(url), file: services.ownCalendars.icsPath(f.packId, f.characterId) };
+        }),
     },
     sessions: {
       list: () => engine.sessions.list(),
@@ -421,6 +429,7 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         await services.browser.trust(requireString(id, 'id'));
         return services.browser.status();
       },
+      updateExtension: () => services.browser.updateExtension(),
       untrust: async (_e, id) => {
         const wanted = requireString(id, 'id');
         const current = (await engine.settings.get()).browser;
@@ -540,6 +549,7 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
       const removed = await services.secrets.clearPack(packId).catch(() => 0);
       if (removed > 0) logger.info(`[secrets] removed ${removed} secret(s) of uninstalled pack ${packId}`);
       await services.trayMenu.clearPack(packId).catch(() => 0);
+      await services.ownCalendars.clearPack(packId).catch(() => 0);
     }
   });
   const offUpdates = services.updates.subscribe((status) => {

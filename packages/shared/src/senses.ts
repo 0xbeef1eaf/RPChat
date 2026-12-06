@@ -57,6 +57,21 @@ export interface CalendarEvent {
   calendar: string;
 }
 
+/** A character's own calendar (`sdk.calendar.create`), as Settings → Senses lists it for subscribing. */
+export interface OwnCalendarInfo {
+  packId: string;
+  characterId: string;
+  /** "<character> (rpchat)". */
+  name: string;
+  events: number;
+  /** `http://127.0.0.1:<port>/calendar/<secret>.ics` (read-only, while rpchat runs). */
+  url: string;
+  /** The same as `webcal://…`, which calendar apps open as a subscription. */
+  webcalUrl: string;
+  /** The `.ics` file, kept up to date on every change. */
+  file: string;
+}
+
 /** Host-level events characters can subscribe to with `sdk.events.on`. */
 export type HostEventName =
   | 'user-idle'          // data: { idleMs }        fires once when idle crosses the subscription's idleMs (default 5 min)

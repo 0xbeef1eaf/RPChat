@@ -11,7 +11,7 @@ import type * as http from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
-import type { BrowserBridgeEvent, BrowserBridgeStatus, Json } from '@rp/shared';
+import type { BrowserBridgeEvent, BrowserBridgeStatus, BrowserExtensionUpdate, Json } from '@rp/shared';
 import { EXTENSION_ID_RE, RpError } from '@rp/shared';
 
 export const BRIDGE_PATH = '/bridge';
@@ -247,6 +247,38 @@ export class BrowserBridge {
     this.denied.delete(conn.id);
     this.deps.logger.info(`[browser] extension ${conn.id} connected (${conn.browser}, extension ${conn.version || '?'})`);
     this.emitStatus();
+    // An older copy than the one the app serves: have it fetch the new one now instead of
+    // waiting for the browser's own update check, which runs only every few hours.
+    void this.updateExtension({ onlyIfOlder: true }).catch(() => undefined);
+  }
+
+  /**
+   * Ask the connected extension to update itself from the update URL right away (it calls
+   * `chrome.runtime.requestUpdateCheck` and reloads onto the new version). With `onlyIfOlder`,
+   * nothing is sent when it already runs the bundled version.
+   */
+  async updateExtension(opts: { onlyIfOlder?: boolean } = {}): Promise<BrowserExtensionUpdate> {
+    const conn = this.current;
+    if (!conn || conn.state !== 'active') return { status: 'not-connected', message: NOT_CONNECTED_MESSAGE };
+    const bundled = await this.deps.extension.version().catch(() => undefined);
+    const from = conn.version || undefined;
+    const base = { ...(from ? { from } : {}), ...(bundled ? { to: bundled } : {}) };
+    if (opts.onlyIfOlder && (!bundled || !from || compareVersions(from, bundled) >= 0)) return { status: 'current', ...base };
+    try {
+      const answer = (await this.request('extension.update')) as { status?: unknown } | null;
+      const status = typeof answer?.status === 'string' ? answer.status : 'failed';
+      const known = ['update_available', 'no_update', 'throttled', 'unsupported'] as const;
+      const result: BrowserExtensionUpdate = { status: (known as readonly string[]).includes(status) ? (status as BrowserExtensionUpdate['status']) : 'failed', ...base };
+      this.deps.logger.info(`[browser] asked extension ${conn.id} (${from ?? '?'}) to update to ${bundled ?? '?'}: ${result.status}`);
+      return result;
+    } catch (err) {
+      const message = (err as Error).message;
+      if (/unknown op/i.test(message)) {
+        this.deps.logger.info(`[browser] extension ${conn.id} (${from ?? '?'}) cannot update on request; the browser updates it on its own within a few hours`);
+        return { status: 'unsupported', ...base, message: 'This copy of the extension is too old to update on request. The browser updates it on its own within a few hours; to do it now, open chrome://extensions and press Update (developer mode), or chrome://policy and press Reload policies.' };
+      }
+      return { status: 'failed', ...base, message };
+    }
   }
 
   private drop(conn: Connection, code: number, reason: string): void {
@@ -380,6 +412,7 @@ export class BrowserBridge {
     if (conn && conn.state === 'active') {
       status.extensionId = conn.id;
       status.browser = conn.browser;
+      if (conn.version) status.connectedVersion = conn.version;
     }
     if (installedExtensionId) status.installedExtensionId = installedExtensionId;
     if (extensionVersion) status.extensionVersion = extensionVersion;
@@ -440,4 +473,15 @@ function adaptWs(ws: WebSocket): BridgeSocket {
     close: (code, reason) => ws.close(code, reason),
     on: on as BridgeSocket['on'],
   };
+}
+
+/** Pure: compare dotted version strings numerically ("0.10.0" > "0.9.3"); missing parts count as 0. */
+export function compareVersions(a: string, b: string): number {
+  const pa = a.split('.').map((x) => Number.parseInt(x, 10) || 0);
+  const pb = b.split('.').map((x) => Number.parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d < 0 ? -1 : 1;
+  }
+  return 0;
 }

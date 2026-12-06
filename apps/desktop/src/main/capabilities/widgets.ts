@@ -6,8 +6,8 @@
  * reach a file.
  */
 import { randomUUID } from 'node:crypto';
-import type { ActionContext, CapabilityHandler, HostEvent, Json, LoadedPack, OverlayOptions, WidgetSpec } from '@rp/shared';
-import { RpError, assetUrl, characterRef, parseCharacterRef } from '@rp/shared';
+import type { ActionContext, CapabilityHandler, HostEvent, Json, LoadedPack, OverlayOptions, WidgetSpec, WidgetTransition } from '@rp/shared';
+import { RpError, WIDGET_TRANSITIONS, assetUrl, characterRef, parseCharacterRef } from '@rp/shared';
 import { resolvePackAsset } from '@rp/core';
 import type { Logger } from '@rp/core';
 import type { DisplayBackend, OverlayHandle, OverlaySpec } from '../display/backend.js';
@@ -104,6 +104,21 @@ export function substituteAssetPlaceholders(html: string, resolve: (path: string
   });
 }
 
+/**
+ * `navigate(id, { html, transition?, title? })`'s second argument, checked: a new page (required),
+ * how it comes in (default "fade") and an optional new title.
+ */
+export function parseNavigateArgs(raw: unknown): { html: string; transition: WidgetTransition; title?: string } {
+  const o = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : undefined;
+  if (!o) throw new RpError('INVALID_ARGUMENT', 'navigate takes (id, { html, transition?: "fade" | "slide" | "none", title? })');
+  if (typeof o.html !== 'string' || o.html.length === 0) throw new RpError('INVALID_ARGUMENT', 'html must be a non-empty string');
+  if (o.html.length > WIDGET_HTML_MAX) throw new RpError('INVALID_ARGUMENT', `html exceeds ${WIDGET_HTML_MAX} characters`);
+  const t = o.transition === undefined || o.transition === null ? 'fade' : o.transition;
+  if (typeof t !== 'string' || !(WIDGET_TRANSITIONS as readonly string[]).includes(t)) throw new RpError('INVALID_ARGUMENT', 'transition must be "fade", "slide" or "none"');
+  if (o.title !== undefined && o.title !== null && typeof o.title !== 'string') throw new RpError('INVALID_ARGUMENT', 'title must be a string');
+  return { html: o.html, transition: t as WidgetTransition, ...(typeof o.title === 'string' ? { title: o.title.slice(0, 120) } : {}) };
+}
+
 /** `width`/`height` value that asks for the whole monitor (`window: false` widgets). */
 const FILL = 'fill';
 
@@ -155,6 +170,9 @@ export class WidgetsHandler implements CapabilityHandler {
         return this.ask(owner, context.packId, args[0]);
       case 'update':
         await this.update(owner, context.packId, args[0], args[1]);
+        return;
+      case 'navigate':
+        await this.navigate(owner, context.packId, args[0], args[1]);
         return;
       case 'close':
         await this.close(owner, args[0]);
@@ -356,6 +374,24 @@ export class WidgetsHandler implements CapabilityHandler {
     }
     if (cmd.html === undefined && cmd.title === undefined && cmd.postMessage === undefined) return;
     await live.handle.send(cmd);
+  }
+
+  /**
+   * `navigate`: a new page in the same widget — same window or overlay, same place and size, same
+   * id and event subscriptions — brought in with a transition the media page draws. Page messages
+   * keep flowing: they come from whichever page is current.
+   */
+  private async navigate(owner: string, packId: string, idArg: unknown, argsArg: unknown): Promise<void> {
+    const live = this.requireOwn(owner, idArg);
+    const { html: raw, transition, title } = parseNavigateArgs(argsArg);
+    const html = this.renderHtml(raw, packId);
+    live.spec.html = html;
+    live.record.html = raw;
+    if (title !== undefined) {
+      live.spec.title = title;
+      live.record.title = title;
+    }
+    await live.handle.send({ type: 'widget-update', id: live.handle.id, html, transition, ...(title !== undefined ? { title } : {}) });
   }
 
   private async close(owner: string, idArg: unknown): Promise<void> {

@@ -281,6 +281,60 @@ body {
   border: 0;
   background: #fff;
 }
+/* The pages of a widget sit on top of each other while one replaces the other (sdk.widgets.navigate). */
+.widget-stage {
+  position: relative;
+  overflow: hidden;
+}
+.widget-stage > .widget-frame {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+}
+.widget-page.windowed .widget-stage,
+.widget-page.bare .widget-stage {
+  flex: 1 1 auto;
+  height: 100%;
+}
+/* Durations match WIDGET_TRANSITION_MS in media/widget.ts. */
+.widget-frame.widget-fade-enter {
+  animation: widget-fade-in 220ms ease both;
+}
+.widget-frame.widget-fade-leave {
+  animation: widget-fade-out 220ms ease both;
+  pointer-events: none;
+}
+.widget-frame.widget-slide-enter {
+  animation: widget-slide-in 280ms ease both;
+}
+.widget-frame.widget-slide-leave {
+  animation: widget-slide-out 280ms ease both;
+  pointer-events: none;
+}
+@keyframes widget-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes widget-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes widget-slide-in {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+@keyframes widget-slide-out {
+  from { transform: translateX(0); }
+  to { transform: translateX(-100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .widget-frame.widget-fade-enter,
+  .widget-frame.widget-fade-leave,
+  .widget-frame.widget-slide-enter,
+  .widget-frame.widget-slide-leave {
+    animation-duration: 1ms;
+  }
+}
 /* A widget in a window of its own: the whole window, no frame, no rounded card. */
 .widget-page.windowed {
   position: fixed;

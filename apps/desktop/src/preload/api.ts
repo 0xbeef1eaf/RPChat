@@ -22,7 +22,7 @@ export const INVOKE_METHODS: { [K in Namespaces]: ReadonlyArray<keyof IpcApi[K] 
   capabilities: ['list', 'typings'],
   characters: ['list', 'status', 'resetState'],
   events: ['list', 'remove'],
-  senses: ['snapshot'],
+  senses: ['snapshot', 'ownCalendars'],
   sessions: ['list', 'create', 'get', 'update', 'remove', 'messages', 'removeMessage', 'clearMessages', 'resetState'],
   chat: ['send', 'retry', 'abort', 'queued', 'unqueue'],
   permissions: ['respond'],
@@ -39,7 +39,7 @@ export const INVOKE_METHODS: { [K in Namespaces]: ReadonlyArray<keyof IpcApi[K] 
     'authorChain', 'authorSignPack',
   ],
   crypto: ['status', 'rotateKey'],
-  browser: ['status', 'setPort', 'trust', 'untrust', 'installPolicy', 'removePolicy', 'extensionDir', 'blocks', 'clearBlocks'],
+  browser: ['status', 'setPort', 'trust', 'untrust', 'updateExtension', 'installPolicy', 'removePolicy', 'extensionDir', 'blocks', 'clearBlocks'],
   updates: ['status', 'check', 'download', 'install'],
   plugins: ['pluginsDir', 'list', 'install', 'remove', 'setEnabled', 'reload', 'openFolder'],
   editor: [
