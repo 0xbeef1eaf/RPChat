@@ -81,6 +81,13 @@ class SettingsScreen extends StatelessWidget {
                 },
               ),
             SwitchListTile(
+              key: const Key('setting-calendar'),
+              title: const Text('Calendars from the desktop'),
+              subtitle: const Text("Characters can show their plans and your week in the Calendar screen."),
+              value: s.calendar,
+              onChanged: core.setCalendarEnabled,
+            ),
+            SwitchListTile(
               key: const Key('setting-lock'),
               title: const Text('App lock'),
               subtitle: const Text('Ask for your fingerprint, face or phone PIN when the app opens.'),

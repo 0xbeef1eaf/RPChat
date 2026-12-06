@@ -77,6 +77,67 @@
         "drivingSource": "speed"
       },
       "at": 1765044050000
+    },
+    {
+      "t": "event",
+      "seq": 11,
+      "id": "ev-5",
+      "name": "calendar-edit",
+      "data": {
+        "characterRef": "velvet/velvet",
+        "kind": "block",
+        "id": "1-09:00",
+        "change": {
+          "day": 1,
+          "start": "09:30",
+          "end": "17:00"
+        }
+      },
+      "at": 1765044050000
+    },
+    {
+      "t": "event",
+      "seq": 12,
+      "id": "ev-6",
+      "name": "calendar-edit",
+      "data": {
+        "characterRef": "velvet/velvet",
+        "kind": "override",
+        "change": {
+          "from": "2026-12-06T18:00:00.000Z",
+          "until": "2026-12-06T23:00:00.000Z",
+          "situation": "home-not-alone",
+          "note": "Someone's home tonight"
+        }
+      },
+      "at": 1765044060000
+    },
+    {
+      "t": "event",
+      "seq": 13,
+      "id": "ev-7",
+      "name": "calendar-edit",
+      "data": {
+        "characterRef": "velvet/velvet",
+        "kind": "override",
+        "id": "o-1",
+        "change": {
+          "remove": true
+        }
+      },
+      "at": 1765044070000
+    },
+    {
+      "t": "event",
+      "seq": 14,
+      "id": "ev-8",
+      "name": "calendar-answer",
+      "data": {
+        "characterRef": "velvet/velvet",
+        "eventId": "5b0c",
+        "answerId": "done"
+      },
+      "at": 1765044080000
     }
   ],
   "invalid": [
@@ -173,6 +234,89 @@
           "id": "com.example.velvet/luna:tether",
           "transition": "near",
           "at": 1
+        },
+        "at": 1
+      }
+    },
+    {
+      "why": "calendar-edit with an unknown kind",
+      "frame": {
+        "t": "event",
+        "seq": 7,
+        "id": "e",
+        "name": "calendar-edit",
+        "data": {
+          "characterRef": "velvet/velvet",
+          "kind": "event",
+          "change": {}
+        },
+        "at": 1
+      }
+    },
+    {
+      "why": "calendar-edit with a day past Saturday",
+      "frame": {
+        "t": "event",
+        "seq": 7,
+        "id": "e",
+        "name": "calendar-edit",
+        "data": {
+          "characterRef": "velvet/velvet",
+          "kind": "block",
+          "id": "b",
+          "change": {
+            "day": 7
+          }
+        },
+        "at": 1
+      }
+    },
+    {
+      "why": "calendar-edit with a start that is not HH:MM",
+      "frame": {
+        "t": "event",
+        "seq": 7,
+        "id": "e",
+        "name": "calendar-edit",
+        "data": {
+          "characterRef": "velvet/velvet",
+          "kind": "block",
+          "id": "b",
+          "change": {
+            "start": "9:00"
+          }
+        },
+        "at": 1
+      }
+    },
+    {
+      "why": "calendar-edit with an unknown change field",
+      "frame": {
+        "t": "event",
+        "seq": 7,
+        "id": "e",
+        "name": "calendar-edit",
+        "data": {
+          "characterRef": "velvet/velvet",
+          "kind": "block",
+          "id": "b",
+          "change": {
+            "colour": "red"
+          }
+        },
+        "at": 1
+      }
+    },
+    {
+      "why": "calendar-answer without an answerId",
+      "frame": {
+        "t": "event",
+        "seq": 7,
+        "id": "e",
+        "name": "calendar-answer",
+        "data": {
+          "characterRef": "velvet/velvet",
+          "eventId": "x"
         },
         "at": 1
       }

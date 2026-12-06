@@ -2,6 +2,8 @@
 library;
 
 import '../core/driving_guard.dart';
+import '../calendar/calendar_model.dart';
+import '../calendar/phone_calendar.dart';
 import '../core/settings.dart';
 import '../health/health_source.dart';
 import '../location/location_service.dart';
@@ -9,6 +11,7 @@ import '../notify/notices.dart';
 import '../todo/todo_model.dart';
 import 'ability.dart';
 import 'health.dart';
+import 'calendar.dart';
 import 'location.dart';
 import 'notifications.dart';
 import 'todo.dart';
@@ -22,6 +25,8 @@ class AbilityContext {
     required this.todo,
     required this.location,
     required this.drivingGuard,
+    required this.calendar,
+    required this.phoneCalendar,
     this.health,
     this.healthReady,
   });
@@ -40,10 +45,13 @@ class AbilityContext {
   /// Health Connect, and whether it is installed with access granted. Null: no health ability.
   final HealthSource? health;
   final bool Function()? healthReady;
+  final CalendarModel calendar;
+  final PhoneCalendarSync phoneCalendar;
 }
 
 List<Ability> buildAbilities(AbilityContext ctx) => [
       if (ctx.health case final health?) HealthAbility(source: health, on: () => ctx.settings.health, ready: ctx.healthReady ?? () => false),
+      CalendarAbility(model: ctx.calendar, phone: ctx.phoneCalendar, on: () => ctx.settings.calendar),
       LocationAbility(service: ctx.location),
       NotificationsAbility(notifier: ctx.notifier, on: () => ctx.settings.desktopNotifications, avatarFor: ctx.avatarFor),
       TodoAbility(model: ctx.todo),

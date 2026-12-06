@@ -121,6 +121,8 @@ sealed class EventData {
         EventName.presence => PresenceEventData.fromJson(json, path),
         EventName.todoAction => TodoActionEventData.fromJson(json, path),
         EventName.geofence => GeofenceEventData.fromJson(json, path),
+        EventName.calendarEdit => CalendarEditEventData.fromJson(json, path),
+        EventName.calendarAnswer => CalendarAnswerEventData.fromJson(json, path),
       };
 }
 
@@ -246,7 +248,9 @@ enum EventName {
   safeStop('safe-stop'),
   presence('presence'),
   todoAction('todo-action'),
-  geofence('geofence');
+  geofence('geofence'),
+  calendarEdit('calendar-edit'),
+  calendarAnswer('calendar-answer');
 
   const EventName(this.wire);
 
@@ -258,7 +262,7 @@ enum EventName {
     for (final v in values) {
       if (v.wire == s) return v;
     }
-    fail(path, 'must be one of button, notify-action, safe-stop, presence, todo-action, geofence');
+    fail(path, 'must be one of button, notify-action, safe-stop, presence, todo-action, geofence, calendar-edit, calendar-answer');
   }
 }
 
@@ -299,6 +303,24 @@ enum GeofenceTransition {
       if (v.wire == s) return v;
     }
     fail(path, 'must be one of enter, exit, dwell');
+  }
+}
+
+enum CalendarEditKind {
+  block('block'),
+  override('override');
+
+  const CalendarEditKind(this.wire);
+
+  /// The value on the wire.
+  final String wire;
+
+  static CalendarEditKind fromJson(Object? json, [String path = r'$']) {
+    final s = checkString(json, path);
+    for (final v in values) {
+      if (v.wire == s) return v;
+    }
+    fail(path, 'must be one of block, override');
   }
 }
 
@@ -716,6 +738,59 @@ final class Message {
       };
 }
 
+/// What the user changed on the phone's Calendar screen. A block edit sets day, start and end (or remove); an override edit sets from, until, situation and note (or remove). The pack applies it and sends the week again.
+final class CalendarChange {
+  const CalendarChange({this.day, this.start, this.end, this.from, this.until, this.situation, this.note, this.remove});
+
+  /// 0 (Sunday) to 6 (Saturday).
+  final int? day;
+
+  /// Local time, HH:MM.
+  final String? start;
+
+  /// Local time, HH:MM; 24:00 is midnight.
+  final String? end;
+
+  final String? from;
+
+  final String? until;
+
+  final String? situation;
+
+  final String? note;
+
+  /// True: remove the block or override.
+  final bool? remove;
+
+  static const _keys = <String>{'day', 'start', 'end', 'from', 'until', 'situation', 'note', 'remove'};
+  static const _required = <String>{};
+
+  factory CalendarChange.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return CalendarChange(
+      day: m.containsKey('day') ? checkInt(m['day'], '$path.day', minimum: 0, maximum: 6) : null,
+      start: m.containsKey('start') ? checkString(m['start'], '$path.start', pattern: r'^([01][0-9]|2[0-3]):[0-5][0-9]$') : null,
+      end: m.containsKey('end') ? checkString(m['end'], '$path.end', pattern: r'^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$') : null,
+      from: m.containsKey('from') ? checkString(m['from'], '$path.from', minLength: 1, maxLength: 64) : null,
+      until: m.containsKey('until') ? checkString(m['until'], '$path.until', minLength: 1, maxLength: 64) : null,
+      situation: m.containsKey('situation') ? checkString(m['situation'], '$path.situation', minLength: 1, maxLength: 64) : null,
+      note: m.containsKey('note') ? checkString(m['note'], '$path.note', maxLength: 200) : null,
+      remove: m.containsKey('remove') ? checkBool(m['remove'], '$path.remove') : null,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        if (day != null) 'day': day!,
+        if (start != null) 'start': start!,
+        if (end != null) 'end': end!,
+        if (from != null) 'from': from!,
+        if (until != null) 'until': until!,
+        if (situation != null) 'situation': situation!,
+        if (note != null) 'note': note!,
+        if (remove != null) 'remove': remove!,
+      };
+}
+
 final class ErrorInfo {
   const ErrorInfo({required this.code, required this.message, this.details});
 
@@ -951,6 +1026,76 @@ final class GeofenceEventData extends EventData {
         'id': id,
         'transition': transition.wire,
         'at': at,
+      };
+}
+
+/// The user changed a block of the week grid or a one-off change on the Calendar screen. No id on an override: a new one.
+final class CalendarEditEventData extends EventData {
+  const CalendarEditEventData({required this.characterRef, required this.kind, this.id, required this.change});
+
+  final String characterRef;
+
+  final CalendarEditKind kind;
+
+  final String? id;
+
+  final CalendarChange change;
+
+  @override
+  EventName get name => EventName.calendarEdit;
+
+  static const _keys = <String>{'characterRef', 'kind', 'id', 'change'};
+  static const _required = <String>{'characterRef', 'kind', 'change'};
+
+  factory CalendarEditEventData.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return CalendarEditEventData(
+      characterRef: checkString(m['characterRef'], '$path.characterRef', minLength: 3, maxLength: 200),
+      kind: CalendarEditKind.fromJson(m['kind'], '$path.kind'),
+      id: m.containsKey('id') ? checkString(m['id'], '$path.id', minLength: 1, maxLength: 128) : null,
+      change: CalendarChange.fromJson(m['change'], '$path.change'),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        'characterRef': characterRef,
+        'kind': kind.wire,
+        if (id != null) 'id': id!,
+        'change': change.toJson(),
+      };
+}
+
+/// The user tapped one of an event's answers on the Calendar screen.
+final class CalendarAnswerEventData extends EventData {
+  const CalendarAnswerEventData({required this.characterRef, required this.eventId, required this.answerId});
+
+  final String characterRef;
+
+  final String eventId;
+
+  final String answerId;
+
+  @override
+  EventName get name => EventName.calendarAnswer;
+
+  static const _keys = <String>{'characterRef', 'eventId', 'answerId'};
+  static const _required = <String>{'characterRef', 'eventId', 'answerId'};
+
+  factory CalendarAnswerEventData.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return CalendarAnswerEventData(
+      characterRef: checkString(m['characterRef'], '$path.characterRef', minLength: 3, maxLength: 200),
+      eventId: checkString(m['eventId'], '$path.eventId', minLength: 1, maxLength: 128),
+      answerId: checkString(m['answerId'], '$path.answerId', pattern: r'^[A-Za-z0-9_.:-]{1,48}$'),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        'characterRef': characterRef,
+        'eventId': eventId,
+        'answerId': answerId,
       };
 }
 

@@ -28,7 +28,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   presence: { permission: 'pack', methods: ['status', 'nowPlaying', 'activeWindow', 'idleMs', 'appIdleMs'] },
   screen: { permission: 'pack', methods: ['look', 'draw', 'clear'] },
   vision: { permission: 'pack', methods: ['look', 'meta'] },
-  calendar: { permission: 'pack', methods: ['upcoming', 'today', 'create', 'delete', 'list', 'feed'] },
+  calendar: { permission: 'pack', methods: ['upcoming', 'today', 'create', 'update', 'delete', 'list', 'feed', 'setWeek', 'week'] },
   web: { permission: 'pack', methods: ['fetch', 'rss', 'weather', 'callbackUrl', 'revokeCallback', 'listCallbacks'] },
   secrets: { permission: 'pack', methods: ['request', 'set', 'has', 'delete', 'list'] },
   oauth: { permission: 'pack', methods: ['connect', 'status', 'disconnect', 'redirectUri'] },

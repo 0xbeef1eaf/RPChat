@@ -372,6 +372,8 @@ A host-stored list per character, built on the desktop first and useful without 
 
 ### 7.2 Calendar
 
+**Built** (calendar 1.2). How it works is under "The calendar (built)" at the end.
+
 Round 2's own calendar (`sdk.calendar.create/delete/list/feed`, #149) gains:
 
 - `update(id, patch)`;
@@ -542,6 +544,37 @@ Answered by the Velvet pack (2026-12-06) and folded in above:
 
 Not in M1 yet: voice messages and photos from the phone, and the other abilities of §6. Push (APNs/FCM)
 came with the iOS work (§4); buttons kept on chat messages came with threads (§8).
+
+## The calendar (built)
+
+The design is §7.2. What was built:
+
+- **SDK** (calendar 1.2): `update(id, patch, { device? })`; `hidden`, `discreetTitle` and `answers`
+  on events; `{ device: "phone" }` on create and update; `setWeek({ blocks, overrides, situations? })`
+  and `week()`. A block without an id gets `<day>-<start>` ("1-09:00"). Limits: 200 blocks, 100
+  overrides (31 days each at most), 24 situations, 40 kB for the whole week.
+- **Discretion**: hidden events stay on the desktop. The ICS feed and the phone's own calendar show
+  the discreet title, and then no description. The app's Calendar screen, behind the app lock,
+  shows the real title.
+- **Sync** (`companion/calendar-sync.ts`): the `calendar` ability. When a phone connects it gets
+  `prune` then a `sync` per character. After that, each change is an `upsert` or `remove`, and
+  `setWeek` sends a fresh `sync`. Phones get events from 7 days back to 90 days ahead, with
+  descriptions cut to 500 characters. Calls are never queued: a phone that was offline gets the full
+  state when it next connects.
+- **Events back**: `calendar-edit` `{ characterRef, kind, id?, change, by: 'phone', device }` and
+  `calendar-answer` `{ characterRef, eventId, id, label, title, by: 'phone', device }`. Both are
+  host events for that character only, with no model turn. The pack applies an edit and calls
+  `setWeek` again. Until then the phone shows the edit as pending.
+- **The phone**: a Calendar screen (from the Chats app bar) with today's situation, the week grid
+  (press and hold to move a block, or its bottom edge to resize), one-off changes (add, remove) and
+  the character's plans (tap to answer). A per-character choice copies events to a separate
+  calendar in the phone's calendar app: off, only the events the character chose, or all. It asks
+  for calendar permission when turned on.
+- **Not built**: a week-grid view on the desktop. The phone is the editor, so `by: 'desktop'` is not
+  raised yet.
+
+Not in M1 yet: push (APNs/FCM, §4), voice messages and photos from the phone, buttons kept on chat
+messages (a phone `button` tap uses the button id as its label), and the other abilities of §6.
 
 
 ## What `sdk.todo` built (§7.1)

@@ -117,6 +117,20 @@ Turn on **Settings → Location for characters** to let characters use this phon
 - **Two steps on Android.** First Android asks to allow location while the app is in use. That is
   enough for "where are you". Geofences also need **Allow all the time**: the app explains this and
   opens the right settings page. Choose **Location → Allow all the time**, then come back.
+- **Calendar** (the calendar button on the Chats screen). For each character that has one:
+  - what you are doing now, from the week the character set;
+  - the week as coloured blocks, with today highlighted. Press and hold a block to move it. Press
+    and hold its bottom edge to change its length. Tap it to remove it;
+  - one-off changes, such as "someone's home tonight 18:00–23:00". Add and remove them here;
+  - the character's plans. Tap one to see it and answer it (Done, Arrived, …).
+
+  Your changes go to the character, which decides what to do with them. They show as "waiting"
+  until it sends the week back. Offline, they wait and go out on the next connection.
+- **Your phone's calendar** (optional, per character in the Calendar screen). Events can also go to
+  a separate calendar named after the character in your phone's calendar app, so you get its
+  normal reminders. Choose "Chosen events" (the ones the character marks) or "All events". If the
+  character set a discreet title ("Errand"), that is what your phone's calendar shows, with no
+  description. Hidden plans never reach the phone.
 
 ## iPhone
 
@@ -173,6 +187,7 @@ Android:
 | Foreground service, `remoteMessaging` type | To keep the connection open in the background. |
 | Run at startup | To reconnect after a reboot, if the background connection is on. |
 | Biometrics | Only for the optional app lock. |
+| Calendar (read and write, asked when you turn it on) | Only to copy a character's events to its own calendar in your phone's calendar app. |
 | Vibrate | For notification alerts. |
 | Location, fine and coarse (asked when you turn on Location) | For characters to ask where you are, and for geofences. |
 | Background location, "Allow all the time" (asked as a second step) | Only for geofences: Android watches them while the app is closed. |
@@ -305,11 +320,13 @@ upload a debug-signed APK as a workflow artifact only.
 | `lib/src/chat/` | The synced chats and pending sends; the avatar (blob) cache. |
 | `lib/src/todo/` | The to-do lists (`todo_model.dart`: the lists, the rules, reminders) and the set timer (`set_timer.dart`). |
 | `lib/src/notify/` | What becomes a notification (`notices.dart`) and the Android side (`local_notifier.dart`). |
+| `lib/src/abilities/` | One file per ability the desktop can call (`notifications`, `calendar`), listed in `registry.dart`. |
+| `lib/src/calendar/` | The Calendar screen's data and edits (`calendar_model.dart`) and the copies in the phone's calendar (`phone_calendar.dart`). |
 | `lib/src/pairing/`, `lib/src/store/` | Identity, the stored pairing, encrypted storage. |
 | `lib/src/abilities/` | One file per ability the desktop can call (`notifications.dart`, `location.dart`), listed in `registry.dart`. |
 | `lib/src/location/` | Rounding and distance (`geo.dart`), the fence list (`fences.dart`), home and the OS fences (`location_service.dart`), and the platform side (`location_platform.dart`: geolocator and permission_handler; `geofence_platform.dart`: the Kotlin channel). |
 | `lib/src/ui/` | The screens. |
-| `android/app/src/main/kotlin/` | The foreground service, the Stop tile and receiver, boot restart, the device channel, and geofences (`GeofenceChannel.kt` around `GeofencingClient`, `GeofenceReceiver.kt`, `GeofenceQueue.kt`). Sensors: `SensorsChannel.kt`, `ActivityTransitionReceiver.kt`. |
+| `android/app/src/main/kotlin/` | The foreground service, the Stop tile and receiver, boot restart, the device channel, and geofences (`GeofenceChannel.kt` around `GeofencingClient`, `GeofenceReceiver.kt`, `GeofenceQueue.kt`). Sensors: `SensorsChannel.kt`, `ActivityTransitionReceiver.kt`. The calendar channel: `CalendarChannel.kt`. |
 | `ios/Runner/AppDelegate.swift` | The app's own Flutter engine (started at launch, so a push can run Dart with no window), the device channel, APNs registration, push wakes and background refresh. |
 | `ios/Runner/SceneDelegate.swift` | Shows that engine when the app opens. |
 

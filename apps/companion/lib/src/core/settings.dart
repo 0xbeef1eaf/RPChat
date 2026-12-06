@@ -26,6 +26,8 @@ class Settings extends ChangeNotifier {
 
   /// Let characters read steps and workouts from Health Connect (the `health` ability). Off by default.
   bool health = false;
+  /// Let the desktop show characters' calendars here (the `calendar` ability).
+  bool calendar = true;
 
   Future<void> load() async {
     final j = await _store.read('settings');
@@ -37,6 +39,7 @@ class Settings extends ChangeNotifier {
       location = j['location'] as bool? ?? false;
       drivingDetection = j['drivingDetection'] as bool? ?? false;
       health = j['health'] as bool? ?? false;
+      calendar = j['calendar'] as bool? ?? true;
     }
     notifyListeners();
   }
@@ -49,6 +52,7 @@ class Settings extends ChangeNotifier {
     bool? location,
     bool? drivingDetection,
     bool? health,
+    bool? calendar,
   }) async {
     this.serviceEnabled = serviceEnabled ?? this.serviceEnabled;
     this.appLock = appLock ?? this.appLock;
@@ -57,6 +61,7 @@ class Settings extends ChangeNotifier {
     this.location = location ?? this.location;
     this.drivingDetection = drivingDetection ?? this.drivingDetection;
     this.health = health ?? this.health;
+    this.calendar = calendar ?? this.calendar;
     await _store.write('settings', {
       'serviceEnabled': this.serviceEnabled,
       'appLock': this.appLock,
@@ -65,6 +70,7 @@ class Settings extends ChangeNotifier {
       'location': this.location,
       'drivingDetection': this.drivingDetection,
       'health': this.health,
+      'calendar': this.calendar,
     });
     notifyListeners();
   }

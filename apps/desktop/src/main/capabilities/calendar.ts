@@ -28,6 +28,11 @@ export interface CalendarHandlerDeps {
     characterName(context: ActionContext): string;
     /** The http URL the loopback server serves a calendar at (`/calendar/<token>.ics`). */
     feedUrl(token: string): string;
+    /**
+     * `{ device }` on create/update: the paired device it names ("phone", an id or a name), or a
+     * CAPABILITY_FAILED (`reason: 'no-device'`) when there is none. Without it, `device` is refused.
+     */
+    device?(device: string): { name: string; online: boolean };
   };
 }
 
@@ -56,8 +61,20 @@ export class CalendarHandler implements CapabilityHandler {
         const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
         return (await this.events(start, new Date(end.getTime() - 1))) as unknown as Json;
       }
-      case 'create':
-        return this.ownStore().create(this.owner(context), args[0]);
+      case 'create': {
+        const target = this.device(args[1], false);
+        const { id } = await this.ownStore().create(this.owner(context), args[0], target?.device);
+        return target ? { id, device: target.name, online: target.online } : { id };
+      }
+      case 'update': {
+        const target = this.device(args[2], true);
+        const result = await this.ownStore().update(this.owner(context), args[0], args[1], target === undefined ? undefined : target === null ? null : target.device);
+        return target ? { ...result, device: target.name, online: target.online } : result;
+      }
+      case 'setWeek':
+        return this.ownStore().setWeek(this.owner(context), args[0]);
+      case 'week':
+        return (await this.ownStore().week(this.owner(context))) as unknown as Json;
       case 'delete':
         return this.ownStore().delete(this.owner(context), args[0]);
       case 'list':
@@ -75,6 +92,26 @@ export class CalendarHandler implements CapabilityHandler {
   private ownStore(): OwnCalendarStore {
     if (!this.deps.own) throw new RpError('CAPABILITY_FAILED', 'Writing to a calendar is not available in this build');
     return this.deps.own.store;
+  }
+
+  /**
+   * `opts.device` of create (`args[1]`) and update (`args[2]`). Undefined: not given. Null (update
+   * only, `{ device: null }` or `"desktop"`): stop copying to a device.
+   */
+  private device(opts: Json | undefined, clearable: boolean): { device: string; name: string; online: boolean } | null | undefined {
+    if (opts === undefined || opts === null) return undefined;
+    if (typeof opts !== 'object' || Array.isArray(opts)) throw new RpError('INVALID_ARGUMENT', 'options must be an object like { device: "phone" }');
+    if (!('device' in opts)) return undefined;
+    const v = opts['device'];
+    if (v === null || v === 'desktop') {
+      if (!clearable) return undefined;
+      return null;
+    }
+    if (typeof v !== 'string' || !v.trim() || v.length > 128) throw new RpError('INVALID_ARGUMENT', 'device must be "phone", "desktop" or a paired device id or name');
+    const check = this.deps.own?.device;
+    if (!check) throw new RpError('CAPABILITY_FAILED', 'No phone companion in this app', { reason: 'no-device' });
+    const found = check(v.trim());
+    return { device: v.trim(), name: found.name, online: found.online };
   }
 
   private owner(context: ActionContext): { packId: string; characterId: string; characterName: string } {

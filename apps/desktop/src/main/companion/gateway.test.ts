@@ -1019,3 +1019,78 @@ describe('to-do sync (sdk.todo)', () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe('calendar', () => {
+  it('turns calendar-edit and calendar-answer from the phone into host events, and drops unknown ones', async () => {
+    const r = await rig();
+    r.deps.calendarAnswer = async (ref, eventId, answerId) => (ref === 'p/velvet' && eventId === 'e1' && answerId === 'done' ? { label: 'Done', title: 'Bedtime' } : undefined);
+    const phone = new FakePhone();
+    await phone.ready(r);
+    const at = Date.now();
+    phone.send({ t: 'event', id: 'c1', name: 'calendar-edit', data: { characterRef: 'q/nobody', kind: 'block', id: 'x', change: { day: 1 } }, at });
+    phone.send({ t: 'event', id: 'c2', name: 'calendar-answer', data: { characterRef: 'p/velvet', eventId: 'e1', answerId: 'nope' }, at });
+    phone.send({ t: 'event', id: 'c3', name: 'calendar-edit', data: { characterRef: 'p/velvet', kind: 'override', change: { from: '2026-12-06T18:00:00.000Z', until: '2026-12-06T23:00:00.000Z', situation: 'home-not-alone', note: 'Guests' } }, at });
+    phone.send({ t: 'event', id: 'c4', name: 'calendar-answer', data: { characterRef: 'p/velvet', eventId: 'e1', answerId: 'done' }, at });
+    await until(() => r.emitted.some((e) => e.name === 'calendar-answer'));
+    expect(r.emitted.filter((e) => e.name.startsWith('calendar-'))).toEqual([
+      {
+        name: 'calendar-edit',
+        data: { characterRef: 'p/velvet', kind: 'override', change: { from: '2026-12-06T18:00:00.000Z', until: '2026-12-06T23:00:00.000Z', situation: 'home-not-alone', note: 'Guests' }, by: 'phone', device: 'Pixel 9' },
+        at: new Date(at).toISOString(),
+      },
+      { name: 'calendar-answer', data: { characterRef: 'p/velvet', eventId: 'e1', id: 'done', label: 'Done', title: 'Bedtime', by: 'phone', device: 'Pixel 9' }, at: new Date(at).toISOString() },
+    ]);
+  });
+
+  it('syncs a phone with the calendar ability when it connects, and pushes changes after', async () => {
+    const r = await rig();
+    const { CalendarSync } = await import('./calendar-sync.js');
+    const { OwnCalendarStore } = await import('../capabilities/own-calendar.js');
+    let sync: InstanceType<typeof CalendarSync> | undefined;
+    const store = new OwnCalendarStore({ dir: path.join(r.dir, 'calendars'), onChange: (o, c) => void sync?.onChange(o, c) });
+    sync = new CalendarSync({
+      store,
+      devices: () => r.gw.onlineWith('calendar'),
+      call: (id, method, args, ms) => r.gw.call(id, 'calendar', method, args, ms),
+      characterName: (ref) => r.deps.characters().find((c) => c.ref === ref)?.name,
+      logger: silent,
+    });
+    r.deps.onDeviceReady = (id) => void sync!.syncDevice(r.gw.device(id)!);
+    const owner = { packId: 'p', characterId: 'velvet', characterName: 'Velvet' };
+    const start = new Date(Date.now() + 3_600_000).toISOString();
+    const { id } = await store.create(owner, { title: 'Bedtime', discreetTitle: 'Errand', start, answers: [{ id: 'done', label: 'Done' }] }, 'phone');
+    await store.create(owner, { title: 'Lock ends', start, hidden: true });
+    await store.setWeek(owner, { blocks: [{ day: 1, start: '09:00', end: '17:00', situation: 'work-away', label: 'Office', color: '#5B8DEF' }] });
+
+    const phone = new FakePhone();
+    expect(await phone.pair(r)).toBe('open');
+    phone.hello({ abilities: ['notifications', 'calendar'] });
+    await phone.next('welcome');
+    const answer = (call: FrameOf<'call'>) => phone.send({ t: 'result', id: call.id, ok: true, value: {} });
+    const prune = await phone.next('call');
+    expect(prune).toMatchObject({ ability: 'calendar', method: 'prune', args: { keep: ['p/velvet'] } });
+    answer(prune);
+    const full = await phone.next('call');
+    expect(full.method).toBe('sync');
+    expect(full.args).toEqual({
+      characterRef: 'p/velvet',
+      name: 'Velvet',
+      week: { blocks: [{ id: '1-09:00', day: 1, start: '09:00', end: '17:00', situation: 'work-away', label: 'Office', color: '#5b8def' }], overrides: [], situations: [{ id: 'work-away', label: 'Office', color: '#5b8def' }] },
+      events: [{ id, title: 'Bedtime', discreetTitle: 'Errand', start, allDay: false, answers: [{ id: 'done', label: 'Done' }], device: true }],
+    });
+    answer(full);
+
+    // An update that hides the event removes it from the phone.
+    const updating = store.update(owner, id, { hidden: true });
+    const removal = await phone.next('call');
+    expect(removal).toMatchObject({ method: 'remove', args: { characterRef: 'p/velvet', ids: [id] } });
+    answer(removal);
+    await updating;
+    // A new event is upserted, with device false when it targets another phone.
+    const created = store.create(owner, { title: 'Workout', start }, 'Other phone');
+    const upsert = await phone.next('call');
+    expect(upsert).toMatchObject({ method: 'upsert', args: { characterRef: 'p/velvet', name: 'Velvet', events: [{ title: 'Workout', device: false }] } });
+    answer(upsert);
+    await created;
+  });
+});

@@ -346,6 +346,14 @@ interface CalendarEvent {
   description?: string;
   /** Name of the source calendar. */
   calendar: string;
+  /** Your own calendar only: kept for you, never shown anywhere. */
+  hidden?: boolean;
+  /** Your own calendar only: the title the feed and the phone's own calendar show. */
+  discreetTitle?: string;
+  /** Your own calendar only: the buttons the phone shows on the event. */
+  answers?: Array<{ id: string; label: string }>;
+  /** Your own calendar only: the device whose own calendar has a copy ("phone", an id or a name). */
+  device?: string;
 }
 
 /**
@@ -425,6 +433,13 @@ interface CalendarEvent {
  * 'phone-driving-started' { device, source: 'activity' | 'speed' } and 'phone-driving-ended' { device, source } (a paired
  * phone says the user started or stopped driving, riding a bus or a bike; every character gets them. While driving,
  * phone toys, vibration, overlays and audio are refused, so keep it to words);
+ * 'calendar-edit' { characterRef, kind: 'block' | 'override', id?, change, by: 'phone' | 'desktop', device? } (the user
+ * changed your week grid from sdk.calendar.setWeek on their phone: a block moved or resized (change { day, start, end }
+ * or { remove: true }, id is the block's id), or a one-off change added, moved or removed (change { from, until,
+ * situation, note } or { remove: true }; no id means a new one). Nothing changes until you apply it: update your own
+ * data and call setWeek again; filter { kind?, id? });
+ * 'calendar-answer' { characterRef, eventId, id, label, title, by: 'phone', device } (the user tapped one of the answers
+ * you gave an event of your own calendar, on their phone; filter { id?, eventId? });
  * 'safe-stop' { by: 'phone', at, source?, device? } (the user pressed Stop on their phone; every character gets it, even
  * late. The host already stopped toys and media. For 15 minutes your notifications are dropped and your wakes paused,
  * except one priority: "high" wake for aftercare. Run your own safe stop: cancel game timers, end the scene).
@@ -478,6 +493,8 @@ type HostEventName =
   | 'geofence'
   | 'phone-driving-started'
   | 'phone-driving-ended'
+  | 'calendar-edit'
+  | 'calendar-answer'
   | 'safe-stop';
 
 /** A host event or one of your own custom events ('custom:<name>', raised with sdk.events.emit()). */
