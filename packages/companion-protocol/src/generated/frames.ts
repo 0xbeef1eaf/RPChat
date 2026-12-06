@@ -32,6 +32,9 @@ export type ButtonId = string;
 export type Platform = 'android' | 'ios';
 export const PLATFORM_VALUES: readonly Platform[] = ['android', 'ios'];
 
+export type PushKind = 'apns' | 'fcm';
+export const PUSH_KIND_VALUES: readonly PushKind[] = ['apns', 'fcm'];
+
 export type NetworkKind = 'wifi' | 'cellular' | 'ethernet' | 'none' | 'unknown';
 export const NETWORK_KIND_VALUES: readonly NetworkKind[] = ['wifi', 'cellular', 'ethernet', 'none', 'unknown'];
 
@@ -72,6 +75,15 @@ export interface Battery {
 export interface Network {
   kind: NetworkKind;
   metered?: boolean;
+}
+
+/** Where the desktop sends a content-free push while the phone is not connected. */
+export interface PushToken {
+  kind: PushKind;
+  /** The APNs device token (hex) or the FCM registration token. */
+  token: string;
+  /** APNs only: the token belongs to the sandbox (development) environment. */
+  sandbox?: boolean;
 }
 
 export interface Character {
@@ -216,6 +228,8 @@ export interface HelloFrame {
   abilities: AbilityName[];
   battery?: Battery;
   network?: Network;
+  /** The phone's push token, when it has one. The desktop pushes only while the phone is not connected. */
+  push?: PushToken;
 }
 
 /** The desktop's answer to hello once the device is paired. */
@@ -506,6 +520,13 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           "ios"
         ]
       },
+      PushKind: {
+        type: "string",
+        enum: [
+          "apns",
+          "fcm"
+        ]
+      },
       NetworkKind: {
         type: "string",
         enum: [
@@ -626,6 +647,30 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
             $ref: "#/$defs/NetworkKind"
           },
           metered: {
+            type: "boolean"
+          }
+        }
+      },
+      PushToken: {
+        description: "Where the desktop sends a content-free push while the phone is not connected.",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "kind",
+          "token"
+        ],
+        properties: {
+          kind: {
+            $ref: "#/$defs/PushKind"
+          },
+          token: {
+            description: "The APNs device token (hex) or the FCM registration token.",
+            type: "string",
+            minLength: 1,
+            maxLength: 4096
+          },
+          sandbox: {
+            description: "APNs only: the token belongs to the sandbox (development) environment.",
             type: "boolean"
           }
         }
@@ -1153,6 +1198,10 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           },
           network: {
             $ref: "defs.json#/$defs/Network"
+          },
+          push: {
+            description: "The phone's push token, when it has one. The desktop pushes only while the phone is not connected.",
+            $ref: "defs.json#/$defs/PushToken"
           }
         }
       },

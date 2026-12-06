@@ -12,7 +12,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { OutboxState } from '@rp/companion-protocol';
+import type { OutboxState, PushToken } from '@rp/companion-protocol';
 
 export function readJsonFile<T>(file: string): T | undefined {
   try {
@@ -46,6 +46,8 @@ export interface PairedDevice {
   pairedAt: string;
   /** When it was last connected (ISO), null when never since pairing. */
   lastSeen: string | null;
+  /** Where to send a content-free push while it is not connected (from its last `hello`). */
+  push?: PushToken;
 }
 
 interface RegistryFile {

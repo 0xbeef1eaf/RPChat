@@ -3,6 +3,8 @@
 /// permission ("while in use", then "Allow all the time" for geofences).
 library;
 
+import 'dart:io' as io;
+
 import 'package:geolocator/geolocator.dart' as gl;
 import 'package:permission_handler/permission_handler.dart' as ph;
 
@@ -83,6 +85,8 @@ class DeviceLocationPlatform implements LocationPlatform {
 
   @override
   Future<LocationAccess> requestForeground() async {
+    // iOS: geolocator asks "while using the app" itself (permission_handler needs build macros there).
+    if (io.Platform.isIOS) return _map(await gl.Geolocator.requestPermission());
     // permission_handler asks for fine (and coarse) location only, never background with it:
     // Android 11+ refuses both when they are asked together.
     await ph.Permission.location.request();
@@ -91,6 +95,8 @@ class DeviceLocationPlatform implements LocationPlatform {
 
   @override
   Future<LocationAccess> requestBackground() async {
+    // iOS: no geofences yet, so "Always" is never asked for.
+    if (io.Platform.isIOS) return access();
     if (!(await ph.Permission.location.isGranted)) return access();
     await ph.Permission.locationAlways.request();
     return access();

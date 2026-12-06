@@ -1,4 +1,8 @@
-/// [Notifier] on Android, with flutter_local_notifications.
+/// [Notifier] on Android and iOS, with flutter_local_notifications.
+///
+/// On iOS there is no per-notification "private" flag: the phone's **Show Previews** setting
+/// decides what the lock screen shows. The avatar is attached as an image. Desktop notifications
+/// show without their buttons there (iOS needs button sets declared at start); a tap opens the app.
 ///
 /// Action buttons on desktop notifications do not open the app. Android delivers those taps to a
 /// background isolate ([onBackgroundNoticeResponse]); it hands them to the main isolate through
@@ -77,6 +81,9 @@ class LocalNotifier implements Notifier {
   AndroidFlutterLocalNotificationsPlugin? get _android =>
       _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
 
+  IOSFlutterLocalNotificationsPlugin? get _ios =>
+      _plugin.resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>();
+
   @override
   Future<void> init(void Function(NoticeTap tap) onTap) async {
     IsolateNameServer.removePortNameMapping(_portName);
@@ -86,7 +93,11 @@ class LocalNotifier implements Notifier {
       if (t != null) onTap(t);
     });
     await _plugin.initialize(
-      settings: const InitializationSettings(android: AndroidInitializationSettings('ic_stat_companion')),
+      settings: const InitializationSettings(
+        android: AndroidInitializationSettings('ic_stat_companion'),
+        // Asked after pairing (requestPermission), not at start.
+        iOS: DarwinInitializationSettings(requestAlertPermission: false, requestSoundPermission: false, requestBadgePermission: false),
+      ),
       onDidReceiveNotificationResponse: (r) {
         final t = NoticeTap.parse(r.payload, r.actionId);
         if (t != null) onTap(t);
@@ -98,10 +109,34 @@ class LocalNotifier implements Notifier {
   }
 
   @override
-  Future<bool> permitted() async => await _android?.areNotificationsEnabled() ?? true;
+  Future<bool> permitted() async {
+    final ios = _ios;
+    if (ios != null) return (await ios.checkPermissions())?.isEnabled ?? false;
+    return await _android?.areNotificationsEnabled() ?? true;
+  }
 
   @override
-  Future<bool> requestPermission() async => await _android?.requestNotificationsPermission() ?? true;
+  Future<bool> requestPermission() async {
+    final ios = _ios;
+    if (ios != null) return await ios.requestPermissions(alert: true, sound: true, badge: true) ?? false;
+    return await _android?.requestNotificationsPermission() ?? true;
+  }
+
+  /// iOS moves an attached file into its own store, so each notification gets a copy of the avatar.
+  Future<List<DarwinNotificationAttachment>?> _attachment(String? avatarPath, int id) async {
+    if (avatarPath == null || !Platform.isIOS) return null;
+    try {
+      final src = File(avatarPath);
+      final head = await src.openRead(0, 12).fold<List<int>>([], (a, b) => a..addAll(b));
+      final ext = _imageExtension(head);
+      if (ext == null) return null;
+      final dir = await getTemporaryDirectory();
+      final copy = await src.copy('${dir.path}/notice-$id.$ext');
+      return [DarwinNotificationAttachment(copy.path, identifier: 'avatar')];
+    } on Object {
+      return null;
+    }
+  }
 
   @override
   Future<NoticeTap?> launchTap() async {
@@ -112,7 +147,7 @@ class LocalNotifier implements Notifier {
   }
 
   @override
-  Future<void> showMessage(MessageNotice n) => _plugin.show(
+  Future<void> showMessage(MessageNotice n) async => _plugin.show(
         id: n.notificationId,
         title: n.title,
         body: n.body,
@@ -130,11 +165,15 @@ class LocalNotifier implements Notifier {
             largeIcon: n.avatarPath == null ? null : FilePathAndroidBitmap(n.avatarPath!),
             autoCancel: true,
           ),
+          iOS: DarwinNotificationDetails(
+            threadIdentifier: 'session:${n.sessionId}',
+            attachments: await _attachment(n.avatarPath, n.notificationId),
+          ),
         ),
       );
 
   @override
-  Future<void> showDesktop(DesktopNotice n) => _plugin.show(
+  Future<void> showDesktop(DesktopNotice n) async => _plugin.show(
         id: n.notificationId,
         title: n.title,
         body: n.body,
@@ -152,9 +191,21 @@ class LocalNotifier implements Notifier {
             autoCancel: true,
             actions: [for (final a in n.actions) AndroidNotificationAction(a.id, a.label)],
           ),
+          iOS: DarwinNotificationDetails(
+            threadIdentifier: n.characterRef == null ? 'desktop' : 'character:${n.characterRef}',
+            attachments: await _attachment(n.avatarPath, n.notificationId),
+          ),
         ),
       );
 
   @override
   Future<void> cancelSession(String sessionId) => _plugin.cancel(id: notificationIdFor('session:$sessionId'));
+}
+
+/// png, jpg or gif from the first bytes; null for anything iOS might not attach.
+String? _imageExtension(List<int> b) {
+  if (b.length >= 8 && b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4e && b[3] == 0x47) return 'png';
+  if (b.length >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff) return 'jpg';
+  if (b.length >= 4 && b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x38) return 'gif';
+  return null;
 }

@@ -12,6 +12,7 @@ import type {
   AppSettings,
   CommandTemplate,
   CommandTemplates,
+  CompanionPushInput,
   CreateSessionInput,
   EmbeddingStatus,
   IpcApi,
@@ -240,6 +241,10 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
       revoke: async (_e, deviceId) => {
         services.companion.revoke(requireString(deviceId, 'deviceId'));
         return services.companion.status();
+      },
+      setPush: (_e, input: CompanionPushInput) => {
+        if (!input || typeof input !== 'object') throw new RpError('INVALID_ARGUMENT', 'push credentials must be an object');
+        return services.companion.setPush(input);
       },
     },
     toys: {

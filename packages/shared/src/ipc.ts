@@ -16,7 +16,7 @@ import type { BrowserBlock, BrowserBridgeStatus, BrowserExtensionUpdate } from '
 import type { UpdatePackaging, UpdateStatus } from './updates.js';
 import type { SandboxRunRequest, SandboxRunResult } from './sandbox.js';
 import type { WebCallbackStatus } from './web-callbacks.js';
-import type { CompanionPairing, CompanionStatus } from './companion.js';
+import type { CompanionPairing, CompanionPushInput, CompanionStatus } from './companion.js';
 
 export type Unsubscribe = () => void;
 
@@ -237,6 +237,8 @@ export interface IpcApi {
     cancelPairing(): Promise<void>;
     /** Revoke a paired phone: its key is refused from now on and a live connection is closed. */
     revoke(deviceId: string): Promise<CompanionStatus>;
+    /** Store or delete push credentials (APNs, FCM), checked first; kept in the secret store and never shown again. */
+    setPush(input: CompanionPushInput): Promise<CompanionStatus>;
   };
   /** Settings → Toys (`sdk.toys`, Intiface). */
   toys: {

@@ -27,7 +27,12 @@ Future<void> main() async {
     blobs: BlobCache(Directory('${support.path}/blobs')),
     notifier: LocalNotifier(),
     device: PlatformDeviceBridge(),
-    location: LocationService(docs: docs, platform: const DeviceLocationPlatform(), geofences: AndroidGeofencePlatform()),
+    location: LocationService(
+      docs: docs,
+      platform: const DeviceLocationPlatform(),
+      // OS geofences are Android only for now (GeofenceChannel.kt); iOS region monitoring is not built.
+      geofences: Platform.isIOS ? const NoGeofencePlatform() : AndroidGeofencePlatform(),
+    ),
   );
   runApp(CompanionApp(core: core));
   await core.init();
