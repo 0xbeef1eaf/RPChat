@@ -267,6 +267,22 @@ interface PresenceSnapshot {
   onBattery: boolean | null;
   batteryPercent: number | null;
   nowPlaying: NowPlaying | null;
+  /**
+   * The chat window is shown and not minimised. It may still be covered by other windows or on
+   * another workspace. null when unknown.
+   */
+  chatVisible: boolean | null;
+  /** The chat window has keyboard focus: the user is looking at your conversation. null when unknown. */
+  chatFocused: boolean | null;
+  /**
+   * Another app is using the microphone or the camera: the user is probably on a call. rpchat's own
+   * webcam and voice captures do not count. null when unknown.
+   */
+  inCall: boolean | null;
+  /** Another app is sharing or recording the screen. Anything you show may be seen by others. null when unknown. */
+  screenSharing: boolean | null;
+  /** The app using the camera (e.g. "Google Chrome", "zoom"), or null when nobody is or it cannot be told. */
+  cameraInUseBy: string | null;
   /** Milliseconds since the user's last chat message in this session (null if none yet). */
   sinceLastMessageMs: number | null;
   /** Local wall-clock time, e.g. "22:41". */
@@ -313,9 +329,10 @@ interface CalendarEvent {
  * 'battery-low' { percent } (crosses below filter.percent, default 20); 'screen-locked' {};
  * 'screen-unlocked' {}; 'song-changed' NowPlaying; 'time' { hour, minute, weekday, iso }
  * (filter { hour?, minute?, weekday? }, checked every minute); 'widget-message' { widgetId, message };
- * 'avatar-clicked' {}; 'chat-shown' { hiddenMs? } and 'chat-hidden' { shownMs? } (the rpchat window itself
- * became visible or went away — the tray, close-to-tray, a notification click; the number says how long it
- * had been away or up, and is missing for the first one after a start);
+ * 'avatar-clicked' {}; 'chat-shown' { hiddenMs? } and 'chat-hidden' { shownMs?, reason } (the rpchat window itself
+ * became visible or went away — the tray, close-to-tray, minimising, a notification click; reason is 'hidden',
+ * 'minimized' or 'closed'; the number says how long it had been away or up, and is missing for the first one
+ * after a start);
  * 'routine-changed' { from, to, label? }; 'browser-navigated' { tabId, url, title }
  * (a browser tab finished loading; filter { url?, title? } substrings; needs the browser extension);
  * 'browser-message' { tabId, url, message } (code you injected with the browser eval() called
@@ -347,7 +364,13 @@ interface CalendarEvent {
  * 'notify-action' { characterRef, id, label, notificationId } (the user clicked an action button on a notification you
  * showed with sdk.ui.notify(..., { actions }); filter { id?, notificationId? });
  * 'tray-action' { characterRef, id, label } (the user picked one of your items in the app's tray menu, set with
- * sdk.ui.tray.setMenu(); filter { id? }).
+ * sdk.ui.tray.setMenu(); filter { id? });
+ * 'call-started' { apps, mic, camera } and 'call-ended' { durationMs? } (another app started or stopped using the
+ * microphone or camera — a call, a voice message, a recording; apps names them; it ends after two quiet samples);
+ * 'screen-share-started' { apps } and 'screen-share-ended' { durationMs? } (another app started or stopped sharing or
+ * recording the screen through the desktop portal); 'camera-started' { app, previous? } and 'camera-ended'
+ * { app, durationMs? } (the camera was taken, passed to another app, or freed). rpchat's own captures never raise
+ * these. Linux with PipeWire, or a command in Settings → Commands.
  */
 type HostEventName =
   | 'user-idle'
@@ -379,7 +402,13 @@ type HostEventName =
   | 'app-started'
   | 'message-button'
   | 'notify-action'
-  | 'tray-action';
+  | 'tray-action'
+  | 'call-started'
+  | 'call-ended'
+  | 'screen-share-started'
+  | 'screen-share-ended'
+  | 'camera-started'
+  | 'camera-ended';
 
 /** A host event or one of your own custom events ('custom:<name>', raised with sdk.events.emit()). */
 type EventName = HostEventName | \`custom:\${string}\`;

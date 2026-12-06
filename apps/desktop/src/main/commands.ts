@@ -210,6 +210,7 @@ export function defaultTemplates(
     browser,
     activeWindow: empty,
     nowPlaying,
+    callState: empty,
     screenshot,
     tts,
     stt: empty,

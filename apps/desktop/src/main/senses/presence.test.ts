@@ -3,12 +3,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { NowPlaying } from '@rp/shared';
-import { IDLE_REPEAT_MS, PresenceProvider, dayPartOf, detectEdges, initialEdgeState, toSnapshot } from './presence.js';
+import { FLAG_END_SAMPLES, IDLE_REPEAT_MS, PresenceProvider, dayPartOf, detectEdges, initialEdgeState, toSnapshot } from './presence.js';
+import { UNKNOWN_CALL_STATE, type CallState } from './calls.js';
 import type { PresenceSample } from './presence.js';
 import { parseActiveWindowOutput, parseHyprActiveWindow, parseHyprActiveWindowEvent, parseNowPlayingOutput, readLinuxBatteryPercent } from './samplers.js';
 import { shouldIgnoreFile } from './watch.js';
 
-const base: PresenceSample = { idleMs: 0, appIdleMs: 0, screenLocked: false, onBattery: false, batteryPercent: 80, activeWindow: { title: 'zsh', app: 'kitty' }, nowPlaying: null };
+const base: PresenceSample = { idleMs: 0, appIdleMs: 0, screenLocked: false, onBattery: false, batteryPercent: 80, activeWindow: { title: 'zsh', app: 'kitty' }, nowPlaying: null, chatVisible: null, chatFocused: null, calls: UNKNOWN_CALL_STATE };
 const at = '2026-09-05T12:00:00.000Z';
 const opts = { idleThresholdMs: 120_000, appIdleThresholdMs: 300_000 };
 
@@ -106,7 +107,87 @@ describe('detectEdges', () => {
   });
 });
 
+describe('calls, screen sharing and the camera', () => {
+  const idle: CallState = { inCall: false, screenSharing: false, cameraInUseBy: null, cameraKnown: true, micApps: [], cameraApps: [], shareApps: [] };
+  const t = (s: number): string => new Date(Date.parse(at) + s * 1000).toISOString();
+  const run = (samples: CallState[]): Array<Array<{ name: string; data: unknown }>> => {
+    let state = initialEdgeState();
+    return samples.map((calls, i) => {
+      const r = detectEdges(state, { ...base, calls }, opts, t(i * 5));
+      state = r.state;
+      return r.events.map((e) => ({ name: e.name, data: e.data }));
+    });
+  };
+
+  it('raises call-started at once and call-ended only after quiet samples in a row, with the duration', () => {
+    const call: CallState = { ...idle, inCall: true, micApps: ['Google Chrome'], cameraApps: [] };
+    const events = run([idle, call, idle, call, idle, idle]);
+    expect(FLAG_END_SAMPLES).toBe(2);
+    expect(events).toEqual([[], [{ name: 'call-started', data: { apps: ['Google Chrome'], mic: true, camera: false } }], [], [], [], [{ name: 'call-ended', data: { durationMs: 20_000 } }]]);
+  });
+
+  it('takes the first known sample as the baseline: a call already running at start raises nothing', () => {
+    const call: CallState = { ...idle, inCall: true, micApps: ['zoom'] };
+    expect(run([call, call]).flat()).toEqual([]);
+    // Unknown samples neither start nor end anything.
+    expect(run([idle, UNKNOWN_CALL_STATE, UNKNOWN_CALL_STATE, idle]).flat()).toEqual([]);
+  });
+
+  it('follows screen sharing with its apps', () => {
+    const sharing: CallState = { ...idle, screenSharing: true, shareApps: ['Firefox'] };
+    const events = run([idle, sharing, idle, idle]).flat();
+    expect(events).toEqual([
+      { name: 'screen-share-started', data: { apps: ['Firefox'] } },
+      { name: 'screen-share-ended', data: { durationMs: 10_000 } },
+    ]);
+  });
+
+  it('raises camera-started again when the camera passes to another app, and camera-ended with the last one', () => {
+    const cam = (app: string): CallState => ({ ...idle, inCall: true, cameraInUseBy: app, cameraApps: [app] });
+    const events = run([idle, cam('zoom'), cam('chrome'), idle, idle]).flat();
+    expect(events).toEqual([
+      { name: 'call-started', data: { apps: ['zoom'], mic: false, camera: true } },
+      { name: 'camera-started', data: { app: 'zoom' } },
+      { name: 'camera-started', data: { app: 'chrome', previous: 'zoom' } },
+      { name: 'call-ended', data: { durationMs: 15_000 } },
+      { name: 'camera-ended', data: { app: 'chrome', durationMs: 10_000 } },
+    ]);
+  });
+
+  it('puts the fields in the snapshot, null when unknown', () => {
+    const now = new Date(2026, 0, 1, 9, 5);
+    expect(toSnapshot(base, opts, now)).toMatchObject({ chatVisible: null, chatFocused: null, inCall: null, screenSharing: null, cameraInUseBy: null });
+    const busy = toSnapshot({ ...base, chatVisible: true, chatFocused: false, calls: { ...idle, inCall: true, screenSharing: true, cameraInUseBy: 'zoom' } }, opts, now);
+    expect(busy).toMatchObject({ chatVisible: true, chatFocused: false, inCall: true, screenSharing: true, cameraInUseBy: 'zoom' });
+  });
+});
+
 describe('PresenceProvider', () => {
+  it('does not count a window push as another quiet sample of a call', async () => {
+    const off: CallState = { inCall: false, screenSharing: false, cameraInUseBy: null, cameraKnown: true, micApps: [], cameraApps: [], shareApps: [] };
+    let current: PresenceSample = { ...base, calls: off };
+    let clock = Date.parse(at);
+    const provider = new PresenceProvider({
+      sampler: { sample: async () => current },
+      settings: async () => ({ pollMs: 5000, idleThresholdMs: 60_000, appIdleThresholdMs: 300_000 }),
+      logger: { warn: () => undefined, debug: () => undefined },
+      now: () => new Date((clock += 1000)),
+    });
+    const got: string[] = [];
+    provider.subscribe((e) => got.push(e.name));
+    await provider.tick();
+    current = { ...base, calls: { ...off, inCall: true, micApps: ['zoom'] } };
+    await provider.tick();
+    current = { ...base, calls: off };
+    await provider.tick(); // first quiet sample
+    provider.pushActiveWindow({ title: 'Mail', app: 'thunderbird' });
+    provider.pushActiveWindow({ title: 'Docs', app: 'thunderbird' });
+    expect(got.filter((n) => n.startsWith('call-'))).toEqual(['call-started']);
+    await provider.tick(); // second quiet sample: now it is over, and the event is delivered
+    expect(got.filter((n) => n.startsWith('call-'))).toEqual(['call-started', 'call-ended']);
+    await provider.dispose();
+  });
+
   it('samples on demand, polls only with interest, and pushes edge events to subscribers', async () => {
     let current: PresenceSample = { ...base };
     let samples = 0;

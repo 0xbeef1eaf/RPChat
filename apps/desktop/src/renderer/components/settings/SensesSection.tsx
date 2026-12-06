@@ -136,6 +136,17 @@ function LiveSnapshot({ auto, onAutoChange }: { auto: boolean; onAutoChange: (au
           </dd>
           <dt>Screen</dt>
           <dd>{snap.screenLocked === null ? <span className="muted">unknown</span> : snap.screenLocked ? 'locked' : 'unlocked'}</dd>
+          <dt>Chat window</dt>
+          <dd>
+            {snap.chatVisible == null ? <span className="muted">unknown</span> : snap.chatVisible ? 'shown' : 'hidden'}
+            {snap.chatFocused === true ? ' · focused' : snap.chatFocused === false ? ' · not focused' : ''}
+          </dd>
+          <dt>Calls</dt>
+          <dd>
+            {snap.inCall == null ? <span className="muted">unknown</span> : snap.inCall ? 'on a call' : 'no call'}
+            {snap.screenSharing === true ? ' · sharing the screen' : snap.screenSharing === false ? ' · not sharing' : ''}
+            {snap.cameraInUseBy ? ` · camera: ${snap.cameraInUseBy}` : ''}
+          </dd>
           <dt>Last message</dt>
           <dd>{snap.sinceLastMessageMs === null ? <span className="muted">—</span> : `${formatDuration(snap.sinceLastMessageMs)} ago`}</dd>
         </dl>

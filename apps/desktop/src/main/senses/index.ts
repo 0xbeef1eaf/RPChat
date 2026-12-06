@@ -5,6 +5,7 @@ import type { Logger } from '@rp/core';
 import type { CommandRunner } from '../capabilities/commands-runner.js';
 import type { HyprTransport } from '../display/hyprland.js';
 import { AppActivity } from './app-activity.js';
+import { CallSampler } from './calls.js';
 import { PresenceProvider } from './presence.js';
 import { CompositeSampler, activeWindowSource, nowPlayingSource, parseHyprActiveWindow, parseHyprActiveWindowEvent, readLinuxBatteryPercent } from './samplers.js';
 import { WaylandIdleMonitor, waylandSocketPath } from './wayland-idle.js';
@@ -18,6 +19,8 @@ export interface SensesDeps {
   logger: Logger;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
+  /** The chat window right now: shown and not minimised, focused. Null when there is none to ask about yet. */
+  chatWindow?(): { visible: boolean; focused: boolean } | null;
 }
 
 export interface Senses {
@@ -47,6 +50,7 @@ export function createSenses(deps: SensesDeps): Senses {
     waylandIdle = new WaylandIdleMonitor({ ...(deps.env ? { env: deps.env } : {}), logger: deps.logger });
     waylandIdle.start();
   }
+  const calls = new CallSampler({ commands: deps.commands, platform, logger: deps.logger });
   const sampler = new CompositeSampler(
     {
       idleMs: () => waylandIdle?.idleMs() ?? powerMonitor.getSystemIdleTime() * 1000,
@@ -56,6 +60,8 @@ export function createSenses(deps: SensesDeps): Senses {
       batteryPercent: () => (platform === 'linux' ? readLinuxBatteryPercent() : null),
       activeWindow: activeWindowSource({ commands: deps.commands, ...(deps.hypr ? { hypr: deps.hypr } : {}) }),
       nowPlaying: nowPlayingSource(deps.commands),
+      calls: () => calls.sample(),
+      ...(deps.chatWindow ? { chatWindow: () => deps.chatWindow!() } : {}),
     },
     deps.logger,
   );

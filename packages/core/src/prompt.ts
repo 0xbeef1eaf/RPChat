@@ -229,6 +229,12 @@ export function sensesLine(s: PresenceSnapshot, idleThresholdMs = 120_000, appId
   }
   if (typeof s.batteryPercent === 'number') parts.push(`battery ${s.batteryPercent}%${s.onBattery ? ' (on battery)' : ''}`);
   if (s.screenLocked) parts.push('screen locked');
+  if (s.chatVisible === false) parts.push('chat window hidden');
+  else if (s.chatFocused === true) parts.push('chat window focused');
+  else if (s.chatVisible === true && s.chatFocused === false) parts.push('chat window open but not focused');
+  if (s.inCall) parts.push('on a call (mic or camera in use by another app)');
+  if (s.screenSharing) parts.push('sharing their screen (others may see anything shown)');
+  if (s.cameraInUseBy) parts.push(`camera in use by ${s.cameraInUseBy}`);
   return parts.join('; ');
 }
 

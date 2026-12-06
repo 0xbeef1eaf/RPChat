@@ -12,7 +12,7 @@ class FakeWindow {
   on(event: string, listener: () => void): void {
     this.listeners.set(event, [...(this.listeners.get(event) ?? []), listener]);
   }
-  emit(event: 'show' | 'hide' | 'closed'): void {
+  emit(event: 'show' | 'hide' | 'closed' | 'minimize' | 'restore' | 'focus'): void {
     for (const l of [...(this.listeners.get(event) ?? [])]) l();
   }
 }
@@ -36,7 +36,7 @@ describe('chat window visibility events', () => {
 
     tick(5_000);
     win.emit('hide');
-    expect(events[1]).toMatchObject({ name: 'chat-hidden', data: { shownMs: 5_000 } });
+    expect(events[1]).toMatchObject({ name: 'chat-hidden', data: { shownMs: 5_000, reason: 'hidden' } });
 
     tick(60_000);
     win.emit('show');
@@ -83,5 +83,47 @@ describe('chat window visibility events', () => {
     tick(2_000);
     win.emit('show');
     expect(events[1]).toMatchObject({ name: 'chat-shown', data: { hiddenMs: 2_000 } });
+  });
+
+  it('counts minimising as the chat going away and restoring as it coming back', () => {
+    const { events, win, tick } = setup();
+    win.emit('show');
+    tick(3_000);
+    win.emit('minimize');
+    expect(events[1]).toMatchObject({ name: 'chat-hidden', data: { shownMs: 3_000, reason: 'minimized' } });
+    tick(4_000);
+    win.emit('restore');
+    expect(events[2]).toMatchObject({ name: 'chat-shown', data: { hiddenMs: 4_000 } });
+  });
+
+  it('takes focus as un-minimised when no restore event came, but not as shown when hidden to the tray', () => {
+    const { events, win } = setup();
+    win.emit('show');
+    win.emit('minimize');
+    win.emit('focus');
+    expect(events.map((e) => e.name)).toEqual(['chat-shown', 'chat-hidden', 'chat-shown']);
+
+    win.emit('hide');
+    win.emit('focus');
+    expect(events.map((e) => e.name)).toEqual(['chat-shown', 'chat-hidden', 'chat-shown', 'chat-hidden']);
+    expect(events[3]).toMatchObject({ data: { reason: 'hidden' } });
+  });
+
+  it('says closed when the window is destroyed', () => {
+    const { events, win } = setup();
+    win.emit('show');
+    win.emit('closed');
+    expect(events[1]).toMatchObject({ name: 'chat-hidden', data: { reason: 'closed' } });
+  });
+
+  it('a window minimised while hidden comes back only once it is shown and restored', () => {
+    const { events, win } = setup();
+    win.emit('show');
+    win.emit('minimize');
+    win.emit('hide');
+    win.emit('show');
+    expect(events.map((e) => e.name)).toEqual(['chat-shown', 'chat-hidden']);
+    win.emit('restore');
+    expect(events.map((e) => e.name)).toEqual(['chat-shown', 'chat-hidden', 'chat-shown']);
   });
 });
