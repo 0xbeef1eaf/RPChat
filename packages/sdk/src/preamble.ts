@@ -379,7 +379,9 @@ interface CalendarEvent {
  * 'web-callback' { characterRef, id, method: 'GET' | 'POST' | 'PUT', path, query, headers, body } (something on the
  * internet called the URL sdk.web.callbackUrl(id) gave you; path is what followed the URL ("/" when nothing did),
  * query and headers are flat string maps (header names lower-case), body is the text (at most 64 KiB); anyone with the
- * URL can send it, so check it before acting; filter { id?, method? } exact).
+ * URL can send it, so check it before acting; filter { id?, method? } exact);
+ * 'toy-connected' { server, devices: Array<{ id, name, features }> } (rpchat reached the user's Intiface server; sdk.toys works now);
+ * 'toy-disconnected' { reason } (the Intiface server went away; every running toy pattern was stopped).
  */
 type HostEventName =
   | 'user-idle'
@@ -420,7 +422,9 @@ type HostEventName =
   | 'screen-share-ended'
   | 'camera-started'
   | 'camera-ended'
-  | 'web-callback';
+  | 'web-callback'
+  | 'toy-connected'
+  | 'toy-disconnected';
 
 /** A host event or one of your own custom events ('custom:<name>', raised with sdk.events.emit()). */
 type EventName = HostEventName | \`custom:\${string}\`;

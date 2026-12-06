@@ -560,7 +560,8 @@ function createTray(windows: WindowManager, services: AppServices, quit: () => v
           show();
         });
     };
-    const actions: Record<'show' | 'hide' | 'check-updates' | 'quit', () => void> = { show, hide: () => windows.getMainWindow()?.hide(), 'check-updates': checkForUpdates, quit };
+    const stopToys = (): void => void services.toys.stopAll();
+    const actions: Record<'stop-toys' | 'show' | 'hide' | 'check-updates' | 'quit', () => void> = { 'stop-toys': stopToys, show, hide: () => windows.getMainWindow()?.hide(), 'check-updates': checkForUpdates, quit };
     // The app's items, with each character's own (`sdk.ui.tray.setMenu`) under its name before Quit.
     const buildMenu = (): Menu =>
       Menu.buildFromTemplate(

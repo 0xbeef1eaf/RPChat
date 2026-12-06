@@ -24,6 +24,7 @@ import { DesktopHandler } from './capabilities/desktop.js';
 import { FilesHandler, HomeAssetRoots, characterHomeDir } from './capabilities/files.js';
 import { CryptoHandler, CryptoService } from './capabilities/crypto.js';
 import { WebcamHandler } from './capabilities/webcam.js';
+import { ToysHandler } from './capabilities/toys.js';
 import { MessagingHandler, fetchTelegramChats } from './capabilities/messaging.js';
 import { TelegramInbox, splitForTelegram, telegramChatsWithInbox } from './capabilities/telegram-inbox.js';
 import { createReplyChannel } from './reply-route.js';
@@ -125,6 +126,8 @@ export interface AppServices {
   ownCalendars: OwnCalendarStore;
   /** The http URL the loopback server serves an own calendar at. */
   ownCalendarUrl(token: string): string;
+  /** `sdk.toys` (Intiface): `stopAll()` is the global stop (tray, Settings, quit, resets, uninstall). */
+  toys: ToysHandler;
   /** Replies from the user's phone in each character's own Telegram thread (telegram-inbox.ts). */
   telegram: TelegramInbox;
   /** The characters' own tray menu items (`sdk.ui.tray.setMenu`); cleared like `secrets`. */
@@ -518,6 +521,11 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   const desktop = new DesktopHandler({ commands, ...(hypr ? { hypr } : {}), launchAllowlist: async () => (await settingsOf()).desktop.launchAllowlist, logger });
   const files = new FilesHandler({ userData: opts.userData, openPath: (p) => shell.openPath(p) });
   const webcam = new WebcamHandler({ commands, userData: opts.userData });
+  const toys = new ToysHandler({
+    settings: async () => (await settingsOf()).toys,
+    emit,
+    logger,
+  });
   const vision = new VisionHandler({
     packs,
     homes,
@@ -684,6 +692,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       messaging,
       webcam,
       vision,
+      toys,
     ],
     permissionPrompter,
     appVersion: opts.appVersion,
@@ -712,6 +721,8 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   engine.settings.update = async (patch) => {
     const state = await policy.current();
     await rawUpdate(stripManagedPatch(patch ?? {}, state.managed));
+    // Switched off, another server or tighter caps: the toys follow at once, not on the next call.
+    if (patch && 'toys' in patch) await toys.applySettings().catch((err: unknown) => logger.warn('[toys] applying settings failed', err));
     return engine.settings.get();
   };
   // Fetch the speech engine and a voice model in the background on start. The engine cannot say
@@ -960,6 +971,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     ownCalendars,
     ownCalendarUrl: (token) => ownCalendarUrl(loopback.listeningPort, token),
     webCallbacks,
+    toys,
     telegram,
     trayMenu,
     telegramChats: (token) => telegramChatsWithInbox(token, telegram, fetchTelegramChats),
@@ -1008,6 +1020,8 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     async stop() {
       if (stopped) return;
       stopped = true;
+      // First: whatever else fails below, the toys must not keep running.
+      await toys.dispose().catch((err: unknown) => logger.warn('[toys] stop failed', err));
       updates.stop();
       remoteConfig?.stop();
       policy.stop();
