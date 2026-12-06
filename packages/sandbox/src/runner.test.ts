@@ -833,6 +833,94 @@ describe('QuickJsRunner', () => {
     expect(result.returnValue).toEqual(['undefined', 'undefined', 'undefined', 'undefined', 'undefined', 'undefined']);
   });
 
+  describe('redundant sdk/lib imports and requires', () => {
+    it('runs actions that open with const sdk = require("sdk") or equivalent import forms', async () => {
+      const invoker = makeInvoker();
+      const variants = [
+        'const sdk = require("sdk");\nreturn await sdk.state.get("k");',
+        "let sdk = require('sdk')\nreturn await sdk.state.get('k');",
+        'const sdk = require("@rp/sdk").default;\nreturn await sdk.state.get("k");',
+        'const { sdk } = require("./sdk");\nreturn await sdk.state.get("k");',
+        'const rp = require("sdk");\nreturn await rp.state.get("k");',
+        'const { state } = require("sdk");\nreturn await state.get("k");',
+        'const state = require("sdk/state");\nreturn await state.get("k");',
+        'import sdk from "sdk";\nreturn await sdk.state.get("k");',
+        'import * as sdk from "@rp/sdk";\nreturn await sdk.state.get("k");',
+        'import { state as st } from "sdk";\nreturn await st.get("k");',
+        'import sdk = require("sdk");\nreturn await sdk.state.get("k");',
+        'const sdk = await import("sdk");\nreturn await sdk.state.get("k");',
+        'const input = null; const sdk = require("sdk");\nreturn await sdk.state.get("k");',
+      ];
+      for (const code of variants) {
+        const result = await runner.run(req(code, { invoker }));
+        expect(result.error, code).toBeUndefined();
+        expect(result.returnValue, code).toEqual({ echo: { module: 'state', method: 'get', args: ['k'] } });
+      }
+    });
+
+    it('handles lib requires/imports alongside a prelude without colliding with const lib', async () => {
+      const prelude = ['const lib = __rp_lib({', '  "double": (async (n) => n * 2),', '});'].join('\n');
+      for (const code of [
+        'const lib = require("lib");\nreturn await lib.double(3);',
+        'import lib from "lib";\nreturn await lib.double(3);',
+        'const { double } = require("lib");\nreturn await double(3);',
+        'import { double } from "sdk/lib";\nreturn await double(3);',
+        'const { sdk, lib } = require("sdk");\nreturn await lib.double(3);',
+      ]) {
+        const result = await runner.run(req(code, { prelude }));
+        expect(result.error, code).toBeUndefined();
+        expect(result.returnValue, code).toBe(6);
+      }
+    });
+
+    it('strips sdk requires inside event handler callbacks before they are serialised', async () => {
+      const invoker = makeInvoker();
+      const result = await runner.run(
+        req(
+          [
+            'await sdk.events.on("tick", async (input: any) => {',
+            '  const sdk = require("sdk");',
+            '  await sdk.state.set("t", input.data);',
+            '});',
+          ].join('\n'),
+          { invoker },
+        ),
+      );
+      expect(result.error).toBeUndefined();
+      const stored = String(invoker.calls[0]!.args[1]);
+      expect(stored).not.toContain('require');
+      expect(stored).toContain('sdk.state.set');
+    });
+
+    it('keeps runtime error line numbers and code frames aligned after stripped multi-line imports', async () => {
+      const code = [
+        'import {',
+        '  media,',
+        '  state,',
+        '} from "sdk";',
+        'const x: any = null;',
+        'return x.boom;',
+      ].join('\n');
+      const result = await runner.run(req(code));
+      expect(result.ok).toBe(false);
+      const details = result.error?.details as { line?: number; frame?: string };
+      expect(details.line).toBe(6);
+      expect(details.frame).toContain('> 6 | return x.boom;');
+      expect(result.error?.stack).toContain('action.ts:6:');
+    });
+
+    it('still fails on requires and imports of non-sdk modules', async () => {
+      const reqFs = await runner.run(req('const fs = require("fs"); return fs;'));
+      expect(reqFs.ok).toBe(false);
+      expect(reqFs.error?.code).toBe('SANDBOX_RUNTIME');
+      expect(reqFs.error?.message).toMatch(/require/);
+
+      const impFs = await runner.run(req('import fs from "fs"; return fs;'));
+      expect(impFs.ok).toBe(false);
+      expect(impFs.error?.code).toBe('SANDBOX_COMPILE');
+    });
+  });
+
   it('refuses runs after dispose and keeps concurrent runs apart', async () => {
     const local = new QuickJsRunner();
     const results = await Promise.all([1, 2, 3].map((n) => local.run(req(`await sdk.state.get("k"); return ${n};`))));
