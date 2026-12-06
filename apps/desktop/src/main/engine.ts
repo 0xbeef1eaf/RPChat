@@ -36,6 +36,8 @@ import { CompanionGateway } from './companion/gateway.js';
 import { loadStaticKey, tailscaleIp } from './companion/host.js';
 import { PushCredentialStore, PushNotifier, PushSender, summarize } from './companion/push.js';
 import { createSafeStop } from './companion/safe-stop.js';
+import { CompanionTunnel } from './companion/tunnel.js';
+import { CloudflaredInstaller } from './capabilities/cloudflared-install.js';
 import { LocationHandler } from './capabilities/location.js';
 import { PresenceHandler } from './capabilities/presence.js';
 import { ScreenHandler } from './capabilities/screen.js';
@@ -147,6 +149,8 @@ export interface AppServices {
   webCallbacks: WebCallbacks;
   /** The phone companion's gateway (docs/spec/companion.md): pairing, chat sync, routing, Stop. */
   companion: CompanionGateway;
+  /** The companion's connection: cloudflared tunnels, the token, setup and installing cloudflared. */
+  companionTunnel: CompanionTunnel;
   /** Settings picker: the chats a bot has heard from, including the ones the inbox already read. */
   telegramChats(token: string): Promise<TelegramChat[]>;
   backend(): DisplayBackend;
@@ -617,6 +621,8 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   const secretStore = new SecretStore({ file: path.join(opts.userData, 'secrets.json'), safeStorage, logger });
   const secrets = new SecretsHandler({ store: secretStore, askSecret: (question, placeholder, context) => ui.askSecret(question, placeholder, context) });
   let oauth: OAuthHandler | undefined;
+  // cloudflared for the companion's tunnels and the callbacks' quick tunnel: the app's own copy (userData/bin) first, then PATH.
+  const cloudflared = new CloudflaredInstaller({ dir: path.join(opts.userData, 'bin'), env, logger });
   // sdk.web.callbackUrl: a 127.0.0.1 server of its own (never the loopback one) behind the user's tunnel or a cloudflared quick tunnel.
   const webCallbacks = new WebCallbacks({
     store: new CallbackStore({ file: path.join(opts.userData, 'web-callbacks.json'), logger }),
@@ -627,7 +633,8 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
         `Give ${characterNameOf(engine, owner)} a public web address? Anyone on the internet who has it can send this character messages until you revoke it under Settings → Integrations → Web access.`,
         context,
       ),
-    cloudflaredAvailable: () => hasExecutable('cloudflared', env),
+    cloudflaredAvailable: () => cloudflared.available(),
+    cloudflaredCommand: () => cloudflared.command(),
     logger,
   });
   const web = new WebHandler({
@@ -1020,6 +1027,19 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     onInvalidToken: (deviceId) => companion?.forgetPushToken(deviceId),
     logger,
   });
+  // The companion's connection (Tailscale, Cloudflare named or quick tunnel, own URL); the token stays in the secret store.
+  const companionTunnel = new CompanionTunnel({
+    secrets: secretStore,
+    installer: cloudflared,
+    settings: async () => (await settingsOf()).companion,
+    saveSettings: async (patch) => {
+      const current = (await settingsOf()).companion;
+      await engine.settings.update({ companion: { ...current, ...patch } });
+    },
+    run: (command, args, o) => spawnCapture(command, args, { timeoutMs: o.timeoutMs, env }),
+    env,
+    logger,
+  });
   // The phone companion (docs/spec/companion.md): its own server, only while switched on.
   companion = new CompanionGateway({
     dir: path.join(opts.userData, 'companion'),
@@ -1029,6 +1049,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     },
     staticKey: () => loadStaticKey(secretStore),
     tailscaleIp: () => tailscaleIp(),
+    tunnel: companionTunnel,
     desktopName: () => os.hostname() || 'rpchat',
     characters: () =>
       engine.packs.characters().map((c) => ({
@@ -1091,6 +1112,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     },
     logger,
   });
+  companionTunnel.setRefresh(() => refreshCompanion());
   const todoSync = new TodoPhoneSync({ lists: () => todo.all(), list: (ref) => todo.list(ref), gateway: companion, logger });
   todo.onChange((ref) => void todoSync.listChanged(ref));
   // The tray counts of the lists saved before this start (the packs are loaded by now).
@@ -1167,6 +1189,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     ownCalendarUrl: (token) => ownCalendarUrl(loopback.listeningPort, token),
     webCallbacks,
     companion,
+    companionTunnel,
     toys,
     todo,
     telegram,
