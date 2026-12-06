@@ -16,6 +16,7 @@ import '../protocol/connection.dart';
 import '../protocol/outbox.dart';
 import '../protocol/transport.dart';
 import '../store/store.dart';
+import '../abilities/registry.dart';
 import 'calls.dart';
 import 'ids.dart';
 import 'presence.dart';
@@ -59,11 +60,7 @@ class Companion extends ChangeNotifier {
 
   late final Identity identity;
   late final PairingRepository _pairings = PairingRepository(secrets);
-  late final CallRouter calls = CallRouter(
-    notifier: notifier,
-    notificationsOn: () => settings.desktopNotifications,
-    avatarFor: _avatarPathForRef,
-  );
+  late final CallRouter calls = CallRouter(buildAbilities(AbilityContext(notifier: notifier, settings: settings, avatarFor: _avatarPathForRef)));
 
   DeviceInfo _info = const DeviceInfo(model: 'Android phone', appVersion: '0.0.0');
   Pairing? _pairing;
