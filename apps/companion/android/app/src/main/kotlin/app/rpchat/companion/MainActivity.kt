@@ -21,11 +21,6 @@ class MainActivity : FlutterFragmentActivity() {
         super.onDestroy()
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        SensorsChannel.onPermissionResult(requestCode, grantResults)
-    }
-
     override fun onResume() {
         super.onResume()
         CalendarChannel.activity = this
@@ -36,9 +31,11 @@ class MainActivity : FlutterFragmentActivity() {
         super.onPause()
     }
 
+    // One override for every channel that asks for a runtime permission; each ignores codes not its own.
     @Deprecated("Deprecated in Java")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        SensorsChannel.onPermissionResult(requestCode, grantResults)
         CalendarChannel.onPermissionResult(requestCode, grantResults)
     }
 
