@@ -8,7 +8,7 @@ import { providerLabel, recordExchange } from '../services/exchanges.js';
 import type { Clock, EngineEmitter } from '../types.js';
 import type { ProviderFactory, SettingsService } from '../services/settings.js';
 import type { TimerService } from '../services/timers.js';
-import { TIMER_PROMPT_MAX } from '../services/timers.js';
+import { TIMER_PROMPT_MAX, validateCatchUp, validateReplyTo } from '../services/timers.js';
 import { timerInfo } from './timers.js';
 
 export const ASK_DEFAULT_MAX_TOKENS = 512;
@@ -20,6 +20,8 @@ export const ASK_PROMPT_MAX_CHARS = 32_000;
 export const VISION_TIMEOUT_MS = 180_000;
 /** A cap, not a target: reasoning models think before the JSON. */
 export const VISION_MAX_TOKENS = 3_000;
+/** Longest list `setPromptLibrary` takes. */
+export const PROMPT_LIBRARY_MAX = 200;
 
 /** One picture for `look`: base64 without a `data:` prefix. */
 export type VisionImage = Pick<Extract<ContentPart, { type: 'image' }>, 'mime' | 'data'>;
@@ -37,7 +39,9 @@ export interface LlmHandlerOptions {
   timers: TimerService;
   sessions: { get(sessionId: string): Promise<{ providerId?: string; model?: string } | undefined> };
   /** Resolved lazily: the chat service is constructed after the handlers. */
-  chat: () => Pick<ChatService, 'queueImmediateWake' | 'wakeBudget'>;
+  chat: () => Pick<ChatService, 'queueImmediateWake' | 'wakeBudget' | 'setPromptLibrary'>;
+  /** The character's public (listable) library function names, to check `setPromptLibrary` against. */
+  libraryFunctions?: (packId: string, characterId: string) => Promise<string[]>;
   /** When set, calls are recorded as `model-exchange` events while `settings.debug.showModelTraffic` is on. */
   emitter?: EngineEmitter;
   now?: Clock;
@@ -57,6 +61,8 @@ export class LlmHandler implements CapabilityHandler {
         return this.wake(args[0], args[1], context);
       case 'wakeBudget':
         return (await this.o.chat().wakeBudget(context.sessionId)) as unknown as Json;
+      case 'setPromptLibrary':
+        return this.setPromptLibrary(args[0], args[1], context);
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.llm.${method}`);
     }
@@ -239,12 +245,41 @@ export class LlmHandler implements CapabilityHandler {
       throw new RpError('INVALID_ARGUMENT', 'opts.priority must be "normal" or "high"');
     }
     const priority = opts.priority === 'high' ? 'high' : 'normal';
+    const replyTo = validateReplyTo(opts.replyTo);
+    const catchUp = validateCatchUp(opts.catchUp);
     if (delay === 0) {
-      this.o.chat().queueImmediateWake(context.sessionId, prompt, priority);
+      this.o.chat().queueImmediateWake(context.sessionId, prompt, priority, replyTo);
       return { queued: true };
     }
-    const timer = await this.o.timers.schedulePrompt(context, delay, prompt, typeof opts.label === 'string' ? opts.label : undefined, priority);
+    const extra: Parameters<TimerService['schedulePrompt']>[5] = {};
+    if (replyTo) extra.replyTo = replyTo;
+    if (catchUp) extra.catchUp = catchUp;
+    const timer = await this.o.timers.schedulePrompt(context, delay, prompt, typeof opts.label === 'string' ? opts.label : undefined, priority, extra);
     return { queued: false, timer: timerInfo(timer) };
+  }
+
+  /** `setPromptLibrary(names | null, { scope })`: which of the character's own functions the prompt lists. */
+  private async setPromptLibrary(namesArg: unknown, optsArg: unknown, context: ActionContext): Promise<Json> {
+    let names: string[] | null;
+    if (namesArg === null || namesArg === undefined) names = null;
+    else if (Array.isArray(namesArg) && namesArg.every((n) => typeof n === 'string')) {
+      if (namesArg.length > PROMPT_LIBRARY_MAX) throw new RpError('INVALID_ARGUMENT', `names may list at most ${PROMPT_LIBRARY_MAX} functions`);
+      names = [...new Set(namesArg.map((n) => n.replace(/^(sdk\.)?lib\./, '').trim()).filter(Boolean))];
+    } else throw new RpError('INVALID_ARGUMENT', 'names must be an array of function names, or null');
+    const opts = this.options(optsArg);
+    const scope = opts.scope === undefined || opts.scope === null ? 'session' : opts.scope;
+    if (scope !== 'session' && scope !== 'turn') throw new RpError('INVALID_ARGUMENT', 'opts.scope must be "session" or "turn"');
+    if (names) {
+      const known = this.o.libraryFunctions ? await this.o.libraryFunctions(context.packId, context.characterId) : undefined;
+      if (known) {
+        const unknown = names.filter((n) => !known.includes(n));
+        if (unknown.length > 0) {
+          throw new RpError('INVALID_ARGUMENT', `Your library has no public function named ${unknown.map((n) => `"${n}"`).join(', ')}`, { unknown, known });
+        }
+      }
+    }
+    await this.o.chat().setPromptLibrary(context.sessionId, names, scope);
+    return { scope, listed: names };
   }
 
   /** `provider.chat`, wrapped in a `model-exchange` record (kind `llm.ask`) when the debug setting is on. */

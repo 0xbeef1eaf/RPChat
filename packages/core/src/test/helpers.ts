@@ -163,6 +163,7 @@ export interface TestEngineOptions {
   useToolCalling?: boolean;
   senses?: SensesProvider;
   logger?: EngineOptions['logger'];
+  replies?: EngineOptions['replies'];
 }
 
 export interface TestEngine {
@@ -208,6 +209,7 @@ export async function createTestEngine(options: TestEngineOptions = {}): Promise
   };
   if (options.senses) engineOptions.senses = options.senses;
   if (options.logger) engineOptions.logger = options.logger;
+  if (options.replies) engineOptions.replies = options.replies;
   const engine = new Engine(engineOptions);
   engine.events.on('chat', (e) => events.push(e));
   await engine.settings.update({

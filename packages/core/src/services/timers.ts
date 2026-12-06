@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { ActionContext, Json, ScheduledTimer, Storage, TimerKind } from '@rp/shared';
+import type { ActionContext, Json, ReplyTarget, ScheduledTimer, Storage, TimerCatchUp, TimerKind } from '@rp/shared';
 import { DEFAULT_SETTINGS, RpError, capOf, characterRef } from '@rp/shared';
 import type { Clock, Logger } from '../types.js';
 import { KeyedQueue } from '../keyed-queue.js';
@@ -14,6 +14,10 @@ export const TIMER_MAX_DELAY_MS = 7 * 24 * 60 * 60 * 1000;
 export const TIMER_CODE_MAX_BYTES = 16 * 1024;
 export const TIMER_LABEL_MAX = 80;
 export const TIMER_PROMPT_MAX = 2000;
+/** A timer firing later than this after it was due counts as late (the app was closed or the machine slept). */
+export const TIMER_LATE_AFTER_MS = 60_000;
+/** `catchUp: "all"` fires at most this many missed firings at once. */
+export const TIMER_CATCH_UP_MAX = 24;
 
 export interface TimerLimits {
   maxTimersPerSession: number;
@@ -27,6 +31,43 @@ export interface RunLaterOptions {
   label?: string;
   repeatEveryMs?: number;
   maxRuns?: number;
+  catchUp?: TimerCatchUp;
+}
+
+export function validateCatchUp(value: unknown): TimerCatchUp | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (value !== 'once' && value !== 'all' && value !== 'skip') throw new RpError('INVALID_ARGUMENT', 'catchUp must be "once", "all" or "skip"');
+  return value;
+}
+
+export function validateReplyTo(value: unknown): ReplyTarget | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (value !== 'chat' && value !== 'messaging' && value !== 'auto') throw new RpError('INVALID_ARGUMENT', 'replyTo must be "chat", "messaging" or "auto"');
+  return value;
+}
+
+/**
+ * Pure: which scheduled firings a timer that fires at `nowMs` should run. On time (or less than
+ * `TIMER_LATE_AFTER_MS` late) that is its one firing. Late, it is decided by `catchUp`: `once` runs
+ * one, `all` one per missed slot (capped at `TIMER_CATCH_UP_MAX`), `skip` none. `missed` counts the
+ * scheduled slots that came due, which is what a repeating timer's `maxRuns` counts down.
+ */
+export function catchUpPlan(timer: Pick<ScheduledTimer, 'fireAt' | 'repeat' | 'catchUp'>, nowMs: number): { late: boolean; missed: number; fire: string[] } {
+  const due = Date.parse(timer.fireAt);
+  if (!(nowMs - due > TIMER_LATE_AFTER_MS)) return { late: false, missed: 1, fire: [timer.fireAt] };
+  const repeat = timer.repeat;
+  let missed = 1;
+  if (repeat) {
+    missed = 1 + Math.floor((nowMs - due) / repeat.everyMs);
+    if (repeat.remaining !== undefined) missed = Math.min(missed, repeat.remaining + 1);
+  }
+  const policy = timer.catchUp ?? 'once';
+  if (policy === 'skip') return { late: true, missed, fire: [] };
+  if (policy === 'once' || !repeat) return { late: true, missed, fire: [timer.fireAt] };
+  const count = Math.min(missed, TIMER_CATCH_UP_MAX);
+  // The newest ones when capped: the latest missed firings are the ones closest to now.
+  const first = missed - count;
+  return { late: true, missed, fire: Array.from({ length: count }, (_, i) => new Date(due + (first + i) * repeat.everyMs).toISOString()) };
 }
 
 /**
@@ -138,14 +179,16 @@ export class TimerService {
   }
 
   /** `wake` timer: the character is woken with `payload` (onTimer behaviour or an LLM turn). */
-  async scheduleWake(ctx: ActionContext, delayMs: number, payload: Json, opts: { label?: string; repeatEveryMs?: number; maxRuns?: number } = {}): Promise<ScheduledTimer> {
+  async scheduleWake(ctx: ActionContext, delayMs: number, payload: Json, opts: { label?: string; repeatEveryMs?: number; maxRuns?: number; catchUp?: TimerCatchUp } = {}): Promise<ScheduledTimer> {
     const limits = await this.limits();
     const delay = validateDelay(delayMs, minDelayOf(limits));
     const label = validateLabel(opts.label);
     const repeat = validateRepeat(opts, limits.minRepeatIntervalMs);
+    const catchUp = validateCatchUp(opts.catchUp);
     await this.assertCapacity(ctx.sessionId, limits);
     const timer = this.base(ctx, delay, 'wake', payload ?? null);
     if (label) timer.label = label;
+    if (catchUp) timer.catchUp = catchUp;
     if (repeat) {
       timer.repeat = repeat;
       timer.runs = 0;
@@ -163,9 +206,11 @@ export class TimerService {
     const label = validateLabel(opts.label);
     const limits = await this.limits();
     const repeat = validateRepeat(opts, limits.minRepeatIntervalMs);
+    const catchUp = validateCatchUp(opts.catchUp);
     await this.assertCapacity(ctx.sessionId, limits);
     const timer = this.base(ctx, delay, 'code', null);
     timer.code = code;
+    if (catchUp) timer.catchUp = catchUp;
     if (opts.input !== undefined) timer.input = opts.input;
     if (label) timer.label = label;
     if (repeat) timer.repeat = repeat;
@@ -174,7 +219,14 @@ export class TimerService {
   }
 
   /** `prompt` timer: the character wakes itself with `prompt` (subject to the autonomy limits). */
-  async schedulePrompt(ctx: ActionContext, delayMs: number, prompt: string, label?: string, priority?: 'normal' | 'high'): Promise<ScheduledTimer> {
+  async schedulePrompt(
+    ctx: ActionContext,
+    delayMs: number,
+    prompt: string,
+    label?: string,
+    priority?: 'normal' | 'high',
+    extra: { replyTo?: ReplyTarget; catchUp?: TimerCatchUp } = {},
+  ): Promise<ScheduledTimer> {
     const delay = validateDelay(delayMs, minDelayOf(await this.limits()));
     const text = typeof prompt === 'string' ? prompt.trim() : '';
     if (text.length === 0) throw new RpError('INVALID_ARGUMENT', 'prompt must be a non-empty string');
@@ -185,6 +237,10 @@ export class TimerService {
     timer.prompt = text;
     if (lbl) timer.label = lbl;
     if (priority === 'high') timer.priority = 'high';
+    const replyTo = validateReplyTo(extra.replyTo);
+    if (replyTo && replyTo !== 'chat') timer.replyTo = replyTo;
+    const catchUp = validateCatchUp(extra.catchUp);
+    if (catchUp) timer.catchUp = catchUp;
     return this.schedule(timer);
   }
 
@@ -310,28 +366,40 @@ export class TimerService {
     if (!timer) return false;
     this.disarm(id);
     await this.storage.timers.remove(id);
-    try {
-      await this.onFire(timer);
-    } catch (err) {
-      this.logger.error(`[timers] handler for timer ${id} failed`, err);
+    const plan = catchUpPlan(timer, this.now().getTime());
+    if (plan.late) {
+      this.logger.info(`[timers] timer ${id} is late (due ${timer.fireAt}, ${plan.missed} firing(s) missed); catch-up "${timer.catchUp ?? 'once'}" fires ${plan.fire.length}`);
     }
-    await this.reschedule(timer);
+    for (const scheduledAt of plan.fire) {
+      try {
+        await this.onFire(plan.late ? { ...timer, late: { scheduledAt, missed: plan.missed } } : timer);
+      } catch (err) {
+        this.logger.error(`[timers] handler for timer ${id} failed`, err);
+      }
+    }
+    await this.reschedule(timer, plan.missed, plan.fire.length);
     return true;
   }
 
-  /** Re-arm a repeating timer after a run (unless it was cancelled meanwhile or its runs are used up). */
-  private async reschedule(timer: ScheduledTimer): Promise<void> {
+  /**
+   * Re-arm a repeating timer after a run (unless it was cancelled meanwhile or its runs are used up).
+   * `slots` scheduled firings came due (more than one when it was late), `fired` of them ran. The
+   * next firing keeps the timer's own rhythm: the first slot after now, not "now plus the interval".
+   */
+  private async reschedule(timer: ScheduledTimer, slots = 1, fired = 1): Promise<void> {
     const repeat = timer.repeat;
-    if (!repeat || (repeat.remaining !== undefined && repeat.remaining <= 0)) return;
+    if (!repeat || (repeat.remaining !== undefined && repeat.remaining - (slots - 1) <= 0)) return;
     const nowMs = this.now().getTime();
-    let nextAt = Date.parse(timer.fireAt) + repeat.everyMs;
-    if (nextAt <= nowMs) nextAt = nowMs + repeat.everyMs;
+    const due = Date.parse(timer.fireAt);
+    let nextAt = due + repeat.everyMs;
+    if (nextAt <= nowMs) nextAt = due + (Math.floor((nowMs - due) / repeat.everyMs) + 1) * repeat.everyMs;
     const next: ScheduledTimer = {
       ...timer,
       fireAt: new Date(nextAt).toISOString(),
-      runs: (timer.runs ?? 0) + 1,
-      repeat: repeat.remaining === undefined ? { everyMs: repeat.everyMs } : { everyMs: repeat.everyMs, remaining: repeat.remaining - 1 },
+      runs: (timer.runs ?? 0) + fired,
+      repeat: repeat.remaining === undefined ? { everyMs: repeat.everyMs } : { everyMs: repeat.everyMs, remaining: repeat.remaining - slots },
     };
+    delete next.late;
     await this.schedule(next);
   }
 }

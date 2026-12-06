@@ -47,6 +47,13 @@ Characters can act without the user typing. Contracts: `ScheduledTimer.kind` (`w
   pending wake on the session's action loop; when the current turn finishes (`turn-finished`), the engine
   runs `selfWake` (at most one immediate wake per turn; later calls replace the earlier prompt, joined with a
   newline). `delayMs ≥ 1000` → `TimerService.schedulePrompt`. Returns `{ queued, timer }`.
+  `replyTo: 'chat' | 'messaging' | 'auto'` (stored on a prompt timer; a joined immediate wake takes the most
+  phone-ward one asked for) sends the woken turn's reply to the character's own messaging thread too —
+  `auto` only when the host says the chat cannot be seen (desktop `reply-route.ts`: window hidden or
+  minimised, screen locked, or idle ≥ 3 min). `catchUp: 'once' | 'skip'` for a delayed wake missed while the
+  app was off; a late prompt wake has `(late: this was due at …)` appended to its prompt.
+- `setPromptLibrary(names | null, { scope: 'session' | 'turn' })`: names checked against the character's
+  public library functions (`lib.` prefix stripped, ≤ 200); `null` restores the character's `promptLibrary`.
 
 ## Prompt builder
 

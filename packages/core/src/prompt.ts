@@ -65,6 +65,14 @@ export interface PromptInput {
   routine?: RoutineStatus;
   /** The character's own function library (the `lib` global), listed under `<library>` when non-empty (internal helpers are left out). */
   library?: LibFunction[];
+  /**
+   * Which library functions to list, overriding the character's `promptLibrary` for this prompt
+   * (`sdk.llm.setPromptLibrary`, or `onUserMessage` returning `{ promptLibrary }`); `null` lists
+   * every public function. Undefined keeps the character's own list.
+   */
+  promptLibrary?: string[] | null;
+  /** Short notes for this turn only, from `onUserMessage` returning `{ turnNote }`. */
+  turnNotes?: string[];
   userDisplayName: string;
   /** `settings.autonomy.minDelayMs`: quoted in the engine rules so the character plans delays accordingly. */
   minDelayMs?: number;
@@ -224,6 +232,10 @@ export function sensesLine(s: PresenceSnapshot, idleThresholdMs = 120_000, appId
   return parts.join('; ');
 }
 
+function turnNoteText(notes: string[]): string {
+  return ['For this reply only (from your own pack code, not the user):', ...notes.map((n) => `- ${n}`)].join('\n');
+}
+
 function sessionNotes(input: PromptInput): string {
   const lines = [
     `Current time: ${input.now.toISOString()}${input.locale ? ` (locale ${input.locale})` : ''}`,
@@ -360,7 +372,8 @@ export class PromptBuilder {
 
     // The author's internal helpers are never listed; `promptLibrary` narrows the rest.
     const visible = input.library ? listedLibraryFunctions(input.library) : [];
-    const listedLibrary = listedLibraryFunctions(visible, input.character.definition.promptLibrary);
+    const chosen = input.promptLibrary === undefined ? input.character.definition.promptLibrary : (input.promptLibrary ?? undefined);
+    const listedLibrary = listedLibraryFunctions(visible, chosen);
     const dynamic = [
       ...(listedLibrary.length > 0 ? [section('library', library(listedLibrary, visible.length - listedLibrary.length))] : []),
       ...(usableSummary
@@ -375,6 +388,7 @@ export class PromptBuilder {
       ...(input.mood ? [section('mood', moodPromptText(input.mood))] : []),
       ...(input.routine ? [section('routine', RoutineService.promptText(input.routine))] : []),
       section('session', sessionNotes(input)),
+      ...(input.turnNotes && input.turnNotes.length > 0 ? [section('turn_note', turnNoteText(input.turnNotes))] : []),
     ].join('\n\n');
     const system = `${stable}\n\n${dynamic}`;
 

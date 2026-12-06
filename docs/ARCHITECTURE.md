@@ -280,8 +280,10 @@ A character may ship scripts bound to hooks: `onInstall`, `onSessionStart`,
 `onUserMessage`, `onTimer`, `onSessionEnd`. They run in the same sandbox with
 the same permissions, before/after the LLM turn. `onUserMessage` runs once per
 user message — including once for each message of a queued batch, in the order
-they were sent — and may return `{ skipLlm: true }` to fully script a reply; a
-batch's reply is skipped only when every message in it asked for that. `onTimer` runs when a scheduled
+they were sent — and may return `{ skipLlm: true }` (alias `suppressReply`) to fully script a reply; a
+batch's reply is skipped only when every message in it asked for that. It may also return `{ turnNote }`
+(a `<turn_note>` section in that turn's system prompt), `{ promptLibrary }` (the `<library>` listing for that
+turn) and `{ replyTo }` (send the reply to the character's own messaging thread as well). `onTimer` runs when a scheduled
 timer fires; if no `onTimer` script exists the engine instead wakes the LLM
 with a system-authored message describing the timer payload.
 

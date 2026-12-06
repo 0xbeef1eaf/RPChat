@@ -239,6 +239,8 @@ interface TimerInfo {
   payload: unknown;
   /** Optional human-readable label (shown in the UI). */
   label?: string;
+  /** What happens to firings missed while the app was closed: 'once' (default), 'all' or 'skip'. */
+  catchUp?: 'once' | 'all' | 'skip';
   /** Present for repeating timers. */
   repeat?: { everyMs: number; remaining?: number };
 }
@@ -336,7 +338,9 @@ interface CalendarEvent {
  * handler runs on its own, so it may finish before or after onUserMessage, whose input carries the same origin as source; it also reaches your chat as an ordinary user message and your
  * answer to it is sent back to that thread automatically, so do not notify() in reply; filter { channel? });
  * 'voice-heard' { id, heard, hits: Array<{ phrase, count }>, text } (a background sdk.voice.listenFor({ background: true })
- * heard one of its phrases; one event per chunk of speech with a hit, count says how often; filter { id?, heard? }).
+ * heard one of its phrases; one event per chunk of speech with a hit, count says how often; filter { id?, heard? }),
+ * 'app-started' { downSince: string | null, downMs: number | null } (the app just started; downSince is when it was last
+ * seen running, null the very first time — settle what should have happened while it was off).
  */
 type HostEventName =
   | 'user-idle'
@@ -364,7 +368,8 @@ type HostEventName =
   | 'guard-attempt'
   | 'vt-changed'
   | 'message-received'
-  | 'voice-heard';
+  | 'voice-heard'
+  | 'app-started';
 
 /** A host event or one of your own custom events ('custom:<name>', raised with sdk.events.emit()). */
 type EventName = HostEventName | \`custom:\${string}\`;

@@ -1,6 +1,7 @@
-import type { ActionContext, CapabilityHandler, Json, ScheduledTimer } from '@rp/shared';
+import type { ActionContext, CapabilityHandler, Json, ScheduledTimer, TimerCatchUp } from '@rp/shared';
 import { RpError, characterRef } from '@rp/shared';
 import type { RunLaterOptions, TimerService } from '../services/timers.js';
+import { validateCatchUp } from '../services/timers.js';
 
 export { TIMER_MAX_DELAY_MS, TIMER_MIN_DELAY_MS } from '../services/timers.js';
 
@@ -8,6 +9,7 @@ export { TIMER_MAX_DELAY_MS, TIMER_MIN_DELAY_MS } from '../services/timers.js';
 export function timerInfo(timer: ScheduledTimer): Json {
   const info: Record<string, Json> = { id: timer.id, kind: timer.kind, fireAt: timer.fireAt, payload: (timer.payload ?? null) as Json };
   if (timer.label !== undefined) info.label = timer.label;
+  if (timer.catchUp !== undefined) info.catchUp = timer.catchUp;
   if (timer.repeat) {
     const repeat: Record<string, Json> = { everyMs: timer.repeat.everyMs };
     if (timer.repeat.remaining !== undefined) repeat.remaining = timer.repeat.remaining;
@@ -45,7 +47,9 @@ export class TimersHandler implements CapabilityHandler {
     switch (method) {
       case 'schedule': {
         const opts = optionsArg(args[2]);
-        const wakeOpts: { label?: string; repeatEveryMs?: number; maxRuns?: number } = {};
+        const wakeOpts: { label?: string; repeatEveryMs?: number; maxRuns?: number; catchUp?: TimerCatchUp } = {};
+        const catchUp = validateCatchUp(opts.catchUp);
+        if (catchUp) wakeOpts.catchUp = catchUp;
         const label = optionalString(opts.label, 'opts.label');
         if (label !== undefined) wakeOpts.label = label;
         const every = optionalNumber(opts.repeatEveryMs, 'opts.repeatEveryMs');
@@ -58,6 +62,8 @@ export class TimersHandler implements CapabilityHandler {
         const opts = optionsArg(args[2]);
         const runOpts: RunLaterOptions = {};
         if (opts.input !== undefined) runOpts.input = opts.input;
+        const catchUp = validateCatchUp(opts.catchUp);
+        if (catchUp) runOpts.catchUp = catchUp;
         const label = optionalString(opts.label, 'opts.label');
         if (label !== undefined) runOpts.label = label;
         const every = optionalNumber(opts.repeatEveryMs, 'opts.repeatEveryMs');
@@ -74,6 +80,8 @@ export class TimersHandler implements CapabilityHandler {
         if (opts.repeatEveryMs !== undefined && opts.repeatEveryMs !== null) throw new RpError('INVALID_ARGUMENT', 'every() takes no repeatEveryMs: the interval is its first argument');
         const runOpts: RunLaterOptions = { repeatEveryMs: interval };
         if (opts.input !== undefined) runOpts.input = opts.input;
+        const catchUp = validateCatchUp(opts.catchUp);
+        if (catchUp) runOpts.catchUp = catchUp;
         const label = optionalString(opts.label, 'opts.label');
         if (label !== undefined) runOpts.label = label;
         const maxRuns = optionalNumber(opts.maxRuns, 'opts.maxRuns');

@@ -61,6 +61,11 @@ export interface TurnInput {
   surface: SdkSurface;
   /** The character's function library prelude (`CodeRunRequest.prelude`), prepended to every action of the turn. */
   prelude?: string;
+  /**
+   * The messaging thread this turn's reply is sent to as well (a self-wake with `replyTo`): the
+   * reply is marked with it from the start, so the app does not also announce it on the desktop.
+   */
+  sentVia?: import('@rp/shared').MessageVia;
   limits?: Partial<RunLimits>;
   signal?: AbortSignal;
   origin?: 'llm' | 'timer';
@@ -297,7 +302,7 @@ export class ActionLoop {
     const emit = (event: import('@rp/shared').ChatEvent): void => this.emitter.emit('chat', event);
 
     emit({ type: 'turn-started', sessionId, turnId });
-    const message = await this.messages.add({ sessionId, role: 'assistant', content: '', origin: input.origin ?? 'llm', turnId, actions: [] });
+    const message = await this.messages.add({ sessionId, role: 'assistant', content: '', origin: input.origin ?? 'llm', turnId, actions: [], ...(input.sentVia ? { sentVia: { kind: input.sentVia.kind, channel: input.sentVia.channel } } : {}) });
     const actions: ActionRecord[] = message.actions ?? (message.actions = []);
     const usage = { inputTokens: 0, outputTokens: 0 };
     const conversation: LlmMessage[] = [...input.messages];

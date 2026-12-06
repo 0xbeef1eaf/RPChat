@@ -35,6 +35,7 @@ import { StateHandler, characterScope } from './handlers/state.js';
 import { TimersHandler } from './handlers/timers.js';
 import { AuditService } from './services/audit.js';
 import { ChatService } from './services/chat.js';
+import type { ReplyChannel } from './services/chat.js';
 import { EventService } from './services/events.js';
 import { MoodService } from './services/mood.js';
 import { RoutineService } from './services/routine.js';
@@ -53,6 +54,10 @@ import { SettingsService } from './services/settings.js';
 import { TimerService } from './services/timers.js';
 import type { Clock, EngineEmitter, EngineEvents, Logger, SensesProvider } from './types.js';
 import { NOOP_LOGGER } from './types.js';
+
+/** State scope and key of the app's heartbeat (`app-started` `downSince`). */
+const APP_STATE_SCOPE = 'app';
+const LAST_ALIVE_KEY = 'lastAliveAt';
 
 export interface EngineOptions {
   storage: Storage;
@@ -73,6 +78,8 @@ export interface EngineOptions {
   locale?: string;
   /** Host presence sampler + raw host events (Phase 2). Optional: without it there is no senses line and only core-generated events. */
   senses?: SensesProvider;
+  /** Where a self-wake's reply goes when it asks for `replyTo: "messaging" | "auto"` (the host's messaging threads). */
+  replies?: ReplyChannel;
   /**
    * On-device embedder for semantic memory search, used when no provider can embed. Optional:
    * without it (and without a configured embeddings endpoint) memories are ranked by keywords.
@@ -145,10 +152,12 @@ export class Engine {
   private readonly senses: SensesProvider | undefined;
   private unsubscribeSenses: (() => void) | undefined;
   private tickHandle: NodeJS.Timeout | undefined;
+  private readonly clock: Clock;
   private started = false;
 
   constructor(opts: EngineOptions) {
     const now: Clock = opts.now ?? (() => new Date());
+    this.clock = now;
     const logger = opts.logger ?? NOOP_LOGGER;
     const providerFactory = opts.providerFactory ?? createProvider;
     this.logger = logger;
@@ -226,6 +235,7 @@ export class Engine {
         timers: this.timers,
         sessions: this.sessions,
         chat: () => this.chat,
+        libraryFunctions: async (packId, characterId) => (await this.library.functions({ packId, characterId })).filter((f) => f.internal !== true).map((f) => f.name),
         emitter: this.events,
         now,
       }),
@@ -302,6 +312,7 @@ export class Engine {
     };
     if (opts.locale !== undefined) chatOptions.locale = opts.locale;
     if (opts.senses) chatOptions.senses = opts.senses;
+    if (opts.replies) chatOptions.replies = opts.replies;
     this.chat = new ChatService(chatOptions);
     this.timers.setFireHandler((timer) => this.chat.handleTimer(timer));
     this.sandbox = new SandboxService({
@@ -415,6 +426,7 @@ export class Engine {
         this.logger.warn('[engine] senses.subscribe failed', err);
       }
     }
+    await this.announceStart();
     this.tickHandle = setInterval(() => void this.tick(), TICK_MS);
     this.tickHandle.unref?.();
     this.logger.info(`[engine] started (app ${this.appVersion}, ${this.packs.characters().length} character(s))`);
@@ -425,6 +437,7 @@ export class Engine {
    * (`routine-changed` chat + host events, optional self-wake). Exposed for deterministic tests.
    */
   async tick(now: Date = new Date()): Promise<void> {
+    await this.heartbeat(now);
     try {
       await this.eventService.tick(now);
       for (const t of await this.routine.tick(now)) {
@@ -437,6 +450,33 @@ export class Engine {
       }
     } catch (err) {
       this.logger.warn('[engine] tick failed', err);
+    }
+  }
+
+  /**
+   * `app-started` for every character: when the app was last seen running (`downSince`, from the
+   * heartbeat the tick writes each minute), so code can reconcile what it missed while it was off.
+   */
+  private async announceStart(): Promise<void> {
+    const now = this.clock();
+    let downSince: string | null = null;
+    try {
+      const last = await this.storage.state.get(APP_STATE_SCOPE, LAST_ALIVE_KEY);
+      if (typeof last === 'string' && Number.isFinite(Date.parse(last))) downSince = last;
+    } catch (err) {
+      this.logger.warn('[engine] could not read when the app last ran', err);
+    }
+    await this.heartbeat(now);
+    const downMs = downSince === null ? null : Math.max(0, now.getTime() - Date.parse(downSince));
+    await this.eventService.handleHostEvent({ name: 'app-started', data: { downSince, downMs }, at: now.toISOString() }, {});
+  }
+
+  /** Note that the app is running now; `app-started` reads it back after the next start. */
+  private async heartbeat(now: Date): Promise<void> {
+    try {
+      await this.storage.state.set(APP_STATE_SCOPE, LAST_ALIVE_KEY, now.toISOString());
+    } catch (err) {
+      this.logger.debug('[engine] heartbeat failed', err);
     }
   }
 
@@ -475,6 +515,7 @@ export class Engine {
     this.unsubscribeSenses = undefined;
     // Before `timers.stop()`: a timer fire waits for its run, and a run can be parked in a host
     // call for minutes. Cutting the runs short first is what keeps shutdown bounded.
+    await this.heartbeat(this.clock()); // a clean quit: `downSince` on the next start is now, not the last tick
     this.chat.abortBackground();
     await this.timers.stop();
     this.sandbox.cancelAll();

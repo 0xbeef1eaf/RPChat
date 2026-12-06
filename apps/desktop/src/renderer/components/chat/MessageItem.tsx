@@ -83,6 +83,11 @@ export const MessageItem = memo(function MessageItem({ message, characterName, a
               {message.via.photos?.length ? ` · ${message.via.photos.length} photo${message.via.photos.length === 1 ? '' : 's'}` : ''}
             </span>
           ) : null}
+          {message.sentVia ? (
+            <span className="badge" title={`Also sent to the "${message.sentVia.channel}" channel`}>
+              sent to {message.sentVia.kind === 'telegram' ? 'Telegram' : message.sentVia.kind}
+            </span>
+          ) : null}
           <span>{formatTime(message.createdAt)}</span>
           {message.usage ? (
             <span title="input / output tokens">
