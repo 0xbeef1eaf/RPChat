@@ -195,3 +195,22 @@ describe('messages from a messaging channel (via)', () => {
     expect(replies.at(-1)?.content).toBe('Nice photo.');
   });
 });
+
+describe('onUserMessage source', () => {
+  it('tells the behaviour where a message came from, and nothing for one typed in the app', async () => {
+    t = await createTestEngine({ script: [{ text: 'one' }, { text: 'two' }] });
+    await t.engine.packs.install(MINIMAL_DIR);
+    t.engine.packs.getLoaded(MINIMAL_ID).characters[0]!.behaviourSources.onUserMessage = 'return null;';
+    const inputs: string[] = [];
+    t.runner.setHandler(async (request) => {
+      if (request.context.trigger.kind === 'behaviour') inputs.push(request.code);
+      return undefined;
+    });
+    const session = await t.engine.sessions.create({ characterRef: ECHO_REF });
+    await t.engine.chat.send(session.id, 'typed');
+    await t.engine.chat.send(session.id, 'phone', { via: { kind: 'telegram', channel: 'luna', photos: ['telegram/a.jpg'] } });
+    const hooks = inputs.filter((c) => c.includes('"text":"typed"') || c.includes('"text":"phone"'));
+    expect(hooks[0]).toContain('{"text":"typed"}');
+    expect(hooks[1]).toContain('{"text":"phone","source":{"kind":"telegram","channel":"luna","photos":["telegram/a.jpg"]}}');
+  });
+});

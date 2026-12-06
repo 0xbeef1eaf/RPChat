@@ -112,6 +112,7 @@ export interface TelegramUpdate {
     media_group_id?: unknown;
     photo?: Array<{ file_id?: unknown; file_size?: unknown; width?: unknown; height?: unknown }>;
     document?: { file_id?: unknown; file_size?: unknown; mime_type?: unknown; file_name?: unknown };
+    location?: { latitude?: unknown; longitude?: unknown; horizontal_accuracy?: unknown; live_period?: unknown };
     chat?: { id?: unknown; username?: unknown };
     from?: { is_bot?: unknown; first_name?: unknown; username?: unknown };
   };
@@ -240,9 +241,14 @@ export class TelegramInbox {
       .map((m) => (typeof m.text === 'string' ? m.text : typeof m.caption === 'string' ? m.caption : '').trim())
       .filter(Boolean)
       .join('\n');
-    const files = messages.map(photoOf).filter((f): f is PhotoFile => f !== undefined);
-    if (!words && files.length === 0) {
-      await this.sendText(channel, messages.some((m) => m.document) ? 'Only photos come through as files from here, not other kinds of file.' : 'Only text and photos reach me from here for now.');
+    const files = messages.flatMap((m) => {
+      const file = photoOf(m);
+      if (!file) return [];
+      return [typeof m.caption === 'string' && m.caption.trim() ? { ...file, caption: m.caption.trim() } : file];
+    });
+    const location = messages.map(locationOf).find((l) => l !== undefined);
+    if (!words && files.length === 0 && !location) {
+      await this.sendText(channel, messages.some((m) => m.document) ? 'Only photos come through as files from here, not other kinds of file.' : 'Only text, photos and locations reach me from here for now.');
       return;
     }
     const sessionId = await this.deps.target.sessionFor(characterRef);
@@ -250,7 +256,7 @@ export class TelegramInbox {
       await this.sendText(channel, `${this.deps.target.characterName(characterRef)} hasn't been started yet. Start a chat with them in the app first, then you can reply here.`);
       return;
     }
-    const photos: string[] = [];
+    const photos: SavedPhoto[] = [];
     for (const file of files) {
       try {
         photos.push(await this.savePhoto(token, characterRef, file));
@@ -259,12 +265,16 @@ export class TelegramInbox {
         await this.sendText(channel, err instanceof PhotoError ? err.message : 'A photo could not be downloaded, so it did not reach the app.');
       }
     }
-    if (!words && photos.length === 0) return;
-    const text = [...photos.map((p) => `[photo: ${p}]`), words].filter(Boolean).join('\n');
-    const via: MessageVia = { kind: 'telegram', channel: channel.name, ...(photos.length > 0 ? { photos } : {}) };
+    if (!words && photos.length === 0 && !location) return;
+    // Coordinates never go in the text: the transcript is sent to the model provider. Pack code gets them from the event.
+    const text = [...photos.map((p) => `[photo: ${p.path}]`), ...(location ? ['[location shared]'] : []), words].filter(Boolean).join('\n');
+    const via: MessageVia = { kind: 'telegram', channel: channel.name, ...(photos.length > 0 ? { photos: photos.map((p) => p.path) } : {}) };
+    // Raised before the message is queued for the chat; its handlers run on their own, so they may
+    // finish before or after onUserMessage. Logic that must run before the reply belongs in
+    // onUserMessage, whose input carries the same origin as `source`.
     this.deps.target.emit({
       name: 'message-received',
-      data: { characterRef, channel: channel.name, kind: 'telegram', text, photos },
+      data: { characterRef, channel: channel.name, kind: 'telegram', text, photos: photos.map((p) => ({ ...p })), ...(location ? { location: { ...location } } : {}) },
       at: new Date().toISOString(),
     });
     const replies: string[] = [];
@@ -305,7 +315,7 @@ export class TelegramInbox {
   }
 
   /** Download one photo into `<home>/telegram/` and return its home-relative path. */
-  private async savePhoto(token: string, characterRef: string, file: PhotoFile): Promise<string> {
+  private async savePhoto(token: string, characterRef: string, file: PhotoFile): Promise<SavedPhoto> {
     if (file.size !== undefined && file.size > PHOTO_MAX_BYTES) throw new PhotoError('That photo is over 20 MB, which bots cannot download.');
     const res = await this.fetch(`${telegramApiUrl(token, 'getFile')}?${new URLSearchParams({ file_id: file.id })}`);
     const payload = (await res.json().catch(() => undefined)) as { result?: { file_path?: unknown; file_size?: unknown } } | undefined;
@@ -321,7 +331,13 @@ export class TelegramInbox {
     const absolute = path.join(this.deps.target.homeDir(characterRef), ...relative.split('/'));
     await fs.mkdir(path.dirname(absolute), { recursive: true });
     await fs.writeFile(absolute, bytes);
-    return relative;
+    return {
+      path: relative,
+      mime: MIME_BY_PHOTO_EXTENSION[extension] ?? 'application/octet-stream',
+      bytes: bytes.length,
+      asFile: file.asFile,
+      ...(file.caption ? { caption: file.caption } : {}),
+    };
   }
 
   private async sendText(channel: MessagingChannel, text: string): Promise<void> {
@@ -374,9 +390,47 @@ export class TelegramInbox {
 interface PhotoFile {
   id: string;
   size?: number;
+  /** The caption of the message it came in (an album's sits on one of its photos). */
+  caption?: string;
+  /** Sent as a file (original bytes, EXIF kept) rather than as a compressed photo. */
+  asFile: boolean;
   /** Known from the document's type; a compressed photo's comes from its file path (always .jpg). */
   extension?: string;
 }
+
+/** One saved photo, as `message-received` reports it. */
+export interface SavedPhoto {
+  /** Relative to the character's home folder: `telegram/<timestamp>-<id>.<ext>`. */
+  path: string;
+  mime: string;
+  bytes: number;
+  /** Sent as a file: the original, so EXIF (time, GPS) may be there. A compressed photo never has any. */
+  asFile: boolean;
+  caption?: string;
+}
+
+/** A location the user shared, as `message-received` reports it. Never written into the chat text. */
+export interface SharedLocation {
+  lat: number;
+  lon: number;
+  accuracyM?: number;
+  /** A live location: this is its first position (later updates are not followed). */
+  live: boolean;
+}
+
+/** Pure: the location pin (or the start of a live location) in a message. */
+export function locationOf(message: NonNullable<TelegramUpdate['message']>): SharedLocation | undefined {
+  const loc = message.location;
+  if (!loc || typeof loc.latitude !== 'number' || typeof loc.longitude !== 'number') return undefined;
+  return {
+    lat: loc.latitude,
+    lon: loc.longitude,
+    ...(typeof loc.horizontal_accuracy === 'number' ? { accuracyM: loc.horizontal_accuracy } : {}),
+    live: typeof loc.live_period === 'number' && loc.live_period > 0,
+  };
+}
+
+const MIME_BY_PHOTO_EXTENSION: Record<string, string> = Object.fromEntries(Object.entries(PHOTO_EXTENSIONS).map(([mime, ext]) => [ext, mime]));
 
 /** A failure worth telling the phone about in these words. */
 class PhotoError extends Error {}
@@ -390,13 +444,13 @@ export function photoOf(message: NonNullable<TelegramUpdate['message']>): PhotoF
     const area = (p: { width?: unknown; height?: unknown }): number => (typeof p.width === 'number' && typeof p.height === 'number' ? p.width * p.height : 0);
     const best = [...message.photo].sort((a, b) => area(b) - area(a))[0]!;
     if (typeof best.file_id !== 'string') return undefined;
-    return { id: best.file_id, ...(typeof best.file_size === 'number' ? { size: best.file_size } : {}) };
+    return { id: best.file_id, asFile: false, ...(typeof best.file_size === 'number' ? { size: best.file_size } : {}) };
   }
   const doc = message.document;
   if (doc && typeof doc.file_id === 'string' && typeof doc.mime_type === 'string') {
     const extension = PHOTO_EXTENSIONS[doc.mime_type.toLowerCase()];
     if (!extension) return undefined;
-    return { id: doc.file_id, extension, ...(typeof doc.file_size === 'number' ? { size: doc.file_size } : {}) };
+    return { id: doc.file_id, extension, asFile: true, ...(typeof doc.file_size === 'number' ? { size: doc.file_size } : {}) };
   }
   return undefined;
 }

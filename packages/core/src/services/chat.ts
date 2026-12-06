@@ -170,7 +170,7 @@ export class ChatService {
       for (const message of batch) {
         await this.o.sessions.addMessage({ sessionId, role: 'user', content: message.text, ...(message.via ? { via: message.via } : {}) });
         await this.o.storage.state.set(`session:${sessionId}`, AUTONOMY_CONSECUTIVE_KEY, 0); // a user message resets the consecutive limit
-        const hook = await this.runBehaviour(await this.o.sessions.require(sessionId), 'onUserMessage', message.via ? { text: message.text, via: { ...message.via, ...(message.via.photos ? { photos: [...message.via.photos] } : {}) } } : { text: message.text });
+        const hook = await this.runBehaviour(await this.o.sessions.require(sessionId), 'onUserMessage', message.via ? { text: message.text, source: { ...message.via, ...(message.via.photos ? { photos: [...message.via.photos] } : {}) } } : { text: message.text });
         if (!(hook?.ok === true && isSkipLlm(hook.returnValue))) skip = false;
       }
       if (!skip) {
