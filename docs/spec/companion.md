@@ -1,0 +1,450 @@
+# Phone companion (round 3 design)
+
+Status: **design, not built**. Covers requests 35 (the companion), 36 (character threads) and 37
+(`sdk.todo`) from the Velvet pack's `docs/sandbox-requests.md`. Round 2 (PRs #144–#151) shaped
+its APIs so this can be added without changing pack code; the "Round 2 hooks" section lists where.
+
+## 1. What it is
+
+A small app on the user's phone, **paired to their desktop rpchat**. It is not a second copy of
+rpchat: packs, characters, state, timers, memory and the model all stay on the desktop. The phone:
+
+- shows the same conversations (a chat client for the desktop's sessions);
+- exposes a fixed set of **phone abilities** the desktop SDK can call (camera, location, vibration,
+  audio, notifications with buttons, …);
+- sends **events** back (button taps, geofence crossings, "she's driving", a ticked to-do);
+- keeps working offline: what happens on the phone is queued and delivered at the next connection.
+
+### Decisions already made (user, 2026-12-06)
+
+- The companion lives **in this repo**, as a separate app (`apps/companion`).
+- **No relay service.** Nothing rpchat-hosted sits between the phone and the desktop. Transport is
+  the user's own Tailscale tailnet (preferred) or their own tunnel (ngrok, Cloudflare, Tailscale
+  Funnel — the same base URL `sdk.web.callbackUrl` uses, #150).
+- **Push without a relay.** The desktop itself sends content-free pushes with the user's own push
+  credentials: an APNs auth key (iOS) or an FCM service account (Android), kept in the desktop
+  secret store (`SecretStore`). The push says only "new message"; the phone fetches the content over
+  the tunnel. On Android a foreground service with a persistent connection replaces push.
+- **Android first** (sideloaded APK). iOS later (TestFlight / self-signed), with more "open the
+  app" moments because of iOS background limits.
+
+### Not doing
+
+- A system keyboard that rewrites her typing, app blocking, usage monitoring, or anything close to
+  stalkerware (request 35, "not recommended"). The companion only acts through the abilities below,
+  each with a toggle on the phone.
+- Location tracks or history. Geofences report crossings, never coordinates (§6.3).
+
+## 2. Architecture
+
+```
+ phone (apps/companion)                         desktop (apps/desktop main process)
+ ┌──────────────────────────┐   E2E-encrypted   ┌──────────────────────────────────────────┐
+ │ UI: chats, cards, todo,  │   WebSocket over  │ CompanionGateway (new, own port)          │
+ │ calendar, stop button    │◄─────────────────►│  pairing, device registry, sessions,     │
+ │ Abilities: camera, loc., │  Tailscale or the │  outbox per device, push sender          │
+ │ vibration, audio, notif. │  user's tunnel    │ ── PhoneHandler(s): capability calls      │
+ │ Outbox (offline queue)   │                   │ ── ReplyChannel kind "companion"         │
+ │ Foreground service (A)   │◄── APNs/FCM ──────│ ── presence.devices, host events          │
+ └──────────────────────────┘ content-free push └──────────────────────────────────────────┘
+```
+
+### 2.1 Desktop: `CompanionGateway`
+
+A new main-process service next to the browser bridge and the callback server, in
+`apps/desktop/src/main/companion/`:
+
+- **Its own HTTP + WebSocket server.** It never shares the loopback server, which serves assets and
+  internal routes. It binds to the Tailscale address when one exists (`tailscale ip -4`; refreshed
+  on change), else to 127.0.0.1 for a user tunnel to forward. It is never bound to the LAN by
+  accident. Default port 47841, set in Settings → Companion.
+- **Pairing** (§3), a **device registry** (`userData/companion/devices.json`, mode 0600), and per
+  device a **session** (the live socket) and an **outbox** of frames waiting for it.
+- **Push sender** (§4): APNs over HTTP/2 with an ES256 JWT, FCM HTTP v1 with a service-account
+  OAuth token. Both use `node:http2` / `node:crypto`; no SDK dependency.
+- **Settings → Companion**: the endpoint the phone will use, a "Pair a phone" button that shows the
+  QR code (`renderer/lib/qr.ts` already renders QR codes), the list of paired devices (name, last
+  seen, abilities granted, Revoke), and push credentials (stored as secrets, never shown again).
+
+### 2.2 Phone: `apps/companion`
+
+A Flutter app (§9.1). Its screens are Chats, To-do and Calendar,
+plus an always-reachable **Stop** button. Further parts:
+
+- a background part (an Android foreground service; on iOS, push plus background fetch);
+- the abilities as native modules;
+- an encrypted local store (keys, outbox, cached messages).
+
+### 2.3 What travels
+
+One JSON frame type per message, inside the encrypted channel (§3.3):
+
+| frame | direction | meaning |
+|---|---|---|
+| `hello` | phone → desktop | device id, app version, abilities granted, battery/network hints |
+| `sync` | both | chat transcript changes since a cursor (§5.1) |
+| `send` | phone → desktop | a user message typed (or spoken, or photographed) on the phone |
+| `call` / `result` | desktop → phone / back | one ability call (`{ id, ability, method, args }`), answered with a value or an error |
+| `event` | phone → desktop | something happened on the phone (`{ id, name, data, at }`), at-least-once, deduplicated by `id` |
+| `ack` | both | outbox entries up to a sequence number were received |
+| `presence` | phone → desktop | foreground/background, chat visible, driving, on a call, headphones |
+
+Every frame carries a per-direction sequence number. Outboxes on both sides keep frames until
+acked, so a dropped connection loses nothing and replays nothing twice.
+
+## 3. Pairing and encryption
+
+### 3.1 The QR code
+
+Settings → Companion → **Pair a phone** shows a QR code holding:
+
+```json
+{ "v": 1, "endpoints": ["ws://desk.tailnet-1234.ts.net:47841", "wss://<tunnel>/companion"],
+  "code": "<one-time 128-bit pairing secret>", "desktop": "<desktop static public key (X25519)>",
+  "name": "<desktop label>" }
+```
+
+The code expires after 10 minutes or one use. The QR code is shown only while the dialog is open.
+
+### 3.2 The handshake
+
+The phone generates its own static key pair once (kept in the Android Keystore / iOS Keychain).
+Pairing proves both sides have the QR contents:
+
+1. The phone connects to an endpoint and sends its public key plus a MAC over the handshake
+   transcript, keyed with the pairing code.
+2. The desktop checks the MAC, shows "Pair *Pixel 9*?" with the abilities the phone offers, and
+   on yes stores the device: id, name, public key, abilities, paired-at.
+3. From then on the code is useless; the two static keys are what authenticate.
+
+### 3.3 Every connection
+
+Each connection runs a **Noise IK** handshake (both static keys known in advance, fresh ephemeral
+keys per connection). Frames are then sealed with ChaCha20-Poly1305 under the derived keys, with
+counters as nonces. Consequences:
+
+- What the tunnel provider (ngrok, Cloudflare) or anyone on the path sees is ciphertext, even over
+  plain `ws://` on the tailnet.
+- A revoked device's key is refused at the handshake; revocation is instant.
+- Use an existing Noise implementation on both sides (libsodium primitives), not hand-rolled
+  crypto. Node's `node:crypto` has X25519 and ChaCha20-Poly1305; the phone uses libsodium.
+
+**Expiry.** A pairing unused for 30 days expires (configurable). The device list shows last-seen.
+
+## 4. Reaching a sleeping phone
+
+- **Android (default): foreground service.** A persistent notification ("rpchat connected", neutral
+  text, user-hideable on Android 13+) keeps the socket open, with reconnect and backoff. No push
+  needed.
+- **Android (optional): FCM.** For users who don't want the service. A data-only message (`{
+  "t": "sync" }`, no text) wakes the app, which connects and syncs.
+- **iOS: APNs.** An alert push with fixed, neutral text ("New message") and no content, plus
+  `content-available` to sync in the background when iOS allows.
+- **Credentials.** They belong to whoever signs the build: the user's own Apple developer key and
+  Firebase project. They are pasted into Settings → Companion and stored in `SecretStore`. The
+  desktop sends pushes directly to Apple and Google. Nothing private is in a push.
+- **When nothing reaches the phone** (no service, no push, or it is off), frames wait in the outbox,
+  and **Telegram remains the fallback channel** for replies (`replyTo` §5.2).
+
+## 5. The chat client
+
+### 5.1 Same conversations
+
+A paired phone sees every session of every character: all of them are available on the phone,
+with no per-character opt-in (user decision, 2026-12-06).
+
+- **Sync** is incremental by message id with an `updatedAt` cursor. It carries the visible fields of
+  `ChatMessage` (content, role, kind, origin, createdAt, turnId, `via` / `sentVia`, error). Actions
+  are summarised the way the chat view does, never raw code results.
+- **Streaming.** While the phone is in the foreground, `text-delta` events are forwarded, so replies
+  stream there too.
+- **Sending.** A message from the phone enters `ChatService.send(sessionId, text, { via: { kind:
+  'companion', channel: '<device name>' } })`. That is exactly the path Telegram replies take, so
+  `onUserMessage` sees `source.kind === 'companion'`, and the reply goes back to the phone.
+- **Avatar and expressions** come from the same avatar store as the desktop chat. Images are served
+  through the gateway, never from the loopback asset server.
+- **Voice messages.** Recorded on the phone and sent as audio. The desktop transcribes them with
+  the `sttFile` command (as `webcam.takeVideo({ transcribe })` does) and keeps the clip in the
+  character home.
+- **Photos taken in the app** (§6.2) carry trusted metadata and are saved under `companion/` in the
+  character home, named in the message like Telegram photos are.
+
+### 5.2 Routing: which device she's reading
+
+This is the main pay-off of round 2's `ReplyChannel` (`packages/core/src/services/chat.ts`):
+
+- **A new channel kind.** The desktop's `ReplyChannel.channelFor(ref)` returns `{ kind:
+  'companion', channel: <device> }` when the character is allowed on a paired, reachable phone. It
+  prefers that over Telegram.
+- **`chatVisible()` becomes "visible on any device".** The phone reports, in `presence` frames,
+  whether a chat screen of that character is open and in the foreground.
+- **`replyTo: "auto"`** therefore means "where she is reading": the desktop chat if it is seen,
+  else the phone, else Telegram. Pack code is unchanged.
+- **Every reply is shown on both devices.** `sentVia` records that it was also pushed to the phone,
+  so the desktop does not also notify.
+
+### 5.3 Cards
+
+Buttons under a message (`sdk.messaging.notify(text, { buttons })`, round 2 #146) render as native
+buttons in the companion chat and as notification actions. A tap raises the same `message-button`
+event with `kind: 'companion'`. Packs that handle Telegram taps already handle these.
+
+## 6. Phone abilities
+
+### 6.1 The `device` option
+
+Existing desktop modules gain an optional `device: "phone"` (or a device id when several are
+paired) where the action has a phone equivalent. Phone-only actions get their own modules. Round 2
+left room for this: options are objects everywhere, and toy ids are prefixed (`bp:` today, `phone:`
+next).
+
+- **Offline device.** A call to an unreachable device fails fast with `CAPABILITY_FAILED`, `details:
+  { reason: 'device-offline', lastSeen }`. Packs check `sdk.presence.status().devices` first when it
+  matters. Nothing is queued behind the pack's back: a delayed vibration is worse than none.
+- **Permissions.** Each ability has a toggle on the phone; denied ones are not offered in `hello`
+  and fail with `PERMISSION_DENIED`. On the desktop the usual module permission applies on top.
+
+| Ability | API | Notes |
+|---|---|---|
+| Toys over the phone's Bluetooth | `sdk.toys.*({ device: "phone" })` | the companion embeds a Buttplug client and enforces its own caps. **Possible today without the companion:** Intiface Central's mobile app as the remote server in Settings → Toys (#151), over Tailscale — to be confirmed. |
+| Camera with trusted time and place | `sdk.phone.capture({ kind: "photo" \| "video", seconds?, facing?: "front" \| "back", overlay? })` | taken in-app only, never from the gallery; `overlay` is text shown in the viewfinder (§6.2); returns a home asset plus `{ takenAt, location?, signature }` |
+| Location now | `sdk.location.current({ device: "phone", round? })` | `round: 3` (the default) rounds to about 100 m **on the phone**, before anything leaves it; coordinates go to the calling code only, never into the transcript |
+| Distance | `sdk.location.distanceFrom("home" \| "here" \| geofenceId)` | km rounded to 0.1, computed on the phone; no coordinates leave it |
+| Geofences | `sdk.location.geofence.add/remove/list` | §6.3 |
+| Notifications with buttons | `sdk.ui.notify(..., { device: "phone", actions })` | marked sensitive so the OS hides it on the lock screen per her settings (§6.4); `notify-action` with `by: "phone"` |
+| Presence | `sdk.presence.status().devices[]` | `{ id, kind: 'phone', online, lastSeen, chatVisible, foreground, driving, onCall, headphones, battery }` |
+| Audio | `sdk.media.playAudio(asset, { device: "phone", fadeOutMs? })`, `playPlaylist` too | headphones-only by default; respects silent mode; volume cap |
+| TTS voice | `sdk.voice.speak(text, { device: "phone" })` | synthesised on the desktop, played on the phone (same rules as audio) |
+| Vibration patterns | `sdk.phone.vibrate(steps)` | the pulse code; same step format as `sdk.toys.pattern` |
+| Wallpaper | `sdk.wallpaper.set(asset, { device: "phone", screen: "home" \| "lock" })` | Android only; lock screen defaults to tame images; `restore()` puts the old one back |
+| Alarms | `sdk.phone.alarm({ at, label })` | opt-in; the label is discreet |
+| Do Not Disturb | `sdk.phone.focus({ on, untilMs })` | Android with notification-policy access |
+| Overlays | `sdk.phone.flash(...)` | Android "draw over other apps"; off by default, private situations only, never while driving or on a call |
+| Media control | `sdk.media.control({ device: "phone", ... })` | the phone's media session |
+| Health | `sdk.phone.health({ since })` | optional; Health Connect / HealthKit; steps and workouts only |
+| Calendar | `sdk.calendar.create(..., { device: "phone" })` | §7.2 |
+
+### 6.2 Trusted captures
+
+A capture is taken by the companion's own camera screen. **Importing from the gallery is
+impossible by design**: there is no picker, and the camera module writes straight to the app's
+private storage. The pack can set:
+
+- `facing`: the front or back camera;
+- `seconds`: a short video instead of a photo;
+- `overlay`: text shown in the viewfinder for the user to act on, such as "hold up three fingers" or
+  a code word. It is not burned into the file; the pack checks for it with `sdk.vision.look`. It
+  makes staged or pre-taken photos hard. The phone signs `{ sha256(file), takenAt, location?, deviceId }` with its static key, and the
+desktop checks the signature against the paired key. The result tells the pack that this device
+produced these bytes at this time, which is the honest limit; a determined user can still point the
+camera at another screen. `sdk.vision.meta()` reports the signed fields for such files.
+
+### 6.3 Geofences
+
+- **The API:** `sdk.location.geofence.add({ id, center: "home" | "here" | { lat, lon }, radiusM, on:
+  ["enter", "exit", "dwell"], dwellMs?, expiresAt? })`, plus `remove` and `list`. `"here"` is her
+  position when the fence is added, resolved and kept on the phone (the tether's anchor, each leg of
+  a relay dare). Several fences with the same centre at fixed radii (3–5 rings) give the toy games'
+  distance pull.
+- **How it runs:** the phone's own region monitoring (the Android Geofencing API, iOS region
+  monitoring) watches the fences, so nothing is polled.
+- **Events:** a crossing raises `geofence` `{ id, transition, at }` to that character only, with no
+  coordinates and no model turn. When the phone is offline it is queued on the phone and delivered
+  late, with its original `at`.
+- **`center: "home"` / `"here"`:** the phone keeps both itself ("home" is set once in the app), so the
+  commonest fences need no coordinates from the PC. Scoring by distance uses `distanceFrom` (§6.1).
+- **Limits:** about 20 active fences on iOS and 100 on Android; the companion keeps the newest and
+  expires old ones. Radii under about 150 m are refused. iOS needs "Always" location permission.
+  The user sees and can clear the active fences in the app.
+
+### 6.4 Safety on the phone
+
+- **A neutral app.** Icon and name are neutral (user-chosen from a few), with an app PIN or
+  biometric lock.
+- **Notifications and the lock screen** (user decisions, 2026-12-06):
+  - **Nothing is censored or disguised.** The notification carries the character's name and the real
+    text, with the character's **default avatar** as its icon.
+  - **The OS decides what the lock screen shows.** Every notification is marked sensitive:
+    - Android: `VISIBILITY_PRIVATE`, with the content kept intact;
+    - iOS: the system's preview setting.
+  - Whether a locked phone shows the text is therefore the user's own phone setting ("hide sensitive
+    content" / "show previews when unlocked"). There is no default title and no per-character
+    title.
+- **The Stop button** is always one tap away (in the app, its notification and a quick tile). It
+  stops toys, audio, vibration and overlays on the phone at once.
+  - **Always delivered.** It raises `safe-stop` `{ by: 'phone', at }` for every character on the
+    desktop. When the desktop is offline it is queued on the phone and delivered at the next
+    connection. The pack runs its own Safe stop on it and cancels its game timers.
+  - **What the host does, every time:**
+    - stops toys and media (`sdk.toys.stopAll`, `media.closeAll`);
+    - for 15 minutes, suppresses the character's vibration, alarms and notifications, and pauses its
+      wakes;
+    - allows exactly **one** `priority: "high"` wake in that window, so the character can offer
+      aftercare.
+- **Driving.** `presence.devices[].driving` comes from opt-in activity recognition (Android
+  `IN_VEHICLE` / `ON_BICYCLE`, iOS `CMMotionActivity` automotive), with speed from location as the
+  fallback when that permission is off. Car Bluetooth alone misses buses, taxis and bikes. While
+  `driving` is true the phone refuses toy, vibration, overlay and audio calls itself, whatever the
+  desktop asks. Packs treat "unknown" as not driving.
+- **Panic hide** clears everything visible (notifications, wallpaper back to the saved one, overlays
+  off) and shows the neutral screen.
+- **Caps on the phone.** Toy, volume and vibration caps are enforced by the phone itself, so a
+  compromised desktop still cannot exceed them.
+
+## 7. To-do and calendar (request 37, and 30 extended)
+
+### 7.1 `sdk.todo`
+
+A host-stored list per character, built on the desktop first and useful without a phone:
+
+- **The API:** `add({ id?, title, notes?, due?, steps?, proof?: "photo" | "webcam" | "none", locked?,
+  discreetTitle?, snooze?: { maxTimes, minutes } })`, plus `update`, `complete`, `remove` and `list({
+  open? })`. Storage is `userData/todo/<pack>-<character>.json`, capped (e.g. 200 open items).
+- **The user's side:** they tick, snooze within the allowed limits, or mark "can't do it". `locked`
+  items cannot be deleted by the user. Each action raises `todo-done` / `todo-snoozed` /
+  `todo-declined` / `todo-opened` `{ id, by: 'desktop' | 'phone', proof? }` to the character, with
+  no model turn.
+- **Proof:** a ticked item with `proof` opens the desktop webcam (`webcam.takeImage`) or the
+  companion camera (§6.2) first, and the event carries the asset.
+- **Where it shows:** a list under the character in the app, the count in the tray (next to the
+  character's `ui.tray` items), and on the phone a To-do screen, a home-screen widget and optional
+  sync to the phone's reminders with the discreet title.
+- **Workouts:** `steps` (exercises with sets and reps) and a set timer in the companion. A beat
+  track comes from `media.playPlaylist` with `bpm` (#148).
+
+### 7.2 Calendar
+
+Round 2's own calendar (`sdk.calendar.create/delete/list/feed`, #149) gains:
+
+- `update(id, patch)`;
+- `hidden: true` (kept for the pack, never shown);
+- `discreetTitle`;
+- `{ device: "phone" }`, which syncs to a separate calendar on the phone.
+
+The companion's Calendar screen shows the character's own calendar plus a week grid the pack
+supplies. The pack owns what the grid means (its situations and discretion rules); the host only
+displays it.
+
+- **The API:** `sdk.calendar.setWeek({ blocks, overrides })`, sent again whenever the pack's data
+  changes.
+  - `blocks`: `[{ day: 0–6, start: "HH:MM", end: "HH:MM", situation, label, color? }]`, the
+    regular week.
+  - `overrides`: `[{ id, from, until, situation, note }]`, one-off changes.
+- **Edits on the phone** (a dragged block, "someone's home tonight") come back as `calendar-edit` `{
+  kind: 'block' | 'override', id?, change }` events. The pack applies them and re-sends the week.
+
+## 8. Threads (request 36)
+
+Desktop work, independent of the phone, which then shows threads natively.
+
+- **A thread is a session.** It gets `Session.parentId` (the character's main session) and
+  `Session.thread` `{ id, title, note?, promptLibrary?, icon?, archived? }`.
+  - Shared with the main session: character state, memories and persona (all per character already).
+  - Its own: transcript, history summary and session state.
+- **The API:** `sdk.chat.threads.create/list/rename/archive/delete`, plus `summary(id)` (the thread's
+  history summary, for the main conversation). There is a cap per character (8 active).
+- **Prompting:** a thread's `note` becomes a standing `<turn_note>`, using the round-2 `TurnExtras`
+  path, and its `promptLibrary` the `<library>` listing. Both are applied to every turn in it.
+- **Routing:**
+  - `onUserMessage` input gets `threadId`.
+  - Wakes, `messaging.notify` and `ui.notify` take `{ threadId }`.
+  - `ReplyChannel.channelFor(ref, threadId)` picks the thread's channel.
+  - Telegram maps a thread to a forum topic when the user's channel is a forum group (`message_thread_id`), else
+    labelled messages in the main chat.
+- **Code that assumes one session per character, to change:**
+  - `SessionService.forCharacter` → main session only;
+  - the Telegram inbox's `sessionFor` → by topic;
+  - the session list in the renderer → threads under their parent;
+  - memory consolidation → per session, already fine.
+
+## 9. Building it
+
+### 9.1 Framework: Flutter (user decision, 2026-12-06)
+
+- **Language:** Flutter (Dart), Android first. iOS comes later from the same codebase.
+- **Packages:** maintained plugins cover what the abilities need, with small Kotlin/Swift platform
+  channels where none fits (wallpaper, overlays, Do Not Disturb):
+  - Bluetooth: `flutter_blue_plus`;
+  - a foreground service and background work: `flutter_foreground_task`, `workmanager`;
+  - geofences;
+  - the camera: `camera`;
+  - local notifications with actions: `flutter_local_notifications`;
+  - secure storage: `flutter_secure_storage`;
+  - X25519 and ChaCha20-Poly1305: `cryptography`.
+- **Keeping the two sides in step.** Dart cannot import the desktop's TypeScript types. The protocol
+  is defined once as JSON Schema in `packages/companion-protocol/schema/`. TypeScript types (for the
+  desktop) and Dart classes (for the app) are generated from it, and CI fails when either is stale.
+- **The Noise channel.** It is implemented on both sides from the same primitives and checked
+  against the published Noise test vectors, so the two implementations cannot drift.
+
+### 9.2 Distribution
+
+- **Android:** CI builds a release APK signed with the repo's companion key. The user sideloads
+  it, or installs it through Obtainium, which follows the GitHub releases.
+  - **The key** is held in GitHub Actions secrets:
+    - `COMPANION_KEYSTORE_BASE64`: a PKCS12 keystore, base64;
+    - `COMPANION_KEYSTORE_PASSWORD` and `COMPANION_KEY_PASSWORD`;
+    - `COMPANION_KEY_ALIAS` (`rpchat-companion`).
+  - **Why it matters:** the same key must sign every release, or Android refuses to install the
+    update over the old app. Pull requests from forks get no secrets and build an unsigned debug
+    APK instead.
+- **iOS:** the user's own Apple developer account, through TestFlight or direct install. APNs uses
+  that account's key.
+- **Stores:** rules on adult and toy-control content make store listing unlikely; not planned.
+
+### 9.3 Milestones
+
+The order below follows the Velvet pack's priorities (2026-12-06).
+
+| | Scope | Depends on |
+|---|---|---|
+| **M0** (now, no app) | Toys on the phone through Intiface Central's mobile server over Tailscale (#151's remote URL); buttons through Telegram (#146) | round 2 |
+| **M1** | `CompanionGateway`, pairing, Noise channel, Android app: chats (sync, send, stream), notifications with buttons, foreground service, `presence.devices`, `ReplyChannel` kind `companion`, Stop button and `safe-stop` | — |
+| **M2** | Trusted capture, location now / `distanceFrom`, geofences, presence (driving, on a call, headphones), voice messages | M1 |
+| **M3** | `sdk.todo` with steps and the set timer (desktop and phone), and the vibration pulse code | M1 |
+| **M4** | Threads (desktop, then phone) | — |
+| **M5** | Audio and TTS on the phone, alarms, the calendar screen and sync, focus, wallpaper | M1 |
+| **M6** | iOS build + APNs, health data, overlays | M1–M5 |
+
+Until M4, the Daddi practice runs on round 2: buttons, `turnNote` and `promptLibrary`.
+
+Each milestone is its own set of PRs, with the module docs and `docs/spec/living.md` updated as
+modules gain `device` options.
+
+### 9.4 Testing
+
+- **Protocol and crypto:** unit tests on both sides against shared fixtures, frames and Noise
+  handshakes, in `packages/companion-protocol/fixtures/`. Each side must decode the other's output.
+- **Gateway:** tests against a fake phone over a real socket. These cover pairing, revocation,
+  outbox replay and offline calls.
+- **Phone abilities:** native modules behind interfaces with fakes; the device tests are manual
+  checklists per release.
+
+## 10. Round 2 hooks (already merged or in review)
+
+- **Reply routing:** `ReplyChannel` and `TurnExtras` (#145). A new channel kind is all routing
+  needs; `sentVia` keeps one transcript.
+- **Visibility:** `presence.chatVisible` / `chatFocused` and `chat-hidden { reason }` (#147).
+  These become per device.
+- **Buttons:** `message-button` carries `kind` and `channel` (#146). Companion cards reuse it.
+- **Toys:** toy ids are prefixed (`bp:`), and options are objects (#151). `device: "phone"` fits.
+- **Calendar:** the own calendar (#149). `update`, `hidden` and `device` extend it.
+- **Callback URLs:** the user's public base URL for callbacks (#150). The same tunnel serves the
+  gateway when there is no tailnet.
+
+## 11. Decisions
+
+The user decided (2026-12-06):
+- the framework is Flutter (§9.1);
+- every character is available on the phone (§5.1);
+- notifications are not censored: they carry the real text and the character's default avatar, and
+  are marked sensitive so the phone's own settings decide what the lock screen shows (§6.4);
+- release builds are signed with a key kept in GitHub secrets (§9.2).
+
+Answered by the Velvet pack (2026-12-06) and folded in above:
+- geofence `"here"` and `distanceFrom` (§6.1, §6.3);
+- capture `facing`, `overlay` and `seconds` (§6.2);
+- Safe stop handling (§6.4);
+- driving detection (§6.4);
+- the week grid (§7.2);
+- the milestone order (§9.3).
