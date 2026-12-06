@@ -27,6 +27,7 @@ describe('tray items', () => {
       { characterRef: 'p/luna', name: 'Luna', items: [{ id: 'tea', label: 'Tea?', enabled: false }] },
     ]);
     expect(menu).toEqual([
+      { kind: 'app', id: 'stop-toys', label: 'Stop all toys' },
       { kind: 'app', id: 'show', label: 'Show rpchat' },
       { kind: 'app', id: 'hide', label: 'Hide window' },
       { kind: 'app', id: 'check-updates', label: 'Check for updates…' },
@@ -43,7 +44,7 @@ describe('tray items', () => {
 
   it('appends at the end when quitting is not allowed', () => {
     const menu = mergeTrayMenu(trayMenuTemplate(false), [{ characterRef: 'p/luna', name: 'Luna', items: [{ id: 'tea', label: 'Tea?', enabled: true }] }]);
-    expect(menu.slice(3).map((e) => e.kind)).toEqual(['separator', 'header', 'character']);
+    expect(menu.slice(4).map((e) => e.kind)).toEqual(['separator', 'header', 'character']);
   });
 });
 
