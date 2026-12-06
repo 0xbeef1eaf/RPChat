@@ -466,7 +466,7 @@ describe('send', () => {
     await phone.ready(r);
     const frame = phone.send({ t: 'send', sessionId: 's1', clientMessageId: 'c1', text: 'from the phone' });
     await until(() => r.sent.length === 1);
-    expect(r.sent[0]).toEqual({ sessionId: 's1', text: 'from the phone', via: { kind: 'companion', channel: 'Pixel 9' } });
+    expect(r.sent[0]).toEqual({ sessionId: 's1', text: 'from the phone', via: { kind: 'companion', channel: 'Pixel 9', ref: 'c1' } });
     expect(r.emitted.find((e) => e.name === 'message-received')).toMatchObject({ data: { characterRef: 'p/velvet', channel: 'Pixel 9', kind: 'companion', text: 'from the phone', photos: [] } });
     expect((await phone.next('ack')).ack).toBe(frame.seq);
 
@@ -608,5 +608,17 @@ describe('endpoints', () => {
     r.deps.settings = async () => ({ companion: { enabled: true, port: 0, publicUrl: '', pairingExpiryDays: 30 }, callbackBaseUrl: 'https://cb.example' });
     await r.gw.refresh();
     expect(await r.gw.endpoints()).toEqual([`ws://100.100.1.2:${r.gw.listeningPort}`, 'wss://cb.example/companion']);
+  });
+});
+
+describe('wireMessage clientMessageId', () => {
+  it('echoes a phone message\'s own id, never anyone else\'s', async () => {
+    const { wireMessage } = await import('./sync.js');
+    const base = { id: 'm1', sessionId: 's1', content: 'hi', createdAt: '2026-01-01T00:00:00.000Z' } as const;
+    const phone = wireMessage({ ...base, role: 'user', via: { kind: 'companion', channel: 'Pixel 9', ref: 'c1' } } as ChatMessage);
+    expect(phone.clientMessageId).toBe('c1');
+    expect(phone.via).toEqual({ kind: 'companion', channel: 'Pixel 9' });
+    expect(wireMessage({ ...base, role: 'user', via: { kind: 'telegram', channel: 'v', ref: 'x' } } as ChatMessage).clientMessageId).toBeUndefined();
+    expect(wireMessage({ ...base, role: 'assistant', sentVia: { kind: 'companion', channel: 'Pixel 9' } } as ChatMessage).clientMessageId).toBeUndefined();
   });
 });

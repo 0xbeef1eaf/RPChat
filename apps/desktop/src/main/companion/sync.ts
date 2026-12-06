@@ -79,6 +79,8 @@ export function wireMessage(m: ChatMessage, maxBytes = MESSAGE_MAX_BYTES): WireM
   const sv = via(m.sentVia);
   if (sv) out.sentVia = sv;
   if (m.error) out.error = { message: clip(m.error.message ?? 'error', 2000) };
+  // A message the phone sent: its own id, so it can swap the pending copy for this one.
+  if (m.role === 'user' && m.via?.kind === 'companion' && typeof m.via.ref === 'string' && m.via.ref) out.clientMessageId = m.via.ref;
   let size = Buffer.byteLength(JSON.stringify(out));
   if (size <= maxBytes) return out;
   // Cut until it fits; each pass shrinks by the overshoot ratio, a little more to be sure.

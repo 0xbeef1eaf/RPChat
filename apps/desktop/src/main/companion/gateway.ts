@@ -825,7 +825,7 @@ export class CompanionGateway {
           this.deps.logger.info(`[companion] ${device.name} wrote to a session that does not exist (${frame.sessionId})`);
           return;
         }
-        const via: MessageVia = { kind: COMPANION_KIND, channel: device.name };
+        const via: MessageVia = { kind: COMPANION_KIND, channel: device.name, ref: frame.clientMessageId };
         // Raised before the message is queued, like a Telegram reply (`message-received`).
         this.deps.emit({
           name: 'message-received',
