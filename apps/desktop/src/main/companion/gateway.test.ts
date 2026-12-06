@@ -1,0 +1,612 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { WebSocket } from 'ws';
+import {
+  BlobAssembler,
+  HandshakeState,
+  Outbox,
+  decodeFrame,
+  encodeFrame,
+  encodePairingPayload,
+  fromBase64Url,
+  generateKeyPair,
+  pairingProof,
+  parseQrPayload,
+} from '@rp/companion-protocol';
+import type { Frame, FrameOf, FrameType, KeyPair, OutboxState, OutgoingFrame, Transport } from '@rp/companion-protocol';
+import { RpError } from '@rp/shared';
+import type { ChatEvent, ChatMessage, HostEvent, MessageVia, Session } from '@rp/shared';
+import { CompanionGateway, bindHosts, tunnelEndpoint } from './gateway.js';
+import type { GatewayDeps } from './gateway.js';
+import { decodeCursor } from './sync.js';
+
+const silent = { info: () => undefined, warn: () => undefined, debug: () => undefined };
+const AVATAR = new Uint8Array(70_000).map((_, i) => i % 251);
+
+interface Rig {
+  gw: CompanionGateway;
+  deps: GatewayDeps;
+  key: KeyPair;
+  dir: string;
+  port: number;
+  sessions: Session[];
+  messages: Map<string, ChatMessage[]>;
+  emitted: HostEvent[];
+  sent: Array<{ sessionId: string; text: string; via: MessageVia }>;
+  stops: Array<{ at: string; source: string; device: string }>;
+  confirms: Array<{ name: string }>;
+  answer: { value: boolean };
+  chat(event: ChatEvent): void;
+  restart(): Promise<void>;
+}
+
+const rigs: Rig[] = [];
+const phones: FakePhone[] = [];
+
+afterEach(async () => {
+  for (const p of phones.splice(0)) p.terminate();
+  for (const r of rigs.splice(0)) {
+    await r.gw.dispose();
+    fs.rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+function msg(id: string, sessionId: string, createdAt: string, extra: Partial<ChatMessage> = {}): ChatMessage {
+  return { id, sessionId, role: 'assistant', content: `text ${id}`, createdAt, ...extra };
+}
+
+async function rig(opts: { dir?: string; key?: KeyPair } = {}): Promise<Rig> {
+  const dir = opts.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'rp-companion-'));
+  const key = opts.key ?? generateKeyPair();
+  const sessions: Session[] = [
+    { id: 's1', characterRef: 'p/velvet', title: 'Velvet', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:10:00.000Z', messageCount: 3 },
+    { id: 's2', characterRef: 'q/daddi', title: 'Daddi', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:20:00.000Z', messageCount: 2 },
+  ];
+  const messages = new Map<string, ChatMessage[]>([
+    [
+      's1',
+      [
+        msg('m1', 's1', '2026-01-01T00:01:00.000Z', { role: 'user', content: 'hi' }),
+        msg('m2', 's1', '2026-01-01T00:02:00.000Z', { origin: 'llm', turnId: 't1' }),
+        msg('w1', 's1', '2026-01-01T00:03:00.000Z', { role: 'system', content: '[self-wake] secret prompt' }),
+        msg('m3', 's1', '2026-01-01T00:04:00.000Z', { via: { kind: 'telegram', channel: 'velvet', photos: ['x.jpg'] } }),
+      ],
+    ],
+    ['s2', [msg('n1', 's2', '2026-01-01T00:01:30.000Z'), msg('n2', 's2', '2026-01-01T00:05:00.000Z', { kind: 'emote' })]],
+  ]);
+  const listeners = new Set<(e: ChatEvent) => void>();
+  const r = {
+    dir,
+    key,
+    sessions,
+    messages,
+    emitted: [] as HostEvent[],
+    sent: [] as Rig['sent'],
+    stops: [] as Rig['stops'],
+    confirms: [] as Rig['confirms'],
+    answer: { value: true },
+  } as Rig;
+  r.deps = {
+    dir,
+    settings: async () => ({ companion: { enabled: true, port: 0, publicUrl: '', pairingExpiryDays: 30 }, callbackBaseUrl: '' }),
+    staticKey: async () => key,
+    tailscaleIp: async () => null,
+    desktopName: () => 'Desk',
+    characters: () => [
+      { ref: 'p/velvet', name: 'Velvet', avatar: 'avatar:p/velvet' },
+      { ref: 'q/daddi', name: 'Daddi' },
+    ],
+    blob: async (id) => (id === 'avatar:p/velvet' ? { data: AVATAR, mime: 'image/png' } : undefined),
+    sessions: {
+      list: async () => sessions,
+      get: async (id) => sessions.find((s) => s.id === id),
+      messages: async (id) => messages.get(id) ?? [],
+    },
+    onChat: (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    send: async (sessionId, text, via) => {
+      r.sent.push({ sessionId, text, via });
+    },
+    emit: (e) => r.emitted.push(e),
+    confirmPairing: async (d) => {
+      r.confirms.push({ name: d.name });
+      return r.answer.value;
+    },
+    safeStop: async (info) => {
+      r.stops.push(info);
+    },
+    logger: silent,
+    hosts: ['127.0.0.1'],
+  };
+  r.chat = (e) => {
+    for (const l of listeners) l(e);
+  };
+  r.gw = new CompanionGateway(r.deps);
+  await r.gw.refresh();
+  r.port = r.gw.listeningPort!;
+  r.restart = async () => {
+    await r.gw.dispose();
+    listeners.clear();
+    r.gw = new CompanionGateway(r.deps);
+    await r.gw.refresh();
+    r.port = r.gw.listeningPort!;
+  };
+  rigs.push(r);
+  return r;
+}
+
+/** A phone written with the protocol package, over a real WebSocket. */
+class FakePhone {
+  readonly key = generateKeyPair();
+  outbox = new Outbox();
+  ws: WebSocket | undefined;
+  transport: Transport | undefined;
+  frames: Frame[] = [];
+  closeCode: number | undefined;
+  private waiters: Array<() => void> = [];
+  readonly deviceId: string;
+
+  constructor(
+    readonly name = 'Pixel 9',
+    deviceId?: string,
+  ) {
+    this.deviceId = deviceId ?? `dev-${name.replace(/\W/g, '')}`;
+    phones.push(this);
+  }
+
+  /** Opens the socket and runs the handshake. Resolves 'open', or the close code when refused. */
+  connect(port: number, desktop: Uint8Array, payload?: Uint8Array): Promise<'open' | number> {
+    this.frames = [];
+    this.closeCode = undefined;
+    this.transport = undefined;
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/companion`);
+    this.ws = ws;
+    const hs = HandshakeState.initiator({ s: this.key, rs: desktop });
+    return new Promise((resolve) => {
+      ws.on('open', () => ws.send(hs.writeMessage(payload ?? new Uint8Array(0))));
+      ws.on('message', (data: Buffer) => {
+        if (this.ws !== ws) return;
+        const bytes = new Uint8Array(data);
+        if (!this.transport) {
+          hs.readMessage(bytes);
+          this.transport = hs.split();
+          resolve('open');
+          return;
+        }
+        const frame = decodeFrame(this.transport.receive.decrypt(bytes));
+        if (this.outbox.receive(frame)) this.frames.push(frame);
+        this.wake();
+      });
+      ws.on('close', (code) => {
+        if (this.ws !== ws) return;
+        this.closeCode = code;
+        this.transport = undefined;
+        resolve(code);
+        this.wake();
+      });
+      ws.on('error', () => undefined);
+    });
+  }
+
+  private wake(): void {
+    for (const w of this.waiters.splice(0)) w();
+  }
+
+  send(body: OutgoingFrame): Frame {
+    const frame = this.outbox.send(body);
+    this.sendRaw(frame);
+    return frame;
+  }
+
+  sendRaw(frame: Frame): void {
+    this.ws!.send(this.transport!.send.encrypt(encodeFrame(frame)));
+  }
+
+  hello(extra: Partial<FrameOf<'hello'>> = {}): void {
+    this.send({ t: 'hello', deviceId: this.deviceId, name: this.name, platform: 'android', appVersion: '1.0.0', protocol: 1, abilities: ['notifications'], ...extra });
+  }
+
+  /** The next frame of this type (from the ones not taken yet). */
+  async next<T extends FrameType>(t: T, pred: (f: FrameOf<T>) => boolean = () => true, ms = 3000): Promise<FrameOf<T>> {
+    const deadline = Date.now() + ms;
+    for (;;) {
+      const i = this.frames.findIndex((f) => f.t === t && pred(f as FrameOf<T>));
+      if (i >= 0) return this.frames.splice(i, 1)[0] as FrameOf<T>;
+      if (Date.now() > deadline) throw new Error(`no ${t} frame (got ${this.frames.map((f) => f.t).join(', ') || 'nothing'}, close ${this.closeCode})`);
+      await new Promise<void>((resolve) => {
+        this.waiters.push(resolve);
+        setTimeout(resolve, 50);
+      });
+    }
+  }
+
+  async closed(ms = 3000): Promise<number> {
+    const deadline = Date.now() + ms;
+    while (this.closeCode === undefined) {
+      if (Date.now() > deadline) throw new Error('still open');
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    return this.closeCode;
+  }
+
+  terminate(): void {
+    this.ws?.terminate();
+  }
+
+  /** Pair through a QR code from the gateway. */
+  async pair(r: Rig): Promise<'open' | number> {
+    const qr = parseQrPayload((await r.gw.pair()).qr);
+    const desktop = fromBase64Url(qr.desktop);
+    const port = Number(new URL(qr.endpoints[0]!).port);
+    return this.connect(port, desktop, encodePairingPayload(pairingProof(qr.code, this.key.publicKey, desktop)));
+  }
+
+  /** Pair and get to welcome. */
+  async ready(r: Rig): Promise<FrameOf<'welcome'>> {
+    expect(await this.pair(r)).toBe('open');
+    this.hello();
+    return this.next('welcome');
+  }
+
+  /** Reconnect as a paired phone (empty payload) and get to welcome. */
+  async reconnect(r: Rig): Promise<FrameOf<'welcome'>> {
+    expect(await this.connect(r.port, r.key.publicKey)).toBe('open');
+    this.hello();
+    return this.next('welcome');
+  }
+}
+
+const until = async (check: () => boolean, ms = 3000): Promise<void> => {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error('timed out');
+    await new Promise((r) => setTimeout(r, 10));
+  }
+};
+
+describe('pairing', () => {
+  it('pairs with a good proof after the user says yes, then the code is used up', async () => {
+    const r = await rig();
+    const phone = new FakePhone('Pixel 9');
+    const qr = parseQrPayload((await r.gw.pair()).qr);
+    expect(qr).toMatchObject({ v: 1, name: 'Desk', endpoints: [`ws://127.0.0.1:${r.port}`] });
+    expect(fromBase64Url(qr.desktop)).toEqual(r.key.publicKey);
+
+    const desktop = fromBase64Url(qr.desktop);
+    expect(await phone.connect(r.port, desktop, encodePairingPayload(pairingProof(qr.code, phone.key.publicKey, desktop)))).toBe('open');
+    phone.hello({ battery: { level: 0.5, charging: false } });
+    const welcome = await phone.next('welcome');
+    expect(welcome).toMatchObject({ name: 'Desk', protocol: 1, characters: [{ ref: 'p/velvet', name: 'Velvet', avatar: 'avatar:p/velvet' }, { ref: 'q/daddi', name: 'Daddi' }] });
+    expect(r.confirms).toEqual([{ name: 'Pixel 9' }]);
+
+    const status = await r.gw.status();
+    expect(status.devices).toEqual([expect.objectContaining({ id: 'dev-Pixel9', name: 'Pixel 9', platform: 'android', abilities: ['notifications'], online: true, battery: { level: 0.5, charging: false } })]);
+    expect(status.pairing).toBeNull();
+    const file = path.join(r.dir, 'devices.json');
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).devices[0].publicKey).toBeTypeOf('string');
+
+    // The same code a second time: refused.
+    const other = new FakePhone('Thief');
+    expect(await other.connect(r.port, desktop, encodePairingPayload(pairingProof(qr.code, other.key.publicKey, desktop)))).toBe(4002);
+  });
+
+  it('refuses a bad proof (4002) and an unknown key without one (4001)', async () => {
+    const r = await rig();
+    const qr = parseQrPayload((await r.gw.pair()).qr);
+    const desktop = fromBase64Url(qr.desktop);
+    const phone = new FakePhone();
+    const wrongCode = 'AAAAAAAAAAAAAAAAAAAAAA';
+    expect(await phone.connect(r.port, desktop, encodePairingPayload(pairingProof(wrongCode, phone.key.publicKey, desktop)))).toBe(4002);
+    expect(await new FakePhone('Stranger').connect(r.port, desktop)).toBe(4001);
+    expect((await r.gw.status()).devices).toEqual([]);
+    // A bad proof does not burn the code.
+    expect((await r.gw.status()).pairing).not.toBeNull();
+    expect(r.confirms).toEqual([]);
+  });
+
+  it('says bye rejected when the user declines, and stores nothing', async () => {
+    const r = await rig();
+    r.answer.value = false;
+    const phone = new FakePhone();
+    expect(await phone.pair(r)).toBe('open');
+    phone.hello();
+    expect(await phone.next('bye')).toMatchObject({ reason: 'rejected' });
+    expect(await phone.closed()).toBe(1000);
+    expect((await r.gw.status()).devices).toEqual([]);
+  });
+});
+
+describe('known devices', () => {
+  it('reconnects with a known key, and a revoked key is refused with bye revoked (4004)', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    phone.terminate();
+    await until(() => r.gw.presenceDevices().every((d) => !d.online));
+
+    await phone.reconnect(r);
+    expect((await r.gw.status()).devices[0]!.online).toBe(true);
+
+    expect(r.gw.revoke('dev-Pixel9')).toBe(true);
+    expect(await phone.next('bye')).toMatchObject({ reason: 'revoked' });
+    expect(await phone.closed()).toBe(4004);
+
+    expect(await phone.connect(r.port, r.key.publicKey)).toBe('open');
+    expect(await phone.next('bye')).toMatchObject({ reason: 'revoked' });
+    expect(await phone.closed()).toBe(4004);
+    expect((await r.gw.status()).devices).toEqual([]);
+  });
+
+  it('refuses another protocol version with 4003', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    phone.terminate();
+    expect(await phone.connect(r.port, r.key.publicKey)).toBe('open');
+    phone.hello({ protocol: 2 });
+    expect(await phone.next('bye')).toMatchObject({ reason: 'unsupported-version' });
+    expect(await phone.closed()).toBe(4003);
+  });
+
+  it('forgets pairings unused for longer than the expiry', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    phone.terminate();
+    await until(() => r.gw.presenceDevices().every((d) => !d.online));
+    let now = Date.now() + 31 * 24 * 60 * 60 * 1000;
+    r.deps.now = () => now;
+    await r.gw.refresh();
+    expect((await r.gw.status()).devices).toEqual([]);
+    now += 1;
+    expect(await phone.connect(r.port, r.key.publicKey)).toBe(4001);
+  });
+});
+
+describe('chat sync', () => {
+  it('pages every session and the visible messages, then catches up from the cursor', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+
+    const all: string[] = [];
+    let sessions: string[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 10; page++) {
+      phone.send({ t: 'sync.request', requestId: `r${page}`, cursor, limit: 2 });
+      const batch = await phone.next('sync.batch', (f) => f.requestId === `r${page}`);
+      sessions = sessions.concat(batch.sessions.map((s) => s.id));
+      all.push(...batch.messages.map((m) => m.id));
+      expect(batch.messages.length).toBeLessThanOrEqual(2);
+      cursor = batch.cursor;
+      if (!batch.more) break;
+    }
+    expect(sessions).toEqual(['s1', 's2']);
+    // Ordered by time; the self-wake prompt is not shown.
+    expect(all).toEqual(['m1', 'n1', 'm2', 'm3', 'n2']);
+
+    // Fields: via loses the photos, origin and turnId stay.
+    phone.send({ t: 'sync.request', requestId: 'one', cursor: null, sessionId: 's1' });
+    const s1 = await phone.next('sync.batch', (f) => f.requestId === 'one');
+    expect(s1.messages.find((m) => m.id === 'm3')!.via).toEqual({ kind: 'telegram', channel: 'velvet' });
+    expect(s1.messages.find((m) => m.id === 'm2')).toMatchObject({ origin: 'llm', turnId: 't1', role: 'assistant' });
+
+    // Later: one new, one changed, one removed.
+    r.messages.get('s2')!.push(msg('n3', 's2', new Date(Date.now() + 1000).toISOString()));
+    const changed = r.messages.get('s1')![1]!;
+    changed.sentVia = { kind: 'companion', channel: 'Pixel 9' };
+    r.chat({ type: 'message-updated', sessionId: 's1', message: changed });
+    r.messages.set('s2', r.messages.get('s2')!.filter((m) => m.id !== 'n1'));
+    r.chat({ type: 'message-removed', sessionId: 's2', messageId: 'n1' });
+    phone.frames = [];
+    phone.send({ t: 'sync.request', requestId: 'later', cursor });
+    const later = await phone.next('sync.batch', (f) => f.requestId === 'later');
+    expect(later.messages.map((m) => m.id).sort()).toEqual(['m2', 'n3']);
+    expect(later.removedMessageIds).toEqual(['n1']);
+    expect(later.more).toBe(false);
+    expect(decodeCursor(later.cursor)!.t).toBeGreaterThan(0);
+  });
+
+  it('cuts a message that would not fit one frame', async () => {
+    const r = await rig();
+    r.messages.get('s1')!.push(msg('big', 's1', '2026-01-01T00:09:00.000Z', { content: '€'.repeat(40_000) }));
+    const phone = new FakePhone();
+    await phone.ready(r);
+    phone.send({ t: 'sync.request', requestId: 'b', cursor: null, sessionId: 's1' });
+    const got: Array<{ id: string; truncated?: boolean; content: string }> = [];
+    for (;;) {
+      const batch = await phone.next('sync.batch', (f) => f.requestId === 'b');
+      got.push(...batch.messages);
+      if (!batch.more) break;
+      phone.send({ t: 'sync.request', requestId: 'b', cursor: batch.cursor, sessionId: 's1' });
+    }
+    const big = got.find((m) => m.id === 'big')!;
+    expect(big.truncated).toBe(true);
+    expect(big.content.length).toBeLessThan(40_000);
+  });
+
+  it('pushes live updates and streaming text to a connected phone', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    const added = msg('live1', 's1', new Date().toISOString(), { content: 'Hello there' });
+    r.chat({ type: 'text-delta', sessionId: 's1', messageId: 'live1', delta: 'Hel' });
+    expect(await phone.next('stream.delta')).toMatchObject({ sessionId: 's1', messageId: 'live1', delta: 'Hel' });
+    r.chat({ type: 'message-added', sessionId: 's1', message: added });
+    const batch = await phone.next('sync.batch', (f) => f.requestId === null);
+    expect(batch.messages).toEqual([expect.objectContaining({ id: 'live1', content: 'Hello there' })]);
+    expect(batch.sessions.map((s) => s.id)).toEqual(['s1']);
+    r.chat({ type: 'message-removed', sessionId: 's1', messageId: 'live1' });
+    expect((await phone.next('sync.batch', (f) => f.requestId === null)).removedMessageIds).toEqual(['live1']);
+  });
+
+  it('serves an avatar in chunks', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    phone.send({ t: 'blob.request', id: 'avatar:p/velvet' });
+    const asm = new BlobAssembler();
+    let out: Uint8Array | null = null;
+    while (!out) out = asm.add(await phone.next('blob.chunk'));
+    expect(out).toEqual(AVATAR);
+    phone.send({ t: 'blob.request', id: 'avatar:nobody' });
+    expect((await phone.next('blob.chunk')).error?.code).toBe('NOT_FOUND');
+  });
+});
+
+describe('send', () => {
+  it('goes into the chat with via companion, raises message-received, and drops repeats', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    const frame = phone.send({ t: 'send', sessionId: 's1', clientMessageId: 'c1', text: 'from the phone' });
+    await until(() => r.sent.length === 1);
+    expect(r.sent[0]).toEqual({ sessionId: 's1', text: 'from the phone', via: { kind: 'companion', channel: 'Pixel 9' } });
+    expect(r.emitted.find((e) => e.name === 'message-received')).toMatchObject({ data: { characterRef: 'p/velvet', channel: 'Pixel 9', kind: 'companion', text: 'from the phone', photos: [] } });
+    expect((await phone.next('ack')).ack).toBe(frame.seq);
+
+    // The same frame again (lost ack): acked, not delivered.
+    phone.sendRaw(frame);
+    expect((await phone.next('ack')).ack).toBe(frame.seq);
+    // The same message under a new seq (the phone lost its outbox): dropped by clientMessageId.
+    phone.send({ t: 'send', sessionId: 's1', clientMessageId: 'c1', text: 'from the phone' });
+    await phone.next('ack');
+    expect(r.sent).toHaveLength(1);
+  });
+});
+
+describe('reliable events', () => {
+  it('delivers an event once across a dropped connection and a desktop restart', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    // The phone presses Stop and loses the connection before the ack.
+    phone.send({ t: 'event', id: 'e1', name: 'safe-stop', data: { source: 'tile' }, at: Date.parse('2026-01-01T12:00:00Z') });
+    phone.terminate();
+    await until(() => r.stops.length === 1);
+    expect(r.stops[0]).toEqual({ at: '2026-01-01T12:00:00.000Z', source: 'tile', device: 'Pixel 9' });
+    expect(phone.outbox.pendingCount).toBe(1);
+
+    // The desktop restarts; the phone reconnects and replays its outbox after welcome.
+    await r.restart();
+    await phone.reconnect(r);
+    for (const f of phone.outbox.replay()) phone.sendRaw(f);
+    // An event that happened while offline is delivered now.
+    phone.send({ t: 'event', id: 'e2', name: 'presence', data: { foreground: true, chatVisible: 's1', screenOn: true }, at: Date.now() });
+    await until(() => phone.outbox.pendingCount === 0);
+    expect(r.stops).toHaveLength(1);
+    expect(r.gw.presenceDevices('s1')[0]).toMatchObject({ online: true, chatVisible: true, foreground: true });
+
+    // Same id under a new seq (lost outbox): still not delivered twice.
+    phone.send({ t: 'event', id: 'e1', name: 'safe-stop', data: { source: 'tile' }, at: Date.now() });
+    await until(() => phone.outbox.pendingCount === 0);
+    expect(r.stops).toHaveLength(1);
+  });
+
+  it('keeps the outbox state on disk, 0600', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    phone.send({ t: 'event', id: 'e1', name: 'button', data: { messageId: 'm2', buttonId: 'yes' }, at: Date.now() });
+    await until(() => r.emitted.some((e) => e.name === 'message-button'));
+    expect(r.emitted.find((e) => e.name === 'message-button')).toMatchObject({ data: { characterRef: 'p/velvet', channel: 'Pixel 9', kind: 'companion', id: 'yes', messageId: 'm2' } });
+    const file = path.join(r.dir, 'state', 'dev-Pixel9.json');
+    await until(() => fs.existsSync(file) && (JSON.parse(fs.readFileSync(file, 'utf8')).outbox as OutboxState).lastReceived > 0);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expect((JSON.parse(fs.readFileSync(file, 'utf8')).outbox as OutboxState).recentEventIds).toEqual(['e1']);
+  });
+});
+
+describe('calls', () => {
+  it('fails fast for an offline phone, with lastSeen', async () => {
+    const r = await rig();
+    await expect(r.gw.notify('phone', { characterRef: 'p/velvet', title: 'Hi', body: 'x' })).rejects.toMatchObject({ code: 'CAPABILITY_FAILED', details: { reason: 'no-device' } });
+    const phone = new FakePhone();
+    await phone.ready(r);
+    phone.terminate();
+    await until(() => r.gw.presenceDevices().every((d) => !d.online));
+    const err = (await r.gw.notify('phone', { characterRef: 'p/velvet', title: 'Hi', body: 'x' }).catch((e: unknown) => e)) as RpError;
+    expect(err).toBeInstanceOf(RpError);
+    expect(err.code).toBe('CAPABILITY_FAILED');
+    expect(err.details).toMatchObject({ reason: 'device-offline' });
+    expect(typeof (err.details as { lastSeen: unknown }).lastSeen).toBe('string');
+  });
+
+  it('shows a notification with notifications.show and turns a tap into notify-action by phone', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    const shown = r.gw.notify('phone', { characterRef: 'p/velvet', title: 'Velvet', body: 'Done?', actions: [{ id: 'yes', label: 'Yes' }] });
+    const call = await phone.next('call');
+    expect(call).toMatchObject({ ability: 'notifications', method: 'show', args: { title: 'Velvet', body: 'Done?', characterRef: 'p/velvet', actions: [{ id: 'yes', label: 'Yes' }] } });
+    const notificationId = call.args.id as string;
+    phone.send({ t: 'result', id: call.id, ok: true, value: { shown: true } });
+    expect(await shown).toEqual({ notificationId, device: 'Pixel 9', actions: true });
+
+    phone.send({ t: 'event', id: 'tap1', name: 'notify-action', data: { notificationId, actionId: 'yes' }, at: Date.now() });
+    await until(() => r.emitted.some((e) => e.name === 'notify-action'));
+    expect(r.emitted.find((e) => e.name === 'notify-action')!.data).toEqual({ characterRef: 'p/velvet', id: 'yes', label: 'Yes', notificationId, by: 'phone', device: 'Pixel 9' });
+  });
+
+  it('passes on the phone\'s error and refuses an ability that is switched off', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    const p = r.gw.call('phone', 'notifications', 'show', { id: 'x', title: 't', body: '', characterRef: 'p/velvet' });
+    const call = await phone.next('call');
+    phone.send({ t: 'result', id: call.id, ok: false, error: { code: 'CAPABILITY_FAILED', message: 'driving', details: { reason: 'driving' } } });
+    await expect(p).rejects.toMatchObject({ code: 'CAPABILITY_FAILED', details: { reason: 'driving' } });
+    await expect(r.gw.call('phone', 'camera', 'capture', {})).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  });
+});
+
+describe('presence and routing', () => {
+  it('reports presence.devices and which phone replies can reach', async () => {
+    const r = await rig();
+    expect(r.gw.presenceDevices()).toEqual([]);
+    expect(r.gw.reachableDevice()).toBeUndefined();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    phone.send({ t: 'presence', foreground: true, chatVisible: 's1', screenOn: true, battery: { level: 0.8, charging: true } });
+    await until(() => r.gw.chatVisible('s1'));
+    expect(r.gw.chatVisible('s2')).toBe(false);
+    expect(r.gw.presenceDevices('s2')).toEqual([
+      { id: 'dev-Pixel9', kind: 'phone', name: 'Pixel 9', online: true, lastSeen: expect.any(String), chatVisible: false, foreground: true, battery: { level: 0.8, charging: true } },
+    ]);
+    expect(r.gw.reachableDevice()?.name).toBe('Pixel 9');
+
+    phone.terminate();
+    await until(() => r.gw.presenceDevices().every((d) => !d.online));
+    expect(r.gw.presenceDevices('s1')[0]).toMatchObject({ online: false, chatVisible: null, foreground: null });
+    // Just dropped off: still the place to send replies (it syncs when back).
+    expect(r.gw.reachableDevice()?.name).toBe('Pixel 9');
+    const later = Date.now() + 3 * 60_000;
+    r.deps.now = () => later;
+    expect(r.gw.reachableDevice()).toBeUndefined();
+  });
+});
+
+describe('endpoints', () => {
+  it('binds to the tailnet, adds loopback for a tunnel, and turns base URLs into wss endpoints', () => {
+    expect(bindHosts(null, '')).toEqual(['127.0.0.1']);
+    expect(bindHosts('100.101.102.103', '')).toEqual(['100.101.102.103']);
+    expect(bindHosts('100.101.102.103', 'https://x.example')).toEqual(['100.101.102.103', '127.0.0.1']);
+    expect(tunnelEndpoint('https://desk.example.ts.net/')).toBe('wss://desk.example.ts.net/companion');
+    expect(tunnelEndpoint('https://abc.ngrok.app/base')).toBe('wss://abc.ngrok.app/base/companion');
+    expect(tunnelEndpoint('http://insecure.example')).toBeUndefined();
+    expect(tunnelEndpoint('')).toBeUndefined();
+  });
+
+  it('advertises the tailnet first and the tunnel second', async () => {
+    const r = await rig();
+    r.deps.tailscaleIp = async () => '100.100.1.2';
+    r.deps.settings = async () => ({ companion: { enabled: true, port: 0, publicUrl: '', pairingExpiryDays: 30 }, callbackBaseUrl: 'https://cb.example' });
+    await r.gw.refresh();
+    expect(await r.gw.endpoints()).toEqual([`ws://100.100.1.2:${r.gw.listeningPort}`, 'wss://cb.example/companion']);
+  });
+});

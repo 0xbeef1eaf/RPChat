@@ -30,6 +30,8 @@ export type { Logger, Clock, EngineEvents, EngineEmitter, BehaviourHooks, Behavi
 export { AuditService } from './services/audit.js';
 export { ChatService } from './services/chat.js';
 export type { ChatServiceOptions, ReplyChannel, TurnExtras } from './services/chat.js';
+export { HushService, HUSH_MS } from './services/hush.js';
+export type { HushState } from './services/hush.js';
 export { PackService } from './services/packs.js';
 export type { InstallHookRunner } from './services/packs.js';
 export { PermissionService } from './services/permissions.js';

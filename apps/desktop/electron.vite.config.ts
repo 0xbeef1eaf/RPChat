@@ -7,7 +7,7 @@ import { defineConfig, externalizeDepsPlugin } from 'electron-vite';
  * ESM sources that Electron's Node cannot resolve through pnpm's layout).
  * Packages that ship wasm/native binaries stay external.
  */
-const WORKSPACE_PACKAGES = ['@rp/shared', '@rp/sdk', '@rp/pack', '@rp/llm', '@rp/sandbox', '@rp/core'];
+const WORKSPACE_PACKAGES = ['@rp/shared', '@rp/sdk', '@rp/pack', '@rp/llm', '@rp/sandbox', '@rp/core', '@rp/companion-protocol'];
 const ALWAYS_EXTERNAL = ['electron', 'quickjs-emscripten', 'esbuild'];
 
 /**

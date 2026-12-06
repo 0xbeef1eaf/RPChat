@@ -216,6 +216,49 @@ Avatars (and later photos) are fetched in chunks:
 3. After a reconnect, the phone asks again from the bytes it already has (`offset`).
 4. On failure, the desktop sends one chunk with `error`, empty `data` and `last: true`.
 
+## Abilities (M1)
+
+A `call` names an `ability` and a `method`. The phone lists the abilities the user switched on in
+`hello.abilities`. A call to an ability that is not listed fails on the desktop with
+`PERMISSION_DENIED`, and is never sent.
+
+### `notifications.show`
+
+Shows a notification for a character. The desktop sends it for `sdk.ui.notify(..., { device: "phone" })`.
+
+`args`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string (UUID) | The notification id. A tap on an action comes back with it. |
+| `title` | string, 1–100 chars | Usually the character's name. |
+| `body` | string, 0–300 chars | The text. May be empty. |
+| `characterRef` | string | `<packId>/<characterId>`. The phone uses the character's default avatar (the `avatar` blob from `welcome`) as the icon. |
+| `actions` | `[{ id, label }]`, 1–3, optional | Buttons. `id` matches `^[A-Za-z0-9_.:-]{1,48}$` (never `default`); `label` is at most 32 chars. |
+
+- Mark it sensitive, so the phone's own lock screen setting decides what is shown (design §6.4).
+  Do not hide or change the text.
+- Answer with `result` `{ ok: true, value: { shown: true } }` once it is shown. Any `value` is accepted.
+- Refuse with `result` `{ ok: false, error }`, e.g. `PERMISSION_DENIED` when notifications are off
+  in the OS, or `CAPABILITY_FAILED` with `details.reason`.
+- A tap on an action sends the reliable `event` `notify-action`
+  `{ notificationId: <id>, actionId: <action id> }`. A tap on the notification itself opens the app;
+  it sends no event.
+- The desktop waits 15 s for the `result` (`call.timeoutMs`), then fails the call with
+  `SANDBOX_TIMEOUT`.
+
+### Events the desktop acts on
+
+| `event` | What the desktop does |
+|---|---|
+| `button` | Raises `message-button` `{ characterRef, channel: <device name>, kind: "companion", id: buttonId, label: buttonId, messageId }` for the message's character. |
+| `notify-action` | Raises `notify-action` `{ characterRef, id: actionId, label, notificationId, by: "phone", device }`. Unknown notification ids are dropped. |
+| `safe-stop` | Stops every toy and all media, hushes every character for 15 minutes, and raises `safe-stop` `{ by: "phone", at, source, device }` for every character. |
+| `presence` | Updates the device's presence, unless a newer one already arrived. |
+
+`send` raises `message-received` `{ characterRef, channel: <device name>, kind: "companion", text, photos: [] }`
+and goes into the chat with `via: { kind: "companion", channel: <device name> }`.
+
 ## Error codes
 
 `result.error.code` and `blob.chunk.error.code` use the desktop's error codes:

@@ -1,6 +1,8 @@
 # Phone companion (round 3 design)
 
-Status: **design, not built**. Covers requests 35 (the companion), 36 (character threads) and 37
+Status: **M1 desktop side built** (the gateway, pairing, chat sync, routing, `presence.devices`,
+notifications on the phone, `safe-stop`; see "What M1 built" at the end). The rest is design. Covers
+requests 35 (the companion), 36 (character threads) and 37
 (`sdk.todo`) from the Velvet pack's `docs/sandbox-requests.md`. Round 2 (PRs #144–#151) shaped
 its APIs so this can be added without changing pack code; the "Round 2 hooks" section lists where.
 
@@ -448,3 +450,27 @@ Answered by the Velvet pack (2026-12-06) and folded in above:
 - driving detection (§6.4);
 - the week grid (§7.2);
 - the milestone order (§9.3).
+
+## What M1 built (desktop)
+
+- **Gateway** (`apps/desktop/src/main/companion/`): its own server on the Tailscale address or
+  127.0.0.1 (port 47841), only while Settings → Companion is on. The callback server's tunnel reaches
+  it on `/companion`.
+- **Pairing**: QR code with a 10-minute, one-use code; proof checked on message 1; the user confirms
+  "Pair <device>?"; revoked keys get `bye: revoked`. Devices in `userData/companion/devices.json`
+  (0600), forgotten after `pairingExpiryDays` (30) unused.
+- **Sessions**: an outbox per device, persisted; `ack` after 250 ms, ping every 30 s, closed after
+  90 s of silence. `welcome` lists every character with an avatar blob id (`avatar:<ref>`), served
+  with `blob.request`.
+- **Chat**: `sync.request` paged by cursor (every character's sessions); live `sync.batch` and
+  `stream.delta`; `send` into the chat with `via: { kind: 'companion' }`, deduped.
+- **Routing**: `ReplyChannel` prefers a reachable phone over Telegram; a chat open on a phone counts
+  as seen.
+- **Abilities**: `notifications.show` (`sdk.ui.notify(..., { device: "phone" })`), with
+  `notify-action` taps (`by: 'phone'`) and `button` taps (`message-button`, `kind: 'companion'`).
+- **Stop**: `safe-stop` stops toys and media, raises `safe-stop` for every character and starts the
+  15-minute hush in core (`HushService`).
+
+Not in M1 yet: push (APNs/FCM, §4), voice messages and photos from the phone, buttons kept on chat
+messages (a phone `button` tap uses the button id as its label), and the other abilities of §6.
+

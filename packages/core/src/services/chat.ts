@@ -8,6 +8,7 @@ import type { BehaviourRunner } from '../behaviours.js';
 import { ESTIMATED_SYSTEM_TOKENS, MIN_TRANSCRIPT_BUDGET, PromptBuilder, SELF_WAKE_PREFIX } from '../prompt.js';
 import type { AuditService } from './audit.js';
 import type { HistoryService } from './history.js';
+import type { HushService } from './hush.js';
 import type { PackService } from './packs.js';
 import { promptSelection, selectionOptions } from './permissions.js';
 import type { PermissionService } from './permissions.js';
@@ -51,6 +52,8 @@ export interface ChatServiceOptions {
   library?: Pick<LibraryService, 'preludeFor' | 'functions'>;
   /** The host's messaging side: where a self-wake's reply goes when it asked for `replyTo` other than the chat. */
   replies?: ReplyChannel;
+  /** The quiet window after Stop (`safe-stop`): wakes are paused, one high-priority wake per character allowed. */
+  hush?: Pick<HushService, 'allowWake' | 'state'>;
 }
 
 /**
@@ -60,10 +63,17 @@ export interface ChatServiceOptions {
 export interface ReplyChannel {
   /** The character's own thread, or undefined when it has none (the reply then stays in the chat). */
   channelFor(characterRef: string): Promise<MessageVia | undefined>;
-  /** Whether the user can see the chat right now, for `replyTo: "auto"`; null when the host cannot tell. */
-  chatVisible(): Promise<boolean | null> | boolean | null;
-  /** Send the reply's messages to the thread, in order; resolves whether they were accepted. */
-  deliver(characterRef: string, texts: string[]): Promise<boolean>;
+  /**
+   * Whether the user can see the chat right now, for `replyTo: "auto"`; null when the host cannot
+   * tell. Given the session, a host with several screens (the phone companion) answers for that
+   * session's chat on any of them.
+   */
+  chatVisible(session?: { sessionId: string; characterRef: string }): Promise<boolean | null> | boolean | null;
+  /**
+   * Send the reply's messages to the thread, in order; resolves whether they were accepted. `via`
+   * is the channel `channelFor` named for this turn.
+   */
+  deliver(characterRef: string, texts: string[], via?: MessageVia): Promise<boolean>;
 }
 
 /** What one turn carries besides the transcript: notes from `onUserMessage` and where its reply goes. */
@@ -448,12 +458,18 @@ export class ChatService {
     const { autonomy } = await this.o.settings.get();
     const scope = `session:${session.id}`;
     const { stamps, consecutive } = await this.wakeUsage(session.id);
-    const reason =
+    let reason =
       stamps.length >= capOf(autonomy.maxSelfWakesPerHour)
         ? `per-hour limit (${autonomy.maxSelfWakesPerHour}) reached`
         : priority !== 'high' && consecutive >= capOf(autonomy.maxConsecutiveSelfWakes)
           ? `consecutive limit (${autonomy.maxConsecutiveSelfWakes}) reached`
           : undefined;
+    // Checked after the limits, so a wake those drop does not use up the one high wake of a hush.
+    const hushed = reason === undefined && this.o.hush !== undefined && !this.o.hush.allowWake(session.characterRef, priority);
+    if (hushed) {
+      const until = this.o.hush!.state()?.until;
+      reason = `paused after Stop (safe-stop)${until ? ` until ${until}` : ''}`;
+    }
     if (reason) {
       this.o.logger.warn(`[chat] self-wake dropped in session ${session.id}: ${reason}`);
       await this.o.audit?.record({
@@ -465,7 +481,7 @@ export class ChatService {
         outcome: 'denied',
         error: { code: 'PERMISSION_DENIED', message: `Self-wake dropped: ${reason}` },
       });
-      this.o.emitter.emit('chat', { type: 'status', sessionId: session.id, text: 'paused: autonomy limit reached' });
+      this.o.emitter.emit('chat', { type: 'status', sessionId: session.id, text: hushed ? 'paused: quiet after Stop' : 'paused: autonomy limit reached' });
       return false;
     }
     stamps.push(this.o.now().toISOString());
@@ -678,6 +694,7 @@ export class ChatService {
     if (!out.localTime) out.localTime = now.toLocaleTimeString(this.o.locale, { hour: '2-digit', minute: '2-digit', hour12: false });
     if (!out.dayPart) out.dayPart = dayPartOf(now.getHours());
     if (!out.at) out.at = now.toISOString();
+    if (!Array.isArray(out.devices)) out.devices = [];
     return out;
   }
 
@@ -843,7 +860,7 @@ export class ChatService {
     if (replyTo === 'auto') {
       let visible: boolean | null = null;
       try {
-        visible = await replies.chatVisible();
+        visible = await replies.chatVisible({ sessionId: session.id, characterRef: session.characterRef });
       } catch (err) {
         this.o.logger.warn('[chat] chat visibility check failed', err);
       }
@@ -860,7 +877,7 @@ export class ChatService {
     if (said.length === 0) return;
     let ok = false;
     try {
-      ok = await this.o.replies!.deliver(session.characterRef, said.map((m) => (m.kind === 'emote' ? `_${m.content.trim()}_` : m.content.trim())));
+      ok = await this.o.replies!.deliver(session.characterRef, said.map((m) => (m.kind === 'emote' ? `_${m.content.trim()}_` : m.content.trim())), via);
     } catch (err) {
       this.o.logger.warn(`[chat] sending a reply to "${via.channel}" failed`, err);
     }

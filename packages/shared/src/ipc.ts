@@ -15,6 +15,7 @@ import type { BrowserBlock, BrowserBridgeStatus, BrowserExtensionUpdate } from '
 import type { UpdatePackaging, UpdateStatus } from './updates.js';
 import type { SandboxRunRequest, SandboxRunResult } from './sandbox.js';
 import type { WebCallbackStatus } from './web-callbacks.js';
+import type { CompanionPairing, CompanionStatus } from './companion.js';
 
 export type Unsubscribe = () => void;
 
@@ -224,6 +225,17 @@ export interface IpcApi {
     snapshot(): Promise<PresenceSnapshot>;
     /** The characters' own calendars (`sdk.calendar.create`), with the URL and file to subscribe to. */
     ownCalendars(): Promise<OwnCalendarInfo[]>;
+  };
+  /** Settings → Companion: the phone app's gateway, pairing and paired devices. */
+  companion: {
+    /** Whether the gateway runs, where, what it advertises, and the paired phones. */
+    status(): Promise<CompanionStatus>;
+    /** A fresh one-time pairing code (10 minutes, one use) as QR text. Starts the gateway's server when it is enabled. */
+    pair(): Promise<CompanionPairing>;
+    /** Drop the open pairing code (the dialog was closed). */
+    cancelPairing(): Promise<void>;
+    /** Revoke a paired phone: its key is refused from now on and a live connection is closed. */
+    revoke(deviceId: string): Promise<CompanionStatus>;
   };
   /** Settings → Toys (`sdk.toys`, Intiface). */
   toys: {

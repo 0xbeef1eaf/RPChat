@@ -32,8 +32,26 @@ export interface PresenceSnapshot {
   cameraInUseBy: string | null;
   /** Milliseconds since the user's last chat message in this session (null if none). */
   sinceLastMessageMs: number | null;
+  /** Paired companion devices (the phone app) and what they report. Empty when none is paired. */
+  devices: PresenceDevice[];
   localTime: string;
   dayPart: 'night' | 'early-morning' | 'morning' | 'afternoon' | 'evening' | 'late-evening';
+}
+
+/** One paired companion device, as `PresenceSnapshot.devices` lists it. */
+export interface PresenceDevice {
+  id: string;
+  kind: 'phone';
+  name: string;
+  /** Connected to the desktop right now. */
+  online: boolean;
+  /** When it was last connected (ISO), or null when never since pairing. */
+  lastSeen: string | null;
+  /** A chat screen of this session is open and in the foreground on the device; null when unknown (offline). */
+  chatVisible: boolean | null;
+  /** The companion app is in the foreground; null when unknown. */
+  foreground: boolean | null;
+  battery?: { level: number; charging: boolean };
 }
 
 export interface NowPlaying {
@@ -102,8 +120,8 @@ export type HostEventName =
   | 'message-received'   // data: { characterRef, channel, kind, text, photos: Array<{ path, mime, bytes, asFile, caption? }>, location?: { lat, lon, accuracyM?, live } }  (path relative to the character's home; the coordinates are never in the chat text, which says "[location shared]")  the user wrote in this character's own messaging thread (a Telegram reply); it also arrives in the chat as a user message and the reply goes back to the thread
   | 'voice-heard'        // data: { characterRef, id, heard, hits: Array<{ phrase, count }>, text }  a background sdk.voice.listenFor heard one of its phrases
   | 'app-started'        // data: { downSince: string | null, downMs: number | null }  the app (re)started; downSince is when it was last seen running (null the first time)
-  | 'message-button'     // data: { characterRef, channel, kind, id, label, messageId }  the user tapped a button under one of this character's messages (sdk.messaging buttons) in its own Telegram thread; no model turn
-  | 'notify-action'      // data: { characterRef, id, label, notificationId }  the user clicked an action button on a notification this character showed (sdk.ui.notify actions)
+  | 'message-button'     // data: { characterRef, channel, kind, id, label, messageId }  the user tapped a button under one of this character's messages (sdk.messaging buttons) in its own Telegram thread, or under a chat message on the companion phone (kind 'companion'); no model turn
+  | 'notify-action'      // data: { characterRef, id, label, notificationId, by?: 'phone', device? }  the user clicked an action button on a notification this character showed (sdk.ui.notify actions); by: 'phone' when it was shown on the companion phone
   | 'tray-action'        // data: { characterRef, id, label }  the user picked one of this character's items in the tray menu (sdk.ui.tray.setMenu)
   | 'vt-changed'         // data: { vt, previous, ourVt, ours }  the user switched virtual terminal (ctrl+alt+F<n>); `ours` is whether rpchat's VT is the one in front now (Linux)
   | 'call-started'       // data: { apps, mic, camera }  another app started using the microphone or camera
@@ -114,7 +132,8 @@ export type HostEventName =
   | 'camera-ended'      // data: { app, durationMs? }   the camera is free again
   | 'web-callback'       // data: { characterRef, id, method, path, query, headers, body }  something on the internet called the URL from sdk.web.callbackUrl(id); only that character gets it
   | 'toy-connected'      // data: { server, devices: Array<{ id, name, features }> }  rpchat connected to the Intiface server (sdk.toys)
-  | 'toy-disconnected';  // data: { reason }  the connection to the Intiface server was lost or closed; running patterns were stopped
+  | 'toy-disconnected'   // data: { reason }  the connection to the Intiface server was lost or closed; running patterns were stopped
+  | 'safe-stop';         // data: { by: 'phone', at, source?, device? }  the user pressed Stop (the phone companion); toys and media were stopped and every character is quiet for 15 minutes (one high-priority wake allowed); every character gets it
 
 /** Subscribable event names: host events plus character-raised `custom:<name>` events. */
 export type EventName = HostEventName | `custom:${string}`;

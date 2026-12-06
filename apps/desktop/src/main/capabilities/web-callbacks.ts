@@ -17,6 +17,7 @@ import * as fs from 'node:fs/promises';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import * as path from 'node:path';
+import type { Duplex } from 'node:stream';
 import type { ActionContext, HostEvent, Json, WebCallbackInfo, WebCallbackMethod, WebCallbackStatus } from '@rp/shared';
 import { RpError, WEB_CALLBACK_ID_PATTERN, WEB_CALLBACK_MAX_BODY_BYTES, WEB_CALLBACK_METHODS, WEB_CALLBACK_RATE_PER_MINUTE, WEB_CALLBACKS_PER_CHARACTER } from '@rp/shared';
 import type { Logger } from '@rp/core';
@@ -315,9 +316,14 @@ export interface CallbackServerOptions {
   maxBodyBytes?: number;
   limiter?: RateLimiter;
   logger?: Pick<Logger, 'warn' | 'info'>;
+  /**
+   * A WebSocket upgrade (the phone companion's `/companion`, reached through the same tunnel).
+   * True when taken; anything else is refused.
+   */
+  onUpgrade?: (req: http.IncomingMessage, socket: Duplex, head: Buffer) => boolean;
 }
 
-/** The inbound server: 127.0.0.1 only, `/cb/<token>` only. */
+/** The inbound server: 127.0.0.1 only, `/cb/<token>` only (and `/companion` upgrades for the gateway). */
 export class CallbackServer {
   private server: http.Server | undefined;
   readonly limiter: RateLimiter;
@@ -345,6 +351,9 @@ export class CallbackServer {
     server.requestTimeout = 15_000;
     server.headersTimeout = 10_000;
     server.maxHeadersCount = 100;
+    server.on('upgrade', (req, socket, head) => {
+      if (!this.o.onUpgrade?.(req, socket, head)) socket.destroy();
+    });
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(port, '127.0.0.1', () => {
@@ -594,6 +603,9 @@ export class WebCallbacks {
   private readonly server: CallbackServer;
   private readonly tunnel: Pick<QuickTunnel, 'start' | 'stop' | 'url'>;
   private lastError: string | undefined;
+  private upgrade: CallbackServerOptions['onUpgrade'];
+  /** The companion gateway uses this server's tunnel: keep listening with no callbacks stored. */
+  private held = false;
 
   constructor(private readonly deps: WebCallbacksDeps) {
     this.tunnel = deps.tunnel ?? new QuickTunnel({ ...(deps.logger ? { logger: deps.logger } : {}) });
@@ -602,7 +614,23 @@ export class WebCallbacks {
       onRequest: (r) => this.deliver(r),
       ...(deps.limiter ? { limiter: deps.limiter } : {}),
       ...(deps.logger ? { logger: deps.logger } : {}),
+      onUpgrade: (req, socket, head) => this.upgrade?.(req, socket, head) ?? false,
     });
+  }
+
+  /** Who takes WebSocket upgrades on this server (the companion gateway's `/companion`). */
+  setUpgradeHandler(handler: CallbackServerOptions['onUpgrade']): void {
+    this.upgrade = handler;
+  }
+
+  /**
+   * Keep the server listening for the companion gateway (its endpoint is `<base>/companion`
+   * through this tunnel), or let it stop again once no callback needs it.
+   */
+  async holdOpen(on: boolean): Promise<void> {
+    this.held = on;
+    if (on) await this.ensureServer().catch((err: unknown) => this.deps.logger?.warn('[web-callbacks] the callback server could not start for the companion', err));
+    else await this.stopWhenIdle();
   }
 
   get port(): number | null {
@@ -763,7 +791,7 @@ export class WebCallbacks {
 
   /** No callbacks left: stop listening and stop the tunnel. */
   private async stopWhenIdle(): Promise<void> {
-    if ((await this.deps.store.all()).length > 0) return;
+    if (this.held || (await this.deps.store.all()).length > 0) return;
     this.tunnel.stop();
     await this.server.close();
   }

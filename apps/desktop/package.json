@@ -15,6 +15,7 @@
     "build:extension": "node scripts/build-extension.mjs"
   },
   "dependencies": {
+    "@rp/companion-protocol": "workspace:*",
     "@rp/core": "workspace:*",
     "@rp/llm": "workspace:*",
     "@rp/pack": "workspace:*",

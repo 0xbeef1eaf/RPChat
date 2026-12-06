@@ -87,3 +87,38 @@ describe('ui.notify actions and tray.setMenu', () => {
     expect(set).toHaveBeenCalledWith('com.x.p/luna', 'Luna', [{ id: 'stop', label: 'I need to stop', enabled: true }, { id: 'task', label: 'Give me a task', enabled: false }]);
   });
 });
+
+describe('ui.notify on the phone and after Stop', () => {
+  it('sends { device: "phone" } to the companion with the character and actions', async () => {
+    const shown: Array<{ title: string; body: string; urgency: NotificationUrgency }> = [];
+    const phoneNotify = vi.fn(async () => ({ notificationId: 'n1', device: 'Pixel 9', actions: true }));
+    const ui = new UiHandler({ prompts: new PendingPrompts({ fallback: null }), deliver: () => false, characterName: () => 'Luna', logger, notify: (title, body, urgency) => shown.push({ title, body, urgency }), phoneNotify });
+    expect(await ui.invoke('notify', ['Luna', 'Done?', { device: 'phone', actions: [{ id: 'yes', label: 'Yes' }] }], ctx)).toEqual({ notificationId: 'n1', actions: true, device: 'Pixel 9' });
+    expect(phoneNotify).toHaveBeenCalledWith('phone', { characterRef: 'com.x.p/luna', title: 'Luna', body: 'Done?', actions: [{ id: 'yes', label: 'Yes' }] });
+    expect(shown).toEqual([]);
+    // device: "desktop" is the desktop.
+    await ui.invoke('notify', ['Luna', 'here', { device: 'desktop' }], ctx);
+    expect(shown).toHaveLength(1);
+    await expect(ui.invoke('notify', ['Luna', 'x', { device: 42 }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  });
+
+  it('passes on device-offline', async () => {
+    const offline = Object.assign(new Error('Pixel 9 is offline'), { code: 'CAPABILITY_FAILED', details: { reason: 'device-offline', lastSeen: '2026-01-01T00:00:00.000Z' } });
+    const ui = new UiHandler({ prompts: new PendingPrompts({ fallback: null }), deliver: () => false, characterName: () => 'Luna', logger, phoneNotify: async () => Promise.reject(offline) });
+    await expect(ui.invoke('notify', ['Luna', 'x', { device: 'phone' }], ctx)).rejects.toMatchObject({ details: { reason: 'device-offline' } });
+  });
+
+  it('shows nothing, on either device, while the character is hushed', async () => {
+    const shown: Array<{ title: string; body: string; urgency: NotificationUrgency }> = [];
+    const phoneNotify = vi.fn(async () => ({ notificationId: 'n1', device: 'Pixel 9', actions: false }));
+    let hushed = true;
+    const ui = new UiHandler({ prompts: new PendingPrompts({ fallback: null }), deliver: () => false, characterName: () => 'Luna', logger, notify: (title, body, urgency) => shown.push({ title, body, urgency }), phoneNotify, allowNotify: () => !hushed });
+    expect(await ui.invoke('notify', ['Luna', 'x'], ctx)).toMatchObject({ actions: false, hushed: true });
+    expect(await ui.invoke('notify', ['Luna', 'x', { device: 'phone' }], ctx)).toMatchObject({ hushed: true });
+    expect(shown).toEqual([]);
+    expect(phoneNotify).not.toHaveBeenCalled();
+    hushed = false;
+    await ui.invoke('notify', ['Luna', 'x'], ctx);
+    expect(shown).toHaveLength(1);
+  });
+});

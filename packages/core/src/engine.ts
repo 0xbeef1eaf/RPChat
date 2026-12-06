@@ -35,6 +35,7 @@ import { StateHandler, characterScope } from './handlers/state.js';
 import { TimersHandler } from './handlers/timers.js';
 import { AuditService } from './services/audit.js';
 import { ChatService } from './services/chat.js';
+import { HushService } from './services/hush.js';
 import type { ReplyChannel } from './services/chat.js';
 import { EventService } from './services/events.js';
 import { MoodService } from './services/mood.js';
@@ -134,6 +135,8 @@ export class Engine {
   readonly behaviours: BehaviourRunner;
   readonly actionLoop: ActionLoop;
   readonly chat: ChatService;
+  /** The quiet window after Stop (`safe-stop`): the host starts it, chat and `ui.notify` consult it. */
+  readonly hush: HushService;
   /** Ad-hoc scripts run by hand from the Sandbox tab (`IpcApi.sandbox`), as the character's own code would run. */
   readonly sandbox: SandboxService;
   /**
@@ -289,6 +292,7 @@ export class Engine {
       logger,
     });
 
+    this.hush = new HushService({ now });
     const chatOptions: ConstructorParameters<typeof ChatService>[0] = {
       storage: opts.storage,
       packs: this.packs,
@@ -309,6 +313,7 @@ export class Engine {
       mood: this.mood,
       routine: this.routine,
       library: this.library,
+      hush: this.hush,
     };
     if (opts.locale !== undefined) chatOptions.locale = opts.locale;
     if (opts.senses) chatOptions.senses = opts.senses;
