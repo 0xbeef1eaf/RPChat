@@ -80,13 +80,13 @@ flutter build apk --release         # signed with the debug key unless android/k
 
 Release APKs must always be signed with the same key, or Android refuses to install an update.
 
-- CI (`.github/workflows/companion.yml`) reads four repository secrets:
+- CI (`.github/workflows/companion.yml`) reads four repository secrets, **on pushes to main only**:
   `COMPANION_KEYSTORE_BASE64` (a PKCS12 keystore, base64), `COMPANION_KEYSTORE_PASSWORD`,
   `COMPANION_KEY_PASSWORD` and `COMPANION_KEY_ALIAS`.
 - It decodes the keystore to a temporary file and writes `android/key.properties` for the build,
   then deletes both. Neither is ever committed (`.gitignore` covers them).
 - `android/app/build.gradle.kts` signs release builds with `key.properties` when it exists, and
-  with the debug key when it does not (local builds, pull requests from forks).
+  with the debug key when it does not (local builds and every pull request, this repo's included).
 - CI checks the signature: a build that had the secrets but came out debug-signed fails.
 
 ## Releases

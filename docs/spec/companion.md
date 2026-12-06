@@ -388,8 +388,8 @@ Desktop work, independent of the phone, which then shows threads natively.
     - `COMPANION_KEYSTORE_PASSWORD` and `COMPANION_KEY_PASSWORD`;
     - `COMPANION_KEY_ALIAS` (`rpchat-companion`).
   - **Why it matters:** the same key must sign every release, or Android refuses to install the
-    update over the old app. Pull requests from forks get no secrets and build an unsigned debug
-    APK instead.
+    update over the old app. Pull requests, this repo's included, never get the secrets and build a
+    debug-signed APK instead; only pushes to main are release-signed.
 - **iOS:** the user's own Apple developer account, through TestFlight or direct install. APNs uses
   that account's key.
 - **Stores:** rules on adult and toy-control content make store listing unlikely; not planned.
