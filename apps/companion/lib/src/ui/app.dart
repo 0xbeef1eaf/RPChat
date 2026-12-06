@@ -1,0 +1,135 @@
+import 'dart:async';
+
+import 'package:local_auth/local_auth.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../core/companion.dart';
+import 'common.dart';
+import 'home_screen.dart';
+import 'pair_screen.dart';
+
+/// Locks the app again after this long in the background.
+const relockAfter = Duration(seconds: 30);
+
+class CompanionApp extends StatefulWidget {
+  const CompanionApp({super.key, required this.core, this.authenticate});
+  final Companion core;
+
+  /// Unlocks the app lock. Defaults to local_auth (biometrics or the phone's PIN).
+  final Future<bool> Function()? authenticate;
+
+  @override
+  State<CompanionApp> createState() => _CompanionAppState();
+}
+
+class _CompanionAppState extends State<CompanionApp> with WidgetsBindingObserver {
+  final _nav = GlobalKey<NavigatorState>();
+  StreamSubscription<String>? _open;
+  bool _locked = true;
+  bool _authing = false;
+  DateTime? _backgroundSince;
+
+  Companion get core => widget.core;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _open = core.openSessionRequests.listen(_openSession);
+    core.setForeground(WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(_open?.cancel());
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final fg = state == AppLifecycleState.resumed;
+    core.setForeground(fg);
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      _backgroundSince ??= DateTime.now();
+    } else if (fg) {
+      final since = _backgroundSince;
+      _backgroundSince = null;
+      if (since != null && DateTime.now().difference(since) > relockAfter && core.settings.appLock) {
+        setState(() => _locked = true);
+      }
+    }
+  }
+
+  void _openSession(String sessionId) {
+    final nav = _nav.currentState;
+    if (nav == null || !core.paired) return;
+    nav.popUntil((r) => r.isFirst);
+    openConversation(nav.context, sessionId);
+  }
+
+  Future<void> _unlock() async {
+    if (_authing) return;
+    _authing = true;
+    try {
+      final ok = await (widget.authenticate ??
+          () => LocalAuthentication().authenticate(localizedReason: 'Unlock Companion', persistAcrossBackgrounding: true))();
+      if (ok && mounted) setState(() => _locked = false);
+    } on Object {
+      // Stay locked.
+    } finally {
+      _authing = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return CompanionScope(
+      core: core,
+      child: MaterialApp(
+        title: 'Companion',
+        navigatorKey: _nav,
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(colorSchemeSeed: Colors.blueGrey, useMaterial3: true),
+        darkTheme: ThemeData(colorSchemeSeed: Colors.blueGrey, brightness: Brightness.dark, useMaterial3: true),
+        home: ListenableBuilder(
+          listenable: Listenable.merge([core, core.settings]),
+          builder: (context, _) {
+            if (!core.ready) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+            if (core.settings.appLock && _locked) return LockScreen(onUnlock: _unlock);
+            return core.paired ? const HomeScreen() : const PairScreen();
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class LockScreen extends StatefulWidget {
+  const LockScreen({super.key, required this.onUnlock});
+  final Future<void> Function() onUnlock;
+
+  @override
+  State<LockScreen> createState() => _LockScreenState();
+}
+
+class _LockScreenState extends State<LockScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => widget.onUnlock());
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        // Stop works without unlocking.
+        appBar: AppBar(actions: const [StopButton()]),
+        body: Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Icon(Icons.lock_outline, size: 48),
+            const SizedBox(height: 16),
+            FilledButton(key: const Key('unlock'), onPressed: widget.onUnlock, child: const Text('Unlock')),
+          ]),
+        ),
+      );
+}

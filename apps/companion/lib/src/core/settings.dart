@@ -1,0 +1,40 @@
+import 'package:flutter/foundation.dart';
+
+import '../store/store.dart';
+
+/// The app's own settings. Stored with the other documents.
+class Settings extends ChangeNotifier {
+  Settings(this._store);
+  final DocStore _store;
+
+  /// Keep the connection open in the background with a foreground service.
+  bool serviceEnabled = true;
+
+  /// Ask for a fingerprint, face or the phone's PIN when the app opens.
+  bool appLock = false;
+
+  /// Let the desktop show notifications on this phone (the `notifications` ability).
+  bool desktopNotifications = true;
+
+  Future<void> load() async {
+    final j = await _store.read('settings');
+    if (j is Map) {
+      serviceEnabled = j['serviceEnabled'] as bool? ?? true;
+      appLock = j['appLock'] as bool? ?? false;
+      desktopNotifications = j['desktopNotifications'] as bool? ?? true;
+    }
+    notifyListeners();
+  }
+
+  Future<void> update({bool? serviceEnabled, bool? appLock, bool? desktopNotifications}) async {
+    this.serviceEnabled = serviceEnabled ?? this.serviceEnabled;
+    this.appLock = appLock ?? this.appLock;
+    this.desktopNotifications = desktopNotifications ?? this.desktopNotifications;
+    await _store.write('settings', {
+      'serviceEnabled': this.serviceEnabled,
+      'appLock': this.appLock,
+      'desktopNotifications': this.desktopNotifications,
+    });
+    notifyListeners();
+  }
+}
