@@ -1,0 +1,35 @@
+{
+  "type": "send",
+  "valid": [
+    {
+      "t": "send",
+      "seq": 3,
+      "ack": 4,
+      "sessionId": "s-1",
+      "clientMessageId": "c-0001",
+      "text": "On my way home."
+    }
+  ],
+  "invalid": [
+    {
+      "why": "text is empty",
+      "frame": {
+        "t": "send",
+        "seq": 3,
+        "sessionId": "s-1",
+        "clientMessageId": "c-1",
+        "text": ""
+      }
+    },
+    {
+      "why": "seq is 0",
+      "frame": {
+        "t": "send",
+        "seq": 0,
+        "sessionId": "s-1",
+        "clientMessageId": "c-1",
+        "text": "x"
+      }
+    }
+  ]
+}

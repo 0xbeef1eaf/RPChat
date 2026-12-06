@@ -1,0 +1,20 @@
+{
+  "type": "pong",
+  "valid": [
+    {
+      "t": "pong",
+      "seq": 20,
+      "ack": 10,
+      "time": 1765044050000
+    }
+  ],
+  "invalid": [
+    {
+      "why": "time is missing",
+      "frame": {
+        "t": "pong",
+        "seq": 20
+      }
+    }
+  ]
+}

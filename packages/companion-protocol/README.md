@@ -1,0 +1,276 @@
+# @rp/companion-protocol
+
+The wire protocol between the desktop app and the phone companion (design: `docs/spec/companion.md`).
+
+The desktop gateway uses the TypeScript side. The Flutter app uses the Dart package in `dart/`.
+Both are generated from, or tested against, the same files, so they cannot drift apart.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `schema/*.json` | The JSON Schema. The single source of truth for every frame. |
+| `scripts/generate.ts` | Generates the TypeScript and Dart code from the schema. |
+| `src/generated/frames.ts` | Generated: TypeScript types, the frame table, validators. |
+| `src/validator.ts` | The small validator the generated code uses. |
+| `src/noise.ts` | Noise IK on `node:crypto`. |
+| `src/pairing.ts` | The QR payload and the pairing proof. |
+| `src/codec.ts` | Frames to bytes and back, size limits, blob chunks. |
+| `src/outbox.ts` | Reliable delivery: seq, ack, replay, dedupe. |
+| `dart/` | The Dart package `rpchat_companion_protocol`. |
+| `dart/lib/src/generated/frames.dart` | Generated: Dart classes with `fromJson` / `toJson`. |
+| `dart/lib/src/noise.dart`, `pairing.dart` | The same Noise IK and pairing proof in Dart. |
+| `fixtures/` | Shared test data. Both sides must pass it. |
+| `test/vectors/noise-ik.json` | The official Noise test vectors for this protocol. |
+
+## Transport
+
+- The phone opens a WebSocket to one of the endpoints in the QR code.
+- Every WebSocket message is **binary** and holds exactly one Noise message.
+- The first message goes phone to desktop (Noise message 1). The second goes back (message 2).
+- After that, every message is one encrypted frame.
+- A frame is UTF-8 JSON. It must match the schema.
+
+The tunnel or tailnet only ever sees ciphertext, even over plain `ws://`.
+
+## Handshake
+
+The protocol is `Noise_IK_25519_ChaChaPoly_SHA256`, with the prologue `rpchat-companion/1`.
+
+- The phone is the **initiator**. It knows the desktop's static key from the QR code.
+- The desktop is the **responder**. It learns the phone's static key from message 1.
+- Each connection uses fresh ephemeral keys.
+- Message 2 has an empty payload.
+
+After message 2, each side has two cipher states: one to send and one to receive. Each has its own
+nonce counter, starting at 0. A failed decrypt does not move the counter. Any decrypt failure ends
+the connection.
+
+### Payload of message 1
+
+- **Ordinary connection:** empty. The desktop looks up the phone's static key in its device list.
+- **Pairing:** `{"pair":"<proof>"}` as UTF-8 JSON (see below).
+
+The desktop's checks after message 1:
+
+1. Is the phone's static key a paired device? If so, accept.
+2. If not, is there a pairing proof, and is it valid for a live code? Then continue with pairing.
+3. Otherwise, close the socket with code 4001.
+
+## Pairing
+
+### The QR code
+
+The QR code holds this JSON (`schema/pairing.json#/$defs/QrPayload`):
+
+```json
+{ "v": 1, "endpoints": ["ws://desk.tailnet-1234.ts.net:47841"], "code": "<22 chars>",
+  "desktop": "<43 chars>", "name": "Desk" }
+```
+
+- `code` is 16 random bytes in base64url, without padding.
+- `desktop` is the desktop's static X25519 public key in base64url, without padding.
+- A code is valid for 10 minutes and for one use.
+
+### The proof
+
+```
+proof = base64url(HMAC-SHA256(key = the 16 code bytes, message = phoneStaticPub || desktopStaticPub))
+```
+
+- The HMAC key is the decoded bytes of the code, not its text.
+- Both keys are the raw 32-byte public keys.
+- The desktop compares the proof in constant time.
+
+### The flow
+
+1. The phone scans the QR code. It runs the handshake with the proof in message 1.
+2. The desktop checks the proof. A bad proof closes the socket with code 4002.
+3. The phone sends `hello`. The desktop asks the user "Pair *Pixel 9*?", listing its abilities.
+4. On yes, the desktop stores the device and sends `welcome`. The code is now used up.
+5. On no, it sends `bye` with reason `rejected`.
+
+From then on, the two static keys are what authenticate the phone.
+
+## WebSocket close codes
+
+| Code | Meaning |
+|---|---|
+| 1000 | Normal close (after `bye`). |
+| 4001 | Unknown device: the static key is not paired and there was no proof. |
+| 4002 | Bad pairing proof, or the code has expired or been used. |
+| 4003 | Unsupported protocol version. |
+| 4004 | The device was revoked. |
+| 4005 | Protocol error: a bad frame, a decrypt failure, or a frame over the limit. |
+
+## Frames
+
+Every frame has:
+
+- `t`: the frame type;
+- `seq`: the sender's counter (see below);
+- `ack` (optional): the highest reliable `seq` received from the peer.
+
+| `t` | Direction | Reliable | Key fields |
+|---|---|---|---|
+| `hello` | phone → desktop | no | `deviceId`, `name`, `platform`, `appVersion`, `protocol`, `abilities`, `battery?`, `network?` |
+| `welcome` | desktop → phone | no | `name`, `protocol`, `characters[{ ref, name, avatar? }]`, `serverTime` |
+| `sync.request` | phone → desktop | no | `requestId`, `cursor` (null = everything), `sessionId?`, `limit?` |
+| `sync.batch` | desktop → phone | no | `requestId` (null = unasked), `sessions`, `messages`, `removedMessageIds?`, `cursor`, `more` |
+| `stream.delta` | desktop → phone | no | `sessionId`, `messageId`, `delta` |
+| `send` | phone → desktop | **yes** | `sessionId`, `clientMessageId`, `text` |
+| `call` | desktop → phone | no | `id`, `ability`, `method`, `args`, `timeoutMs?` |
+| `result` | phone → desktop | no | `id`, `ok`, `value?`, `error?: { code, message, details? }` |
+| `event` | phone → desktop | **yes** | `id`, `name`, `data`, `at` |
+| `presence` | phone → desktop | no | `foreground`, `chatVisible` (session id or null), `screenOn`, `battery?` |
+| `ack` | both | no | `ack` (required here) |
+| `blob.request` | phone → desktop | no | `id`, `offset?` |
+| `blob.chunk` | desktop → phone | no | `id`, `offset`, `total`, `mime?`, `data` (base64), `last`, `error?` |
+| `ping` / `pong` | both | no | `time` (pong echoes the ping's) |
+| `bye` | both | no | `reason`, `message?` |
+
+A message in `sync.batch` has the visible fields of the desktop's `ChatMessage`: `id`, `sessionId`,
+`role`, `content`, `createdAt`, `kind?`, `origin?`, `turnId?`, `via?`, `sentVia?`,
+`error?: { message }`, `buttons?: [{ id, label }]` (up to 8), `truncated?`, and `clientMessageId?` (on a user message that came from a phone's `send`: the id that phone chose, so it can swap its pending copy for the real one).
+
+### Events (M1)
+
+The `data` of an event is checked against `schema/events.json`, by event name.
+
+| `name` | `data` |
+|---|---|
+| `button` | `{ messageId, buttonId }`: a tap on a button under a message card. |
+| `notify-action` | `{ notificationId, actionId }`: a tap on a notification action. |
+| `safe-stop` | `{ source: "app" \| "notification" \| "tile" }`: the Stop button. |
+| `presence` | `{ foreground, chatVisible, screenOn, battery? }`: a change that must arrive even late. |
+
+The `presence` frame is the live state, and the latest one wins. The `presence` event is for a
+change that happened offline and must still be delivered.
+
+### Rules the schema does not check
+
+- `result`: `value` goes with `ok: true`, `error` with `ok: false`.
+- `call` is never queued. A call to an offline phone fails on the desktop with
+  `CAPABILITY_FAILED` and `details.reason: "device-offline"`.
+- The desktop drops a second `send` with the same `clientMessageId`.
+- `hello.protocol` and `welcome.protocol` must match `PROTOCOL_VERSION`. Otherwise close with 4003.
+- A frame from the wrong direction is a protocol error.
+
+## Frame lifecycle: seq, ack, replay, dedupe
+
+The Dart side must follow these rules exactly. `src/outbox.ts` is the reference implementation.
+
+1. **Seq.** Each side numbers every frame it sends: 1, 2, 3, … The counter keeps going across
+   reconnects and restarts, so it is stored. It restarts only when a device is paired again.
+2. **Reliable frames.** `send` and `event` are reliable (`FRAME_INFO[t].reliable`). The sender keeps
+   each one in its outbox until the peer acks a `seq` at or above it.
+3. **Other frames** are sent once and forgotten. They are not acked, replayed or deduplicated.
+4. **Ack.** Each side tracks the highest `seq` of a reliable frame it has received. It sends that
+   number as `ack` on its next frame. When nothing else goes out within 250 ms, it sends an `ack`
+   frame.
+5. **Receiving an ack** removes every outbox entry with `seq` at or below it.
+6. **Reconnect.** The phone sends `hello` (carrying `ack`), and the desktop answers `welcome`
+   (carrying `ack`). Then each side resends its unacked reliable frames, in order, with their
+   **original** `seq` and a fresh `ack`.
+7. **Dedupe by seq.** A reliable frame whose `seq` is at or below the highest reliable `seq` received
+   is a repeat. It is acked, but not delivered. Only reliable frames count here. This is why a
+   replayed frame with a lower `seq` than the new `hello` is still delivered.
+8. **Dedupe by event id.** An `event` whose `id` was seen before is not delivered either. Remember at
+   least the last 4096 ids. This covers a phone that lost its outbox state and re-sent an event
+   under a new `seq`.
+9. **Persistence.** Store the next `seq`, the highest reliable `seq` received, the unacked frames
+   and the recent event ids together, and update them before you send.
+
+The WebSocket keeps frames in order. So a gap in reliable `seq` numbers is normal: ephemeral frames
+sit in between.
+
+## Size limits
+
+| Limit | Value |
+|---|---|
+| Noise message (handshake or transport) | 65535 bytes |
+| Frame (plaintext of one transport message) | 65519 bytes (`MAX_FRAME_BYTES`) |
+| `send.text` | 32000 characters **and** 60000 UTF-8 bytes (the frame around it must fit `MAX_FRAME_BYTES`; the desktop drops a `send` whose frame does not decode) |
+| `stream.delta.delta` | 16384 characters |
+| Buttons per message | 8 |
+| Blob chunk | 32768 raw bytes (43692 base64 characters) |
+| Blob | 64 MiB |
+
+String lengths count UTF-16 code units, as in JavaScript and Dart.
+
+- **Big syncs.** The desktop splits `sync.batch` so each frame fits, and sets `more: true` until the
+  last one.
+- **Big messages.** A message too long for one frame is cut, with `truncated: true`.
+- **Cursors.** An unasked `sync.batch` (`requestId: null`, a live update) repeats the cursor of the
+  last page the phone requested, so keeping the cursor of whichever batch arrived last is always
+  safe. Applying messages is idempotent by `id`, so a re-sync from an older cursor only repeats what
+  the phone already has.
+
+### Blobs
+
+Avatars (and later photos) are fetched in chunks:
+
+1. The phone sends `blob.request { id, offset? }`.
+2. The desktop answers with `blob.chunk` frames in order. Each has the byte `offset`, the `total`
+   size, and up to 32768 bytes as standard base64. The final one has `last: true`.
+3. After a reconnect, the phone asks again from the bytes it already has (`offset`).
+4. On failure, the desktop sends one chunk with `error`, empty `data` and `last: true`.
+
+## Error codes
+
+`result.error.code` and `blob.chunk.error.code` use the desktop's error codes:
+
+| Code | When |
+|---|---|
+| `PERMISSION_DENIED` | The ability is switched off on the phone. |
+| `CAPABILITY_UNKNOWN` | The phone has no such ability or method. |
+| `CAPABILITY_FAILED` | The ability failed, or the phone refused it (e.g. while driving: `details.reason: "driving"`). |
+| `INVALID_ARGUMENT` | The arguments do not fit the method. |
+| `NOT_FOUND` | No such blob, session or notification. |
+| `SANDBOX_TIMEOUT` | The call ran past `timeoutMs`. |
+| `INTERNAL` | Anything else. |
+
+Codes match `^[A-Z][A-Z0-9_]{0,63}$`. New codes may be added without a protocol version change.
+
+## Regenerating
+
+After changing `schema/*.json`:
+
+```sh
+pnpm --filter @rp/companion-protocol generate
+```
+
+CI runs `check:generated`, which fails when the generated files are stale.
+
+The generator only accepts a small subset of JSON Schema. It refuses anything else, so the
+TypeScript validator and the Dart checks always agree. Enums must be named definitions in
+`defs.json`, and objects must set `additionalProperties: false`.
+
+After changing the Noise or pairing code, or the fixed keys in `test/fixtures.test.ts`:
+
+```sh
+RP_UPDATE_FIXTURES=1 pnpm --filter @rp/companion-protocol test
+```
+
+Then run the Dart tests too.
+
+## Fixtures
+
+| Path | Contents |
+|---|---|
+| `fixtures/frames/<t>.json` | `{ type, valid: [frame…], invalid: [{ why, frame }…] }` for every frame type. |
+| `fixtures/noise/handshake.json` | Handshake transcripts from fixed keys: `pairing` and `reconnect`. Keys, both messages, the handshake hash, and transport ciphertexts of real frames in both directions. |
+| `fixtures/pairing.json` | A code, both static keys, the MAC, the proof, the message 1 payload, a wrong code, and a QR payload with its text. |
+
+Both sides must:
+
+- accept and round-trip every valid frame, and reject every invalid one;
+- reproduce every handshake byte, from either side;
+- compute the same MAC and QR text.
+
+## Tests
+
+```sh
+pnpm --filter @rp/companion-protocol test        # TypeScript
+cd packages/companion-protocol/dart && dart test  # Dart
+```

@@ -1,0 +1,710 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rpchat.invalid/companion/1/frames.json",
+  "title": "rpchat companion protocol v1: frames",
+  "description": "One frame per encrypted message. x-direction and x-reliable are protocol rules the validators do not check; see the README.",
+  "x-protocol-version": 1,
+  "oneOf": [
+    {
+      "$ref": "#/$defs/HelloFrame"
+    },
+    {
+      "$ref": "#/$defs/WelcomeFrame"
+    },
+    {
+      "$ref": "#/$defs/SyncRequestFrame"
+    },
+    {
+      "$ref": "#/$defs/SyncBatchFrame"
+    },
+    {
+      "$ref": "#/$defs/StreamDeltaFrame"
+    },
+    {
+      "$ref": "#/$defs/SendFrame"
+    },
+    {
+      "$ref": "#/$defs/CallFrame"
+    },
+    {
+      "$ref": "#/$defs/ResultFrame"
+    },
+    {
+      "$ref": "#/$defs/EventFrame"
+    },
+    {
+      "$ref": "#/$defs/PresenceFrame"
+    },
+    {
+      "$ref": "#/$defs/AckFrame"
+    },
+    {
+      "$ref": "#/$defs/BlobRequestFrame"
+    },
+    {
+      "$ref": "#/$defs/BlobChunkFrame"
+    },
+    {
+      "$ref": "#/$defs/PingFrame"
+    },
+    {
+      "$ref": "#/$defs/PongFrame"
+    },
+    {
+      "$ref": "#/$defs/ByeFrame"
+    }
+  ],
+  "$defs": {
+    "HelloFrame": {
+      "description": "The phone's first frame on every connection.",
+      "x-direction": "phone-to-desktop",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "deviceId",
+        "name",
+        "platform",
+        "appVersion",
+        "protocol",
+        "abilities"
+      ],
+      "properties": {
+        "t": {
+          "const": "hello"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "deviceId": {
+          "$ref": "defs.json#/$defs/Id"
+        },
+        "name": {
+          "description": "The phone's label, e.g. Pixel 9.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "platform": {
+          "$ref": "defs.json#/$defs/Platform"
+        },
+        "appVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "protocol": {
+          "description": "The protocol version the phone speaks.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "abilities": {
+          "description": "Abilities the user has switched on.",
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "defs.json#/$defs/AbilityName"
+          }
+        },
+        "battery": {
+          "$ref": "defs.json#/$defs/Battery"
+        },
+        "network": {
+          "$ref": "defs.json#/$defs/Network"
+        }
+      }
+    },
+    "WelcomeFrame": {
+      "description": "The desktop's answer to hello once the device is paired.",
+      "x-direction": "desktop-to-phone",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "name",
+        "protocol",
+        "characters",
+        "serverTime"
+      ],
+      "properties": {
+        "t": {
+          "const": "welcome"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "name": {
+          "description": "The desktop's label.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "protocol": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "characters": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "$ref": "defs.json#/$defs/Character"
+          }
+        },
+        "serverTime": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        }
+      }
+    },
+    "SyncRequestFrame": {
+      "description": "Asks for sessions and messages changed since a cursor.",
+      "x-direction": "phone-to-desktop",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "requestId",
+        "cursor"
+      ],
+      "properties": {
+        "t": {
+          "const": "sync.request"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "requestId": {
+          "$ref": "defs.json#/$defs/Id"
+        },
+        "cursor": {
+          "description": "The cursor of the last batch, or null for everything.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512
+        },
+        "sessionId": {
+          "description": "Only this session.",
+          "$ref": "defs.json#/$defs/Id"
+        },
+        "limit": {
+          "description": "At most this many messages per batch.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        }
+      }
+    },
+    "SyncBatchFrame": {
+      "description": "Changed sessions and messages. Sent in answer to sync.request, or unasked (requestId null) when something changes.",
+      "x-direction": "desktop-to-phone",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "requestId",
+        "sessions",
+        "messages",
+        "cursor",
+        "more"
+      ],
+      "properties": {
+        "t": {
+          "const": "sync.batch"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "requestId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "defs.json#/$defs/Session"
+          }
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "$ref": "defs.json#/$defs/Message"
+          }
+        },
+        "removedMessageIds": {
+          "type": "array",
+          "items": {
+            "$ref": "defs.json#/$defs/Id"
+          }
+        },
+        "cursor": {
+          "description": "Opaque. Send it in the next sync.request.",
+          "type": "string",
+          "maxLength": 512
+        },
+        "more": {
+          "description": "True when the phone should ask again with the new cursor.",
+          "type": "boolean"
+        }
+      }
+    },
+    "StreamDeltaFrame": {
+      "description": "Text appended to a reply that is being written. The final text arrives in sync.batch.",
+      "x-direction": "desktop-to-phone",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "sessionId",
+        "messageId",
+        "delta"
+      ],
+      "properties": {
+        "t": {
+          "const": "stream.delta"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "sessionId": {
+          "$ref": "defs.json#/$defs/Id"
+        },
+        "messageId": {
+          "$ref": "defs.json#/$defs/Id"
+        },
+        "delta": {
+          "type": "string",
+          "maxLength": 16384
+        }
+      }
+    },
+    "SendFrame": {
+      "description": "A message the user wrote on the phone.",
+      "x-direction": "phone-to-desktop",
+      "x-reliable": true,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "sessionId",
+        "clientMessageId",
+        "text"
+      ],
+      "properties": {
+        "t": {
+          "const": "send"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "sessionId": {
+          "$ref": "defs.json#/$defs/Id"
+        },
+        "clientMessageId": {
+          "description": "Chosen by the phone. The desktop drops a second send with the same id.",
+          "$ref": "defs.json#/$defs/Id"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32000
+        }
+      }
+    },
+    "CallFrame": {
+      "description": "One ability call. Never queued: a call to an offline phone fails on the desktop.",
+      "x-direction": "desktop-to-phone",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "id",
+        "ability",
+        "method",
+        "args"
+      ],
+      "properties": {
+        "t": {
+          "const": "call"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "id": {
+          "$ref": "defs.json#/$defs/Id"
+        },
+        "ability": {
+          "$ref": "defs.json#/$defs/AbilityName"
+        },
+        "method": {
+          "type": "string",
+          "pattern": "^[a-zA-Z][a-zA-Z0-9]{0,63}$"
+        },
+        "args": {
+          "description": "Method arguments by name.",
+          "type": "object"
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600000
+        }
+      }
+    },
+    "ResultFrame": {
+      "description": "The answer to a call: value when ok is true, error when it is false.",
+      "x-direction": "phone-to-desktop",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "id",
+        "ok"
+      ],
+      "properties": {
+        "t": {
+          "const": "result"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "id": {
+          "$ref": "defs.json#/$defs/Id"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "value": {
+          "description": "Any JSON value."
+        },
+        "error": {
+          "$ref": "defs.json#/$defs/ErrorInfo"
+        }
+      }
+    },
+    "EventFrame": {
+      "description": "Something happened on the phone. At-least-once; the desktop drops repeats by id.",
+      "x-direction": "phone-to-desktop",
+      "x-reliable": true,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "id",
+        "name",
+        "data",
+        "at"
+      ],
+      "properties": {
+        "t": {
+          "const": "event"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "id": {
+          "$ref": "defs.json#/$defs/Id"
+        },
+        "name": {
+          "$ref": "defs.json#/$defs/EventName"
+        },
+        "data": {
+          "description": "Checked against events.json by name.",
+          "x-data-by-name": {
+            "property": "name",
+            "schemas": "events.json"
+          }
+        },
+        "at": {
+          "description": "When it happened on the phone (not when it was delivered).",
+          "$ref": "defs.json#/$defs/Timestamp"
+        }
+      }
+    },
+    "PresenceFrame": {
+      "description": "The phone's current state. The latest one wins.",
+      "x-direction": "phone-to-desktop",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "foreground",
+        "chatVisible",
+        "screenOn"
+      ],
+      "properties": {
+        "t": {
+          "const": "presence"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "foreground": {
+          "type": "boolean"
+        },
+        "chatVisible": {
+          "description": "The session shown on screen, or null.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "screenOn": {
+          "type": "boolean"
+        },
+        "battery": {
+          "$ref": "defs.json#/$defs/Battery"
+        }
+      }
+    },
+    "AckFrame": {
+      "description": "Acknowledges reliable frames when there is nothing else to send.",
+      "x-direction": "both",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "ack"
+      ],
+      "properties": {
+        "t": {
+          "const": "ack"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        }
+      }
+    },
+    "BlobRequestFrame": {
+      "description": "Asks for a blob, from offset on.",
+      "x-direction": "phone-to-desktop",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "id"
+      ],
+      "properties": {
+        "t": {
+          "const": "blob.request"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "id": {
+          "$ref": "defs.json#/$defs/BlobId"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 67108864
+        }
+      }
+    },
+    "BlobChunkFrame": {
+      "description": "Up to 32768 bytes of a blob. On failure: error set, data empty.",
+      "x-direction": "desktop-to-phone",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "id",
+        "offset",
+        "total",
+        "data",
+        "last"
+      ],
+      "properties": {
+        "t": {
+          "const": "blob.chunk"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "id": {
+          "$ref": "defs.json#/$defs/BlobId"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 67108864
+        },
+        "total": {
+          "description": "The blob's full size in bytes.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 67108864
+        },
+        "mime": {
+          "type": "string",
+          "pattern": "^[a-z]+/[a-zA-Z0-9.+-]{1,100}$"
+        },
+        "data": {
+          "description": "Standard base64 with padding.",
+          "type": "string",
+          "maxLength": 43692,
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+        },
+        "last": {
+          "type": "boolean"
+        },
+        "error": {
+          "$ref": "defs.json#/$defs/ErrorInfo"
+        }
+      }
+    },
+    "PingFrame": {
+      "description": "Keep-alive. Answer with pong.",
+      "x-direction": "both",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "time"
+      ],
+      "properties": {
+        "t": {
+          "const": "ping"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "time": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        }
+      }
+    },
+    "PongFrame": {
+      "description": "Echoes the ping's time.",
+      "x-direction": "both",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "time"
+      ],
+      "properties": {
+        "t": {
+          "const": "pong"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "time": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        }
+      }
+    },
+    "ByeFrame": {
+      "description": "The sender is closing the connection.",
+      "x-direction": "both",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "reason"
+      ],
+      "properties": {
+        "t": {
+          "const": "bye"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "reason": {
+          "$ref": "defs.json#/$defs/ByeReason"
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 500
+        }
+      }
+    }
+  }
+}

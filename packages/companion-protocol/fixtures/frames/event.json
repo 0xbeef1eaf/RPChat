@@ -1,0 +1,107 @@
+{
+  "type": "event",
+  "valid": [
+    {
+      "t": "event",
+      "seq": 7,
+      "id": "ev-1",
+      "name": "button",
+      "data": {
+        "messageId": "m-3",
+        "buttonId": "done"
+      },
+      "at": 1765044010000
+    },
+    {
+      "t": "event",
+      "seq": 8,
+      "id": "ev-2",
+      "name": "notify-action",
+      "data": {
+        "notificationId": "n-1",
+        "actionId": "ok"
+      },
+      "at": 1765044020000
+    },
+    {
+      "t": "event",
+      "seq": 9,
+      "id": "ev-3",
+      "name": "safe-stop",
+      "data": {
+        "source": "tile"
+      },
+      "at": 1765044030000
+    },
+    {
+      "t": "event",
+      "seq": 10,
+      "ack": 12,
+      "id": "ev-4",
+      "name": "presence",
+      "data": {
+        "foreground": false,
+        "chatVisible": null,
+        "screenOn": false,
+        "battery": {
+          "level": 0.5,
+          "charging": true
+        }
+      },
+      "at": 1765044040000
+    }
+  ],
+  "invalid": [
+    {
+      "why": "unknown event name",
+      "frame": {
+        "t": "event",
+        "seq": 7,
+        "id": "e",
+        "name": "geofence",
+        "data": {},
+        "at": 1
+      }
+    },
+    {
+      "why": "button data has the fields of notify-action",
+      "frame": {
+        "t": "event",
+        "seq": 7,
+        "id": "e",
+        "name": "button",
+        "data": {
+          "notificationId": "n",
+          "actionId": "a"
+        },
+        "at": 1
+      }
+    },
+    {
+      "why": "safe-stop source is not in the enum",
+      "frame": {
+        "t": "event",
+        "seq": 7,
+        "id": "e",
+        "name": "safe-stop",
+        "data": {
+          "source": "shake"
+        },
+        "at": 1
+      }
+    },
+    {
+      "why": "at is negative",
+      "frame": {
+        "t": "event",
+        "seq": 7,
+        "id": "e",
+        "name": "safe-stop",
+        "data": {
+          "source": "app"
+        },
+        "at": -5
+      }
+    }
+  ]
+}

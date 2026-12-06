@@ -1,0 +1,110 @@
+{
+  "description": "Deterministic Noise_IK_25519_ChaChaPoly_SHA256 transcripts with the rpchat prologue. Keys are hex. message1 goes phone to desktop, message2 back. Transport ciphertexts are in order per direction (each side's nonce starts at 0); plaintext is the frame JSON as UTF-8.",
+  "protocol": "Noise_IK_25519_ChaChaPoly_SHA256",
+  "prologue": "7270636861742d636f6d70616e696f6e2f31",
+  "cases": [
+    {
+      "name": "pairing",
+      "phone": {
+        "static": {
+          "private": "b7308ef3511fd2ede576c3752942ab2ca5928701538b00372c7fbaf038bc1dfd",
+          "public": "e21dc451eba95e711dce228b0085a476ae17df32ab4edc0639ba0964acc72012"
+        },
+        "ephemeral": {
+          "private": "de334854f56cb78ad0a4d0873f0c552d3faea80687cb76bf972e215607c22d2a",
+          "public": "6f3cad032c4e376a851efbe84d05440cae61918e9696f252912e44f86905f33d"
+        }
+      },
+      "desktop": {
+        "static": {
+          "private": "bdc342a753359eb4353d889c32228013848a7ef250ea14b5b4692dff975ba5e0",
+          "public": "67f02d97245ee7a7cfe6b012cf2fc11b3a247d336593a2c545e6b33ce960d43f"
+        },
+        "ephemeral": {
+          "private": "00eff6176a753bd448f8401d7ea21918a0700df51a90276cc3d3566af16f37f0",
+          "public": "66c4f56d1ad98ab4d9e8e5ff8f0da376f8aa53e2a18e60fec095e2638f789a68"
+        }
+      },
+      "message1": {
+        "payload": "7b2270616972223a225862574e3868664563796664382d6c7066336667664834677879664a4550324d41647630445a5477684e4d227d",
+        "ciphertext": "6f3cad032c4e376a851efbe84d05440cae61918e9696f252912e44f86905f33d51d5fe2083552f83bc507b3344ec94749c7c0d78cb5f187aca62d0c06ef447966a29cab8557ff1920f45a4c264bf6454799a90a087104dfb3aebaa1ad26f08bc32459ba9446e98c540fd8006bca46f84867cb57a7edc78ec009853c699f7948718962ea6148b9b2d398fc1a821dc2d17f7d19f1214cb"
+      },
+      "message2": {
+        "payload": "",
+        "ciphertext": "66c4f56d1ad98ab4d9e8e5ff8f0da376f8aa53e2a18e60fec095e2638f789a68481044cdf6576a838bbca7a5022d7441"
+      },
+      "handshakeHash": "6831240eed7cddf20a1c37b627aca88bb8a2e3b7414c47b8f72bddb47bf88a82",
+      "transport": [
+        {
+          "from": "phone",
+          "plaintext": "{\"t\":\"hello\",\"seq\":1,\"deviceId\":\"dev-7f3a\",\"name\":\"Pixel 9\",\"platform\":\"android\",\"appVersion\":\"0.1.0\",\"protocol\":1,\"abilities\":[\"notify\"]}",
+          "ciphertext": "99f6624a097c3fe8d6603357782d75fe4d9aab8ad8526d93a97881d8429ea4fb8add9a934dfe317747fb182193418c321f95e279ceaabc94d5822412934d598c648e39626e3bbfeec75696713b0c89a2d0dc54616bbbdeb8db4b77b84a668d6cdd58cf7f34d4035887d9e431f5532cc77084d14070639b1dcab0fb2b6f4141d57dd765294f8b5eec0530fe29b4dc555193c6a40892da33034718"
+        },
+        {
+          "from": "desktop",
+          "plaintext": "{\"t\":\"welcome\",\"seq\":1,\"name\":\"Desk\",\"protocol\":1,\"characters\":[{\"ref\":\"com.example.luna/luna\",\"name\":\"Luna\"}],\"serverTime\":1765040400000}",
+          "ciphertext": "a1eef9cabf74a3a4907105dee5bc066af533f5767d20a49b7b677e9127cc5d01e26884ae0a73f462965955747e7bc9f252c24b837174b6eed4f24de59adf51a1fbe58d3581af9560ca2398db240f0ad5249ff23ccbd176c069c6bb5490087e91241d34d75b94991bb542ae800f802d32138ede38030fe04c7610acafc99e27e09c8f4613a6aa29dee3b3853b9a99680252cc8de4babd55c1b03e"
+        }
+      ]
+    },
+    {
+      "name": "reconnect",
+      "phone": {
+        "static": {
+          "private": "b7308ef3511fd2ede576c3752942ab2ca5928701538b00372c7fbaf038bc1dfd",
+          "public": "e21dc451eba95e711dce228b0085a476ae17df32ab4edc0639ba0964acc72012"
+        },
+        "ephemeral": {
+          "private": "fdf8c470ffc2e147ae4c579f7b6a706267016bdcd4d0c16af522eae0a1bd2d98",
+          "public": "b66bdae196c39bc0f1391fc511093a0ce2572a91626ebd48f97e95b40e7e1105"
+        }
+      },
+      "desktop": {
+        "static": {
+          "private": "bdc342a753359eb4353d889c32228013848a7ef250ea14b5b4692dff975ba5e0",
+          "public": "67f02d97245ee7a7cfe6b012cf2fc11b3a247d336593a2c545e6b33ce960d43f"
+        },
+        "ephemeral": {
+          "private": "5056c097a5ab1f367ccb0562f806e9269af34528184bb584103fe7b06617b553",
+          "public": "5a9506a7dfc49ba3cea77a6f24c7da49cb8fbd1392b3ab9d7c4fbfb4e291d005"
+        }
+      },
+      "message1": {
+        "payload": "",
+        "ciphertext": "b66bdae196c39bc0f1391fc511093a0ce2572a91626ebd48f97e95b40e7e110509d5bbc2fe4d92f74bcbc545d30cb8999803aeb9794244c8728106a30ef4859f87576e3a5e81d2ca4c6e2aaa94e43acc4b086e772e1c94638a5990141355794f"
+      },
+      "message2": {
+        "payload": "",
+        "ciphertext": "5a9506a7dfc49ba3cea77a6f24c7da49cb8fbd1392b3ab9d7c4fbfb4e291d005b6658a129e13cd3c9fb5a9e6e15e2e9b"
+      },
+      "handshakeHash": "2959304c2f25bdda7118f602eb2028e84535f6b329fecd0b6d20c3f8be34b1c7",
+      "transport": [
+        {
+          "from": "phone",
+          "plaintext": "{\"t\":\"hello\",\"seq\":7,\"ack\":3,\"deviceId\":\"dev-7f3a\",\"name\":\"Pixel 9\",\"platform\":\"android\",\"appVersion\":\"0.1.0\",\"protocol\":1,\"abilities\":[\"notify\"]}",
+          "ciphertext": "ce097187d8eb884b816da7461c006ae352544051a720624492988023c6f9de312871000098e8b20cb899188af1887eaaa48df550e76846997aea5d914d2f47bcb54624bf02d0c13fee9a94e05b94bc8aac79ec09fb431fe80217bbe80c512c19b6e4a2051a09309b189771c9b2c7b405ab0c745d57f130c7d78bc96b79e59a588986cc8ceb8563dcc64a2bdd06e21790656d0d0d13434bd50f4738f4558bba0ae024"
+        },
+        {
+          "from": "phone",
+          "plaintext": "{\"t\":\"event\",\"seq\":5,\"ack\":3,\"id\":\"ev-1\",\"name\":\"safe-stop\",\"data\":{\"source\":\"app\"},\"at\":1765044030000}",
+          "ciphertext": "ea699ced6bba25d9bb8d6e171541b5519636119ccfa294c8114615aa80aba157e2ed64408ea02749279398cf7730a1e8944bbdf26d6c3d12399d846d42452437d1bd81db5f6a05b7399155f1feae15ebe06b4376ff8d6b8cab2346e496a17f7ea37b1b3e9d41dfe2d2872300f8c533dbf01a9a82eb67d5"
+        },
+        {
+          "from": "desktop",
+          "plaintext": "{\"t\":\"welcome\",\"seq\":4,\"ack\":5,\"name\":\"Desk\",\"protocol\":1,\"characters\":[],\"serverTime\":1765044031000}",
+          "ciphertext": "975c043cdb55cc709ce6e6054999e5183d8fc821c358f18b2f1bc09e6b2479df28ef95ca61aeffae95561ee156b706d4a2856b4c88ea412454f772260052166b0d99e866c01c05934e29813e9189ac3aab97fccf1dfbeb38fea112030b2a53b09f984508c721b231c30f9715f5906b4670b5e308bb"
+        },
+        {
+          "from": "desktop",
+          "plaintext": "{\"t\":\"stream.delta\",\"seq\":5,\"sessionId\":\"s-1\",\"messageId\":\"m-5\",\"delta\":\"Héllo 👋\"}",
+          "ciphertext": "d53c76dacf4526aad86b450bf232dd55818c806ec7107f44ecde1cc6aa0d7cce0d8b121540e3f4602216836eec83db2f8cacbb265d1211e0d14b8a7dd8901d32397926f7bf252c8a3662c6311b3d53d100728125b89cfd83a3523a5b9dec0a616bde148d1b5f"
+        },
+        {
+          "from": "phone",
+          "plaintext": "{\"t\":\"ack\",\"seq\":8,\"ack\":5}",
+          "ciphertext": "e631fd5dc3e97528a8dabe4c0f5141b9dc2d1a55702592a93b3692e10ed0038c938507d0475edd728250e4"
+        }
+      ]
+    }
+  ]
+}

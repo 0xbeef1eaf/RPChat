@@ -1,0 +1,80 @@
+{
+  "type": "hello",
+  "valid": [
+    {
+      "t": "hello",
+      "seq": 1,
+      "deviceId": "dev-7f3a",
+      "name": "Pixel 9",
+      "platform": "android",
+      "appVersion": "0.1.0",
+      "protocol": 1,
+      "abilities": [
+        "notifications"
+      ],
+      "battery": {
+        "level": 0.82,
+        "charging": false
+      },
+      "network": {
+        "kind": "wifi",
+        "metered": false
+      }
+    },
+    {
+      "t": "hello",
+      "seq": 41,
+      "ack": 17,
+      "deviceId": "dev-7f3a",
+      "name": "Pixel 9",
+      "platform": "android",
+      "appVersion": "0.1.0",
+      "protocol": 1,
+      "abilities": []
+    }
+  ],
+  "invalid": [
+    {
+      "why": "platform is not in the enum",
+      "frame": {
+        "t": "hello",
+        "seq": 1,
+        "deviceId": "d",
+        "name": "P",
+        "platform": "windows",
+        "appVersion": "1",
+        "protocol": 1,
+        "abilities": []
+      }
+    },
+    {
+      "why": "abilities is missing",
+      "frame": {
+        "t": "hello",
+        "seq": 1,
+        "deviceId": "d",
+        "name": "P",
+        "platform": "android",
+        "appVersion": "1",
+        "protocol": 1
+      }
+    },
+    {
+      "why": "battery level above 1",
+      "frame": {
+        "t": "hello",
+        "seq": 1,
+        "deviceId": "d",
+        "name": "P",
+        "platform": "android",
+        "appVersion": "1",
+        "protocol": 1,
+        "abilities": [],
+        "battery": {
+          "level": 1.5,
+          "charging": true
+        }
+      }
+    }
+  ]
+}

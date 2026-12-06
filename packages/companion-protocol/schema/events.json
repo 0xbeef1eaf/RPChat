@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rpchat.invalid/companion/1/events.json",
+  "title": "rpchat companion protocol v1: event data, keyed by event name",
+  "description": "The data of an event frame is checked against the definition named like the event.",
+  "$defs": {
+    "button": {
+      "description": "The user tapped a button under a message card.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["messageId", "buttonId"],
+      "properties": {
+        "messageId": { "$ref": "defs.json#/$defs/Id" },
+        "buttonId": { "$ref": "defs.json#/$defs/ButtonId" }
+      }
+    },
+    "notify-action": {
+      "description": "The user tapped an action on a phone notification.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["notificationId", "actionId"],
+      "properties": {
+        "notificationId": { "$ref": "defs.json#/$defs/Id" },
+        "actionId": { "$ref": "defs.json#/$defs/ButtonId" }
+      }
+    },
+    "safe-stop": {
+      "description": "The user pressed Stop. Delivered to every character, even late.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source"],
+      "properties": {
+        "source": { "$ref": "defs.json#/$defs/SafeStopSource" }
+      }
+    },
+    "presence": {
+      "description": "A presence change that must reach the desktop even if it happened offline.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["foreground", "chatVisible", "screenOn"],
+      "properties": {
+        "foreground": { "type": "boolean" },
+        "chatVisible": { "description": "The session shown on screen, or null.", "type": ["string", "null"], "minLength": 1, "maxLength": 128 },
+        "screenOn": { "type": "boolean" },
+        "battery": { "$ref": "defs.json#/$defs/Battery" }
+      }
+    }
+  }
+}
