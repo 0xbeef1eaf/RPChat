@@ -16,6 +16,7 @@ dependencies:
     path: ../../packages/companion-protocol/dart
 
   audio_session: ^0.2.4
+  camera: ^0.12.2
   cryptography: ^2.9.0
   flutter_local_notifications: ^23.0.4
   flutter_markdown_plus: ^1.0.12
@@ -27,6 +28,7 @@ dependencies:
   mobile_scanner: ^7.5.0
   path_provider: ^2.1.6
   permission_handler: ^13.0.2
+  record: ^7.2.0
   web_socket_channel: ^3.0.3
 
 dev_dependencies:

@@ -200,6 +200,37 @@
         "message": { "type": "string", "maxLength": 2000 },
         "details": { "description": "Any JSON value with more detail." }
       }
+    },
+    "UploadId": { "description": "An upload, chosen by the phone. Safe as a file name.", "type": "string", "pattern": "^[A-Za-z0-9_-]{8,64}$" },
+    "UploadPurpose": { "type": "string", "enum": ["capture", "photo", "voice"] },
+    "MediaKind": { "type": "string", "enum": ["photo", "voice"] },
+    "Mime": { "type": "string", "pattern": "^[a-z]+/[a-zA-Z0-9.+-]{1,100}$" },
+    "Sha256Hex": { "description": "A SHA-256 digest in lowercase hex.", "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "SigningKey": { "description": "An Ed25519 public key (32 bytes), base64url without padding.", "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
+    "Signature": { "description": "An Ed25519 signature (64 bytes), base64url without padding.", "type": "string", "pattern": "^[A-Za-z0-9_-]{86}$" },
+    "CaptureLocation": {
+      "description": "Where a capture was taken. lat and lon have at most 5 decimals; accuracy is in whole metres.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lat", "lon"],
+      "properties": {
+        "lat": { "type": "number", "minimum": -90, "maximum": 90 },
+        "lon": { "type": "number", "minimum": -180, "maximum": 180 },
+        "accuracy": { "type": "integer", "minimum": 0, "maximum": 100000 }
+      }
+    },
+    "CaptureProof": {
+      "description": "The signed facts of a trusted capture (README: Trusted captures).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sha256", "takenAt", "deviceId", "signature"],
+      "properties": {
+        "sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "takenAt": { "$ref": "#/$defs/Timestamp" },
+        "deviceId": { "$ref": "#/$defs/Id" },
+        "location": { "$ref": "#/$defs/CaptureLocation" },
+        "signature": { "$ref": "#/$defs/Signature" }
+      }
     }
   }
 }

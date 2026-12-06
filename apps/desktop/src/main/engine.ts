@@ -410,6 +410,10 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     call: (device, ability, method, args, timeoutMs) => phoneCalls().call(device, ability, method, args, timeoutMs),
     shareAsset: (device, packId, asset) => phoneCalls().shareAsset(device, packId, asset),
     allowNotify: (ref) => engine.hush.allowNotify(ref),
+    capture: (device, ref, o) => {
+      if (!companion) throw new RpError('CAPABILITY_FAILED', 'The phone companion is not ready yet', { reason: 'device-offline', lastSeen: null });
+      return companion.capture(device, ref, o);
+    },
   });
   const wallpaper = new WallpaperHandler({
     phone: {
@@ -633,6 +637,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       return llm.look(sessionId, images, request, subject);
     },
     tmpDir: path.join(opts.userData, 'tmp'),
+    captures: { forFile: (file) => companion?.captureInfo(file) ?? Promise.resolve(null) },
     logger,
   });
   // Chat threads (`sdk.chat.threads`) on the messaging side: Telegram forum topics, else "[Title]" labels.
@@ -1124,6 +1129,12 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     onChat: (listener) => engine.events.on('chat', listener),
     send: (sessionId, text, via) => engine.chat.send(sessionId, text, { via }),
     emit: (event) => engine.hostEvents.emit(event),
+    homeDir: (characterRef) => characterHomeDir(opts.userData, characterRef),
+    // Voice messages: the user's "Transcribe file" command, as webcam.takeVideo({ transcribe }) uses.
+    transcribe: async (file) => {
+      if (!(await commands.isConfigured('sttFile'))) return { error: 'no "Transcribe file" command (Settings → Commands)' };
+      return { transcript: (await commands.runChecked('sttFile', { file }, { timeoutMs: 120_000 })).stdout.trim() };
+    },
     confirmPairing: (device) => {
       const promptId = `companion-pair-${Date.now()}`;
       const abilities = device.abilities.length ? device.abilities.join(', ') : 'none yet';

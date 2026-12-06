@@ -223,10 +223,10 @@ with no per-character opt-in (user decision, 2026-12-06).
   `onUserMessage` sees `source.kind === 'companion'`, and the reply goes back to the phone.
 - **Avatar and expressions** come from the same avatar store as the desktop chat. Images are served
   through the gateway, never from the loopback asset server.
-- **Voice messages.** Recorded on the phone and sent as audio. The desktop transcribes them with
+- **Voice messages** (built in M2). Recorded on the phone and sent as audio. The desktop transcribes them with
   the `sttFile` command (as `webcam.takeVideo({ transcribe })` does) and keeps the clip in the
   character home.
-- **Photos taken in the app** (§6.2) carry trusted metadata and are saved under `companion/` in the
+- **Photos taken in the app** (§6.2, built in M2) carry trusted metadata and are saved under `companion/` in the
   character home, named in the message like Telegram photos are.
 
 ### 5.2 Routing: which device she's reading
@@ -267,7 +267,7 @@ next).
 | Ability | API | Notes |
 |---|---|---|
 | Toys over the phone's Bluetooth | `sdk.toys.*({ device: "phone" })` | the companion embeds a Buttplug client and enforces its own caps. **Possible today without the companion:** Intiface Central's mobile app as the remote server in Settings → Toys (#151), over Tailscale — to be confirmed. |
-| Camera with trusted time and place | `sdk.phone.capture({ kind: "photo" \| "video", seconds?, facing?: "front" \| "back", overlay? })` | taken in-app only, never from the gallery; `overlay` is text shown in the viewfinder (§6.2); returns a home asset plus `{ takenAt, location?, signature }` |
+| Camera with trusted time and place | `sdk.phone.capture({ kind: "photo" \| "video", seconds?, facing?: "front" \| "back", overlay? })` | **Built (M2).** Taken in-app only, never from the gallery; `overlay` is text shown in the viewfinder (§6.2); returns a home asset plus `{ takenAt, location?, device, verified: true }` |
 | Location now (**built**) | `sdk.location.current({ device: "phone", round? })` | `round: 3` (the default) rounds to about 100 m **on the phone**, before anything leaves it; coordinates go to the calling code only, never into the transcript |
 | Distance (**built**) | `sdk.location.distanceFrom("home" \| "here" \| geofenceId)` | km rounded to 0.1, computed on the phone; no coordinates leave it |
 | Geofences (**built**) | `sdk.location.geofence.add/remove/list` | §6.3 |
@@ -285,6 +285,8 @@ next).
 | Calendar | `sdk.calendar.create(..., { device: "phone" })` | §7.2 |
 
 ### 6.2 Trusted captures
+
+**Built in M2** (see "What M2 built" below). The signing key is a separate Ed25519 key.
 
 A capture is taken by the companion's own camera screen. **Importing from the gallery is
 impossible by design**: there is no picker, and the camera module writes straight to the app's
@@ -481,7 +483,7 @@ The order below follows the Velvet pack's priorities (2026-12-06).
 |---|---|---|
 | **M0** (now, no app) | Toys on the phone through Intiface Central's mobile server over Tailscale (#151's remote URL); buttons through Telegram (#146) | round 2 |
 | **M1** | `CompanionGateway`, pairing, Noise channel, Android app: chats (sync, send, stream), notifications with buttons, foreground service, `presence.devices`, `ReplyChannel` kind `companion`, Stop button and `safe-stop` | — |
-| **M2** | Trusted capture, location now / `distanceFrom`, geofences, presence (driving, on a call, headphones), voice messages | M1 |
+| **M2** | Trusted capture (built), voice messages (built), location now / `distanceFrom`, geofences, presence (driving, on a call, headphones) | M1 |
 | **M3** | `sdk.todo` with steps and the set timer (desktop and phone), and the vibration pulse code | M1 |
 | **M4** | Threads (desktop, then phone) | — |
 | **M5** | Audio and TTS on the phone, alarms, the calendar screen and sync, focus, wallpaper | M1 |
@@ -550,7 +552,7 @@ Answered by the Velvet pack (2026-12-06) and folded in above:
 - **Stop**: `safe-stop` stops toys and media, raises `safe-stop` for every character and starts the
   15-minute hush in core (`HushService`).
 
-Not in M1 yet: voice messages and photos from the phone, and the other abilities of §6. Push (APNs/FCM)
+Not in M1 yet: the other abilities of §6 (voice messages and photos came in M2, below). Push (APNs/FCM)
 came with the iOS work (§4); buttons kept on chat messages came with threads (§8).
 
 ## The calendar (built)
@@ -581,8 +583,32 @@ The design is §7.2. What was built:
 - **Not built**: a week-grid view on the desktop. The phone is the editor, so `by: 'desktop'` is not
   raised yet.
 
-Not in M1 yet: push (APNs/FCM, §4), voice messages and photos from the phone, buttons kept on chat
-messages (a phone `button` tap uses the button id as its label), and the other abilities of §6.
+## What M2 built: phone media
+
+- **Uploads** (protocol README "Uploads"): `upload.start` / `upload.chunk` / `upload.done`, answered
+  with `upload.ack { offset, complete }` or `upload.error`. 32 KiB chunks, 64 MiB at most, 8 chunks in
+  flight. They resume after a reconnect or a desktop restart. The desktop keeps them in
+  `userData/companion/uploads/` for a day at most.
+- **Trusted capture** (§6.2): `sdk.phone.capture({ kind, seconds?, facing?, overlay?, timeoutMs?, device? })`
+  calls `capture.take` and waits up to 5 minutes. The app's own camera screen shows the overlay; the
+  user takes, checks and sends, or cancels (`reason: 'cancelled'`). The phone signs
+  `{ sha256, takenAt, deviceId, location? }` with an **Ed25519** key kept next to its static key and
+  sent in `hello.signingKey`. X25519 cannot sign, and an HMAC under the Noise session would only
+  convince the desktop, during that one connection. The desktop pins the first signing key, checks
+  the hash, the device id, the signature and the time, saves the file under `companion/` in the
+  character home, and keeps the proof by SHA-256 in `userData/companion/captures/`.
+  `sdk.vision.meta()` reports `capture: { takenAt, location, device, verified }` and checks the
+  signature again.
+- **Voice messages** (§5.1): hold to record (AAC in .m4a). The desktop saves the clip under
+  `companion/`, runs the `sttFile` command, and sends `[voice: companion/<file>]` plus the transcript
+  (or "(not transcribed)") as the user's message, with `via.voice`. `message-received` gets `voice`.
+- **Photos in the chat**: the composer's camera button uses the same trusted capture. The message is
+  `[photo: companion/<file>]` plus the caption, with `via.photos`, like a Telegram photo.
+- **Location in captures:** only while the location ability is on and allowed. The phone takes a
+  fix, rounds it to 3 decimals (about 100 m, like `sdk.location`'s default) and signs it.
+- **Not yet:** a dropped connection fails a
+  `capture.take` in progress; the pack asks again. Photos sent from the phone are not pruned from its
+  storage yet.
 
 
 ## What `sdk.todo` built (§7.1)

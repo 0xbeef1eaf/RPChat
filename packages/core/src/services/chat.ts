@@ -190,7 +190,7 @@ export class ChatService {
     return new Promise<void>((resolve, reject) => {
       const pending = this.pending.get(sessionId) ?? [];
       const queued: PendingMessage = { id: randomUUID(), sessionId, text, queuedAt: this.o.now().toISOString(), settle: { resolve, reject } };
-      if (opts.via) queued.via = { kind: opts.via.kind, channel: opts.via.channel, ...(opts.via.photos?.length ? { photos: [...opts.via.photos] } : {}), ...(opts.via.ref ? { ref: opts.via.ref } : {}) };
+      if (opts.via) queued.via = { kind: opts.via.kind, channel: opts.via.channel, ...(opts.via.photos?.length ? { photos: [...opts.via.photos] } : {}), ...(opts.via.voice ? { voice: opts.via.voice } : {}), ...(opts.via.ref ? { ref: opts.via.ref } : {}) };
       pending.push(queued);
       this.pending.set(sessionId, pending);
       this.emitQueue(sessionId);

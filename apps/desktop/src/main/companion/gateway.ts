@@ -22,6 +22,8 @@
  *   push for a new assistant message, or when a notification for it could not be shown
  *   (`push.ts` decides about hush, debounce and credentials).
  * - Blobs: avatars through `deps.blob`, and any file offered for a while with `offerBlob`.
+ * - Media from the phone (`media.ts`): uploads, trusted captures (`capture.take`), voice messages
+ *   and photos (`send.media`).
  */
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -59,6 +61,7 @@ import { decodeCursor, encodeCursor, isVisibleMessage, syncPage, wireMessage, wi
 import { parseWireFenceId } from '../capabilities/location.js';
 import type { PushNotifier, PushReason } from './push.js';
 import { chatButtonEvent } from '../chat-buttons.js';
+import { CAPTURE_VIDEO_MAX_SECONDS, CompanionMedia, type CaptureInfo, type PhoneCapture } from './media.js';
 
 /** The channel kind of replies and messages that go through the companion (`MessageVia.kind`). */
 export { COMPANION_KIND };
@@ -73,6 +76,8 @@ export const CALL_TIMEOUT_MS = 15_000;
 export const SHARED_BLOB_TTL_MS = 5 * 60_000;
 /** At most this many shared assets wait per device; the oldest go first. */
 export const SHARED_BLOB_MAX = 16;
+/** `capture.take` waits this long by default: the user frames, takes and confirms the shot, then it uploads. */
+export const CAPTURE_TIMEOUT_MS = 5 * 60_000;
 /** Largest `stream.delta.delta`. */
 const DELTA_MAX = 16_384;
 const MAX_NOISE_MESSAGE = 65_535;
@@ -158,6 +163,10 @@ export interface GatewayDeps {
   };
   /** The label of an answer on one of a character's own events, or undefined when there is no such event or answer. */
   calendarAnswer?(characterRef: string, eventId: string, answerId: string): Promise<{ label: string; title: string } | undefined>;
+  /** A character's home folder, where phone media is saved (under `companion/`). */
+  homeDir?(characterRef: string): string;
+  /** The user's `sttFile` command over a voice message; absent when there is none. */
+  transcribe?(file: string): Promise<{ transcript?: string; error?: string }>;
 }
 
 /** What the gateway needs of `CompanionTunnel`. */
@@ -349,6 +358,8 @@ export class CompanionGateway {
   private starting: Promise<void> = Promise.resolve();
   /** Assistant messages a push was already considered for (an edit or the end of a stream does not push again). */
   private readonly pushedMessages = new Set<string>();
+  /** Uploads, trusted captures, voice messages and photos. */
+  private readonly media: CompanionMedia;
 
   constructor(private readonly deps: GatewayDeps) {
     this.registry = new DeviceRegistry(path.join(deps.dir, 'devices.json'));
@@ -357,6 +368,19 @@ export class CompanionGateway {
     this.timing = { ...DEFAULT_TIMING, ...(deps.timing ?? {}) };
     this.wss = new WebSocketServer({ noServer: true, maxPayload: MAX_NOISE_MESSAGE });
     this.wss.on('connection', (ws) => this.accept(ws));
+    this.media = new CompanionMedia({
+      dir: deps.dir,
+      homeDir: (ref) => {
+        if (!deps.homeDir) throw new RpError('CAPABILITY_FAILED', 'Phone media has nowhere to go in this app');
+        return deps.homeDir(ref);
+      },
+      ...(deps.transcribe ? { transcribe: (file: string) => deps.transcribe!(file) } : {}),
+      sessions: { get: (id) => deps.sessions.get(id) },
+      send: (sessionId, text, via) => deps.send(sessionId, text, via),
+      emit: (event) => deps.emit(event),
+      logger: deps.logger,
+      now: () => this.now(),
+    });
     // The journal follows the chat whether or not the gateway runs, so a phone catches up on
     // what changed while it was switched off.
     this.unsubscribeChat = deps.onChat((event) => this.onChat(event));
@@ -582,6 +606,7 @@ export class CompanionGateway {
     this.presence.delete(id);
     this.states.remove(id);
     this.deps.push?.reset(id);
+    void this.media.uploads.forget(id);
     this.deps.logger.info(`[companion] revoked ${d.name}`);
     this.changed();
     return true;
@@ -825,6 +850,41 @@ export class CompanionGateway {
     return { notificationId: id, device: d?.name ?? device, actions: Boolean(n.actions?.length) };
   }
 
+  /**
+   * `sdk.phone.capture`: `capture.take` with `{ kind, seconds?, facing?, overlay? }`. The phone
+   * shows its own camera screen, the user takes and confirms, it uploads the file and answers with
+   * `{ upload, proof, durationMs? }`. The capture is verified and saved under `companion/` in the
+   * character's home. A cancel comes back as `CAPABILITY_FAILED` with `reason: 'cancelled'`.
+   */
+  async capture(
+    device: string,
+    characterRef: string,
+    opts: { kind: 'photo' | 'video'; seconds?: number; facing?: 'front' | 'back'; overlay?: string; timeoutMs?: number },
+  ): Promise<PhoneCapture> {
+    const d = this.target(device);
+    if (d && this.live.has(d.id) && d.abilities.includes('capture') && !d.signingKey) {
+      throw new RpError('CAPABILITY_FAILED', `${d.name} has an app too old for trusted captures; update it`, { reason: 'no-signing-key', device: d.id });
+    }
+    const args: Record<string, unknown> = {
+      kind: opts.kind,
+      characterRef,
+      ...(opts.kind === 'video' ? { seconds: Math.min(CAPTURE_VIDEO_MAX_SECONDS, Math.max(1, Math.round(opts.seconds ?? 10))) } : {}),
+      ...(opts.facing ? { facing: opts.facing } : {}),
+      ...(opts.overlay ? { overlay: opts.overlay } : {}),
+    };
+    const startedAt = this.now();
+    const value = await this.call(device, 'capture', 'take', args, opts.timeoutMs ?? CAPTURE_TIMEOUT_MS);
+    // The registry copy as it is now (call() has already failed when there is no device).
+    const dev = this.target(device) ?? d!;
+    const helloDeviceId = this.live.get(dev.id)?.hello?.deviceId ?? dev.id;
+    return this.media.finishCapture(dev, helloDeviceId, value, { characterRef, startedAt, kind: opts.kind });
+  }
+
+  /** `sdk.vision.meta()`: the signed facts of a file that is a trusted capture, else null. */
+  captureInfo(file: string): Promise<CaptureInfo | null> {
+    return this.media.captures.forFile(file);
+  }
+
   // ---- connections --------------------------------------------------------------------
 
   private accept(ws: WebSocket): void {
@@ -998,7 +1058,7 @@ export class CompanionGateway {
       const taken = this.registry.get(hello.deviceId);
       const id = taken && taken.publicKey !== conn.remoteKey ? randomUUID() : hello.deviceId;
       const nowIso = new Date(this.now()).toISOString();
-      const device: PairedDevice = { id, name: hello.name, platform: hello.platform, publicKey: conn.remoteKey, abilities: [...hello.abilities], appVersion: hello.appVersion, pairedAt: nowIso, lastSeen: nowIso, ...(hello.push ? { push: { ...hello.push } } : {}) };
+      const device: PairedDevice = { id, name: hello.name, platform: hello.platform, publicKey: conn.remoteKey, abilities: [...hello.abilities], appVersion: hello.appVersion, pairedAt: nowIso, lastSeen: nowIso, ...(hello.push ? { push: { ...hello.push } } : {}), ...(hello.signingKey ? { signingKey: hello.signingKey } : {}) };
       this.registry.add(device);
       // A fresh pairing starts the seq over on both sides.
       this.states.remove(id);
@@ -1020,6 +1080,9 @@ export class CompanionGateway {
     conn.state = 'ready';
     this.live.set(device.id, conn);
     this.droppedAt.delete(device.id);
+    // The capture signing key is pinned: the first one a device sends is the one it keeps.
+    const pin = hello.signingKey && !device.signingKey ? { signingKey: hello.signingKey } : {};
+    if (hello.signingKey && device.signingKey && hello.signingKey !== device.signingKey) this.deps.logger.warn(`[companion] ${hello.name} sent another capture signing key; keeping the first (pair it again to change it)`);
     conn.device = this.registry.update(device.id, {
       name: hello.name,
       platform: hello.platform,
@@ -1028,6 +1091,7 @@ export class CompanionGateway {
       lastSeen: new Date(this.now()).toISOString(),
       // No token in this hello: the phone has none now (push switched off, or not granted).
       push: hello.push ? { ...hello.push } : undefined,
+      ...pin,
     })!;
     if (hello.battery) this.presence.set(device.id, { ...(this.presence.get(device.id) ?? { foreground: true, chatVisible: null, screenOn: true, at: 0 }), battery: hello.battery });
     conn.send({ t: 'welcome', name: clip(this.deps.desktopName() || 'rpchat', 100), protocol: PROTOCOL_VERSION, characters: this.deps.characters().slice(0, 1000), serverTime: this.now() });
@@ -1084,6 +1148,13 @@ export class CompanionGateway {
         return this.setPresence(device, frame, this.now());
       case 'blob.request':
         return this.onBlob(conn, frame.id, frame.offset ?? 0);
+      case 'upload.start':
+      case 'upload.chunk':
+      case 'upload.done':
+        return this.media.onUploadFrame(device, frame, (body) => conn.send(body));
+      case 'send.media':
+        if (!this.states.rememberClientMessage(device.id, frame.clientMessageId)) return;
+        return this.media.onSendMedia(device, conn.hello?.deviceId ?? device.id, frame);
       case 'ping':
         return conn.send({ t: 'pong', time: frame.time });
       case 'pong':

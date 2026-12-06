@@ -52,6 +52,24 @@
     },
     {
       "$ref": "#/$defs/ByeFrame"
+    },
+    {
+      "$ref": "#/$defs/UploadStartFrame"
+    },
+    {
+      "$ref": "#/$defs/UploadChunkFrame"
+    },
+    {
+      "$ref": "#/$defs/UploadDoneFrame"
+    },
+    {
+      "$ref": "#/$defs/UploadAckFrame"
+    },
+    {
+      "$ref": "#/$defs/UploadErrorFrame"
+    },
+    {
+      "$ref": "#/$defs/SendMediaFrame"
     }
   ],
   "$defs": {
@@ -121,6 +139,10 @@
         "push": {
           "description": "The phone's push token, when it has one. The desktop pushes only while the phone is not connected.",
           "$ref": "defs.json#/$defs/PushToken"
+        },
+        "signingKey": {
+          "description": "The phone's Ed25519 key for trusted captures. The desktop keeps the first one it sees for a device.",
+          "$ref": "defs.json#/$defs/SigningKey"
         }
       }
     },
@@ -730,6 +752,236 @@
         "message": {
           "type": "string",
           "maxLength": 500
+        }
+      }
+    },
+    "UploadStartFrame": {
+      "description": "Starts or resumes an upload of a file to the desktop. The desktop answers upload.ack with the bytes it already has.",
+      "x-direction": "phone-to-desktop",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "id",
+        "mime",
+        "size",
+        "sha256",
+        "purpose"
+      ],
+      "properties": {
+        "t": {
+          "const": "upload.start"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "id": {
+          "$ref": "defs.json#/$defs/UploadId"
+        },
+        "mime": {
+          "$ref": "defs.json#/$defs/Mime"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 67108864
+        },
+        "sha256": {
+          "$ref": "defs.json#/$defs/Sha256Hex"
+        },
+        "purpose": {
+          "$ref": "defs.json#/$defs/UploadPurpose"
+        }
+      }
+    },
+    "UploadChunkFrame": {
+      "description": "Up to 32768 bytes of an upload, at offset.",
+      "x-direction": "phone-to-desktop",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "id",
+        "offset",
+        "data"
+      ],
+      "properties": {
+        "t": {
+          "const": "upload.chunk"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "id": {
+          "$ref": "defs.json#/$defs/UploadId"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 67108864
+        },
+        "data": {
+          "description": "Standard base64 with padding.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 43692,
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+        }
+      }
+    },
+    "UploadDoneFrame": {
+      "description": "Every byte was sent. The desktop checks size and sha256, then answers upload.ack with complete: true, or upload.error.",
+      "x-direction": "phone-to-desktop",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "id"
+      ],
+      "properties": {
+        "t": {
+          "const": "upload.done"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "id": {
+          "$ref": "defs.json#/$defs/UploadId"
+        }
+      }
+    },
+    "UploadAckFrame": {
+      "description": "The desktop holds the first offset bytes of an upload. complete: the file is whole and checked.",
+      "x-direction": "desktop-to-phone",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "id",
+        "offset",
+        "complete"
+      ],
+      "properties": {
+        "t": {
+          "const": "upload.ack"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "id": {
+          "$ref": "defs.json#/$defs/UploadId"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 67108864
+        },
+        "complete": {
+          "type": "boolean"
+        }
+      }
+    },
+    "UploadErrorFrame": {
+      "description": "The desktop dropped an upload (bad hash, too big, unknown id). Start again with upload.start.",
+      "x-direction": "desktop-to-phone",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "id",
+        "error"
+      ],
+      "properties": {
+        "t": {
+          "const": "upload.error"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "id": {
+          "$ref": "defs.json#/$defs/UploadId"
+        },
+        "error": {
+          "$ref": "defs.json#/$defs/ErrorInfo"
+        }
+      }
+    },
+    "SendMediaFrame": {
+      "description": "A voice message or a photo from the phone, as a user message. The file is a finished upload.",
+      "x-direction": "phone-to-desktop",
+      "x-reliable": true,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "sessionId",
+        "clientMessageId",
+        "kind",
+        "upload"
+      ],
+      "properties": {
+        "t": {
+          "const": "send.media"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "sessionId": {
+          "$ref": "defs.json#/$defs/Id"
+        },
+        "clientMessageId": {
+          "description": "Chosen by the phone. The desktop drops a second send or send.media with the same id.",
+          "$ref": "defs.json#/$defs/Id"
+        },
+        "kind": {
+          "$ref": "defs.json#/$defs/MediaKind"
+        },
+        "upload": {
+          "$ref": "defs.json#/$defs/UploadId"
+        },
+        "durationMs": {
+          "description": "A voice message's length.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600000
+        },
+        "caption": {
+          "description": "Text the user wrote with it.",
+          "type": "string",
+          "maxLength": 4000
+        },
+        "capture": {
+          "description": "A photo's signed capture proof. Required for kind photo.",
+          "$ref": "defs.json#/$defs/CaptureProof"
         }
       }
     }

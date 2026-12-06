@@ -9,6 +9,7 @@ import 'package:companion/src/device/device_bridge.dart';
 import 'package:companion/src/location/location_service.dart';
 import 'package:companion/src/health/health_source.dart';
 import 'package:companion/src/device/phone_actions.dart';
+import 'package:companion/src/media/media.dart';
 import 'package:companion/src/notify/notices.dart';
 import 'package:companion/src/pairing/pairing.dart';
 import 'package:companion/src/protocol/connection.dart';
@@ -188,6 +189,7 @@ class Harness {
     PhoneSensors? sensors,
     HealthSource? health,
     AudioPlatform? audio,
+    VoiceRecorder? voiceRecorder,
   }) async {
     final d = desktop ?? await FakeDesktop.create();
     final s = secrets ?? MemorySecretStore();
@@ -222,6 +224,8 @@ class Harness {
       timings: testTimings,
       location: location?.call(docStore),
       audio: audio,
+      mediaDir: Directory('${tmp.path}/media'),
+      voiceRecorder: voiceRecorder,
     );
     return Harness._(d, s, docStore, n, dev, core, tmp, phone);
   }

@@ -9,7 +9,7 @@ export const phoneModule: CapabilityModuleSpec = {
   id: 'phone',
   version: '1.0.0',
   title: 'Phone',
-  summary: "Things only the user's paired phone (the rpchat companion app) can do: health data (steps and workouts), vibration patterns, one-off alarms, Do Not Disturb, short overlays.",
+  summary: "Things only the user's paired phone (the rpchat companion app) can do: health data (steps and workouts), vibration patterns, one-off alarms, Do Not Disturb, short overlays, and trusted photos and clips from its own camera.",
   permission: 'pack',
   apiTypeName: 'PhoneApi',
   typings: `/** Which paired phone: "phone" (the default: the one seen most recently) or a device id or name from sdk.presence.status().devices. */
@@ -40,6 +40,23 @@ interface PhoneHealth {
     energyKcal?: number;
     distanceKm?: number;
   }>;
+}
+
+/** A trusted capture from the phone's own camera (from sdk.phone.capture()). */
+interface PhoneCapture {
+  /** The saved file, under "companion/" in your home folder (source: 'home'). */
+  asset: AssetRef;
+  kind: "photo" | "video";
+  /** When the shutter fired (ISO), as the phone signed it. */
+  takenAt: string;
+  /** Where, when the phone shared it (signed too). */
+  location?: { lat: number; lon: number; accuracyM?: number };
+  /** The phone's name. */
+  device: string;
+  /** Always true: an unverifiable capture throws instead. */
+  verified: true;
+  /** A clip's length. */
+  durationMs?: number;
 }
 
 /**
@@ -100,12 +117,29 @@ interface PhoneApi {
    * @example await sdk.phone.flash({ text: "Good girl", durationMs: 800 });
    */
   flash(content: { asset?: AssetRef | string; text?: string; durationMs?: number; opacity?: number }, opts?: { device?: PhoneDevice }): Promise<{ durationMs: number; clamped: boolean; opacity: number; device?: string; hushed?: true }>;
+  /**
+   * Ask the user for a photo or a short clip from the companion's own camera screen. There is no
+   * gallery: it is taken now. The user sees your overlay text in the viewfinder, takes the shot and
+   * confirms it. The phone signs the file's hash, the time, its own id and (when it shares it) the
+   * place; this app checks the signature before saving the file under "companion/" in your home.
+   * @param opts kind: "photo" (default) or "video"; seconds: a clip's length, 1..60 (default 10);
+   *   facing: "front" or "back"; overlay: up to 120 characters shown in the viewfinder ("hold up three
+   *   fingers", a code word) — not burned into the file, check for it with sdk.vision.look;
+   *   timeoutMs: how long to wait for the user, 10000..300000 (default 300000; the wait does not count
+   *   against your action's time budget); device: which phone.
+   * @returns The saved capture and its signed facts. The user cancelling throws CAPABILITY_FAILED with
+   *   details.reason "cancelled"; a capture that does not verify throws with reason "unverified".
+   * @example const shot = await sdk.phone.capture({ facing: "front", overlay: "Hold up three fingers" });
+   *   const seen = await sdk.vision.look(shot.asset, { question: "How many fingers are held up?", answer: { fingers: "number" } });
+   */
+  capture(opts?: { kind?: "photo" | "video"; seconds?: number; facing?: "front" | "back"; overlay?: string; timeoutMs?: number; device?: PhoneDevice }): Promise<PhoneCapture>;
 }`,
   docs: `Abilities of the user's paired phone (the rpchat companion app).
 
 - Every method fails fast when the phone is offline (\`CAPABILITY_FAILED\`, \`details.reason: "device-offline"\`). Nothing is queued.
 - Each ability is switched on in the app by the user. Off, it fails with \`PERMISSION_DENIED\`.
 - \`health\` reads steps and workouts only. It is private: use it for what the user agreed to (a step goal, a workout check-in), and do not repeat the numbers to anyone else.
+- \`capture\` asks the user to take a photo or clip now, with the app's own camera. It cannot come from the gallery. The phone signs it and this app checks the signature before saving it under \`companion/\` in your home. \`sdk.vision.meta(asset)\` shows the signed time, place and phone again later (\`capture\`). The signature proves which phone made these bytes and when, not what was in front of the camera: use \`overlay\` for a fresh code word or gesture, and check it with \`sdk.vision.look\`. The user may cancel (\`details.reason: "cancelled"\`): ask once, do not loop.
 - **Safety lives on the phone.** It refuses everything while the user is driving (\`details.reason: "driving"\`), caps vibration time itself, and its Stop button stops vibration, takes overlays down, ends Do Not Disturb and puts the wallpaper back.
 - **After Stop** the host keeps you quiet for 15 minutes: \`vibrate\`, \`alarm\` and \`flash\` return \`{ hushed: true }\` and do nothing.
 - \`vibrate\` uses the same steps as \`sdk.toys.pattern\`, so the pulse code works on a toy or the phone alike.
@@ -127,5 +161,6 @@ return { steps: h.steps?.total, workouts: h.workouts?.length };
     cancelAlarm: { description: 'Cancel an alarm set on the phone.' },
     focus: { description: "Turn Do Not Disturb on or off on the user's phone.", dangerous: true },
     flash: { description: "Show a short overlay above other apps on the user's phone.", dangerous: true },
+    capture: { description: "Ask the user for a trusted photo or clip from their phone's own camera.", dangerous: true },
   },
 };

@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const visionModule: CapabilityModuleSpec = {
   id: 'vision',
-  version: '1.0.0',
+  version: '1.1.0',
   title: 'Vision',
   summary: 'Look at an image or a video (a pack asset, a webcam capture, a photo in your home folder) with a vision model and get a description or a typed answer; read a photo\'s EXIF (time, GPS, camera) locally.',
   permission: 'pack',
@@ -64,6 +64,11 @@ interface VisionApi {
     camera: string | null;
     /** True when the file has no EXIF at all (stripped by a messaging app, a screenshot, etc.). */
     stripped: boolean;
+    /**
+     * Only for a trusted capture from the phone companion (sdk.phone.capture, a photo sent from its chat):
+     * the facts the phone signed. verified: the signature was checked again just now. Any other file has no capture.
+     */
+    capture?: { takenAt: string; location: { lat: number; lon: number; accuracyM?: number } | null; device: string; verified: boolean };
   }>;
 }`,
   docs: `See a picture: a pack asset, an \`sdk.webcam\` capture, or a photo the user dropped into your home folder. Requires the \`vision\` capability (Settings → Permissions).
@@ -71,7 +76,7 @@ interface VisionApi {
 - Ask a precise \`question\`, and ask for an \`answer\` object when your code has to branch on the result: \`{ pass: "boolean" }\` comes back as a real boolean. A key the model could not answer is missing, not guessed — treat a missing key as "unknown".
 - A video is sampled into \`frames\` evenly spaced stills (default 4) and judged as one clip; more frames see more and cost more.
 - Every call sends the picture to the model the user chose, so only look when there is a reason to. A webcam capture still needs the user's invitation (see \`sdk.webcam\`).
-- \`meta()\` reads date, GPS and camera from the file itself and sends nothing anywhere. Location is personal: use it only for what the user agreed to, and never put coordinates into a model prompt or a message unasked. Many apps strip EXIF (\`stripped: true\`), so treat missing data as unknown rather than as proof of anything.
+- \`meta()\` reads date, GPS and camera from the file itself and sends nothing anywhere. Location is personal: use it only for what the user agreed to, and never put coordinates into a model prompt or a message unasked. Many apps strip EXIF (\`stripped: true\`), so treat missing data as unknown rather than as proof of anything. A trusted capture from the phone companion also has \`capture\`: the time, place and phone it signed.
 - On failure, read \`err.details.reason\`: \`refused\` means the model would not look (tell the user, or fall back to asking them); \`not-configured\` / \`not-local\` mean the user has to change Settings → Providers → Vision. Do not retry those in a loop.
 
 \`\`\`ts

@@ -1,0 +1,27 @@
+{
+  "type": "upload.error",
+  "valid": [
+    {
+      "t": "upload.error",
+      "seq": 11,
+      "id": "up-3f9a2c71",
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "sha256 does not match the bytes",
+        "details": {
+          "reason": "hash-mismatch"
+        }
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "why": "no error",
+      "frame": {
+        "t": "upload.error",
+        "seq": 11,
+        "id": "up-3f9a2c71"
+      }
+    }
+  ]
+}

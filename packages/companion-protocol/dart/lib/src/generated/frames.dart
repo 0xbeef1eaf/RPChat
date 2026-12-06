@@ -36,6 +36,12 @@ const Map<String, FrameInfo> frameInfo = <String, FrameInfo>{
   'ping': FrameInfo(FrameDirection.both, false),
   'pong': FrameInfo(FrameDirection.both, false),
   'bye': FrameInfo(FrameDirection.both, false),
+  'upload.start': FrameInfo(FrameDirection.phoneToDesktop, false),
+  'upload.chunk': FrameInfo(FrameDirection.phoneToDesktop, false),
+  'upload.done': FrameInfo(FrameDirection.phoneToDesktop, false),
+  'upload.ack': FrameInfo(FrameDirection.desktopToPhone, false),
+  'upload.error': FrameInfo(FrameDirection.desktopToPhone, false),
+  'send.media': FrameInfo(FrameDirection.phoneToDesktop, true),
 };
 
 /// Any frame. Switch on the subtype, or on [t].
@@ -100,6 +106,18 @@ sealed class Frame {
         return PongFrame.fromJson(json, path);
       case 'bye':
         return ByeFrame.fromJson(json, path);
+      case 'upload.start':
+        return UploadStartFrame.fromJson(json, path);
+      case 'upload.chunk':
+        return UploadChunkFrame.fromJson(json, path);
+      case 'upload.done':
+        return UploadDoneFrame.fromJson(json, path);
+      case 'upload.ack':
+        return UploadAckFrame.fromJson(json, path);
+      case 'upload.error':
+        return UploadErrorFrame.fromJson(json, path);
+      case 'send.media':
+        return SendMediaFrame.fromJson(json, path);
       default:
         fail('$path.t', 'unknown frame type');
     }
@@ -847,6 +865,109 @@ final class ErrorInfo {
       };
 }
 
+enum UploadPurpose {
+  capture('capture'),
+  photo('photo'),
+  voice('voice');
+
+  const UploadPurpose(this.wire);
+
+  /// The value on the wire.
+  final String wire;
+
+  static UploadPurpose fromJson(Object? json, [String path = r'$']) {
+    final s = checkString(json, path);
+    for (final v in values) {
+      if (v.wire == s) return v;
+    }
+    fail(path, 'must be one of capture, photo, voice');
+  }
+}
+
+enum MediaKind {
+  photo('photo'),
+  voice('voice');
+
+  const MediaKind(this.wire);
+
+  /// The value on the wire.
+  final String wire;
+
+  static MediaKind fromJson(Object? json, [String path = r'$']) {
+    final s = checkString(json, path);
+    for (final v in values) {
+      if (v.wire == s) return v;
+    }
+    fail(path, 'must be one of photo, voice');
+  }
+}
+
+/// Where a capture was taken. lat and lon have at most 5 decimals; accuracy is in whole metres.
+final class CaptureLocation {
+  const CaptureLocation({required this.lat, required this.lon, this.accuracy});
+
+  final double lat;
+
+  final double lon;
+
+  final int? accuracy;
+
+  static const _keys = <String>{'lat', 'lon', 'accuracy'};
+  static const _required = <String>{'lat', 'lon'};
+
+  factory CaptureLocation.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return CaptureLocation(
+      lat: checkNumber(m['lat'], '$path.lat', minimum: -90, maximum: 90),
+      lon: checkNumber(m['lon'], '$path.lon', minimum: -180, maximum: 180),
+      accuracy: m.containsKey('accuracy') ? checkInt(m['accuracy'], '$path.accuracy', minimum: 0, maximum: 100000) : null,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'lat': lat,
+        'lon': lon,
+        if (accuracy != null) 'accuracy': accuracy!,
+      };
+}
+
+/// The signed facts of a trusted capture (README: Trusted captures).
+final class CaptureProof {
+  const CaptureProof({required this.sha256, required this.takenAt, required this.deviceId, this.location, required this.signature});
+
+  final String sha256;
+
+  final int takenAt;
+
+  final String deviceId;
+
+  final CaptureLocation? location;
+
+  final String signature;
+
+  static const _keys = <String>{'sha256', 'takenAt', 'deviceId', 'location', 'signature'};
+  static const _required = <String>{'sha256', 'takenAt', 'deviceId', 'signature'};
+
+  factory CaptureProof.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return CaptureProof(
+      sha256: checkString(m['sha256'], '$path.sha256', pattern: r'^[0-9a-f]{64}$'),
+      takenAt: checkInt(m['takenAt'], '$path.takenAt', minimum: 0, maximum: 9007199254740991),
+      deviceId: checkString(m['deviceId'], '$path.deviceId', minLength: 1, maxLength: 128),
+      location: m.containsKey('location') ? CaptureLocation.fromJson(m['location'], '$path.location') : null,
+      signature: checkString(m['signature'], '$path.signature', pattern: r'^[A-Za-z0-9_-]{86}$'),
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'sha256': sha256,
+        'takenAt': takenAt,
+        'deviceId': deviceId,
+        if (location != null) 'location': location!.toJson(),
+        'signature': signature,
+      };
+}
+
 /// The user tapped a button under a message card.
 final class ButtonEventData extends EventData {
   const ButtonEventData({required this.messageId, required this.buttonId});
@@ -1249,7 +1370,7 @@ final class PairingProof {
 
 /// The phone's first frame on every connection.
 final class HelloFrame extends Frame {
-  const HelloFrame({required this.seq, this.ack, required this.deviceId, required this.name, required this.platform, required this.appVersion, required this.protocol, required this.abilities, this.battery, this.network, this.push});
+  const HelloFrame({required this.seq, this.ack, required this.deviceId, required this.name, required this.platform, required this.appVersion, required this.protocol, required this.abilities, this.battery, this.network, this.push, this.signingKey});
 
   static const type = 'hello';
 
@@ -1284,11 +1405,14 @@ final class HelloFrame extends Frame {
   /// The phone's push token, when it has one. The desktop pushes only while the phone is not connected.
   final PushToken? push;
 
+  /// The phone's Ed25519 key for trusted captures. The desktop keeps the first one it sees for a device.
+  final String? signingKey;
+
   @override
   HelloFrame withHeader({required int seq, int? ack}) =>
-      HelloFrame(seq: seq, ack: ack, deviceId: deviceId, name: name, platform: platform, appVersion: appVersion, protocol: protocol, abilities: abilities, battery: battery, network: network, push: push);
+      HelloFrame(seq: seq, ack: ack, deviceId: deviceId, name: name, platform: platform, appVersion: appVersion, protocol: protocol, abilities: abilities, battery: battery, network: network, push: push, signingKey: signingKey);
 
-  static const _keys = <String>{'t', 'seq', 'ack', 'deviceId', 'name', 'platform', 'appVersion', 'protocol', 'abilities', 'battery', 'network', 'push'};
+  static const _keys = <String>{'t', 'seq', 'ack', 'deviceId', 'name', 'platform', 'appVersion', 'protocol', 'abilities', 'battery', 'network', 'push', 'signingKey'};
   static const _required = <String>{'t', 'seq', 'deviceId', 'name', 'platform', 'appVersion', 'protocol', 'abilities'};
 
   factory HelloFrame.fromJson(Object? json, [String path = r'$']) {
@@ -1306,6 +1430,7 @@ final class HelloFrame extends Frame {
       battery: m.containsKey('battery') ? Battery.fromJson(m['battery'], '$path.battery') : null,
       network: m.containsKey('network') ? Network.fromJson(m['network'], '$path.network') : null,
       push: m.containsKey('push') ? PushToken.fromJson(m['push'], '$path.push') : null,
+      signingKey: m.containsKey('signingKey') ? checkString(m['signingKey'], '$path.signingKey', pattern: r'^[A-Za-z0-9_-]{43}$') : null,
     );
   }
 
@@ -1323,6 +1448,7 @@ final class HelloFrame extends Frame {
         if (battery != null) 'battery': battery!.toJson(),
         if (network != null) 'network': network!.toJson(),
         if (push != null) 'push': push!.toJson(),
+        if (signingKey != null) 'signingKey': signingKey!,
       };
 }
 
@@ -2147,5 +2273,328 @@ final class ByeFrame extends Frame {
         if (ack != null) 'ack': ack!,
         'reason': reason.wire,
         if (message != null) 'message': message!,
+      };
+}
+
+/// Starts or resumes an upload of a file to the desktop. The desktop answers upload.ack with the bytes it already has.
+final class UploadStartFrame extends Frame {
+  const UploadStartFrame({required this.seq, this.ack, required this.id, required this.mime, required this.size, required this.sha256, required this.purpose});
+
+  static const type = 'upload.start';
+
+  @override
+  String get t => type;
+
+  @override
+  final int seq;
+
+  @override
+  final int? ack;
+
+  final String id;
+
+  final String mime;
+
+  final int size;
+
+  final String sha256;
+
+  final UploadPurpose purpose;
+
+  @override
+  UploadStartFrame withHeader({required int seq, int? ack}) =>
+      UploadStartFrame(seq: seq, ack: ack, id: id, mime: mime, size: size, sha256: sha256, purpose: purpose);
+
+  static const _keys = <String>{'t', 'seq', 'ack', 'id', 'mime', 'size', 'sha256', 'purpose'};
+  static const _required = <String>{'t', 'seq', 'id', 'mime', 'size', 'sha256', 'purpose'};
+
+  factory UploadStartFrame.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    checkConst(m['t'], '$path.t', 'upload.start');
+    return UploadStartFrame(
+      seq: checkInt(m['seq'], '$path.seq', minimum: 1, maximum: 9007199254740991),
+      ack: m.containsKey('ack') ? checkInt(m['ack'], '$path.ack', minimum: 0, maximum: 9007199254740991) : null,
+      id: checkString(m['id'], '$path.id', pattern: r'^[A-Za-z0-9_-]{8,64}$'),
+      mime: checkString(m['mime'], '$path.mime', pattern: r'^[a-z]+/[a-zA-Z0-9.+-]{1,100}$'),
+      size: checkInt(m['size'], '$path.size', minimum: 1, maximum: 67108864),
+      sha256: checkString(m['sha256'], '$path.sha256', pattern: r'^[0-9a-f]{64}$'),
+      purpose: UploadPurpose.fromJson(m['purpose'], '$path.purpose'),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        't': t,
+        'seq': seq,
+        if (ack != null) 'ack': ack!,
+        'id': id,
+        'mime': mime,
+        'size': size,
+        'sha256': sha256,
+        'purpose': purpose.wire,
+      };
+}
+
+/// Up to 32768 bytes of an upload, at offset.
+final class UploadChunkFrame extends Frame {
+  const UploadChunkFrame({required this.seq, this.ack, required this.id, required this.offset, required this.data});
+
+  static const type = 'upload.chunk';
+
+  @override
+  String get t => type;
+
+  @override
+  final int seq;
+
+  @override
+  final int? ack;
+
+  final String id;
+
+  final int offset;
+
+  /// Standard base64 with padding.
+  final String data;
+
+  @override
+  UploadChunkFrame withHeader({required int seq, int? ack}) =>
+      UploadChunkFrame(seq: seq, ack: ack, id: id, offset: offset, data: data);
+
+  static const _keys = <String>{'t', 'seq', 'ack', 'id', 'offset', 'data'};
+  static const _required = <String>{'t', 'seq', 'id', 'offset', 'data'};
+
+  factory UploadChunkFrame.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    checkConst(m['t'], '$path.t', 'upload.chunk');
+    return UploadChunkFrame(
+      seq: checkInt(m['seq'], '$path.seq', minimum: 1, maximum: 9007199254740991),
+      ack: m.containsKey('ack') ? checkInt(m['ack'], '$path.ack', minimum: 0, maximum: 9007199254740991) : null,
+      id: checkString(m['id'], '$path.id', pattern: r'^[A-Za-z0-9_-]{8,64}$'),
+      offset: checkInt(m['offset'], '$path.offset', minimum: 0, maximum: 67108864),
+      data: checkString(m['data'], '$path.data', minLength: 1, maxLength: 43692, pattern: r'^[A-Za-z0-9+/]*={0,2}$'),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        't': t,
+        'seq': seq,
+        if (ack != null) 'ack': ack!,
+        'id': id,
+        'offset': offset,
+        'data': data,
+      };
+}
+
+/// Every byte was sent. The desktop checks size and sha256, then answers upload.ack with complete: true, or upload.error.
+final class UploadDoneFrame extends Frame {
+  const UploadDoneFrame({required this.seq, this.ack, required this.id});
+
+  static const type = 'upload.done';
+
+  @override
+  String get t => type;
+
+  @override
+  final int seq;
+
+  @override
+  final int? ack;
+
+  final String id;
+
+  @override
+  UploadDoneFrame withHeader({required int seq, int? ack}) =>
+      UploadDoneFrame(seq: seq, ack: ack, id: id);
+
+  static const _keys = <String>{'t', 'seq', 'ack', 'id'};
+  static const _required = <String>{'t', 'seq', 'id'};
+
+  factory UploadDoneFrame.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    checkConst(m['t'], '$path.t', 'upload.done');
+    return UploadDoneFrame(
+      seq: checkInt(m['seq'], '$path.seq', minimum: 1, maximum: 9007199254740991),
+      ack: m.containsKey('ack') ? checkInt(m['ack'], '$path.ack', minimum: 0, maximum: 9007199254740991) : null,
+      id: checkString(m['id'], '$path.id', pattern: r'^[A-Za-z0-9_-]{8,64}$'),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        't': t,
+        'seq': seq,
+        if (ack != null) 'ack': ack!,
+        'id': id,
+      };
+}
+
+/// The desktop holds the first offset bytes of an upload. complete: the file is whole and checked.
+final class UploadAckFrame extends Frame {
+  const UploadAckFrame({required this.seq, this.ack, required this.id, required this.offset, required this.complete});
+
+  static const type = 'upload.ack';
+
+  @override
+  String get t => type;
+
+  @override
+  final int seq;
+
+  @override
+  final int? ack;
+
+  final String id;
+
+  final int offset;
+
+  final bool complete;
+
+  @override
+  UploadAckFrame withHeader({required int seq, int? ack}) =>
+      UploadAckFrame(seq: seq, ack: ack, id: id, offset: offset, complete: complete);
+
+  static const _keys = <String>{'t', 'seq', 'ack', 'id', 'offset', 'complete'};
+  static const _required = <String>{'t', 'seq', 'id', 'offset', 'complete'};
+
+  factory UploadAckFrame.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    checkConst(m['t'], '$path.t', 'upload.ack');
+    return UploadAckFrame(
+      seq: checkInt(m['seq'], '$path.seq', minimum: 1, maximum: 9007199254740991),
+      ack: m.containsKey('ack') ? checkInt(m['ack'], '$path.ack', minimum: 0, maximum: 9007199254740991) : null,
+      id: checkString(m['id'], '$path.id', pattern: r'^[A-Za-z0-9_-]{8,64}$'),
+      offset: checkInt(m['offset'], '$path.offset', minimum: 0, maximum: 67108864),
+      complete: checkBool(m['complete'], '$path.complete'),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        't': t,
+        'seq': seq,
+        if (ack != null) 'ack': ack!,
+        'id': id,
+        'offset': offset,
+        'complete': complete,
+      };
+}
+
+/// The desktop dropped an upload (bad hash, too big, unknown id). Start again with upload.start.
+final class UploadErrorFrame extends Frame {
+  const UploadErrorFrame({required this.seq, this.ack, required this.id, required this.error});
+
+  static const type = 'upload.error';
+
+  @override
+  String get t => type;
+
+  @override
+  final int seq;
+
+  @override
+  final int? ack;
+
+  final String id;
+
+  final ErrorInfo error;
+
+  @override
+  UploadErrorFrame withHeader({required int seq, int? ack}) =>
+      UploadErrorFrame(seq: seq, ack: ack, id: id, error: error);
+
+  static const _keys = <String>{'t', 'seq', 'ack', 'id', 'error'};
+  static const _required = <String>{'t', 'seq', 'id', 'error'};
+
+  factory UploadErrorFrame.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    checkConst(m['t'], '$path.t', 'upload.error');
+    return UploadErrorFrame(
+      seq: checkInt(m['seq'], '$path.seq', minimum: 1, maximum: 9007199254740991),
+      ack: m.containsKey('ack') ? checkInt(m['ack'], '$path.ack', minimum: 0, maximum: 9007199254740991) : null,
+      id: checkString(m['id'], '$path.id', pattern: r'^[A-Za-z0-9_-]{8,64}$'),
+      error: ErrorInfo.fromJson(m['error'], '$path.error'),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        't': t,
+        'seq': seq,
+        if (ack != null) 'ack': ack!,
+        'id': id,
+        'error': error.toJson(),
+      };
+}
+
+/// A voice message or a photo from the phone, as a user message. The file is a finished upload.
+final class SendMediaFrame extends Frame {
+  const SendMediaFrame({required this.seq, this.ack, required this.sessionId, required this.clientMessageId, required this.kind, required this.upload, this.durationMs, this.caption, this.capture});
+
+  static const type = 'send.media';
+
+  @override
+  String get t => type;
+
+  @override
+  final int seq;
+
+  @override
+  final int? ack;
+
+  final String sessionId;
+
+  /// Chosen by the phone. The desktop drops a second send or send.media with the same id.
+  final String clientMessageId;
+
+  final MediaKind kind;
+
+  final String upload;
+
+  /// A voice message's length.
+  final int? durationMs;
+
+  /// Text the user wrote with it.
+  final String? caption;
+
+  /// A photo's signed capture proof. Required for kind photo.
+  final CaptureProof? capture;
+
+  @override
+  SendMediaFrame withHeader({required int seq, int? ack}) =>
+      SendMediaFrame(seq: seq, ack: ack, sessionId: sessionId, clientMessageId: clientMessageId, kind: kind, upload: upload, durationMs: durationMs, caption: caption, capture: capture);
+
+  static const _keys = <String>{'t', 'seq', 'ack', 'sessionId', 'clientMessageId', 'kind', 'upload', 'durationMs', 'caption', 'capture'};
+  static const _required = <String>{'t', 'seq', 'sessionId', 'clientMessageId', 'kind', 'upload'};
+
+  factory SendMediaFrame.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    checkConst(m['t'], '$path.t', 'send.media');
+    return SendMediaFrame(
+      seq: checkInt(m['seq'], '$path.seq', minimum: 1, maximum: 9007199254740991),
+      ack: m.containsKey('ack') ? checkInt(m['ack'], '$path.ack', minimum: 0, maximum: 9007199254740991) : null,
+      sessionId: checkString(m['sessionId'], '$path.sessionId', minLength: 1, maxLength: 128),
+      clientMessageId: checkString(m['clientMessageId'], '$path.clientMessageId', minLength: 1, maxLength: 128),
+      kind: MediaKind.fromJson(m['kind'], '$path.kind'),
+      upload: checkString(m['upload'], '$path.upload', pattern: r'^[A-Za-z0-9_-]{8,64}$'),
+      durationMs: m.containsKey('durationMs') ? checkInt(m['durationMs'], '$path.durationMs', minimum: 0, maximum: 3600000) : null,
+      caption: m.containsKey('caption') ? checkString(m['caption'], '$path.caption', maxLength: 4000) : null,
+      capture: m.containsKey('capture') ? CaptureProof.fromJson(m['capture'], '$path.capture') : null,
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        't': t,
+        'seq': seq,
+        if (ack != null) 'ack': ack!,
+        'sessionId': sessionId,
+        'clientMessageId': clientMessageId,
+        'kind': kind.wire,
+        'upload': upload,
+        if (durationMs != null) 'durationMs': durationMs!,
+        if (caption != null) 'caption': caption!,
+        if (capture != null) 'capture': capture!.toJson(),
       };
 }

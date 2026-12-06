@@ -12,9 +12,13 @@ import '../store/store.dart';
 
 /// The phone's long-term identity. Generated once, kept in the secure store.
 class Identity {
-  Identity(this.key, this.deviceId);
+  Identity(this.key, this.deviceId, this.signing);
   final NoiseKeyPair key;
   final String deviceId;
+
+  /// The Ed25519 key that signs trusted captures (X25519 cannot sign). Kept next to the static
+  /// key; its public half goes in every `hello` as `signingKey`.
+  final SigningKey signing;
 
   static Future<Identity> load(SecretStore secrets) async {
     final stored = await secrets.read('static-key');
@@ -30,7 +34,15 @@ class Identity {
       id = randomId('dev-');
       await secrets.write('device-id', id);
     }
-    return Identity(key, id);
+    final seed = await secrets.read('signing-key');
+    final SigningKey signing;
+    if (seed == null) {
+      signing = await SigningKey.generate();
+      await secrets.write('signing-key', base64.encode(signing.seed));
+    } else {
+      signing = await SigningKey.fromSeed(base64.decode(seed));
+    }
+    return Identity(key, id, signing);
   }
 }
 

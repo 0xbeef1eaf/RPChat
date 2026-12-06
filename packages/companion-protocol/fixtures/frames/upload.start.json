@@ -1,0 +1,98 @@
+{
+  "type": "upload.start",
+  "valid": [
+    {
+      "t": "upload.start",
+      "seq": 20,
+      "ack": 4,
+      "id": "up-3f9a2c71",
+      "mime": "image/jpeg",
+      "size": 183406,
+      "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "purpose": "capture"
+    },
+    {
+      "t": "upload.start",
+      "seq": 21,
+      "id": "up_voice-0001",
+      "mime": "audio/mp4",
+      "size": 1,
+      "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "purpose": "voice"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "size is 0",
+      "frame": {
+        "t": "upload.start",
+        "seq": 20,
+        "id": "up-3f9a2c71",
+        "mime": "image/jpeg",
+        "size": 0,
+        "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "purpose": "photo"
+      }
+    },
+    {
+      "why": "size over 64 MiB",
+      "frame": {
+        "t": "upload.start",
+        "seq": 20,
+        "id": "up-3f9a2c71",
+        "mime": "image/jpeg",
+        "size": 67108865,
+        "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "purpose": "photo"
+      }
+    },
+    {
+      "why": "sha256 in uppercase",
+      "frame": {
+        "t": "upload.start",
+        "seq": 20,
+        "id": "up-3f9a2c71",
+        "mime": "image/jpeg",
+        "size": 10,
+        "sha256": "9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08",
+        "purpose": "photo"
+      }
+    },
+    {
+      "why": "unknown purpose",
+      "frame": {
+        "t": "upload.start",
+        "seq": 20,
+        "id": "up-3f9a2c71",
+        "mime": "image/jpeg",
+        "size": 10,
+        "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "purpose": "gallery"
+      }
+    },
+    {
+      "why": "id too short",
+      "frame": {
+        "t": "upload.start",
+        "seq": 20,
+        "id": "up-1",
+        "mime": "image/jpeg",
+        "size": 10,
+        "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "purpose": "photo"
+      }
+    },
+    {
+      "why": "id with a slash",
+      "frame": {
+        "t": "upload.start",
+        "seq": 20,
+        "id": "../../etc/x",
+        "mime": "image/jpeg",
+        "size": 10,
+        "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "purpose": "photo"
+      }
+    }
+  ]
+}

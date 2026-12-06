@@ -1,0 +1,31 @@
+{
+  "type": "upload.ack",
+  "valid": [
+    {
+      "t": "upload.ack",
+      "seq": 9,
+      "id": "up-3f9a2c71",
+      "offset": 0,
+      "complete": false
+    },
+    {
+      "t": "upload.ack",
+      "seq": 10,
+      "ack": 30,
+      "id": "up-3f9a2c71",
+      "offset": 183406,
+      "complete": true
+    }
+  ],
+  "invalid": [
+    {
+      "why": "complete missing",
+      "frame": {
+        "t": "upload.ack",
+        "seq": 9,
+        "id": "up-3f9a2c71",
+        "offset": 0
+      }
+    }
+  ]
+}

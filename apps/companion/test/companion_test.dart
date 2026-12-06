@@ -36,8 +36,9 @@ void main() {
       final f = await hello;
       expect(f.name, 'Pixel 9');
       expect(f.platform, Platform.android);
-      expect(f.abilities, containsAll([audioAbility, notificationsAbility, todoAbility]));
+      expect(f.abilities, containsAll(['capture', audioAbility, notificationsAbility, todoAbility]));
       expect(f.battery?.level, 0.5);
+      expect(f.signingKey, h.core.identity.signing.publicKeyText);
       expect(h.device.service, [true], reason: 'the foreground service starts when paired');
     });
 

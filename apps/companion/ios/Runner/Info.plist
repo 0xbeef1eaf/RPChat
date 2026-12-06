@@ -31,7 +31,9 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>The camera is used only to scan the pairing code shown by rpchat on your computer.</string>
+	<string>The camera scans the pairing code, and takes the photos and videos you send from the app. Nothing is taken from your photo library.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>The microphone records the voice messages you send, and the sound of videos you take in the app.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Characters can ask where you are only if you turn Location on in the app. The position is rounded before it leaves the phone.</string>
 	<key>NSFaceIDUsageDescription</key>

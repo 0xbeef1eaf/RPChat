@@ -77,6 +77,26 @@ export const DRIVING_SOURCE_VALUES: readonly DrivingSource[] = ['activity', 'spe
 export type ByeReason = 'shutdown' | 'revoked' | 'rejected' | 'replaced' | 'protocol-error' | 'unsupported-version' | 'idle';
 export const BYE_REASON_VALUES: readonly ByeReason[] = ['shutdown', 'revoked', 'rejected', 'replaced', 'protocol-error', 'unsupported-version', 'idle'];
 
+/** An upload, chosen by the phone. Safe as a file name. */
+export type UploadId = string;
+
+export type UploadPurpose = 'capture' | 'photo' | 'voice';
+export const UPLOAD_PURPOSE_VALUES: readonly UploadPurpose[] = ['capture', 'photo', 'voice'];
+
+export type MediaKind = 'photo' | 'voice';
+export const MEDIA_KIND_VALUES: readonly MediaKind[] = ['photo', 'voice'];
+
+export type Mime = string;
+
+/** A SHA-256 digest in lowercase hex. */
+export type Sha256Hex = string;
+
+/** An Ed25519 public key (32 bytes), base64url without padding. */
+export type SigningKey = string;
+
+/** An Ed25519 signature (64 bytes), base64url without padding. */
+export type Signature = string;
+
 export interface Battery {
   /** Charge from 0 to 1. */
   level: number;
@@ -195,6 +215,22 @@ export interface ErrorInfo {
   details?: unknown;
 }
 
+/** Where a capture was taken. lat and lon have at most 5 decimals; accuracy is in whole metres. */
+export interface CaptureLocation {
+  lat: number;
+  lon: number;
+  accuracy?: number;
+}
+
+/** The signed facts of a trusted capture (README: Trusted captures). */
+export interface CaptureProof {
+  sha256: Sha256Hex;
+  takenAt: Timestamp;
+  deviceId: Id;
+  location?: CaptureLocation;
+  signature: Signature;
+}
+
 /** The user tapped a button under a message card. */
 export interface ButtonEventData {
   messageId: Id;
@@ -308,6 +344,8 @@ export interface HelloFrame {
   network?: Network;
   /** The phone's push token, when it has one. The desktop pushes only while the phone is not connected. */
   push?: PushToken;
+  /** The phone's Ed25519 key for trusted captures. The desktop keeps the first one it sees for a device. */
+  signingKey?: SigningKey;
 }
 
 /** The desktop's answer to hello once the device is paired. */
@@ -491,6 +529,74 @@ export interface ByeFrame {
   message?: string;
 }
 
+/** Starts or resumes an upload of a file to the desktop. The desktop answers upload.ack with the bytes it already has. */
+export interface UploadStartFrame {
+  t: 'upload.start';
+  seq: Seq;
+  ack?: Ack;
+  id: UploadId;
+  mime: Mime;
+  size: number;
+  sha256: Sha256Hex;
+  purpose: UploadPurpose;
+}
+
+/** Up to 32768 bytes of an upload, at offset. */
+export interface UploadChunkFrame {
+  t: 'upload.chunk';
+  seq: Seq;
+  ack?: Ack;
+  id: UploadId;
+  offset: number;
+  /** Standard base64 with padding. */
+  data: string;
+}
+
+/** Every byte was sent. The desktop checks size and sha256, then answers upload.ack with complete: true, or upload.error. */
+export interface UploadDoneFrame {
+  t: 'upload.done';
+  seq: Seq;
+  ack?: Ack;
+  id: UploadId;
+}
+
+/** The desktop holds the first offset bytes of an upload. complete: the file is whole and checked. */
+export interface UploadAckFrame {
+  t: 'upload.ack';
+  seq: Seq;
+  ack?: Ack;
+  id: UploadId;
+  offset: number;
+  complete: boolean;
+}
+
+/** The desktop dropped an upload (bad hash, too big, unknown id). Start again with upload.start. */
+export interface UploadErrorFrame {
+  t: 'upload.error';
+  seq: Seq;
+  ack?: Ack;
+  id: UploadId;
+  error: ErrorInfo;
+}
+
+/** A voice message or a photo from the phone, as a user message. The file is a finished upload. */
+export interface SendMediaFrame {
+  t: 'send.media';
+  seq: Seq;
+  ack?: Ack;
+  sessionId: Id;
+  /** Chosen by the phone. The desktop drops a second send or send.media with the same id. */
+  clientMessageId: Id;
+  kind: MediaKind;
+  upload: UploadId;
+  /** A voice message's length. */
+  durationMs?: number;
+  /** Text the user wrote with it. */
+  caption?: string;
+  /** A photo's signed capture proof. Required for kind photo. */
+  capture?: CaptureProof;
+}
+
 /** The data of each event, by name. */
 export interface EventDataMap {
   'button': ButtonEventData;
@@ -522,13 +628,19 @@ export type Frame =
   | BlobChunkFrame
   | PingFrame
   | PongFrame
-  | ByeFrame;
+  | ByeFrame
+  | UploadStartFrame
+  | UploadChunkFrame
+  | UploadDoneFrame
+  | UploadAckFrame
+  | UploadErrorFrame
+  | SendMediaFrame;
 
 export type FrameType = Frame['t'];
 export type FrameOf<T extends FrameType> = Extract<Frame, { t: T }>;
 export type FrameDirection = 'phone-to-desktop' | 'desktop-to-phone' | 'both';
 
-export const FRAME_TYPES: readonly FrameType[] = ['hello', 'welcome', 'sync.request', 'sync.batch', 'stream.delta', 'send', 'call', 'result', 'event', 'presence', 'ack', 'blob.request', 'blob.chunk', 'ping', 'pong', 'bye'];
+export const FRAME_TYPES: readonly FrameType[] = ['hello', 'welcome', 'sync.request', 'sync.batch', 'stream.delta', 'send', 'call', 'result', 'event', 'presence', 'ack', 'blob.request', 'blob.chunk', 'ping', 'pong', 'bye', 'upload.start', 'upload.chunk', 'upload.done', 'upload.ack', 'upload.error', 'send.media'];
 
 /**
  * Per frame type: the schema definition, who may send it, and whether it is reliable (kept in the
@@ -551,6 +663,12 @@ export const FRAME_INFO: Readonly<Record<FrameType, { def: string; direction: Fr
   'ping': { def: 'PingFrame', direction: 'both', reliable: false },
   'pong': { def: 'PongFrame', direction: 'both', reliable: false },
   'bye': { def: 'ByeFrame', direction: 'both', reliable: false },
+  'upload.start': { def: 'UploadStartFrame', direction: 'phone-to-desktop', reliable: false },
+  'upload.chunk': { def: 'UploadChunkFrame', direction: 'phone-to-desktop', reliable: false },
+  'upload.done': { def: 'UploadDoneFrame', direction: 'phone-to-desktop', reliable: false },
+  'upload.ack': { def: 'UploadAckFrame', direction: 'desktop-to-phone', reliable: false },
+  'upload.error': { def: 'UploadErrorFrame', direction: 'desktop-to-phone', reliable: false },
+  'send.media': { def: 'SendMediaFrame', direction: 'phone-to-desktop', reliable: true },
 };
 
 /** The schema files, as loaded by the validator. */
@@ -1087,6 +1205,99 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
             description: "Any JSON value with more detail."
           }
         }
+      },
+      UploadId: {
+        description: "An upload, chosen by the phone. Safe as a file name.",
+        type: "string",
+        pattern: "^[A-Za-z0-9_-]{8,64}$"
+      },
+      UploadPurpose: {
+        type: "string",
+        enum: [
+          "capture",
+          "photo",
+          "voice"
+        ]
+      },
+      MediaKind: {
+        type: "string",
+        enum: [
+          "photo",
+          "voice"
+        ]
+      },
+      Mime: {
+        type: "string",
+        pattern: "^[a-z]+/[a-zA-Z0-9.+-]{1,100}$"
+      },
+      Sha256Hex: {
+        description: "A SHA-256 digest in lowercase hex.",
+        type: "string",
+        pattern: "^[0-9a-f]{64}$"
+      },
+      SigningKey: {
+        description: "An Ed25519 public key (32 bytes), base64url without padding.",
+        type: "string",
+        pattern: "^[A-Za-z0-9_-]{43}$"
+      },
+      Signature: {
+        description: "An Ed25519 signature (64 bytes), base64url without padding.",
+        type: "string",
+        pattern: "^[A-Za-z0-9_-]{86}$"
+      },
+      CaptureLocation: {
+        description: "Where a capture was taken. lat and lon have at most 5 decimals; accuracy is in whole metres.",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "lat",
+          "lon"
+        ],
+        properties: {
+          lat: {
+            type: "number",
+            minimum: -90,
+            maximum: 90
+          },
+          lon: {
+            type: "number",
+            minimum: -180,
+            maximum: 180
+          },
+          accuracy: {
+            type: "integer",
+            minimum: 0,
+            maximum: 100000
+          }
+        }
+      },
+      CaptureProof: {
+        description: "The signed facts of a trusted capture (README: Trusted captures).",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "sha256",
+          "takenAt",
+          "deviceId",
+          "signature"
+        ],
+        properties: {
+          sha256: {
+            $ref: "#/$defs/Sha256Hex"
+          },
+          takenAt: {
+            $ref: "#/$defs/Timestamp"
+          },
+          deviceId: {
+            $ref: "#/$defs/Id"
+          },
+          location: {
+            $ref: "#/$defs/CaptureLocation"
+          },
+          signature: {
+            $ref: "#/$defs/Signature"
+          }
+        }
       }
     }
   },
@@ -1441,6 +1652,24 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
       },
       {
         $ref: "#/$defs/ByeFrame"
+      },
+      {
+        $ref: "#/$defs/UploadStartFrame"
+      },
+      {
+        $ref: "#/$defs/UploadChunkFrame"
+      },
+      {
+        $ref: "#/$defs/UploadDoneFrame"
+      },
+      {
+        $ref: "#/$defs/UploadAckFrame"
+      },
+      {
+        $ref: "#/$defs/UploadErrorFrame"
+      },
+      {
+        $ref: "#/$defs/SendMediaFrame"
       }
     ],
     $defs: {
@@ -1510,6 +1739,10 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           push: {
             description: "The phone's push token, when it has one. The desktop pushes only while the phone is not connected.",
             $ref: "defs.json#/$defs/PushToken"
+          },
+          signingKey: {
+            description: "The phone's Ed25519 key for trusted captures. The desktop keeps the first one it sees for a device.",
+            $ref: "defs.json#/$defs/SigningKey"
           }
         }
       },
@@ -2119,6 +2352,236 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           message: {
             type: "string",
             maxLength: 500
+          }
+        }
+      },
+      UploadStartFrame: {
+        description: "Starts or resumes an upload of a file to the desktop. The desktop answers upload.ack with the bytes it already has.",
+        "x-direction": "phone-to-desktop",
+        "x-reliable": false,
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "t",
+          "seq",
+          "id",
+          "mime",
+          "size",
+          "sha256",
+          "purpose"
+        ],
+        properties: {
+          t: {
+            const: "upload.start"
+          },
+          seq: {
+            $ref: "defs.json#/$defs/Seq"
+          },
+          ack: {
+            $ref: "defs.json#/$defs/Ack"
+          },
+          id: {
+            $ref: "defs.json#/$defs/UploadId"
+          },
+          mime: {
+            $ref: "defs.json#/$defs/Mime"
+          },
+          size: {
+            type: "integer",
+            minimum: 1,
+            maximum: 67108864
+          },
+          sha256: {
+            $ref: "defs.json#/$defs/Sha256Hex"
+          },
+          purpose: {
+            $ref: "defs.json#/$defs/UploadPurpose"
+          }
+        }
+      },
+      UploadChunkFrame: {
+        description: "Up to 32768 bytes of an upload, at offset.",
+        "x-direction": "phone-to-desktop",
+        "x-reliable": false,
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "t",
+          "seq",
+          "id",
+          "offset",
+          "data"
+        ],
+        properties: {
+          t: {
+            const: "upload.chunk"
+          },
+          seq: {
+            $ref: "defs.json#/$defs/Seq"
+          },
+          ack: {
+            $ref: "defs.json#/$defs/Ack"
+          },
+          id: {
+            $ref: "defs.json#/$defs/UploadId"
+          },
+          offset: {
+            type: "integer",
+            minimum: 0,
+            maximum: 67108864
+          },
+          data: {
+            description: "Standard base64 with padding.",
+            type: "string",
+            minLength: 1,
+            maxLength: 43692,
+            pattern: "^[A-Za-z0-9+/]*={0,2}$"
+          }
+        }
+      },
+      UploadDoneFrame: {
+        description: "Every byte was sent. The desktop checks size and sha256, then answers upload.ack with complete: true, or upload.error.",
+        "x-direction": "phone-to-desktop",
+        "x-reliable": false,
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "t",
+          "seq",
+          "id"
+        ],
+        properties: {
+          t: {
+            const: "upload.done"
+          },
+          seq: {
+            $ref: "defs.json#/$defs/Seq"
+          },
+          ack: {
+            $ref: "defs.json#/$defs/Ack"
+          },
+          id: {
+            $ref: "defs.json#/$defs/UploadId"
+          }
+        }
+      },
+      UploadAckFrame: {
+        description: "The desktop holds the first offset bytes of an upload. complete: the file is whole and checked.",
+        "x-direction": "desktop-to-phone",
+        "x-reliable": false,
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "t",
+          "seq",
+          "id",
+          "offset",
+          "complete"
+        ],
+        properties: {
+          t: {
+            const: "upload.ack"
+          },
+          seq: {
+            $ref: "defs.json#/$defs/Seq"
+          },
+          ack: {
+            $ref: "defs.json#/$defs/Ack"
+          },
+          id: {
+            $ref: "defs.json#/$defs/UploadId"
+          },
+          offset: {
+            type: "integer",
+            minimum: 0,
+            maximum: 67108864
+          },
+          complete: {
+            type: "boolean"
+          }
+        }
+      },
+      UploadErrorFrame: {
+        description: "The desktop dropped an upload (bad hash, too big, unknown id). Start again with upload.start.",
+        "x-direction": "desktop-to-phone",
+        "x-reliable": false,
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "t",
+          "seq",
+          "id",
+          "error"
+        ],
+        properties: {
+          t: {
+            const: "upload.error"
+          },
+          seq: {
+            $ref: "defs.json#/$defs/Seq"
+          },
+          ack: {
+            $ref: "defs.json#/$defs/Ack"
+          },
+          id: {
+            $ref: "defs.json#/$defs/UploadId"
+          },
+          error: {
+            $ref: "defs.json#/$defs/ErrorInfo"
+          }
+        }
+      },
+      SendMediaFrame: {
+        description: "A voice message or a photo from the phone, as a user message. The file is a finished upload.",
+        "x-direction": "phone-to-desktop",
+        "x-reliable": true,
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "t",
+          "seq",
+          "sessionId",
+          "clientMessageId",
+          "kind",
+          "upload"
+        ],
+        properties: {
+          t: {
+            const: "send.media"
+          },
+          seq: {
+            $ref: "defs.json#/$defs/Seq"
+          },
+          ack: {
+            $ref: "defs.json#/$defs/Ack"
+          },
+          sessionId: {
+            $ref: "defs.json#/$defs/Id"
+          },
+          clientMessageId: {
+            description: "Chosen by the phone. The desktop drops a second send or send.media with the same id.",
+            $ref: "defs.json#/$defs/Id"
+          },
+          kind: {
+            $ref: "defs.json#/$defs/MediaKind"
+          },
+          upload: {
+            $ref: "defs.json#/$defs/UploadId"
+          },
+          durationMs: {
+            description: "A voice message's length.",
+            type: "integer",
+            minimum: 0,
+            maximum: 3600000
+          },
+          caption: {
+            description: "Text the user wrote with it.",
+            type: "string",
+            maxLength: 4000
+          },
+          capture: {
+            description: "A photo's signed capture proof. Required for kind photo.",
+            $ref: "defs.json#/$defs/CaptureProof"
           }
         }
       }

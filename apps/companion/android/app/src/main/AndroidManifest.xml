@@ -38,8 +38,9 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Changing the wallpaper. -->
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
-    <!-- Merged from plugins: CAMERA (mobile_scanner, QR pairing only) and USE_BIOMETRIC
-         (local_auth, the optional app lock). -->
+    <!-- Merged from plugins: CAMERA (mobile_scanner for QR pairing, camera for trusted captures
+         and chat photos), RECORD_AUDIO (record for voice messages, camera for video captures) and
+         USE_BIOMETRIC (local_auth, the optional app lock). -->
 
     <application
         android:name=".MainApplication"

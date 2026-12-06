@@ -1,0 +1,52 @@
+{
+  "type": "upload.chunk",
+  "valid": [
+    {
+      "t": "upload.chunk",
+      "seq": 22,
+      "id": "up-3f9a2c71",
+      "offset": 0,
+      "data": "/9j/4AAQSkZJRg=="
+    },
+    {
+      "t": "upload.chunk",
+      "seq": 23,
+      "ack": 5,
+      "id": "up-3f9a2c71",
+      "offset": 32768,
+      "data": "AAEC"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "data is empty",
+      "frame": {
+        "t": "upload.chunk",
+        "seq": 22,
+        "id": "up-3f9a2c71",
+        "offset": 0,
+        "data": ""
+      }
+    },
+    {
+      "why": "data is base64url",
+      "frame": {
+        "t": "upload.chunk",
+        "seq": 22,
+        "id": "up-3f9a2c71",
+        "offset": 0,
+        "data": "_-8"
+      }
+    },
+    {
+      "why": "negative offset",
+      "frame": {
+        "t": "upload.chunk",
+        "seq": 22,
+        "id": "up-3f9a2c71",
+        "offset": -1,
+        "data": "AAEC"
+      }
+    }
+  ]
+}

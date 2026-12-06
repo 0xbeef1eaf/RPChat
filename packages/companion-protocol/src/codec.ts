@@ -1,6 +1,6 @@
 /** Frames to bytes and back, with the schema check and the size limit. */
 import { MAX_PLAINTEXT } from './noise.js';
-import { validateFrame, type BlobChunkFrame, type Frame } from './generated/frames.js';
+import { validateFrame, type BlobChunkFrame, type Frame, type UploadChunkFrame } from './generated/frames.js';
 
 /** The largest frame: one Noise transport message's plaintext. */
 export const MAX_FRAME_BYTES = MAX_PLAINTEXT;
@@ -8,6 +8,12 @@ export const MAX_FRAME_BYTES = MAX_PLAINTEXT;
 export const BLOB_CHUNK_BYTES = 32768;
 /** The largest blob served. */
 export const MAX_BLOB_BYTES = 64 * 1024 * 1024;
+/** Raw bytes per upload.chunk (phone to desktop): the same as a blob chunk. */
+export const UPLOAD_CHUNK_BYTES = BLOB_CHUNK_BYTES;
+/** The largest upload. */
+export const MAX_UPLOAD_BYTES = MAX_BLOB_BYTES;
+/** upload.chunk frames the phone may send ahead of the last upload.ack. */
+export const UPLOAD_WINDOW = 8;
 
 /** WebSocket close codes the gateway and the phone use (see the README). */
 export const CLOSE_CODES = {
@@ -102,4 +108,17 @@ export class BlobAssembler {
     }
     return out;
   }
+}
+
+export type UploadChunkBody = Omit<UploadChunkFrame, 'seq' | 'ack'>;
+
+/** Splits a file into upload.chunk bodies from `offset` on (seq is added by the outbox). */
+export function uploadChunks(id: string, data: Uint8Array, offset = 0): UploadChunkBody[] {
+  if (data.length > MAX_UPLOAD_BYTES) throw new FrameError('upload too large');
+  const out: UploadChunkBody[] = [];
+  for (let at = Math.min(Math.max(0, offset), data.length); at < data.length; at += UPLOAD_CHUNK_BYTES) {
+    const end = Math.min(at + UPLOAD_CHUNK_BYTES, data.length);
+    out.push({ t: 'upload.chunk', id, offset: at, data: Buffer.from(data.buffer, data.byteOffset + at, end - at).toString('base64') });
+  }
+  return out;
 }
