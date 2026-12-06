@@ -22,7 +22,7 @@ all mirroring `@rp/shared` (add them to the structural-identity test where they 
 
 | module | perm | methods |
 |---|---|---|
-| `presence` | pack | `status(): PresenceSnapshot`; `nowPlaying(): NowPlaying \| null`; `activeWindow(): {title,app,class?} \| null`; `idleMs(): number` (the machine); `appIdleMs(): number` (rpchat itself — the second idle timer, see §4). `PresenceSnapshot` also has `chatVisible` / `chatFocused` (the main window shown and not minimised / focused) and `inCall` / `screenSharing` / `cameraInUseBy` (other apps using the mic or camera, the screen, the camera; see §4), all `null` when unknown (module 1.2.0) |
+| `presence` | pack | `status(): PresenceSnapshot`; `nowPlaying(): NowPlaying \| null`; `activeWindow(): {title,app,class?} \| null`; `idleMs(): number` (the machine); `appIdleMs(): number` (rpchat itself — the second idle timer, see §4). `PresenceSnapshot` also has `chatVisible` / `chatFocused` (the main window shown and not minimised / focused) and `inCall` / `screenSharing` / `cameraInUseBy` (other apps using the mic or camera, the screen, the camera; see §4), all `null` when unknown; (1.3.0) `devices`: the paired phones of the companion app, `Array<{ id, kind: 'phone', name, online, lastSeen, chatVisible, foreground, battery? }>` (see "Phone companion" below) |
 | `screen` | pack | `look(opts?: { monitor?: MonitorSelector; question?: string }): { description: string; width; height }` (D) — screenshot (scaled to `settings.vision.maxImagePx`) described by the vision model (see `vision`); `draw(shapes: DrawShape[], opts?: { monitor?; durationMs? }): { ids: string[] }`; `clear(ids?: string[]): void` |
 | `vision` | pack | `look(asset: AssetRef \| string, opts?: { question?; answer?: Record<string, 'boolean' \| 'number' \| 'string'>; frames?; maxSize? }): { description: string; answer?: Record<string, Json> }` — an image, or `frames` (1..16, default 4) evenly spaced stills of a video taken with ffmpeg, described by the vision model of Settings → Providers → Vision (else the session's); `answer` keys come back held to their declared type or are omitted; pictures are turned upright (EXIF), scaled to `settings.vision.maxImagePx` (default 1024) and re-encoded without metadata; `settings.vision.localOnly` refuses cloud models; failures are `CAPABILITY_FAILED` with `details.reason` `not-configured` / `not-local` / `refused` / `no-ffmpeg` / `decode` / `provider` / `empty`. `meta(asset): { width, height, takenAt, gps, camera, stripped }` reads EXIF (JPEG, HEIC/HEIF, PNG/WebP `eXIf`/`EXIF`) locally with no model. `asset` as for `sdk.media`, and a plain path the pack lacks is looked up in the character home |
 | `calendar` | pack | `upcoming(hours?: number): CalendarEvent[]` (default 24 h, max 14 d); `today(): CalendarEvent[]`; (1.1) the character's own calendar: `create({ title, start, end?, allDay?, description? }): { id }`; `delete(id): { deleted }`; `list(): CalendarEvent[]`; `feed(): { name, url, webcal, file, events }` (see below) |
@@ -479,3 +479,31 @@ that voice bugs must be reproduced under Electron, because the addon behaves dif
 - **Permission.** `callbackUrl` is dangerous. The first one per character asks the user (a host
   `confirm` prompt); the answer is kept with the tokens. A revoke from Settings forgets it, so the
   next URL asks again.
+
+## Phone companion (M1)
+
+The phone app talks to the desktop's `CompanionGateway` (docs/spec/companion.md). What packs see:
+
+- **`sdk.ui.notify(title, body, { device: "phone", actions? })`** shows the notification on the paired
+  phone instead of the desktop (ui 1.4.0). The phone gets `notifications.show` with
+  `{ id, title, body, characterRef, actions? }` and uses the character's name and default avatar. A tap
+  on an action raises `notify-action` `{ characterRef, id, label, notificationId, by: 'phone', device }`.
+  An offline phone fails at once: `CAPABILITY_FAILED`, `details: { reason: 'device-offline', lastSeen }`.
+  Nothing is queued. `device` may also be `"desktop"` (the default) or a paired device id or name.
+- **`presence.devices`** (presence 1.3.0) lists the paired phones:
+  `{ id, kind: 'phone', name, online, lastSeen, chatVisible, foreground, battery? }`. `chatVisible` is
+  "this session's chat is open and in front on that phone". `chatVisible` and `foreground` are `null`
+  while the phone is offline. The `<senses>` line adds one short part per phone, e.g.
+  `phone "Pixel 9" online, chat open`.
+- **Messages from the phone** go through `chat.send(session, text, { via: { kind: 'companion', channel: <device name> } })`,
+  so `onUserMessage` sees `source.kind === 'companion'`. `message-received` is raised first, with
+  `kind: 'companion'` and `photos: []`. A tap on a button under a message raises `message-button` with
+  `kind: 'companion'` (the label is the button id: chat messages do not keep their buttons yet).
+- **Routing.** `replyTo: "auto"` counts a chat open on a phone as seen. `"messaging"` and `"auto"` send the
+  reply to a connected phone (or one that dropped off in the last 2 minutes) before Telegram.
+- **`safe-stop`** `{ by: 'phone', at, source, device }`: the phone's Stop button, delivered even late.
+  The host stops every toy (`toys.stopAll`) and closes all media first. Then core's `HushService`
+  hushes every character for 15 minutes: `ui.notify` returns `{ hushed: true }` and shows nothing (on
+  either device), and self-wakes are dropped (audited, status "paused: quiet after Stop"), except the
+  first `priority: "high"` wake of each character. A second Stop starts a fresh window. The hush is kept
+  in memory: a restart ends it early.

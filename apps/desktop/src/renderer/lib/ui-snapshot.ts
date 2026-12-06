@@ -11,7 +11,7 @@ import type { AppState, EditorSection, RouteName, SettingsTab } from '../store/s
 export const ROUTE_NEEDS: Partial<Record<RouteName, keyof AppRestrictions>> = { editor: 'allowPackEditor', sandbox: 'allowSandbox', log: 'allowActionLog' };
 
 const ROUTES: readonly RouteName[] = ['chat', 'packs', 'settings', 'log', 'sdk', 'editor', 'sandbox'];
-const SETTINGS_TABS: readonly SettingsTab[] = ['general', 'providers', 'permissions', 'senses', 'integrations', 'toys', 'commands', 'plugins', 'browser', 'system', 'updates', 'display'];
+const SETTINGS_TABS: readonly SettingsTab[] = ['general', 'providers', 'permissions', 'senses', 'integrations', 'toys', 'companion', 'commands', 'plugins', 'browser', 'system', 'updates', 'display'];
 const EDITOR_SECTIONS: readonly EditorSection[] = ['pack', 'character', 'scripts', 'media', 'readme', 'publish'];
 
 /** Whether `route` may be shown under `restrictions`. */

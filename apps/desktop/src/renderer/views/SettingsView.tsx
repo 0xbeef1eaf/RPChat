@@ -23,6 +23,7 @@ import { SystemSection } from '../components/settings/SystemSection';
 import { UpdatesSection } from '../components/settings/UpdatesSection';
 import { SensesSection } from '../components/settings/SensesSection';
 import { ToysSection } from '../components/settings/ToysSection';
+import { CompanionSection } from '../components/settings/CompanionSection';
 import { ProviderEditor } from '../components/settings/ProviderEditor';
 import { VisionFields } from '../components/settings/VisionFields';
 import { ConfirmDialog } from '../components/common/Modal';
@@ -297,6 +298,7 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: 'senses', label: 'Senses' },
   { id: 'integrations', label: 'Integrations' },
   { id: 'toys', label: 'Toys' },
+  { id: 'companion', label: 'Companion' },
   { id: 'commands', label: 'Commands' },
   { id: 'plugins', label: 'Plugins' },
   { id: 'browser', label: 'Browser' },
@@ -752,6 +754,13 @@ export function SettingsView() {
         <section className="section">
           <h2>Toys</h2>
           <ToysSection settings={settings} onPatch={patchSettings} />
+        </section>
+      ) : null}
+
+      {tab === 'companion' ? (
+        <section className="section">
+          <h2>Companion</h2>
+          <CompanionSection settings={settings} onPatch={patchSettings} />
         </section>
       ) : null}
 

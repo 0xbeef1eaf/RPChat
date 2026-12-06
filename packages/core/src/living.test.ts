@@ -787,6 +787,17 @@ describe('senses', () => {
     expect(sensesLine({ ...base, idleMs: 600_000, atKeyboard: false, appIdleMs: 900_000, inApp: false })).toBe('Right now: 21:14 (evening); user away 10 min');
   });
 
+  it('says briefly where the paired phones are', () => {
+    const base = { at: 't', idleMs: 0, atKeyboard: true, appIdleMs: 0, inApp: true, activeWindow: null, screenLocked: null, onBattery: null, batteryPercent: null, nowPlaying: null, chatVisible: null, chatFocused: null, inCall: null, screenSharing: null, cameraInUseBy: null, sinceLastMessageMs: null, localTime: '21:14', dayPart: 'evening' as const };
+    const head = 'Right now: 21:14 (evening); user at keyboard; in the app';
+    const phone = { id: 'd1', kind: 'phone' as const, name: 'Pixel 9', online: true, lastSeen: 't', chatVisible: true, foreground: true };
+    expect(sensesLine({ ...base, devices: [] })).toBe(head);
+    expect(sensesLine({ ...base, devices: [phone] })).toBe(`${head}; phone "Pixel 9" online, chat open`);
+    expect(sensesLine({ ...base, devices: [{ ...phone, chatVisible: false }] })).toBe(`${head}; phone "Pixel 9" online, app open`);
+    expect(sensesLine({ ...base, devices: [{ ...phone, chatVisible: false, foreground: false, battery: { level: 0.05, charging: false } }] })).toBe(`${head}; phone "Pixel 9" online, app in background, battery 5%`);
+    expect(sensesLine({ ...base, devices: [{ ...phone, online: false, chatVisible: null, foreground: null }] })).toBe(`${head}; phone "Pixel 9" offline`);
+  });
+
   it('says whether the chat window is up and whether a call or screen share is on', () => {
     const base = { at: 't', idleMs: 0, atKeyboard: true, appIdleMs: 0, inApp: true, activeWindow: null, screenLocked: null, onBattery: null, batteryPercent: null, nowPlaying: null, chatVisible: null, chatFocused: null, inCall: null, screenSharing: null, cameraInUseBy: null, sinceLastMessageMs: null, localTime: '21:14', dayPart: 'evening' as const };
     const head = 'Right now: 21:14 (evening); user at keyboard; in the app';

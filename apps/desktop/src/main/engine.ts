@@ -28,6 +28,9 @@ import { ToysHandler } from './capabilities/toys.js';
 import { MessagingHandler, fetchTelegramChats } from './capabilities/messaging.js';
 import { TelegramInbox, splitForTelegram, telegramChatsWithInbox } from './capabilities/telegram-inbox.js';
 import { createReplyChannel } from './reply-route.js';
+import { CompanionGateway } from './companion/gateway.js';
+import { loadStaticKey, tailscaleIp } from './companion/host.js';
+import { createSafeStop } from './companion/safe-stop.js';
 import { PresenceHandler } from './capabilities/presence.js';
 import { ScreenHandler } from './capabilities/screen.js';
 import { SYNTH_TIMEOUT_MS, TTS_PACK_ID, VOICES_DIRNAME, VoiceHandler, readVoiceModels } from './capabilities/voice.js';
@@ -134,6 +137,8 @@ export interface AppServices {
   trayMenu: TrayMenuStore;
   /** `sdk.web.callbackUrl` tokens, server and tunnel; cleared like the secrets. */
   webCallbacks: WebCallbacks;
+  /** The phone companion's gateway (docs/spec/companion.md): pairing, chat sync, routing, Stop. */
+  companion: CompanionGateway;
   /** Settings picker: the chats a bot has heard from, including the ones the inbox already read. */
   telegramChats(token: string): Promise<TelegramChat[]>;
   backend(): DisplayBackend;
@@ -337,10 +342,18 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     logger,
   });
   await trayMenu.load();
+  // The phone companion's gateway; created once the engine runs, used through these closures before that.
+  let companion: CompanionGateway | undefined;
   const ui = new UiHandler({
     prompts: uiPrompts,
     emit: (event) => engine.hostEvents.emit(event),
     trayMenu,
+    // After Stop on the phone, characters stay quiet for 15 minutes (core's hush).
+    allowNotify: (ref) => engine.hush.allowNotify(ref),
+    phoneNotify: (device, n) => {
+      if (!companion) throw new RpError('CAPABILITY_FAILED', 'The phone companion is not ready yet', { reason: 'device-offline', lastSeen: null });
+      return companion.notify(device, n);
+    },
     deliver: (request: UiPromptRequest) => windows.openPromptWindow({ kind: 'ui', prompt: request }) || windows.sendToMain(IPC_EVENT_CHANNELS.uiPrompt, request),
     characterName: (context): string => {
       try {
@@ -711,6 +724,11 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
         for (const chunk of splitForTelegram(text)) ok = (await messaging.sendOwn(ref, chunk)) && ok;
         return ok;
       },
+      // A paired phone comes first: it is where the user reads when not at the desk.
+      companion: {
+        reachableDevice: () => companion?.reachableDevice(),
+        chatVisible: (sessionId) => companion?.chatVisible(sessionId) ?? false,
+      },
     }),
   });
 
@@ -723,6 +741,8 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     await rawUpdate(stripManagedPatch(patch ?? {}, state.managed));
     // Switched off, another server or tighter caps: the toys follow at once, not on the next call.
     if (patch && 'toys' in patch) await toys.applySettings().catch((err: unknown) => logger.warn('[toys] applying settings failed', err));
+    // On, off, another port or tunnel: the gateway follows at once.
+    if (patch && ('companion' in patch || 'web' in patch)) await refreshCompanion();
     return engine.settings.get();
   };
   // Fetch the speech engine and a voice model in the background on start. The engine cannot say
@@ -909,6 +929,75 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     },
   });
   await telegram.refresh().catch((err: unknown) => logger.warn('[telegram] starting the inbox failed', err));
+  /**
+   * Start, stop or rebind the gateway to match the settings. Without a companion tunnel URL of its
+   * own, the callback server's tunnel carries it: that server then stays up while the gateway is on.
+   */
+  async function refreshCompanion(): Promise<void> {
+    await companion?.refresh();
+    const all = await settingsOf();
+    await webCallbacks.holdOpen(all.companion.enabled && !all.companion.publicUrl.trim() && Boolean(all.web.callbackBaseUrl.trim()));
+  }
+  // The phone companion (docs/spec/companion.md): its own server, only while switched on.
+  companion = new CompanionGateway({
+    dir: path.join(opts.userData, 'companion'),
+    settings: async () => {
+      const all = await settingsOf();
+      return { companion: all.companion, callbackBaseUrl: all.web.callbackBaseUrl };
+    },
+    staticKey: () => loadStaticKey(secretStore),
+    tailscaleIp: () => tailscaleIp(),
+    desktopName: () => os.hostname() || 'rpchat',
+    characters: () =>
+      engine.packs.characters().map((c) => ({
+        ref: c.ref,
+        name: c.name.slice(0, 200) || c.characterId,
+        ...(c.avatarUrl && AVATAR_BLOB_ID.test(`avatar:${c.ref}`) ? { avatar: `avatar:${c.ref}` } : {}),
+      })),
+    blob: async (id) => {
+      if (!id.startsWith('avatar:')) return undefined;
+      const ref = id.slice('avatar:'.length);
+      const pack = engine.packs.tryGetLoaded(ref.split('/')[0] ?? '');
+      const character = pack?.characters.find((c) => `${pack.manifest.id}/${c.definition.id}` === ref);
+      if (!pack || !character?.avatarPath) return undefined;
+      const file = path.resolve(pack.root, character.avatarPath);
+      if (!file.startsWith(path.resolve(pack.root) + path.sep)) return undefined;
+      const data = await fs.promises.readFile(file).catch(() => undefined);
+      return data ? { data: new Uint8Array(data), ...(imageMime(file) ? { mime: imageMime(file)! } : {}) } : undefined;
+    },
+    sessions: {
+      list: () => engine.sessions.list(),
+      get: (id) => engine.sessions.get(id),
+      messages: (id) => engine.sessions.messages(id),
+    },
+    onChat: (listener) => engine.events.on('chat', listener),
+    send: (sessionId, text, via) => engine.chat.send(sessionId, text, { via }),
+    emit: (event) => engine.hostEvents.emit(event),
+    confirmPairing: (device) => {
+      const promptId = `companion-pair-${Date.now()}`;
+      const abilities = device.abilities.length ? device.abilities.join(', ') : 'none yet';
+      const request: UiPromptRequest = {
+        promptId,
+        sessionId: '',
+        characterName: 'rpchat',
+        kind: 'confirm',
+        question: `Pair ${device.name} (${device.platform})? It will see every character's chats and can write to them. Abilities it offers: ${abilities}.`,
+      };
+      return uiPrompts.ask(promptId, () => windows.openPromptWindow({ kind: 'ui', prompt: request }) || windows.sendToMain(IPC_EVENT_CHANNELS.uiPrompt, request)).then((answer) => answer === true);
+    },
+    safeStop: createSafeStop({
+      stopToys: () => toys.stopAll(),
+      closeMedia: () => media.closeAll(),
+      hush: engine.hush,
+      emit: (event) => engine.hostEvents.emit(event),
+      logger,
+    }),
+    logger,
+  });
+  senses.provider.setDeviceSource((sessionId) => companion?.presenceDevices(sessionId) ?? []);
+  // A tunnel to the callback server reaches the gateway on its `/companion` path.
+  webCallbacks.setUpgradeHandler((req, socket, head) => companion?.handleUpgrade(req, socket, head) ?? false);
+  await refreshCompanion();
   // `mediaSources` is the app's own module even while no source registers it (see @rp/core's Engine).
   const builtinIds = new Set([...createStandardRegistry().list().map((m) => m.id), MEDIA_SOURCES_MODULE_ID]);
   const plugins = new PluginService({
@@ -971,6 +1060,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     ownCalendars,
     ownCalendarUrl: (token) => ownCalendarUrl(loopback.listeningPort, token),
     webCallbacks,
+    companion,
     toys,
     telegram,
     trayMenu,
@@ -1029,6 +1119,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       uiPrompts.rejectAll();
       telegram.stop();
       ui.dispose();
+      await companion?.dispose().catch((err: unknown) => logger.warn('[companion] dispose failed', err));
       await webCallbacks.dispose().catch((err: unknown) => logger.warn('[web-callbacks] dispose failed', err));
       await senses.dispose().catch((err: unknown) => logger.warn('[senses] dispose failed', err));
       await plugins.dispose().catch((err: unknown) => logger.warn('[plugins] dispose failed', err));
@@ -1046,6 +1137,14 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
 }
 
 /** `packId/characterId` → character display name (used for prompts). */
+/** The blob id pattern of the companion protocol: avatars are `avatar:<ref>`. */
+const AVATAR_BLOB_ID = /^[A-Za-z0-9_.:/-]{1,128}$/;
+
+function imageMime(file: string): string | undefined {
+  const ext = path.extname(file).toLowerCase();
+  return ({ '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.webm': 'video/webm', '.mp4': 'video/mp4' } as Record<string, string>)[ext];
+}
+
 export function characterNameOf(engine: Engine, ref: string): string {
   try {
     return engine.packs.getCharacter(ref).character.definition.name;

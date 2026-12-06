@@ -122,6 +122,8 @@ export interface MessageVia {
   channel: string;
   /** Photos that came with it, saved in the character's home folder (paths relative to it, e.g. `telegram/….jpg`). */
   photos?: string[];
+  /** The sender's own id for this message (a companion phone's `clientMessageId`), echoed back when it is synced. */
+  ref?: string;
 }
 
 /**
