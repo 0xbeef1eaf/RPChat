@@ -1,6 +1,7 @@
 /**
  * `sdk.vision`: `look` turns an asset into pictures for the vision model and hands them to core;
- * `meta` reads an image's EXIF (time, GPS, camera) locally, with no model.
+ * `meta` reads an image's EXIF (time, GPS, camera) locally, with no model, plus the signed facts of a
+ * trusted capture from the phone companion (`capture`).
  *
  * The dispatcher has already normalised the asset argument (`vision.look` in `ASSET_ARG_METHODS`):
  * a pack-relative path, `home:<path>` for the character home (a plain path the pack lacks is tried
@@ -50,7 +51,18 @@ export interface VisionHandlerDeps {
   tmpDir: string;
   spawn?: (file: string, args: string[], opts: { timeoutMs: number }) => Promise<CommandResult>;
   has?: (name: string) => boolean;
+  /** Trusted captures from the phone companion: a file's signed facts, or null. */
+  captures?: { forFile(file: string): Promise<VisionCaptureInfo | null> };
   logger: Pick<Console, 'warn' | 'debug'>;
+}
+
+/** The signed facts of a trusted capture (`sdk.phone.capture`, a companion photo), as `meta` reports them. */
+export interface VisionCaptureInfo {
+  takenAt: string;
+  location: { lat: number; lon: number; accuracyM?: number } | null;
+  device: string;
+  /** The signature checked out again just now. */
+  verified: boolean;
 }
 
 export interface LookOptions {
@@ -174,10 +186,14 @@ export class VisionHandler implements CapabilityHandler {
    * `meta`: size, capture time, GPS and camera read from the file's own bytes. No model, no decoder,
    * nothing leaves the machine. Formats without EXIF (most PNG/WebP/GIF) report nulls and `stripped`.
    */
-  async meta(assetArg: unknown, context: ActionContext): Promise<ImageMeta> {
+  async meta(assetArg: unknown, context: ActionContext): Promise<ImageMeta & { capture?: VisionCaptureInfo }> {
     if (typeof assetArg !== 'string' || assetArg.length === 0) throw new RpError('INVALID_ARGUMENT', 'asset must be an AssetRef or a path');
     const file = await this.locate(context, assetArg);
-    return readImageMeta(await readHead(file, META_READ_MAX_BYTES));
+    const meta = readImageMeta(await readHead(file, META_READ_MAX_BYTES));
+    const found = await this.deps.captures?.forFile(file).catch(() => null);
+    if (!found) return meta;
+    const capture: VisionCaptureInfo = { takenAt: found.takenAt, location: found.location, device: found.device, verified: found.verified };
+    return { ...meta, capture };
   }
 
   /** The file behind a normalised asset argument (see the module comment). */

@@ -17,6 +17,9 @@ import '../location/geofence_platform.dart';
 import '../location/location_service.dart';
 import '../health/health_source.dart';
 import '../device/phone_actions.dart';
+import '../media/capture_service.dart';
+import '../media/media.dart';
+import '../media/uploader.dart';
 import '../notify/notices.dart';
 import '../pairing/pairing.dart';
 import '../protocol/connection.dart';
@@ -26,6 +29,7 @@ import '../sensors/phone_sensors.dart';
 import '../store/store.dart';
 import '../todo/todo_model.dart';
 import '../abilities/audio.dart';
+import '../abilities/capture.dart';
 import '../abilities/focus.dart';
 import '../abilities/overlay.dart';
 import '../abilities/registry.dart';
@@ -39,6 +43,68 @@ import 'presence.dart';
 import 'settings.dart';
 
 const _outboxDoc = 'outbox';
+const _mediaOutDoc = 'media-out';
+const _mediaLocalDoc = 'media-local';
+
+/// A voice message or photo waiting to be uploaded and sent (`send.media`).
+class _MediaOut {
+  _MediaOut({required this.clientMessageId, required this.sessionId, required this.kind, required this.uploadId, required this.path, required this.mime, this.durationMs, this.caption, this.capture, this.attempts = 0});
+
+  final String clientMessageId;
+  final String sessionId;
+  final MediaKind kind;
+  String uploadId;
+  final String path;
+  final String mime;
+  final int? durationMs;
+  final String? caption;
+  final CaptureProof? capture;
+  int attempts;
+
+  Map<String, Object?> toJson() => {
+        'clientMessageId': clientMessageId,
+        'sessionId': sessionId,
+        'kind': kind.wire,
+        'uploadId': uploadId,
+        'path': path,
+        'mime': mime,
+        if (durationMs != null) 'durationMs': durationMs,
+        if (caption != null) 'caption': caption,
+        if (capture != null) 'capture': capture!.toJson(),
+        'attempts': attempts,
+      };
+
+  factory _MediaOut.fromJson(Map<String, Object?> j) => _MediaOut(
+        clientMessageId: j['clientMessageId']! as String,
+        sessionId: j['sessionId']! as String,
+        kind: j['kind'] == 'photo' ? MediaKind.photo : MediaKind.voice,
+        uploadId: j['uploadId']! as String,
+        path: j['path']! as String,
+        mime: j['mime']! as String,
+        durationMs: j['durationMs'] as int?,
+        caption: j['caption'] as String?,
+        capture: j['capture'] == null ? null : CaptureProof.fromJson(j['capture']),
+        attempts: j['attempts'] as int? ?? 0,
+      );
+}
+
+/// A capture's place: the location ability's current fix, only while that ability is on, rounded
+/// on the phone to 3 decimals (about 100 m, the location ability's default) before it is signed.
+class _CaptureLocation implements LocationSource {
+  _CaptureLocation(this._service);
+  final LocationService _service;
+
+  @override
+  Future<({double lat, double lon, double? accuracy})?> current() async {
+    if (!_service.available) return null;
+    final fix = await _service.currentFix(timeout: const Duration(seconds: 5));
+    double r(double x) => (x * 1000).round() / 1000;
+    return (lat: r(fix.point.lat), lon: r(fix.point.lon), accuracy: fix.accuracyM < 100 ? 100.0 : fix.accuracyM);
+  }
+}
+
+/// Media uploads that fail this often are given up.
+const maxMediaAttempts = 3;
 
 /// How often due to-do items are looked for (reminders).
 const todoReminderCheck = Duration(seconds: 30);
@@ -66,6 +132,8 @@ class Companion extends ChangeNotifier {
     this.timings = const ConnectionTimings(),
     PhoneCalendar phoneCalendar = const NoPhoneCalendar(),
     AudioPlatform? audio,
+    this.mediaDir,
+    this.voiceRecorder,
     int Function()? now,
     LocationService? location,
   })  : audio = audio ?? JustAudioPlatform(),
@@ -108,8 +176,29 @@ class Companion extends ChangeNotifier {
   final PhoneCalendarSync phoneCalendar;
   final int Function() _now;
 
+  /// Where voice messages and photos are kept on the phone (private app storage).
+  final Directory? mediaDir;
+
+  /// The microphone for voice messages; null where there is none (tests without one).
+  final VoiceRecorder? voiceRecorder;
+
+  /// The camera screen. The UI sets it once it has a navigator.
+  CaptureUi? captureUi;
+
   late final Identity identity;
   late final PairingRepository _pairings = PairingRepository(secrets);
+  late final UploadClient uploads = UploadClient((f) => _sendQuiet(f, rethrowOffline: true));
+  late final CaptureService captures = CaptureService(
+    ui: _openCamera,
+    signingKey: () async => identity.signing,
+    deviceId: () => identity.deviceId,
+    uploads: uploads,
+    location: _CaptureLocation(location),
+  );
+  final List<_MediaOut> _mediaOut = [];
+  final Map<String, String> _mediaLocal = {};
+  bool _drainingMedia = false;
+  final List<Completer<void>> _foregroundWaiters = [];
   /// Refuses toys, vibration, overlays and audio while driving.
   late final DrivingGuard drivingGuard = sensors?.guard ?? DrivingGuard();
   late final CallRouter calls = CallRouter(
@@ -134,6 +223,8 @@ class Companion extends ChangeNotifier {
       docs: docs,
       fetchBlob: (id, timeout) => blobs.get(id, timeout: timeout),
       now: _now,
+      capture: captures.take,
+      cancelCapture: () => captureUi?.cancel(),
     )),
     guard: drivingGuard,
   );
@@ -207,6 +298,7 @@ class Companion extends ChangeNotifier {
     await todo.load();
     await calendar.load();
     _outbox = await _loadOutbox();
+    await _loadMedia();
     try {
       _info = await device.info();
       if (isIos) _pushLookup = _lookupPushToken();
@@ -317,6 +409,10 @@ class Companion extends ChangeNotifier {
     _applySpeedAllowed();
     _outbox = Outbox();
     await _safe(phoneCalendar.removeAll, null);
+    _mediaOut.clear();
+    _mediaLocal.clear();
+    final dir = mediaDir;
+    if (dir != null) await _safe(() async => (await dir.exists()) ? dir.delete(recursive: true) : null, null);
     await docs.clear();
     await settings.update(); // keep the settings
     // The fences belonged to that desktop's characters; home stays.
@@ -398,6 +494,7 @@ class Companion extends ChangeNotifier {
       abilities: _offered = calls.abilities(),
       battery: _presence.battery,
       push: _push,
+      signingKey: identity.signing.publicKeyText,
     );
   }
 
@@ -448,6 +545,7 @@ class Companion extends ChangeNotifier {
     if (!identical(conn, _conn)) return;
     _phase = ph;
     if (ph != ConnectionPhase.online) {
+      uploads.failAll();
       chat.clearStreams();
       _sentPresence = null;
       _syncRequestId = null;
@@ -470,7 +568,8 @@ class Companion extends ChangeNotifier {
   void _onAcked() {
     final waiting = {
       for (final f in _outbox.pending)
-        if (f is SendFrame) f.clientMessageId,
+        if (f is SendFrame) f.clientMessageId else if (f is SendMediaFrame) f.clientMessageId,
+      for (final m in _mediaOut) m.clientMessageId,
     };
     final delivered = [
       for (final p in chat.allPending)
@@ -492,6 +591,7 @@ class Companion extends ChangeNotifier {
           final a = c.avatar;
           if (a != null) unawaited(blobs.get(a, timeout: const Duration(seconds: 30)));
         }
+        unawaited(_drainMedia());
       case SyncBatchFrame():
         await _onBatch(f);
       case StreamDeltaFrame():
@@ -501,6 +601,8 @@ class Companion extends ChangeNotifier {
         await _sendQuiet(r);
       case BlobChunkFrame():
         blobs.onChunk(f);
+      case UploadAckFrame() || UploadErrorFrame():
+        uploads.onFrame(f);
       default:
         break;
     }
@@ -728,6 +830,13 @@ class Companion extends ChangeNotifier {
 
   void setForeground(bool fg) {
     final was = _presence.foreground;
+    if (fg) {
+      final waiting = [..._foregroundWaiters];
+      _foregroundWaiters.clear();
+      for (final w in waiting) {
+        if (!w.isCompleted) w.complete();
+      }
+    }
     _updatePresence(_presence.copyWith(foreground: fg));
     _applySpeedAllowed();
     if (!fg || was) return;
@@ -772,6 +881,184 @@ class Companion extends ChangeNotifier {
     _sentPresence = _presence;
     await _sendQuiet(_presence.toFrame());
   }
+
+  // ---- Media: captures, voice messages, photos ----
+
+  /// The camera screen, once the app is in front. A capture asked while the app is in the
+  /// background posts a notification and waits (up to 5 minutes) for the user to open the app.
+  Future<CapturedMedia?> _openCamera(CaptureRequest request) async {
+    if (!_presence.foreground) {
+      final ref = request.characterRef;
+      final session = ref == null ? null : chat.sessionsOf(ref).firstOrNull;
+      if (session != null) {
+        final name = chat.character(ref!)?.name ?? 'Your character';
+        final what = request.video ? 'a video' : 'a photo';
+        await _safe(
+            () => notifier.showMessage(MessageNotice(sessionId: session.id, messageId: 'capture', title: name, body: 'asks for $what. Open Companion to take it.')),
+            null);
+      }
+      final w = Completer<void>();
+      _foregroundWaiters.add(w);
+      try {
+        await w.future.timeout(const Duration(minutes: 5));
+      } on TimeoutException {
+        return null;
+      } finally {
+        _foregroundWaiters.remove(w);
+      }
+    }
+    final ui = captureUi;
+    if (ui == null) throw const AbilityError(ErrorCodes.capabilityFailed, 'the camera screen is not ready', details: {'reason': 'no-screen'});
+    return ui.capture(request);
+  }
+
+  /// The local file of a voice message or photo sent from this phone, by its clientMessageId.
+  String? localMedia(String clientMessageId) => _mediaLocal[clientMessageId];
+
+  Future<void> _loadMedia() async {
+    final out = await docs.read(_mediaOutDoc);
+    if (out is List) {
+      for (final e in out) {
+        try {
+          _mediaOut.add(_MediaOut.fromJson((e as Map).cast<String, Object?>()));
+        } on Object {
+          // A broken entry is dropped.
+        }
+      }
+    }
+    final local = await docs.read(_mediaLocalDoc);
+    if (local is Map) {
+      for (final e in local.entries) {
+        if (e.key is String && e.value is String) _mediaLocal[e.key as String] = e.value as String;
+      }
+    }
+  }
+
+  Future<void> _saveMedia() async {
+    await docs.write(_mediaOutDoc, [for (final m in _mediaOut) m.toJson()]);
+    await docs.write(_mediaLocalDoc, _mediaLocal);
+  }
+
+  /// A new file in [mediaDir] (for the recorder or a copy of a photo).
+  Future<String> newMediaPath(String extension) async {
+    final dir = mediaDir ?? Directory.systemTemp;
+    // Synchronous on purpose: a tiny call, and the recorder starts in the same gesture.
+    dir.createSync(recursive: true);
+    return '${dir.path}/${_now()}-${randomId().substring(0, 8)}.$extension';
+  }
+
+  Future<void> _queueMedia(_MediaOut m, String pendingText) async {
+    _mediaOut.add(m);
+    _mediaLocal[m.clientMessageId] = m.path;
+    await _saveMedia();
+    await chat.addPending(PendingSend(
+      clientMessageId: m.clientMessageId,
+      sessionId: m.sessionId,
+      text: pendingText,
+      createdAt: _now(),
+      mediaKind: m.kind.wire,
+      mediaPath: m.path,
+    ));
+    notifyListeners();
+    unawaited(_drainMedia());
+  }
+
+  /// Sends a recorded voice message (AAC in .m4a). Uploads now or on the next connection.
+  Future<void> sendVoice(String sessionId, String path, {required int durationMs}) async {
+    if (_pairing == null) return;
+    await _queueMedia(
+      _MediaOut(clientMessageId: randomId('cm-'), sessionId: sessionId, kind: MediaKind.voice, uploadId: newUploadId(), path: path, mime: 'audio/mp4', durationMs: durationMs),
+      'Voice message (${(durationMs / 1000).round()} s)',
+    );
+  }
+
+  /// Takes a photo with the app's own camera, signs it and sends it. False when cancelled.
+  Future<bool> sendPhoto(String sessionId, {String? caption}) async {
+    if (_pairing == null) return false;
+    final ref = chat.session(sessionId)?.characterRef;
+    final SignedCapture shot;
+    try {
+      shot = await captures.takeAndSign(CaptureRequest(characterRef: ref));
+    } on CaptureCancelled {
+      return false;
+    }
+    final c = caption?.trim();
+    await _queueMedia(
+      _MediaOut(
+          clientMessageId: randomId('cm-'),
+          sessionId: sessionId,
+          kind: MediaKind.photo,
+          uploadId: newUploadId(),
+          path: shot.media.path,
+          mime: shot.media.mime,
+          caption: c == null || c.isEmpty ? null : c,
+          capture: shot.proof),
+      c == null || c.isEmpty ? 'Photo' : c,
+    );
+    return true;
+  }
+
+  /// Uploads queued media one by one, then sends each `send.media` (reliable). Stops when offline;
+  /// the next welcome starts it again, and the upload resumes where it was.
+  Future<void> _drainMedia() async {
+    if (_drainingMedia) return;
+    _drainingMedia = true;
+    try {
+      while (_mediaOut.isNotEmpty && online) {
+        final m = _mediaOut.first;
+        final file = File(m.path);
+        if (!await file.exists()) {
+          await _dropMedia(m);
+          continue;
+        }
+        try {
+          await uploads.upload(
+            id: m.uploadId,
+            data: await file.readAsBytes(),
+            mime: m.mime,
+            purpose: m.kind == MediaKind.voice ? UploadPurpose.voice : UploadPurpose.photo,
+            sha256: m.capture?.sha256,
+          );
+        } on UploadRefused {
+          m.attempts++;
+          if (m.attempts >= maxMediaAttempts) {
+            await _dropMedia(m);
+            _notice = 'A ${m.kind == MediaKind.voice ? 'voice message' : 'photo'} could not be sent.';
+          } else {
+            m.uploadId = newUploadId();
+            await _saveMedia();
+          }
+          notifyListeners();
+          continue;
+        } on Object {
+          return; // offline or stalled: try again on the next connection
+        }
+        _mediaOut.remove(m);
+        await _saveMedia();
+        await _sendReliable(SendMediaFrame(
+          seq: 0,
+          sessionId: m.sessionId,
+          clientMessageId: m.clientMessageId,
+          kind: m.kind,
+          upload: m.uploadId,
+          durationMs: m.durationMs,
+          caption: m.caption,
+          capture: m.capture,
+        ));
+      }
+    } finally {
+      _drainingMedia = false;
+    }
+  }
+
+  Future<void> _dropMedia(_MediaOut m) async {
+    _mediaOut.remove(m);
+    await _saveMedia();
+    await chat.removePending(m.clientMessageId);
+  }
+
+  /// Voice messages and photos still waiting to upload.
+  int get mediaQueued => _mediaOut.length;
 
   // ---- Settings ----
 
@@ -900,6 +1187,13 @@ class Companion extends ChangeNotifier {
   Future<void> setPhoneAudio(bool on) async {
     await settings.update(phoneAudio: on);
     if (!on) await _safe(() async => calls.find<AudioAbility>()?.onSafeStop(), null);
+  }
+
+  /// Photo requests (`capture`). Off closes a camera screen that is open for a request.
+  Future<void> setCameraCaptures(bool on) async {
+    await settings.update(cameraCaptures: on);
+    if (!on) await _safe(() async => calls.find<CaptureAbility>()?.onSafeStop(), null);
+    await _offerAbilitiesAgain();
   }
 
   Future<void> _applyService() async {

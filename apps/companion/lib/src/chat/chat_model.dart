@@ -11,18 +11,29 @@ import '../store/store.dart';
 
 /// A message typed on the phone, until it shows up in a sync.
 class PendingSend {
-  PendingSend({required this.clientMessageId, required this.sessionId, required this.text, required this.createdAt, this.delivered = false});
+  PendingSend({required this.clientMessageId, required this.sessionId, required this.text, required this.createdAt, this.delivered = false, this.mediaKind, this.mediaPath});
 
   final String clientMessageId;
   final String sessionId;
   final String text;
   final int createdAt;
 
+  /// `voice` or `photo` for a `send.media`, with the file on this phone.
+  final String? mediaKind;
+  final String? mediaPath;
+
   /// The desktop acked the `send` frame.
   bool delivered;
 
-  Map<String, Object?> toJson() =>
-      {'clientMessageId': clientMessageId, 'sessionId': sessionId, 'text': text, 'createdAt': createdAt, 'delivered': delivered};
+  Map<String, Object?> toJson() => {
+        'clientMessageId': clientMessageId,
+        'sessionId': sessionId,
+        'text': text,
+        'createdAt': createdAt,
+        'delivered': delivered,
+        if (mediaKind != null) 'mediaKind': mediaKind,
+        if (mediaPath != null) 'mediaPath': mediaPath,
+      };
 
   factory PendingSend.fromJson(Map<String, Object?> j) => PendingSend(
         clientMessageId: j['clientMessageId']! as String,
@@ -30,6 +41,8 @@ class PendingSend {
         text: j['text']! as String,
         createdAt: j['createdAt']! as int,
         delivered: j['delivered'] as bool? ?? false,
+        mediaKind: j['mediaKind'] as String?,
+        mediaPath: j['mediaPath'] as String?,
       );
 }
 
@@ -235,6 +248,13 @@ class ChatModel extends ChangeNotifier {
 
   Future<void> addPending(PendingSend p) async {
     _pending.add(p);
+    await _savePending();
+    notifyListeners();
+  }
+
+  /// Forgets a pending send that will never go out.
+  Future<void> removePending(String clientMessageId) async {
+    _pending.removeWhere((p) => p.clientMessageId == clientMessageId);
     await _savePending();
     notifyListeners();
   }

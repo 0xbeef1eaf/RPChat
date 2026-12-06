@@ -58,6 +58,9 @@ class Settings extends ChangeNotifier {
   /// The loudest desktop audio may play, 0.1..1 of the phone's media volume.
   double audioVolumeCap = 0.8;
 
+  /// Let characters ask for a photo or clip from this phone's camera (the `capture` ability).
+  bool cameraCaptures = true;
+
   Future<void> load() async {
     final j = await _store.read('settings');
     if (j is Map) {
@@ -79,6 +82,7 @@ class Settings extends ChangeNotifier {
       phoneAudio = j['phoneAudio'] as bool? ?? true;
       audioSpeaker = j['audioSpeaker'] as bool? ?? false;
       audioVolumeCap = ((j['audioVolumeCap'] as num?)?.toDouble() ?? 0.8).clamp(0.1, 1.0);
+      cameraCaptures = j['cameraCaptures'] as bool? ?? true;
     }
     notifyListeners();
   }
@@ -102,6 +106,7 @@ class Settings extends ChangeNotifier {
     bool? phoneAudio,
     bool? audioSpeaker,
     double? audioVolumeCap,
+    bool? cameraCaptures,
   }) async {
     this.serviceEnabled = serviceEnabled ?? this.serviceEnabled;
     this.appLock = appLock ?? this.appLock;
@@ -121,6 +126,7 @@ class Settings extends ChangeNotifier {
     this.phoneAudio = phoneAudio ?? this.phoneAudio;
     this.audioSpeaker = audioSpeaker ?? this.audioSpeaker;
     this.audioVolumeCap = (audioVolumeCap ?? this.audioVolumeCap).clamp(0.1, 1.0);
+    this.cameraCaptures = cameraCaptures ?? this.cameraCaptures;
     await _store.write('settings', {
       'serviceEnabled': this.serviceEnabled,
       'appLock': this.appLock,
@@ -140,6 +146,7 @@ class Settings extends ChangeNotifier {
       'phoneAudio': this.phoneAudio,
       'audioSpeaker': this.audioSpeaker,
       'audioVolumeCap': this.audioVolumeCap,
+      'cameraCaptures': this.cameraCaptures,
     });
     notifyListeners();
   }

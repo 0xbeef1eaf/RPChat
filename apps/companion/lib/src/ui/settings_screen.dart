@@ -114,6 +114,13 @@ class SettingsScreen extends StatelessWidget {
               ),
             ),
             SwitchListTile(
+              key: const Key('setting-camera-captures'),
+              title: const Text('Photo requests'),
+              subtitle: const Text("Characters can ask for a photo or video from this app's camera. You always take it and confirm it."),
+              value: s.cameraCaptures,
+              onChanged: core.setCameraCaptures,
+            ),
+            SwitchListTile(
               key: const Key('setting-lock'),
               title: const Text('App lock'),
               subtitle: const Text('Ask for your fingerprint, face or phone PIN when the app opens.'),

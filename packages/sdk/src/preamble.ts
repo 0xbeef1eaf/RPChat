@@ -403,10 +403,13 @@ interface CalendarEvent {
  * 'vt-changed' { vt, previous, ourVt, ours } (the user pressed ctrl+alt+F<n> and the machine switched virtual
  * terminal — ours says whether the console rpchat is on is the one in front now, so { ours: false } is "they left
  * for a text console" and { ours: true } is "they came back"; Linux, filter { ours?, vt? });
- * 'message-received' { characterRef, channel, kind, text, photos: Array<{ path, mime, bytes, asFile, caption? }>,
- * location?: { lat, lon, accuracyM?, live } } (the user wrote to you in your own messaging thread — a reply from their
- * phone in your Telegram chat; each photo's path is in your home folder ("telegram/….jpg"), for sdk.vision.look()/meta(),
- * and only asFile photos can carry EXIF; a shared location's coordinates are only here — the chat says "[location shared]"; raised before the message is queued, but its
+ * 'message-received' { characterRef, channel, kind, text, photos: Array<{ path, mime, bytes, asFile, caption?, capture? }>,
+ * location?: { lat, lon, accuracyM?, live }, voice?: { path, mime, bytes, durationMs?, transcript? } } (the user wrote to
+ * you in your own messaging thread — a reply from their phone in your Telegram chat, or from the rpchat companion app
+ * (kind 'companion'); each photo's path is in your home folder ("telegram/….jpg", "companion/….jpg"), for
+ * sdk.vision.look()/meta(), and only asFile photos can carry EXIF; a companion photo was taken in the app's own camera and
+ * has capture { takenAt, location?, device, verified: true }; a companion voice message is saved as "companion/….m4a" and
+ * the chat text is "[voice: companion/….m4a]" plus the transcript, or "(not transcribed)" without a "Transcribe file" command; a shared location's coordinates are only here — the chat says "[location shared]"; raised before the message is queued, but its
  * handler runs on its own, so it may finish before or after onUserMessage, whose input carries the same origin as source; it also reaches your chat as an ordinary user message and your
  * answer to it is sent back to that thread automatically, so do not notify() in reply; filter { channel? });
  * 'voice-heard' { id, heard, hits: Array<{ phrase, count }>, text } (a background sdk.voice.listenFor({ background: true })

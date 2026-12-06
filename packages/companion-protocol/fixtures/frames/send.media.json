@@ -1,0 +1,128 @@
+{
+  "type": "send.media",
+  "valid": [
+    {
+      "t": "send.media",
+      "seq": 31,
+      "ack": 6,
+      "sessionId": "s-1",
+      "clientMessageId": "cm-voice-1",
+      "kind": "voice",
+      "upload": "up_voice-0001",
+      "durationMs": 4200
+    },
+    {
+      "t": "send.media",
+      "seq": 32,
+      "sessionId": "s-1",
+      "clientMessageId": "cm-photo-1",
+      "kind": "photo",
+      "upload": "up-3f9a2c71",
+      "caption": "Done.",
+      "capture": {
+        "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "takenAt": 1765044030000,
+        "deviceId": "dev-7f3a",
+        "location": {
+          "lat": 52.52001,
+          "lon": 13.40495,
+          "accuracy": 12
+        },
+        "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      }
+    },
+    {
+      "t": "send.media",
+      "seq": 33,
+      "sessionId": "s-1",
+      "clientMessageId": "cm-photo-2",
+      "kind": "photo",
+      "upload": "up-3f9a2c71",
+      "capture": {
+        "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "takenAt": 1765044030000,
+        "deviceId": "dev-7f3a",
+        "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "why": "unknown kind",
+      "frame": {
+        "t": "send.media",
+        "seq": 31,
+        "sessionId": "s-1",
+        "clientMessageId": "c",
+        "kind": "video",
+        "upload": "up-3f9a2c71"
+      }
+    },
+    {
+      "why": "signature too short",
+      "frame": {
+        "t": "send.media",
+        "seq": 31,
+        "sessionId": "s-1",
+        "clientMessageId": "c",
+        "kind": "photo",
+        "upload": "up-3f9a2c71",
+        "capture": {
+          "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "takenAt": 1765044030000,
+          "deviceId": "dev-7f3a",
+          "location": {
+            "lat": 52.52001,
+            "lon": 13.40495,
+            "accuracy": 12
+          },
+          "signature": "abc"
+        }
+      }
+    },
+    {
+      "why": "latitude out of range",
+      "frame": {
+        "t": "send.media",
+        "seq": 31,
+        "sessionId": "s-1",
+        "clientMessageId": "c",
+        "kind": "photo",
+        "upload": "up-3f9a2c71",
+        "capture": {
+          "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "takenAt": 1765044030000,
+          "deviceId": "dev-7f3a",
+          "location": {
+            "lat": 91,
+            "lon": 0
+          },
+          "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      }
+    },
+    {
+      "why": "extra field in the proof",
+      "frame": {
+        "t": "send.media",
+        "seq": 31,
+        "sessionId": "s-1",
+        "clientMessageId": "c",
+        "kind": "photo",
+        "upload": "up-3f9a2c71",
+        "capture": {
+          "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "takenAt": 1765044030000,
+          "deviceId": "dev-7f3a",
+          "location": {
+            "lat": 52.52001,
+            "lon": 13.40495,
+            "accuracy": 12
+          },
+          "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "verified": true
+        }
+      }
+    }
+  ]
+}

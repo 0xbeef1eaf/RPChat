@@ -1,0 +1,19 @@
+{
+  "type": "upload.done",
+  "valid": [
+    {
+      "t": "upload.done",
+      "seq": 30,
+      "id": "up-3f9a2c71"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "no id",
+      "frame": {
+        "t": "upload.done",
+        "seq": 30
+      }
+    }
+  ]
+}

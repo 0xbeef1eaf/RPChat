@@ -1,0 +1,71 @@
+{
+  "description": "Ed25519 capture proofs. message = UTF-8 of the five lines in src/capture.ts. Keys and signatures base64url without padding; seed in hex.",
+  "seed": "87d6ba16944fda634471a12895509040de3108dbe128582070eb805a033982e2",
+  "publicKey": "sPKIaa5Sg77eyPpMTvHmXDdJ1-sZKopGydfhELfSuio",
+  "fileSha256": "6b2695da5bf012226edacf49a028234d848d100b68c8b53d2192809e4049879f",
+  "cases": [
+    {
+      "name": "with location",
+      "fields": {
+        "sha256": "6b2695da5bf012226edacf49a028234d848d100b68c8b53d2192809e4049879f",
+        "takenAt": 1765044030000,
+        "deviceId": "dev-7f3a",
+        "location": {
+          "lat": 52.52001,
+          "lon": -13.40495,
+          "accuracy": 12
+        }
+      },
+      "message": "rpchat-capture/1\n6b2695da5bf012226edacf49a028234d848d100b68c8b53d2192809e4049879f\n1765044030000\ndev-7f3a\n5252001,-1340495,12",
+      "proof": {
+        "sha256": "6b2695da5bf012226edacf49a028234d848d100b68c8b53d2192809e4049879f",
+        "takenAt": 1765044030000,
+        "deviceId": "dev-7f3a",
+        "location": {
+          "lat": 52.52001,
+          "lon": -13.40495,
+          "accuracy": 12
+        },
+        "signature": "MWb7FPArCXLVI3sKyCCxPHE8QvdkQC_ymqwKZnke4el3Q6DT9S3ov6oZGdQiSPAlShyX8bhrkzniS0TiCLM1Ag"
+      }
+    },
+    {
+      "name": "location without accuracy",
+      "fields": {
+        "sha256": "6b2695da5bf012226edacf49a028234d848d100b68c8b53d2192809e4049879f",
+        "takenAt": 1765044030001,
+        "deviceId": "dev-7f3a",
+        "location": {
+          "lat": -0.00001,
+          "lon": 179.99999
+        }
+      },
+      "message": "rpchat-capture/1\n6b2695da5bf012226edacf49a028234d848d100b68c8b53d2192809e4049879f\n1765044030001\ndev-7f3a\n-1,17999999,",
+      "proof": {
+        "sha256": "6b2695da5bf012226edacf49a028234d848d100b68c8b53d2192809e4049879f",
+        "takenAt": 1765044030001,
+        "deviceId": "dev-7f3a",
+        "location": {
+          "lat": -0.00001,
+          "lon": 179.99999
+        },
+        "signature": "CbFE8dzgI39E7ck0N5RvKI2BhJSqFmexBjyEm0alK5lOQfb-D-4O15Lui1yQd1sTWCIc6DS2KT0swSTT7GoEAw"
+      }
+    },
+    {
+      "name": "no location",
+      "fields": {
+        "sha256": "6b2695da5bf012226edacf49a028234d848d100b68c8b53d2192809e4049879f",
+        "takenAt": 1765044030000,
+        "deviceId": "dev-7f3a"
+      },
+      "message": "rpchat-capture/1\n6b2695da5bf012226edacf49a028234d848d100b68c8b53d2192809e4049879f\n1765044030000\ndev-7f3a\n-",
+      "proof": {
+        "sha256": "6b2695da5bf012226edacf49a028234d848d100b68c8b53d2192809e4049879f",
+        "takenAt": 1765044030000,
+        "deviceId": "dev-7f3a",
+        "signature": "F5knyEFS6hQOzLj94bLoFE2H5SLy32UzfaE19a5Vg2IwLfkM7vzWO0n9WvM3-UQOETEKIMxlutzmlaXGiGksBA"
+      }
+    }
+  ]
+}

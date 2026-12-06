@@ -48,6 +48,8 @@ export interface PairedDevice {
   lastSeen: string | null;
   /** Where to send a content-free push while it is not connected (from its last `hello`). */
   push?: PushToken;
+  /** The phone's Ed25519 key for trusted captures (`hello.signingKey`), base64url; kept from the first hello that had one. */
+  signingKey?: string;
 }
 
 interface RegistryFile {

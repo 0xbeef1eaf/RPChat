@@ -1,0 +1,283 @@
+/// The companion's own camera screen for trusted captures. There is no gallery and no import:
+/// the file comes straight from the camera into the app's private storage. The desktop's
+/// overlay text is shown over the viewfinder; it is not burned into the file.
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:camera/camera.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../media/media.dart';
+
+/// Opens [CameraScreen] on the app's navigator and moves the result into the app's media folder.
+class NavigatorCaptureUi implements CaptureUi {
+  NavigatorCaptureUi(this.navigator, {required this.newPath, this.characterName});
+
+  final GlobalKey<NavigatorState> navigator;
+
+  /// A fresh file path in the app's media folder, for an extension.
+  final Future<String> Function(String extension) newPath;
+
+  /// The character's name for a ref, for the screen's title.
+  final String? Function(String? ref)? characterName;
+
+  Route<CapturedMedia>? _open;
+
+  @override
+  void cancel() {
+    final route = _open;
+    final nav = navigator.currentState;
+    if (route == null || nav == null || !route.isActive) return;
+    nav.removeRoute(route);
+  }
+
+  @override
+  Future<CapturedMedia?> capture(CaptureRequest request) async {
+    final nav = navigator.currentState;
+    if (nav == null) return null;
+    final route = _open = MaterialPageRoute<CapturedMedia>(
+      fullscreenDialog: true,
+      builder: (_) => CameraScreen(request: request, who: characterName?.call(request.characterRef)),
+    );
+    final CapturedMedia? shot;
+    try {
+      shot = await nav.push<CapturedMedia>(route);
+    } finally {
+      if (identical(_open, route)) _open = null;
+    }
+    final taken = shot;
+    if (taken == null) return null;
+    final dest = await newPath(taken.mime.startsWith('video/') ? 'mp4' : 'jpg');
+    final File moved;
+    try {
+      moved = await File(taken.path).rename(dest);
+    } on FileSystemException {
+      final copy = await File(taken.path).copy(dest);
+      await File(taken.path).delete().catchError((_) => File(taken.path));
+      return CapturedMedia(path: copy.path, mime: taken.mime, takenAt: taken.takenAt, durationMs: taken.durationMs);
+    }
+    return CapturedMedia(path: moved.path, mime: taken.mime, takenAt: taken.takenAt, durationMs: taken.durationMs);
+  }
+}
+
+class CameraScreen extends StatefulWidget {
+  const CameraScreen({super.key, required this.request, this.who, this.cameras});
+  final CaptureRequest request;
+  final String? who;
+
+  /// Tests: the cameras to offer instead of asking the plugin.
+  final Future<List<CameraDescription>> Function()? cameras;
+
+  @override
+  State<CameraScreen> createState() => _CameraScreenState();
+}
+
+class _CameraScreenState extends State<CameraScreen> {
+  CameraController? _controller;
+  String? _error;
+  CapturedMedia? _taken;
+  bool _busy = false;
+  bool _recording = false;
+  int _left = 0;
+  Timer? _timer;
+
+  CaptureRequest get r => widget.request;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_open());
+  }
+
+  Future<void> _open() async {
+    try {
+      final cams = await (widget.cameras ?? availableCameras)();
+      if (cams.isEmpty) throw CameraException('none', 'This phone has no camera');
+      final want = r.front == true ? CameraLensDirection.front : CameraLensDirection.back;
+      final cam = cams.firstWhere((c) => c.lensDirection == want, orElse: () => cams.first);
+      final c = CameraController(cam, ResolutionPreset.high, enableAudio: r.video);
+      await c.initialize();
+      if (!mounted) {
+        await c.dispose();
+        return;
+      }
+      setState(() => _controller = c);
+    } on CameraException catch (e) {
+      if (mounted) setState(() => _error = e.code == 'CameraAccessDenied' ? 'Camera access is off for Companion.' : (e.description ?? e.code));
+    } on Object catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    unawaited(_controller?.dispose());
+    super.dispose();
+  }
+
+  Future<void> _shutter() async {
+    final c = _controller;
+    if (c == null || _busy) return;
+    if (!r.video) {
+      setState(() => _busy = true);
+      final at = DateTime.now().millisecondsSinceEpoch;
+      try {
+        final f = await c.takePicture();
+        setState(() => _taken = CapturedMedia(path: f.path, mime: 'image/jpeg', takenAt: at));
+      } on Object catch (e) {
+        setState(() => _error = 'The photo failed: $e');
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
+      return;
+    }
+    if (_recording) return _stopVideo();
+    final at = DateTime.now().millisecondsSinceEpoch;
+    try {
+      await c.startVideoRecording();
+    } on Object catch (e) {
+      setState(() => _error = 'Recording failed: $e');
+      return;
+    }
+    setState(() {
+      _recording = true;
+      _left = r.seconds ?? 10;
+      _startedAt = at;
+    });
+    _timer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) return t.cancel();
+      setState(() => _left--);
+      if (_left <= 0) unawaited(_stopVideo());
+    });
+  }
+
+  int _startedAt = 0;
+
+  Future<void> _stopVideo() async {
+    final c = _controller;
+    _timer?.cancel();
+    if (c == null || !_recording) return;
+    setState(() {
+      _recording = false;
+      _busy = true;
+    });
+    try {
+      final f = await c.stopVideoRecording();
+      final ms = DateTime.now().millisecondsSinceEpoch - _startedAt;
+      setState(() => _taken = CapturedMedia(path: f.path, mime: 'video/mp4', takenAt: _startedAt, durationMs: ms));
+    } on Object catch (e) {
+      setState(() => _error = 'Recording failed: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _retake() async {
+    final t = _taken;
+    setState(() => _taken = null);
+    if (t != null) await File(t.path).delete().catchError((_) => File(t.path));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final what = r.video ? 'a video' : 'a photo';
+    final title = widget.who == null ? 'Take $what' : '${widget.who} asks for $what';
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        title: Text(title),
+        leading: IconButton(key: const Key('camera-cancel'), icon: const Icon(Icons.close), tooltip: 'Cancel', onPressed: () => Navigator.pop(context)),
+      ),
+      body: SafeArea(child: _body()),
+    );
+  }
+
+  Widget _overlay() {
+    final o = r.overlay;
+    if (o == null) return const SizedBox.shrink();
+    return Positioned(
+      top: 16,
+      left: 16,
+      right: 16,
+      child: Container(
+        key: const Key('camera-overlay'),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(10)),
+        child: Text(o, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w600)),
+      ),
+    );
+  }
+
+  Widget _body() {
+    final err = _error;
+    if (err != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text(err, style: const TextStyle(color: Colors.white), textAlign: TextAlign.center),
+            const SizedBox(height: 16),
+            FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+          ]),
+        ),
+      );
+    }
+    final taken = _taken;
+    if (taken != null) {
+      return Column(children: [
+        Expanded(
+          child: Stack(fit: StackFit.expand, children: [
+            if (taken.mime.startsWith('image/'))
+              Image.file(File(taken.path), fit: BoxFit.contain)
+            else
+              Center(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  const Icon(Icons.videocam, color: Colors.white, size: 64),
+                  Text('Video, ${((taken.durationMs ?? 0) / 1000).round()} s', style: const TextStyle(color: Colors.white)),
+                ]),
+              ),
+            _overlay(),
+          ]),
+        ),
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+            OutlinedButton.icon(key: const Key('camera-retake'), onPressed: _retake, icon: const Icon(Icons.refresh), label: const Text('Retake')),
+            FilledButton.icon(key: const Key('camera-use'), onPressed: () => Navigator.pop(context, taken), icon: const Icon(Icons.check), label: const Text('Send')),
+          ]),
+        ),
+      ]);
+    }
+    final c = _controller;
+    return Column(children: [
+      Expanded(
+        child: Stack(fit: StackFit.expand, children: [
+          if (c != null && c.value.isInitialized) Center(child: CameraPreview(c)) else const Center(child: CircularProgressIndicator()),
+          _overlay(),
+          if (_recording)
+            Positioned(
+              bottom: 16,
+              left: 0,
+              right: 0,
+              child: Center(child: Text('● $_left s', style: const TextStyle(color: Colors.redAccent, fontSize: 18))),
+            ),
+        ]),
+      ),
+      Padding(
+        padding: const EdgeInsets.all(16),
+        child: IconButton.filled(
+          key: const Key('camera-shutter'),
+          iconSize: 40,
+          tooltip: r.video ? (_recording ? 'Stop' : 'Record') : 'Take the photo',
+          onPressed: c == null || _busy ? null : _shutter,
+          icon: Icon(r.video ? (_recording ? Icons.stop : Icons.fiber_manual_record) : Icons.camera_alt),
+        ),
+      ),
+    ]);
+  }
+}

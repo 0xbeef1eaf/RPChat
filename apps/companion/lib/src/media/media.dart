@@ -1,0 +1,93 @@
+/// Phone media: what a capture request asks for, what the camera screen hands back, and the
+/// interfaces of the camera screen, the voice recorder and the location source, so the core and
+/// its tests never touch a plugin.
+library;
+
+/// The longest overlay text the desktop sends (`capture.take` `args.overlay`).
+const maxOverlayChars = 120;
+
+/// The longest clip a capture may ask for.
+const maxCaptureSeconds = 60;
+
+/// The longest voice message.
+const maxVoiceDuration = Duration(minutes: 5);
+
+/// A `capture.take` request, or the composer's camera button (a photo, no overlay).
+class CaptureRequest {
+  const CaptureRequest({this.video = false, this.seconds, this.front, this.overlay, this.characterRef});
+
+  final bool video;
+
+  /// A clip's length.
+  final int? seconds;
+
+  /// Start with the front camera (null: the phone's choice, usually the back one).
+  final bool? front;
+
+  /// Text shown over the viewfinder. Never burned into the file.
+  final String? overlay;
+
+  /// Who asks, for the screen's title.
+  final String? characterRef;
+
+  /// Parses `capture.take` args. Throws [FormatException] with a message for the desktop.
+  factory CaptureRequest.fromArgs(Map<String, Object?> args) {
+    final kind = args['kind'] ?? 'photo';
+    if (kind != 'photo' && kind != 'video') throw const FormatException('kind must be "photo" or "video"');
+    final video = kind == 'video';
+    int? seconds;
+    final s = args['seconds'];
+    if (s != null) {
+      if (s is! num || s.round() < 1 || s.round() > maxCaptureSeconds) throw const FormatException('seconds must be 1..60');
+      seconds = s.round();
+    }
+    if (video) seconds ??= 10;
+    final f = args['facing'];
+    if (f != null && f != 'front' && f != 'back') throw const FormatException('facing must be "front" or "back"');
+    final o = args['overlay'];
+    if (o != null && (o is! String || o.length > maxOverlayChars)) throw const FormatException('overlay must be a string of at most 120 characters');
+    final ref = args['characterRef'];
+    return CaptureRequest(
+      video: video,
+      seconds: video ? seconds : null,
+      front: f == null ? null : f == 'front',
+      overlay: (o as String?)?.trim().isEmpty ?? true ? null : (o as String).trim(),
+      characterRef: ref is String ? ref : null,
+    );
+  }
+}
+
+/// A photo or clip the camera screen took, in the app's private storage.
+class CapturedMedia {
+  const CapturedMedia({required this.path, required this.mime, required this.takenAt, this.durationMs});
+  final String path;
+  final String mime;
+
+  /// When the shutter fired (ms since the epoch).
+  final int takenAt;
+  final int? durationMs;
+}
+
+/// The camera screen. Null: the user cancelled.
+abstract interface class CaptureUi {
+  Future<CapturedMedia?> capture(CaptureRequest request);
+
+  /// Closes the camera screen if it is open (Stop); the open [capture] then returns null.
+  void cancel();
+}
+
+/// Where the phone is, for a capture proof. Null when unknown or not allowed.
+abstract interface class LocationSource {
+  Future<({double lat, double lon, double? accuracy})?> current();
+}
+
+/// The microphone, for voice messages (AAC in .m4a).
+abstract interface class VoiceRecorder {
+  /// Asks for the microphone if needed.
+  Future<bool> permitted();
+  Future<void> start(String path);
+
+  /// The file, or null when nothing was recorded.
+  Future<String?> stop();
+  Future<void> cancel();
+}

@@ -6,7 +6,7 @@ import type { ActionContext, LoadedPack } from '@rp/shared';
 import { RpError } from '@rp/shared';
 import type { DisplayBackend } from '../display/backend.js';
 import type { CommandRunner } from './commands-runner.js';
-import { PhoneHandler, alarmTime, healthSince, phoneSteps } from './phone.js';
+import { PhoneHandler, alarmTime, captureOptions, healthSince, phoneDevice, phoneSteps } from './phone.js';
 import { WallpaperHandler } from './wallpaper.js';
 
 const NOW = Date.parse('2026-12-06T12:00:00.000Z');
@@ -158,7 +158,7 @@ describe('PhoneHandler', () => {
   });
 
   it('unknown methods: CAPABILITY_UNKNOWN', async () => {
-    await expect(rig().handler.invoke('capture', [], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_UNKNOWN' });
+    await expect(rig().handler.invoke('nope', [], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_UNKNOWN' });
   });
 });
 
@@ -213,5 +213,34 @@ describe('sdk.wallpaper with device', () => {
     await h.handler.invoke('set', ['images/spiral.png', { device: 'desktop' }], ctx);
     expect(h.ran).toEqual(['wallpaper']);
     expect(h.sets).toEqual([]);
+  });
+});
+
+const captureContext = { packId: 'p', characterId: 'velvet', sessionId: 's1' } as unknown as ActionContext;
+
+describe('sdk.phone.capture', () => {
+  it('parses capture options with defaults and limits', () => {
+    expect(captureOptions(undefined)).toEqual({ kind: 'photo', timeoutMs: 300000 });
+    expect(captureOptions({ kind: 'video', seconds: 4.6, facing: 'front', overlay: '  say cheese ', timeoutMs: 20000, device: 'Pixel 9' })).toEqual({
+      kind: 'video', seconds: 5, facing: 'front', overlay: 'say cheese', timeoutMs: 20000,
+    });
+    for (const bad of [{ kind: 'audio' }, { seconds: 3 }, { kind: 'video', seconds: 61 }, { facing: 'up' }, { overlay: 'x'.repeat(121) }, { timeoutMs: 999 }, { timeoutMs: 300001 }, 'nope']) {
+      expect(() => captureOptions(bad), JSON.stringify(bad)).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
+    }
+    expect(phoneDevice(' Pixel 9 ')).toBe('Pixel 9');
+  });
+
+  it('calls the gateway for the calling character', async () => {
+    const calls: unknown[] = [];
+    const h = new PhoneHandler({
+      capture: async (device, ref, opts) => {
+        calls.push({ device, ref, opts });
+        return { asset: { source: 'home', path: 'companion/a.jpg', kind: 'image', mime: 'image/jpeg', bytes: 1, tags: ['companion'] }, kind: 'photo', takenAt: '2026-12-06T12:00:00.000Z', device: 'Pixel 9', verified: true };
+      },
+    });
+    expect(await h.invoke('capture', [{ overlay: 'hi' }], captureContext)).toMatchObject({ verified: true });
+    expect(calls).toEqual([{ device: 'phone', ref: 'p/velvet', opts: { kind: 'photo', overlay: 'hi', timeoutMs: 300000 } }]);
+    await expect(new PhoneHandler({}).invoke('capture', [], captureContext)).rejects.toMatchObject({ code: 'CAPABILITY_FAILED' });
+    await expect(h.invoke('nope', [], captureContext)).rejects.toMatchObject({ code: 'CAPABILITY_UNKNOWN' });
   });
 });
