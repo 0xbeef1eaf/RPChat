@@ -350,8 +350,10 @@ that voice bugs must be reproduced under Electron, because the addon behaves dif
 ## 5. Renderer
 
 - **media.html** gains three page kinds driven by the command type: `avatar` (image — or, for a `.webm`
-  expression (`isVideoAvatarUrl`), a muted looping `<video>` started through `startPlayback` so the
-  helper's WebKit gesture refusal is retried, sized from its `videoWidth`/`videoHeight` — with expression
+  expression (`isVideoAvatarUrl`), a muted looping `<video>` kept playing by `keepPlaying` (playback.ts:
+  any `pause`/`ended` is answered with a restart after 50 ms, a 1 s check restarts a video that is paused
+  without an event or whose clock stood still for 3 checks, gesture refusals are retried; it stops only
+  on a media error or a non-refusal `play()` failure, reported once), sized from its `videoWidth`/`videoHeight` — with expression
   swap + CSS animations, optional cursor tracking of an `eyes` layer if the image has none: just a
   subtle tilt toward the cursor; speech bubble; click → `avatar-clicked`), `widget` (title bar +
   sandboxed iframe `sandbox="allow-scripts"` with `srcdoc`; parent↔iframe `postMessage`; iframe messages
