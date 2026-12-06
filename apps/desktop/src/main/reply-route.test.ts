@@ -63,3 +63,19 @@ describe('createReplyChannel with the phone companion', () => {
   });
 });
 
+
+describe('createReplyChannel with chat threads', () => {
+  it('sends a thread reply with its thread id, and the main conversation with null', async () => {
+    const sent: Array<[string, string | null | undefined]> = [];
+    const channel = createReplyChannel({
+      mainWindow: () => undefined,
+      presence: async () => ({ screenLocked: false, idleMs: 0 }),
+      ownChannel: async () => ({ name: 'velvet', kind: 'telegram' }),
+      sendOwn: async (_ref, text, threadId) => (sent.push([text, threadId]), true),
+    });
+    expect(await channel.channelFor('p/velvet', 'practice')).toEqual({ kind: 'telegram', channel: 'velvet' });
+    await channel.deliver('p/velvet', ['in thread'], { kind: 'telegram', channel: 'velvet' }, 'practice');
+    await channel.deliver('p/velvet', ['in main'], { kind: 'telegram', channel: 'velvet' });
+    expect(sent).toEqual([['in thread', 'practice'], ['in main', null]]);
+  });
+});

@@ -52,6 +52,25 @@ export interface UiHandlerDeps {
     device: string,
     n: { characterRef: string; title: string; body: string; actions?: Array<{ id: string; label: string }> },
   ) => Promise<{ notificationId: string; device: string; actions: boolean }>;
+  /**
+   * `notify(..., { threadId })`: the chat thread a notification is about, seen from the calling
+   * session (undefined: that session; null: the main conversation). Null back for the main one.
+   */
+  threadOf?: (sessionId: string, threadId: unknown) => Promise<ThreadLabel | null>;
+}
+
+/** What a notification needs to know about a chat thread (`sdk.chat.threads`). */
+export interface ThreadLabel {
+  id: string;
+  title: string;
+  muted?: boolean;
+}
+
+/** Pure: a notification title with the thread's title after it, within the title limit. */
+export function titleWithThread(title: string, thread: ThreadLabel | null): string {
+  if (!thread) return title;
+  const full = `${title} · ${thread.title}`;
+  return full.length > NOTIFY_TITLE_MAX ? `${full.slice(0, NOTIFY_TITLE_MAX - 1)}…` : full;
 }
 
 /** `opts.device`: undefined (or "desktop") for the desktop, else "phone" or a device id or name. */
@@ -86,22 +105,26 @@ export class UiHandler implements CapabilityHandler {
         // After Stop the character stays quiet for a while: nothing is shown, anywhere.
         if (this.deps.allowNotify && !this.deps.allowNotify(ref)) return { notificationId, actions: false, hushed: true };
         const device = deviceOf(opts['device']);
+        // A thread the user muted shows nothing; any other thread is named in the title.
+        const thread = this.deps.threadOf ? await this.deps.threadOf(context.sessionId, opts['threadId']) : null;
+        if (thread?.muted) return { notificationId, actions: false, muted: true };
+        const shownTitle = titleWithThread(title, thread);
         if (device) {
           if (!this.deps.phoneNotify) throw new RpError('CAPABILITY_FAILED', 'No phone companion in this app', { reason: 'no-device' });
-          const shown = await this.deps.phoneNotify(device, { characterRef: ref, title, body, ...(actions ? { actions } : {}) });
+          const shown = await this.deps.phoneNotify(device, { characterRef: ref, title: shownTitle, body, ...(actions ? { actions } : {}) });
           return { notificationId: shown.notificationId, actions: shown.actions, device: shown.device };
         }
         if (!actions) {
-          this.notify(title, body, urgency);
+          this.notify(shownTitle, body, urgency);
           return { notificationId, actions: false };
         }
         const shown = await this.notifyWithActions({
-          title,
+          title: shownTitle,
           body,
           urgency,
           actions,
           onAction: (action) =>
-            this.deps.emit?.({ name: 'notify-action', data: { characterRef: ref, id: action.id, label: action.label, notificationId }, at: new Date().toISOString() }),
+            this.deps.emit?.({ name: 'notify-action', data: { characterRef: ref, id: action.id, label: action.label, notificationId, ...(thread ? { threadId: thread.id } : {}) }, at: new Date().toISOString() }),
         });
         return { notificationId, actions: shown };
       }

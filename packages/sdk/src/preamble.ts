@@ -382,9 +382,10 @@ interface CalendarEvent {
  * heard one of its phrases; one event per chunk of speech with a hit, count says how often; filter { id?, heard? }),
  * 'app-started' { downSince: string | null, downMs: number | null } (the app just started; downSince is when it was last
  * seen running, null the very first time — settle what should have happened while it was off),
- * 'message-button' { characterRef, channel, kind, id, label, messageId } (the user tapped a button you put under a
- * message with sdk.messaging notify()/send() buttons; messageId matches what that call returned; no model turn runs;
- * filter { id?, channel?, messageId? });
+ * 'message-button' { characterRef, channel, kind, id, label, messageId, threadId? } (the user tapped a button you put under a
+ * message with sdk.messaging notify()/send() buttons (kind 'telegram') or sdk.chat.say() buttons (kind 'chat' in the
+ * app, 'companion' on the phone); messageId matches what that call returned; threadId is the chat thread of a chat
+ * message (null: the main conversation); no model turn runs; filter { id?, channel?, messageId? });
  * 'notify-action' { characterRef, id, label, notificationId, by?: 'phone', device? } (the user clicked an action button on
  * a notification you showed with sdk.ui.notify(..., { actions }); by: 'phone' when it was on their phone; filter { id?, notificationId? });
  * 'tray-action' { characterRef, id, label } (the user picked one of your items in the app's tray menu, set with

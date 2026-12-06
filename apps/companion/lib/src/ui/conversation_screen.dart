@@ -58,7 +58,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
       builder: (context, _) {
         final session = chat.session(widget.sessionId);
         final ref = session?.characterRef;
-        final name = ref == null ? 'Conversation' : (chat.character(ref)?.name ?? ref);
+        final character = ref == null ? 'Conversation' : (chat.character(ref)?.name ?? ref);
+        // In a thread, its title follows the character's name.
+        final thread = session?.thread;
+        final name = thread == null ? character : '$character · ${thread.icon == null ? '' : '${thread.icon} '}${thread.title}';
         final items = <Widget>[
           for (final m in chat.messages(widget.sessionId))
             if (m.role != MessageRole.system || m.content.isNotEmpty) MessageBubble(message: m, characterRef: ref),

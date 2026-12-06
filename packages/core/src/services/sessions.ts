@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { ChatMessage, CreateSessionInput, Session, Storage } from '@rp/shared';
+import type { ChatMessage, CreateSessionInput, Session, SessionThread, Storage } from '@rp/shared';
 import { RpError, serializeError } from '@rp/shared';
 import type { PackService } from './packs.js';
 import type { PermissionService } from './permissions.js';
@@ -76,18 +76,32 @@ export class SessionService {
     return session;
   }
 
-  /** The character's session, if it has one (newest first when older data holds several). */
+  /**
+   * The character's main session, if it has one (newest first when older data holds several).
+   * Threads (`Session.parentId`) never count: they hang under this one.
+   */
   async forCharacter(characterRef: string): Promise<Session | undefined> {
-    const all = (await this.storage.sessions.list()).filter((s) => s.characterRef === characterRef);
+    const all = (await this.storage.sessions.list()).filter((s) => s.characterRef === characterRef && !s.parentId);
     return all.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))[0];
+  }
+
+  /** The threads under a main session, oldest first (archived ones included). */
+  async threadsOf(parentId: string): Promise<Session[]> {
+    const all = (await this.storage.sessions.list()).filter((s) => s.parentId === parentId && s.thread);
+    return all.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
   }
 
   /**
    * One chat per character: when the character already has a session it is returned as is
    * (no new greeting, no `onSessionStart`). Use `resetState` / `clearMessages` to start over.
+   *
+   * With `parentId` and `thread` it creates a thread under that main session instead (see
+   * `ThreadService`, which checks the cap and the id): no greeting and no `onSessionStart`, since
+   * the character opened it and is already in the middle of something.
    */
   async create(input: CreateSessionInput): Promise<Session> {
     const { pack, character } = this.packs.getCharacter(input.characterRef);
+    if (input.parentId !== undefined || input.thread !== undefined) return this.createThread(input);
     const existing = await this.forCharacter(input.characterRef);
     if (existing) {
       this.logger.debug(`[sessions] ${input.characterRef} already has session ${existing.id}; returning it`);
@@ -111,14 +125,42 @@ export class SessionService {
       await this.addMessage({ sessionId: session.id, role: 'assistant', content: character.definition.greeting, origin: 'greeting' });
     }
     await this.runHook(session, 'onSessionStart');
-    if (this.afterCreate) {
-      try {
-        await this.afterCreate(session);
-      } catch (err) {
-        this.logger.warn(`[sessions] after-create hook failed for ${session.id}`, err);
-      }
-    }
+    await this.runAfterCreate(session);
     return this.require(session.id);
+  }
+
+  private async createThread(input: CreateSessionInput): Promise<Session> {
+    if (!input.parentId || !input.thread) throw new RpError('INVALID_ARGUMENT', 'A thread needs both parentId and thread');
+    const parent = await this.require(input.parentId);
+    if (parent.parentId) throw new RpError('INVALID_ARGUMENT', 'A thread cannot have threads of its own', { parentId: parent.id });
+    if (parent.characterRef !== input.characterRef) throw new RpError('INVALID_ARGUMENT', 'A thread belongs to the same character as its main session');
+    const at = this.now().toISOString();
+    const session: Session = {
+      id: randomUUID(),
+      characterRef: input.characterRef,
+      title: input.thread.title,
+      parentId: parent.id,
+      thread: { ...input.thread },
+      createdAt: at,
+      updatedAt: at,
+      messageCount: 0,
+    };
+    // A thread runs on the same model as the conversation it came from.
+    if (parent.providerId !== undefined) session.providerId = parent.providerId;
+    if (parent.model !== undefined) session.model = parent.model;
+    await this.storage.sessions.upsert(session);
+    this.emitter.emit('chat', { type: 'session-updated', sessionId: session.id, session });
+    await this.runAfterCreate(session);
+    return this.require(session.id);
+  }
+
+  private async runAfterCreate(session: Session): Promise<void> {
+    if (!this.afterCreate) return;
+    try {
+      await this.afterCreate(session);
+    } catch (err) {
+      this.logger.warn(`[sessions] after-create hook failed for ${session.id}`, err);
+    }
   }
 
   async update(session: Session): Promise<Session> {
@@ -129,16 +171,36 @@ export class SessionService {
       id: existing.id,
       characterRef: existing.characterRef,
       createdAt: existing.createdAt,
+      // A session cannot become, or stop being, a thread through an update.
+      ...(existing.parentId !== undefined ? { parentId: existing.parentId } : {}),
       messageCount: existing.messageCount,
       updatedAt: this.now().toISOString(),
     };
+    if (existing.parentId === undefined) delete next.parentId;
+    // The thread record changes only through `updateThread` (the character's API, mute and close).
+    if (existing.thread) next.thread = existing.thread;
+    else delete next.thread;
     await this.storage.sessions.upsert(next);
+    return next;
+  }
+
+  /** Change a thread's record (title, note, archived, muted, topics…); its `id` stays. */
+  async updateThread(sessionId: string, patch: Partial<SessionThread>): Promise<Session> {
+    const existing = await this.require(sessionId);
+    if (!existing.thread) throw new RpError('INVALID_ARGUMENT', `Session "${sessionId}" is not a thread`, { sessionId });
+    const thread: SessionThread = { ...existing.thread, ...patch, id: existing.thread.id };
+    for (const key of Object.keys(thread) as Array<keyof SessionThread>) if (thread[key] === undefined) delete thread[key];
+    const next: Session = { ...existing, thread, title: thread.title, updatedAt: this.now().toISOString() };
+    await this.storage.sessions.upsert(next);
+    this.emitter.emit('chat', { type: 'session-updated', sessionId, session: next });
     return next;
   }
 
   async remove(sessionId: string): Promise<void> {
     const session = await this.storage.sessions.get(sessionId);
     if (!session) return;
+    // A main session takes its threads with it.
+    if (!session.parentId) for (const thread of await this.threadsOf(session.id)) await this.remove(thread.id);
     if (this.beforeRemove) {
       try {
         await this.beforeRemove(session);
@@ -146,12 +208,13 @@ export class SessionService {
         this.logger.warn(`[sessions] before-remove hook failed for ${sessionId}`, err);
       }
     }
-    await this.runHook(session, 'onSessionEnd');
+    if (!session.parentId) await this.runHook(session, 'onSessionEnd');
     await this.timers.removeForSession(sessionId);
     await this.storage.messages.removeForSession(sessionId);
     await this.storage.state.clear(`session:${sessionId}`);
     this.permissions.clearSession(sessionId);
     await this.storage.sessions.remove(sessionId);
+    if (session.parentId) this.emitter.emit('chat', { type: 'session-removed', sessionId });
     if (this.afterRemove) {
       try {
         await this.afterRemove(session);

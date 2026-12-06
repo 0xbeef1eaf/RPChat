@@ -10,6 +10,7 @@ import type { ProviderFactory, SettingsService } from '../services/settings.js';
 import type { TimerService } from '../services/timers.js';
 import { TIMER_PROMPT_MAX, validateCatchUp, validateReplyTo } from '../services/timers.js';
 import { timerInfo } from './timers.js';
+import type { ThreadService } from '../services/threads.js';
 
 export const ASK_DEFAULT_MAX_TOKENS = 512;
 export const ASK_MAX_TOKENS = 2048;
@@ -38,6 +39,8 @@ export interface LlmHandlerOptions {
   providerFactory: ProviderFactory;
   timers: TimerService;
   sessions: { get(sessionId: string): Promise<{ providerId?: string; model?: string } | undefined> };
+  /** Resolves `wake`'s `threadId` option to the thread's session. Without it, `threadId` is refused. */
+  threads?: Pick<ThreadService, 'resolve'>;
   /** Resolved lazily: the chat service is constructed after the handlers. */
   chat: () => Pick<ChatService, 'queueImmediateWake' | 'wakeBudget' | 'setPromptLibrary'>;
   /** The character's public (listable) library function names, to check `setPromptLibrary` against. */
@@ -247,14 +250,21 @@ export class LlmHandler implements CapabilityHandler {
     const priority = opts.priority === 'high' ? 'high' : 'normal';
     const replyTo = validateReplyTo(opts.replyTo);
     const catchUp = validateCatchUp(opts.catchUp);
+    // `threadId`: wake one of your threads (null: the main conversation) instead of this session.
+    let target = context;
+    if (opts.threadId !== undefined) {
+      if (!this.o.threads) throw new RpError('CAPABILITY_FAILED', 'Threads are not available here');
+      const session = await this.o.threads.resolve(context.sessionId, opts.threadId, { forWake: true });
+      target = { ...context, sessionId: session.id };
+    }
     if (delay === 0) {
-      this.o.chat().queueImmediateWake(context.sessionId, prompt, priority, replyTo);
+      this.o.chat().queueImmediateWake(target.sessionId, prompt, priority, replyTo);
       return { queued: true };
     }
     const extra: Parameters<TimerService['schedulePrompt']>[5] = {};
     if (replyTo) extra.replyTo = replyTo;
     if (catchUp) extra.catchUp = catchUp;
-    const timer = await this.o.timers.schedulePrompt(context, delay, prompt, typeof opts.label === 'string' ? opts.label : undefined, priority, extra);
+    const timer = await this.o.timers.schedulePrompt(target, delay, prompt, typeof opts.label === 'string' ? opts.label : undefined, priority, extra);
     return { queued: false, timer: timerInfo(timer) };
   }
 

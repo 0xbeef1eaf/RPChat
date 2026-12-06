@@ -105,8 +105,9 @@ DesktopNotice parseShowArgs(Map<String, Object?> args) {
 
 /// Whether a newly synced message raises a notification, and with what.
 ///
-/// Only assistant messages do, never on the first full sync (that would replay history), and
-/// never while that conversation is on screen with the app in front.
+/// Only assistant messages do, never on the first full sync (that would replay history), never
+/// while that conversation is on screen with the app in front, and never in a thread the user
+/// muted. In a thread, its title follows the character's name.
 MessageNotice? noticeFor(
   Message m, {
   required String characterName,
@@ -114,13 +115,16 @@ MessageNotice? noticeFor(
   required bool appInForeground,
   required bool initialSync,
   String? avatarPath,
+  SessionThread? thread,
 }) {
   if (initialSync) return null;
+  if (thread?.muted == true) return null;
   if (m.role != MessageRole.assistant) return null;
   if (appInForeground && visibleSessionId == m.sessionId) return null;
   final body = m.content.trim();
   if (body.isEmpty) return null;
-  return MessageNotice(sessionId: m.sessionId, messageId: m.id, title: characterName, body: body, avatarPath: avatarPath);
+  final title = thread == null ? characterName : '$characterName · ${thread.title}';
+  return MessageNotice(sessionId: m.sessionId, messageId: m.id, title: title, body: body, avatarPath: avatarPath);
 }
 
 /// What a notification tap means.

@@ -11,7 +11,7 @@ import { SessionPanel } from '../components/chat/SessionPanel';
 import { TodoPanel, useTodoList } from '../components/chat/TodoPanel';
 import { Avatar } from '../components/common/Avatar';
 import { ZoomControl } from '../components/chat/ZoomControl';
-import { abortTurn, clearHistory, closeAllMedia, deleteMessage, deleteSession, navigate, openMemories, resetSessionState, retryTurn, saveSession, sendMessage, setChatZoom, setDraft, unqueueMessage } from '../store/actions';
+import { abortTurn, tapButton, clearHistory, closeAllMedia, deleteMessage, deleteSession, navigate, openMemories, resetSessionState, retryTurn, saveSession, sendMessage, setChatZoom, setDraft, unqueueMessage } from '../store/actions';
 import { runtimeFor } from '../store/state';
 import { appStore, useAppState } from '../store/store';
 
@@ -107,7 +107,10 @@ export function ChatView() {
       <header className="chat-header">
         <Avatar name={characterName} url={character?.avatarUrl} />
         <div className="item-text">
-          <div className="item-title">{session.title}</div>
+          <div className="item-title">
+            {session.thread ? <span title="A thread of this character">{session.thread.icon ?? '#'} </span> : null}
+            {session.title}
+          </div>
           <div className="item-sub row" style={{ gap: 8, flexWrap: 'wrap' }}>
             <span>
               {characterName}
@@ -185,6 +188,7 @@ export function ChatView() {
         markers={runtime.eventMarkers}
         onDeleteMessage={restrictions.allowDeleteHistory ? (messageId) => void deleteMessage(session.id, messageId) : undefined}
         onRetry={onRetry}
+        onButton={(messageId, buttonId) => void tapButton(session.id, messageId, buttonId)}
       />
       <div className="status-line" aria-live="polite">
         {running ? <span className="spinner" /> : null}

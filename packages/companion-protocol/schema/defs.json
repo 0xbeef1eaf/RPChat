@@ -95,7 +95,22 @@
         "createdAt": { "$ref": "#/$defs/IsoTime" },
         "updatedAt": { "$ref": "#/$defs/IsoTime" },
         "messageCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
-        "lastMessagePreview": { "type": "string", "maxLength": 500 }
+        "lastMessagePreview": { "type": "string", "maxLength": 500 },
+        "parentId": { "description": "On a thread: the character's main session.", "$ref": "#/$defs/Id" },
+        "thread": { "description": "On a thread: what the phone shows of it.", "$ref": "#/$defs/SessionThread" }
+      }
+    },
+    "SessionThread": {
+      "description": "One of a character's chat threads (sdk.chat.threads), shown under its main session.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title"],
+      "properties": {
+        "id": { "description": "The character's id for the thread.", "type": "string", "minLength": 1, "maxLength": 48 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "icon": { "description": "A short emoji shown next to the title.", "type": "string", "minLength": 1, "maxLength": 32 },
+        "archived": { "description": "Archived: hidden from the list; still readable.", "type": "boolean" },
+        "muted": { "description": "Muted by the user: no notifications for it.", "type": "boolean" }
       }
     },
     "MessageVia": {

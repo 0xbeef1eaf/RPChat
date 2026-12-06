@@ -21,6 +21,7 @@ import { characterScope } from '../handlers/state.js';
 import { providerLabel } from './exchanges.js';
 import { LIB_STATE_KEY } from './library.js';
 import type { LibraryService } from './library.js';
+import { acceptsWakes, threadIdOf } from './threads.js';
 
 export interface ChatServiceOptions {
   storage: Pick<Storage, 'state'>;
@@ -61,8 +62,12 @@ export interface ChatServiceOptions {
  * (`sdk.llm.wake(prompt, { replyTo })`), as answers to messages from the phone already are.
  */
 export interface ReplyChannel {
-  /** The character's own thread, or undefined when it has none (the reply then stays in the chat). */
-  channelFor(characterRef: string): Promise<MessageVia | undefined>;
+  /**
+   * The character's own messaging thread, or undefined when it has none (the reply then stays in
+   * the chat). `threadId` names one of the character's chat threads (`sdk.chat.threads`); null or
+   * absent is its main conversation.
+   */
+  channelFor(characterRef: string, threadId?: string | null): Promise<MessageVia | undefined>;
   /**
    * Whether the user can see the chat right now, for `replyTo: "auto"`; null when the host cannot
    * tell. Given the session, a host with several screens (the phone companion) answers for that
@@ -73,7 +78,7 @@ export interface ReplyChannel {
    * Send the reply's messages to the thread, in order; resolves whether they were accepted. `via`
    * is the channel `channelFor` named for this turn.
    */
-  deliver(characterRef: string, texts: string[], via?: MessageVia): Promise<boolean>;
+  deliver(characterRef: string, texts: string[], via?: MessageVia, threadId?: string | null): Promise<boolean>;
 }
 
 /** What one turn carries besides the transcript: notes from `onUserMessage` and where its reply goes. */
@@ -214,7 +219,9 @@ export class ChatService {
       for (const message of batch) {
         await this.o.sessions.addMessage({ sessionId, role: 'user', content: message.text, ...(message.via ? { via: message.via } : {}) });
         await this.o.storage.state.set(`session:${sessionId}`, AUTONOMY_CONSECUTIVE_KEY, 0); // a user message resets the consecutive limit
-        const hook = await this.runBehaviour(await this.o.sessions.require(sessionId), 'onUserMessage', message.via ? { text: message.text, source: { ...message.via, ...(message.via.photos ? { photos: [...message.via.photos] } : {}) } } : { text: message.text });
+        const current = await this.o.sessions.require(sessionId);
+        const threadId = threadIdOf(current);
+        const hook = await this.runBehaviour(current, 'onUserMessage', message.via ? { text: message.text, threadId, source: { ...message.via, ...(message.via.photos ? { photos: [...message.via.photos] } : {}) } } : { text: message.text, threadId });
         const returned = hook?.ok === true ? hook.returnValue : undefined;
         if (!isSkipLlm(returned)) skip = false;
         mergeTurnExtras(extras, returned);
@@ -422,8 +429,13 @@ export class ChatService {
     if (!session) return false;
     const { packId } = parseCharacterRef(session.characterRef);
     if (!this.o.packs.tryGetLoaded(packId)) return false;
+    if (!acceptsWakes(session)) {
+      this.o.logger.info(`[chat] self-wake dropped: thread "${session.thread?.id}" is archived`);
+      return false;
+    }
     return this.enqueue(sessionId, async () => {
       const fresh = await this.o.sessions.require(sessionId);
+      if (!acceptsWakes(fresh)) return false;
       if (!(await this.consumeSelfWake(fresh, source, prompt, priority))) return false;
       await this.o.sessions.addMessage({ sessionId, role: 'system', content: `${SELF_WAKE_PREFIX}${prompt}`, origin: 'timer' });
       await this.runLlmTurn(await this.o.sessions.require(sessionId), 'timer', replyTo ? { replyTo } : {});
@@ -499,6 +511,10 @@ export class ChatService {
     }
     if (session.characterRef !== timer.characterRef) {
       this.o.logger.warn(`[chat] timer ${timer.id} dropped: character mismatch`);
+      return;
+    }
+    if (!acceptsWakes(session)) {
+      this.o.logger.info(`[chat] timer ${timer.id} dropped: thread "${session.thread?.id}" is archived`);
       return;
     }
     const { packId } = parseCharacterRef(session.characterRef);
@@ -708,8 +724,9 @@ export class ChatService {
     return provider;
   }
 
-  private async runLlmTurn(session: Session, origin: 'llm' | 'timer', extras: TurnExtras = {}): Promise<ChatMessage> {
+  private async runLlmTurn(session: Session, origin: 'llm' | 'timer', turnExtras: TurnExtras = {}): Promise<ChatMessage> {
     const { pack, character } = this.requireCharacter(session);
+    const extras = threadExtras(session, turnExtras);
     const settings = await this.o.settings.get();
     const config = await this.o.settings.resolveProvider(session.providerId);
     const provider = this.providerFor(config);
@@ -756,7 +773,7 @@ export class ChatService {
     };
     if (summary) promptInput.historySummary = summary;
     if (library.length > 0) promptInput.library = library;
-    const listed = await this.promptLibraryFor(session.id, extras);
+    const listed = await this.promptLibraryFor(session, extras);
     if (listed !== undefined) promptInput.promptLibrary = listed;
     if (extras.turnNotes && extras.turnNotes.length > 0) promptInput.turnNotes = extras.turnNotes;
     const sendTo = await this.replyVia(session, extras.replyTo);
@@ -831,14 +848,19 @@ export class ChatService {
     else await this.o.storage.state.set(stateScope, PROMPT_LIBRARY_KEY, names);
   }
 
-  /** The library list this turn uses: the turn's own, else the session's, else undefined (the character's). */
-  private async promptLibraryFor(sessionId: string, extras: TurnExtras): Promise<string[] | null | undefined> {
+  /**
+   * The library list this turn uses: the turn's own, else the session's, else the thread's
+   * (`threads.create({ promptLibrary })`), else undefined (the character's).
+   */
+  private async promptLibraryFor(session: Session, extras: TurnExtras): Promise<string[] | null | undefined> {
+    const sessionId = session.id;
     const turn = this.nextTurnLibrary.get(sessionId);
     this.nextTurnLibrary.delete(sessionId);
     if (extras.promptLibrary !== undefined) return extras.promptLibrary;
     if (turn !== undefined) return turn;
     const stored = await this.o.storage.state.get(`session:${sessionId}`, PROMPT_LIBRARY_KEY);
-    return Array.isArray(stored) ? stored.filter((n): n is string => typeof n === 'string') : undefined;
+    if (Array.isArray(stored)) return stored.filter((n): n is string => typeof n === 'string');
+    return session.thread?.promptLibrary;
   }
 
   /**
@@ -849,9 +871,11 @@ export class ChatService {
   private async replyVia(session: Session, replyTo: ReplyTarget | undefined): Promise<MessageVia | undefined> {
     const replies = this.o.replies;
     if (!replies || !replyTo || replyTo === 'chat') return undefined;
+    // The user muted this thread: its replies stay in the app.
+    if (session.thread?.muted) return undefined;
     let channel: MessageVia | undefined;
     try {
-      channel = await replies.channelFor(session.characterRef);
+      channel = await replies.channelFor(session.characterRef, threadIdOf(session));
     } catch (err) {
       this.o.logger.warn(`[chat] looking up the messaging thread of ${session.characterRef} failed`, err);
       return undefined;
@@ -877,7 +901,7 @@ export class ChatService {
     if (said.length === 0) return;
     let ok = false;
     try {
-      ok = await this.o.replies!.deliver(session.characterRef, said.map((m) => (m.kind === 'emote' ? `_${m.content.trim()}_` : m.content.trim())), via);
+      ok = await this.o.replies!.deliver(session.characterRef, said.map((m) => (m.kind === 'emote' ? `_${m.content.trim()}_` : m.content.trim())), via, threadIdOf(session));
     } catch (err) {
       this.o.logger.warn(`[chat] sending a reply to "${via.channel}" failed`, err);
     }
@@ -940,6 +964,20 @@ export function dayPartOf(hour: number): import('@rp/shared').PresenceSnapshot['
   if (hour < 18) return 'afternoon';
   if (hour < 22) return 'evening';
   return 'late-evening';
+}
+
+/**
+ * Pure: a turn's extras with its thread's standing ones added: the thread's `note` goes first among
+ * the turn notes, and its `replyTo` applies when the turn asked for none. The thread's
+ * `promptLibrary` is the last fallback of `promptLibraryFor`.
+ */
+export function threadExtras(session: Pick<Session, 'thread'>, extras: TurnExtras): TurnExtras {
+  const thread = session.thread;
+  if (!thread) return extras;
+  const out: TurnExtras = { ...extras };
+  if (thread.note) out.turnNotes = [thread.note.slice(0, TURN_NOTE_MAX * 2), ...(extras.turnNotes ?? [])];
+  if (out.replyTo === undefined && thread.replyTo) out.replyTo = thread.replyTo;
+  return out;
 }
 
 function isSkipLlm(value: unknown): boolean {

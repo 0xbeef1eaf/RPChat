@@ -162,3 +162,16 @@ Message msg(String id, {String session = 's-1', MessageRole role = MessageRole.a
     Message(id: id, sessionId: session, role: role, content: content, createdAt: at, clientMessageId: clientMessageId, buttons: buttons);
 
 const session1 = Session(id: 's-1', characterRef: 'p/luna', title: 'Evening', createdAt: '2026-12-06T09:00:00Z', updatedAt: '2026-12-06T10:00:00Z', messageCount: 1);
+
+/// A thread of Luna's under [session1].
+const thread1 = Session(
+  id: 's-t1',
+  characterRef: 'p/luna',
+  title: 'Practice',
+  createdAt: '2026-12-06T09:30:00Z',
+  updatedAt: '2026-12-06T09:40:00Z',
+  messageCount: 1,
+  lastMessagePreview: 'Line one?',
+  parentId: 's-1',
+  thread: SessionThread(id: 'practice', title: 'Practice', icon: '🎯'),
+);

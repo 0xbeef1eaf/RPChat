@@ -448,8 +448,11 @@ function watchUnpromptedMessages(services: AppServices, windows: WindowManager, 
     void services.engine.sessions
       .get(m.sessionId)
       .then((session) => {
+        // A thread the user muted makes no noise; any other thread is named in the title.
+        if (session?.thread?.muted) return;
         const character = session ? services.engine.packs.characters().find((c) => c.ref === session.characterRef) : undefined;
-        const note = new Notification({ title: character?.name ?? 'rpchat', body: text.length > 240 ? `${text.slice(0, 237)}…` : text });
+        const name = character?.name ?? 'rpchat';
+        const note = new Notification({ title: session?.thread ? `${name} · ${session.thread.title}` : name, body: text.length > 240 ? `${text.slice(0, 237)}…` : text });
         note.on('click', () => {
           const w = windows.getMainWindow() ?? windows.createMainWindow();
           w.show();
