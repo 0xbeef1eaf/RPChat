@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { AppSettings, BrowserBlock, BrowserBridgeStatus } from '@rp/shared';
-import { ANY_PACK, normaliseFetchPattern } from '@rp/shared';
+import { ANY_PACK, ANY_SITE, normaliseFetchPattern } from '@rp/shared';
 import { useAppState } from '../../store/store';
 import { api, errorMessage } from '../../api';
 import { reportError, toast } from '../../store/actions';
@@ -105,7 +105,7 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
   const addSite = async () => {
     const origin = normaliseFetchPattern(siteText);
     if (!origin) {
-      toast('error', `"${siteText.trim()}" is not a site or pattern rpchat accepts: use example.com or *.example.com (not a path, a top-level domain or this computer)`);
+      toast('error', `"${siteText.trim()}" is not a site or pattern rpchat accepts: use example.com, *.example.com, or * for every website (not a path, a top-level domain or this computer)`);
       return;
     }
     if (fetchOrigins.some((f) => f.packId === sitePack && f.origin === origin)) {
@@ -114,7 +114,12 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
     }
     if (await patchBrowser({ fetchOrigins: [...fetchOrigins, { packId: sitePack, origin, approvedAt: new Date().toISOString() }] })) {
       setSiteText('');
-      toast('success', `${origin} allowed for ${packName(sitePack)}`);
+      toast(
+        origin === ANY_SITE ? 'info' : 'success',
+        origin === ANY_SITE
+          ? `${packName(sitePack)} can now read any website you are signed in to, in the background. Remove the * entry to take it back.`
+          : `${origin} allowed for ${packName(sitePack)}`,
+      );
     }
   };
 
@@ -402,13 +407,14 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
           <p className="muted small" style={{ margin: '0 0 8px' }}>
             A character can read pages of these sites in the background, signed in as you, with no tab open (<code>sdk.browser.fetchAs</code>). You
             allowed each one when its pack first asked, or added it here. <code>*.example.com</code> covers every subdomain of example.com (add
-            example.com too for the site itself). Remove a site and the pack has to ask again.
+            example.com too for the site itself), and <code>*</code> on its own covers every website, though never this computer. Remove a site
+            and the pack has to ask again.
           </p>
           <div className="row" style={{ gap: 6, marginBottom: 8 }}>
             <input
               className="grow"
               type="text"
-              placeholder="example.com or *.example.com"
+              placeholder="example.com, *.example.com or *"
               value={siteText}
               onChange={(e) => setSiteText(e.target.value)}
               onKeyDown={(e) => {
@@ -435,7 +441,7 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
               {fetchOrigins.map((f) => (
                 <li key={`${f.packId} ${f.origin}`} className="row" style={{ gap: 8, padding: '4px 0' }}>
                   <span className="grow stack" style={{ gap: 2 }}>
-                    <code style={{ overflowWrap: 'anywhere' }}>{f.origin}</code>
+                    <code style={{ overflowWrap: 'anywhere' }}>{f.origin === ANY_SITE ? '* (every website)' : f.origin}</code>
                     <span className="muted small">
                       for {packName(f.packId)}
                       {f.approvedAt ? ` · since ${new Date(f.approvedAt).toLocaleDateString()}` : ''}
