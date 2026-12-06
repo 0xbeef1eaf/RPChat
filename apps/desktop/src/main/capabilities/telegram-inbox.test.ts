@@ -17,6 +17,8 @@ class FakeTelegram {
   status = 200;
   sent: Array<{ method: string; body: Record<string, unknown> }> = [];
   getUpdatesCalls: URLSearchParams[] = [];
+  /** file_id → where getFile says it is and what downloading it returns. */
+  files = new Map<string, { path: string; bytes: string }>();
 
   push(...updates: unknown[]): void {
     this.batches.push(updates);
@@ -24,7 +26,15 @@ class FakeTelegram {
 
   readonly fetch = (async (url: string, init?: RequestInit) => {
     const u = new URL(url);
+    if (u.pathname.startsWith('/file/bot')) {
+      const file = [...this.files.values()].find((f) => u.pathname.endsWith(`/${f.path}`));
+      return file ? new Response(file.bytes) : new Response('', { status: 404 });
+    }
     const method = u.pathname.split('/').pop()!;
+    if (method === 'getFile') {
+      const file = this.files.get(u.searchParams.get('file_id') ?? '');
+      return file ? new Response(JSON.stringify({ ok: true, result: { file_path: file.path } })) : new Response('{"ok":false}', { status: 400 });
+    }
     if (method === 'getUpdates') {
       this.getUpdatesCalls.push(u.searchParams);
       if (this.status !== 200) return new Response(JSON.stringify({ ok: false, description: 'Unauthorized' }), { status: this.status });
@@ -69,6 +79,7 @@ class FakeTarget {
     this.listeners.add(entry);
     return () => this.listeners.delete(entry);
   };
+  homeDir = (ref: string): string => path.join(dir, 'homes', encodeURIComponent(ref));
   emit = (event: HostEvent): void => {
     this.events.push(event);
   };
@@ -145,15 +156,77 @@ describe('TelegramInbox', () => {
     expect(tg.getUpdatesCalls.length).toBeGreaterThan(0);
   });
 
-  it('answers a photo or sticker with a note instead of passing it on', async () => {
+  it('answers a sticker or a PDF with a note instead of passing it on', async () => {
     fs.writeFileSync(path.join(dir, 'inbox.json'), JSON.stringify({ '111': 1 }));
     const tg = new FakeTelegram();
     const target = new FakeTarget();
-    tg.push(update(1, ME, undefined, { photo: [{ file_id: 'x' }] }));
+    tg.push(update(1, ME, undefined, { sticker: { file_id: 's' } }), update(2, ME, undefined, { document: { file_id: 'd', mime_type: 'application/pdf' } }));
     start([lunaBot], tg, target);
-    await until(() => tg.messages().length === 1);
+    await until(() => tg.messages().length === 2);
     expect(target.delivered).toEqual([]);
-    expect(tg.messages()[0]!.text).toMatch(/Only text/);
+    expect(tg.messages().map((m) => m.text)).toEqual(['Only text, photos and locations reach me from here for now.', 'Only photos come through as files from here, not other kinds of file.']);
+  });
+
+  it('saves a photo into the home folder and names it in the message, caption included', async () => {
+    fs.writeFileSync(path.join(dir, 'inbox.json'), JSON.stringify({ '111': 1 }));
+    const tg = new FakeTelegram();
+    const target = new FakeTarget();
+    tg.files.set('big', { path: 'photos/file_7.jpg', bytes: 'JPEGBYTES' });
+    tg.push(update(1, ME, undefined, { caption: 'proof', photo: [{ file_id: 'small', width: 90, height: 90 }, { file_id: 'big', width: 1280, height: 960 }] }));
+    start([lunaBot], tg, target);
+    await until(() => target.delivered.length === 1);
+    const { text, via } = target.delivered[0]!;
+    expect(text).toMatch(/^\[photo: telegram\/[\w-]+\.jpg\]\nproof$/);
+    const saved = text.slice('[photo: '.length, text.indexOf(']'));
+    expect(via).toEqual({ kind: 'telegram', channel: 'luna', photos: [saved] });
+    expect(fs.readFileSync(path.join(target.homeDir(LUNA), ...saved.split('/')), 'utf8')).toBe('JPEGBYTES');
+    expect(target.events[0]!.data).toEqual({ characterRef: LUNA, channel: 'luna', kind: 'telegram', text, photos: [{ path: saved, mime: 'image/jpeg', bytes: 9, asFile: false, caption: 'proof' }] });
+  });
+
+  it('keeps an image sent as a file (original, EXIF and all) and gathers an album into one message', async () => {
+    fs.writeFileSync(path.join(dir, 'inbox.json'), JSON.stringify({ '111': 1 }));
+    const tg = new FakeTelegram();
+    const target = new FakeTarget();
+    tg.files.set('orig', { path: 'documents/file_1.HEIC', bytes: 'HEIC' });
+    tg.files.set('a', { path: 'photos/a.jpg', bytes: 'A' });
+    tg.files.set('b', { path: 'photos/b.jpg', bytes: 'B' });
+    tg.push(
+      update(1, ME, undefined, { document: { file_id: 'orig', mime_type: 'image/heic', file_name: 'IMG_1.HEIC' } }),
+      update(2, ME, undefined, { media_group_id: 'g', caption: 'two of them', photo: [{ file_id: 'a', width: 1, height: 1 }] }),
+      update(3, ME, undefined, { media_group_id: 'g', photo: [{ file_id: 'b', width: 1, height: 1 }] }),
+    );
+    start([lunaBot], tg, target);
+    await until(() => target.delivered.length === 2);
+    expect(target.delivered[0]!.via.photos).toEqual([expect.stringMatching(/^telegram\/.+\.heic$/)]);
+    expect((target.events[0]!.data as { photos: unknown[] }).photos).toEqual([expect.objectContaining({ mime: 'image/heic', bytes: 4, asFile: true })]);
+    expect(target.delivered[1]!.via.photos).toHaveLength(2);
+    expect(target.delivered[1]!.text.split('\n')).toEqual([expect.stringMatching(/^\[photo: /), expect.stringMatching(/^\[photo: /), 'two of them']);
+  });
+
+  it('passes a shared location to pack code but keeps the coordinates out of the chat text', async () => {
+    fs.writeFileSync(path.join(dir, 'inbox.json'), JSON.stringify({ '111': 1 }));
+    const tg = new FakeTelegram();
+    const target = new FakeTarget();
+    tg.push(update(1, ME, undefined, { location: { latitude: 51.5, longitude: -0.12, horizontal_accuracy: 12, live_period: 900 } }), update(2, ME, undefined, { location: { latitude: 1, longitude: 2 } }));
+    start([lunaBot], tg, target);
+    await until(() => target.delivered.length === 2);
+    expect(target.delivered.map((d) => d.text)).toEqual(['[location shared]', '[location shared]']);
+    expect(target.events.map((e) => (e.data as { location: unknown }).location)).toEqual([
+      { lat: 51.5, lon: -0.12, accuracyM: 12, live: true },
+      { lat: 1, lon: 2, live: false },
+    ]);
+  });
+
+    it('refuses a photo over 20 MB with a note, and still delivers its caption', async () => {
+    fs.writeFileSync(path.join(dir, 'inbox.json'), JSON.stringify({ '111': 1 }));
+    const tg = new FakeTelegram();
+    const target = new FakeTarget();
+    tg.push(update(1, ME, undefined, { caption: 'huge one', document: { file_id: 'x', mime_type: 'image/png', file_size: 25 * 1024 * 1024 } }));
+    start([lunaBot], tg, target);
+    await until(() => target.delivered.length === 1);
+    expect(tg.messages()[0]!.text).toBe('That photo is over 20 MB, which bots cannot download.');
+    expect(target.delivered[0]).toMatchObject({ text: 'huge one', via: { kind: 'telegram', channel: 'luna' } });
+    expect(target.delivered[0]!.via.photos).toBeUndefined();
   });
 
   it('tells the phone when the answer failed, without the details', async () => {

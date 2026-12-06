@@ -233,7 +233,7 @@ same sandbox and with the same permissions as code the model writes:
 |------------------|-----------------------------------------------------------------------|-------------------------------------------------|------------------------------------------------|
 | `onInstall`      | once, right after the user installed the pack                         | `null`                                          | ignored                                        |
 | `onSessionStart` | when a new chat session starts, before the first model turn           | `null`                                          | ignored (use `sdk.llm.wake` to open)           |
-| `onUserMessage`  | after each user message, before the model turn                        | `{ text }`                                      | `{ skipLlm: true }` to fully script the reply  |
+| `onUserMessage`  | after each user message, before the model turn                        | `{ text, source? }` — `source` `{ kind, channel, photos? }` only for a message from a messaging thread (a Telegram reply), absent when typed in the app | `{ skipLlm: true }` to fully script the reply  |
 | `onTimer`        | when a timer scheduled with `sdk.timers.schedule` fires               | `{ timer: { id, payload, label? } }`            | ignored                                        |
 | `onEvent`        | when a host event fires that no `sdk.events.on` subscription handled  | `{ event, data }`                               | ignored                                        |
 | `onSessionEnd`   | when the session is closed                                            | `null`                                          | ignored                                        |

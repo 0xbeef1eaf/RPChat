@@ -5,7 +5,12 @@
  * app long-polls the bot's `getUpdates` — no server, no open port. A message from the channel's own
  * chat goes into the character's chat as a user message (`via` the channel), the character answers
  * as usual, and the answer is sent back to the thread. A character the user has not started a chat
- * with yet is never started from here: the thread is told to start one in the app first. Anything else that reaches the bot — a
+ * with yet is never started from here: the thread is told to start one in the app first.
+ *
+ * Photos are saved into the character's home folder under `telegram/` and named in the message as
+ * `[photo: telegram/<file>]`, where `sdk.vision.look()` / `meta()` can open them. A photo sent the
+ * ordinary way arrives recompressed with its EXIF stripped by Telegram; one sent as a file keeps
+ * the original bytes, metadata included. An album arrives as one message. Anything else that reaches the bot — a
  * stranger who found it, another group — is dropped, so the bot stays usable by the user alone.
  *
  * Several channels may share one bot (one group per character): there is one poller per token, and
@@ -14,6 +19,7 @@
  * closed (Telegram keeps undelivered updates for 24 hours) — except the very first time it reads a
  * bot, when whatever is waiting (typically the "hi" sent to find the chat id) is skipped.
  */
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { ChatMessage, HostEvent, MessageVia, MessagingChannel, TelegramChat } from '@rp/shared';
@@ -25,6 +31,13 @@ export const POLL_TIMEOUT_S = 25;
 export const TELEGRAM_CHUNK_CHARS = 4000;
 /** "typing…" lasts about five seconds on the phone; refreshed this often while the character thinks. */
 const TYPING_REFRESH_MS = 4000;
+/** Bots may download files up to 20 MB through the Bot API. */
+export const PHOTO_MAX_BYTES = 20 * 1024 * 1024;
+/** Folder inside the character's home that photos from the thread are saved in. */
+export const PHOTO_DIR = 'telegram';
+const PHOTO_EXTENSIONS: Record<string, string> = {
+  'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif', 'image/gif': 'gif',
+};
 const RETRY_MIN_MS = 2000;
 const RETRY_MAX_MS = 60_000;
 
@@ -46,6 +59,8 @@ export interface InboundTarget {
   onMessage(sessionId: string, listener: (message: ChatMessage) => void): () => void;
   /** Raise a host event (scoped to the character through `data.characterRef`). */
   emit(event: HostEvent): void;
+  /** Absolute path of the character's home folder (`sdk.files`), where photos are saved. */
+  homeDir(characterRef: string): string;
 }
 
 export interface TelegramInboxDeps {
@@ -89,11 +104,15 @@ export function splitForTelegram(text: string, max = TELEGRAM_CHUNK_CHARS): stri
   return chunks;
 }
 
-interface TelegramUpdate {
+export interface TelegramUpdate {
   update_id?: unknown;
   message?: {
     text?: unknown;
     caption?: unknown;
+    media_group_id?: unknown;
+    photo?: Array<{ file_id?: unknown; file_size?: unknown; width?: unknown; height?: unknown }>;
+    document?: { file_id?: unknown; file_size?: unknown; mime_type?: unknown; file_name?: unknown };
+    location?: { latitude?: unknown; longitude?: unknown; horizontal_accuracy?: unknown; live_period?: unknown };
     chat?: { id?: unknown; username?: unknown };
     from?: { is_bot?: unknown; first_name?: unknown; username?: unknown };
   };
@@ -186,9 +205,9 @@ export class TelegramInbox {
         // Saved before handling: a crash mid-reply loses that reply rather than repeating the message.
         await this.saveOffset(token, offset);
         const channels = receivingChannels(await this.deps.channels()).filter((c) => c.token!.trim() === token);
-        for (const update of updates) {
+        for (const group of groupAlbums(updates)) {
           if (signal.aborted) break;
-          await this.handle(token, channels, update).catch((err: unknown) => this.deps.logger.warn(`[telegram] handling an update for bot ${botId(token)} failed`, err));
+          await this.handle(token, channels, group).catch((err: unknown) => this.deps.logger.warn(`[telegram] handling an update for bot ${botId(token)} failed`, err));
         }
       } catch (err) {
         if (signal.aborted) break;
@@ -207,18 +226,29 @@ export class TelegramInbox {
     }
   }
 
-  private async handle(token: string, channels: MessagingChannel[], update: TelegramUpdate): Promise<void> {
-    const message = update.message;
-    if (!message || message.from?.is_bot === true) return;
-    const channel = channels.find((c) => chatMatches(c, message.chat));
+  /** One message, or the messages of one album (all from the same chat). */
+  private async handle(token: string, channels: MessagingChannel[], group: TelegramUpdate[]): Promise<void> {
+    const messages = group.map((u) => u.message).filter((m): m is NonNullable<TelegramUpdate['message']> => Boolean(m) && m!.from?.is_bot !== true);
+    const first = messages[0];
+    if (!first) return;
+    const channel = channels.find((c) => chatMatches(c, first.chat));
     if (!channel) {
       this.deps.logger.debug(`[telegram] bot ${botId(token)}: ignored a message from a chat no channel sends to`);
       return;
     }
     const characterRef = channel.character!;
-    const text = typeof message.text === 'string' ? message.text : '';
-    if (!text.trim()) {
-      await this.sendText(channel, 'Only text reaches me from here for now.');
+    const words = messages
+      .map((m) => (typeof m.text === 'string' ? m.text : typeof m.caption === 'string' ? m.caption : '').trim())
+      .filter(Boolean)
+      .join('\n');
+    const files = messages.flatMap((m) => {
+      const file = photoOf(m);
+      if (!file) return [];
+      return [typeof m.caption === 'string' && m.caption.trim() ? { ...file, caption: m.caption.trim() } : file];
+    });
+    const location = messages.map(locationOf).find((l) => l !== undefined);
+    if (!words && files.length === 0 && !location) {
+      await this.sendText(channel, messages.some((m) => m.document) ? 'Only photos come through as files from here, not other kinds of file.' : 'Only text, photos and locations reach me from here for now.');
       return;
     }
     const sessionId = await this.deps.target.sessionFor(characterRef);
@@ -226,8 +256,27 @@ export class TelegramInbox {
       await this.sendText(channel, `${this.deps.target.characterName(characterRef)} hasn't been started yet. Start a chat with them in the app first, then you can reply here.`);
       return;
     }
-    const via: MessageVia = { kind: 'telegram', channel: channel.name };
-    this.deps.target.emit({ name: 'message-received', data: { characterRef, channel: channel.name, kind: 'telegram', text }, at: new Date().toISOString() });
+    const photos: SavedPhoto[] = [];
+    for (const file of files) {
+      try {
+        photos.push(await this.savePhoto(token, characterRef, file));
+      } catch (err) {
+        this.deps.logger.warn(`[telegram] saving a photo from "${channel.name}" failed`, err);
+        await this.sendText(channel, err instanceof PhotoError ? err.message : 'A photo could not be downloaded, so it did not reach the app.');
+      }
+    }
+    if (!words && photos.length === 0 && !location) return;
+    // Coordinates never go in the text: the transcript is sent to the model provider. Pack code gets them from the event.
+    const text = [...photos.map((p) => `[photo: ${p.path}]`), ...(location ? ['[location shared]'] : []), words].filter(Boolean).join('\n');
+    const via: MessageVia = { kind: 'telegram', channel: channel.name, ...(photos.length > 0 ? { photos: photos.map((p) => p.path) } : {}) };
+    // Raised before the message is queued for the chat; its handlers run on their own, so they may
+    // finish before or after onUserMessage. Logic that must run before the reply belongs in
+    // onUserMessage, whose input carries the same origin as `source`.
+    this.deps.target.emit({
+      name: 'message-received',
+      data: { characterRef, channel: channel.name, kind: 'telegram', text, photos: photos.map((p) => ({ ...p })), ...(location ? { location: { ...location } } : {}) },
+      at: new Date().toISOString(),
+    });
     const replies: string[] = [];
     const unsubscribe = this.deps.target.onMessage(sessionId, (m) => {
       // The turn's own answer: background text (timers, events) has no turn id and stays in the app.
@@ -263,6 +312,32 @@ export class TelegramInbox {
     ping();
     const timer = setInterval(ping, TYPING_REFRESH_MS);
     return () => clearInterval(timer);
+  }
+
+  /** Download one photo into `<home>/telegram/` and return its home-relative path. */
+  private async savePhoto(token: string, characterRef: string, file: PhotoFile): Promise<SavedPhoto> {
+    if (file.size !== undefined && file.size > PHOTO_MAX_BYTES) throw new PhotoError('That photo is over 20 MB, which bots cannot download.');
+    const res = await this.fetch(`${telegramApiUrl(token, 'getFile')}?${new URLSearchParams({ file_id: file.id })}`);
+    const payload = (await res.json().catch(() => undefined)) as { result?: { file_path?: unknown; file_size?: unknown } } | undefined;
+    const filePath = payload?.result?.file_path;
+    if (!res.ok || typeof filePath !== 'string' || filePath.includes('..')) throw new Error(`getFile failed: HTTP ${res.status}`);
+    const extension = file.extension ?? extensionFromPath(filePath);
+    if (!extension) throw new PhotoError('That file does not look like a photo, so it did not reach the app.');
+    const download = await this.fetch(`https://api.telegram.org/file/bot${token}/${filePath}`);
+    if (!download.ok) throw new Error(`download failed: HTTP ${download.status}`);
+    const bytes = Buffer.from(await download.arrayBuffer());
+    if (bytes.length > PHOTO_MAX_BYTES) throw new PhotoError('That photo is over 20 MB, which bots cannot download.');
+    const relative = `${PHOTO_DIR}/${photoName(extension)}`;
+    const absolute = path.join(this.deps.target.homeDir(characterRef), ...relative.split('/'));
+    await fs.mkdir(path.dirname(absolute), { recursive: true });
+    await fs.writeFile(absolute, bytes);
+    return {
+      path: relative,
+      mime: MIME_BY_PHOTO_EXTENSION[extension] ?? 'application/octet-stream',
+      bytes: bytes.length,
+      asFile: file.asFile,
+      ...(file.caption ? { caption: file.caption } : {}),
+    };
   }
 
   private async sendText(channel: MessagingChannel, text: string): Promise<void> {
@@ -310,6 +385,97 @@ export class TelegramInbox {
       this.deps.logger.warn('[telegram] could not save the read position', err);
     }
   }
+}
+
+interface PhotoFile {
+  id: string;
+  size?: number;
+  /** The caption of the message it came in (an album's sits on one of its photos). */
+  caption?: string;
+  /** Sent as a file (original bytes, EXIF kept) rather than as a compressed photo. */
+  asFile: boolean;
+  /** Known from the document's type; a compressed photo's comes from its file path (always .jpg). */
+  extension?: string;
+}
+
+/** One saved photo, as `message-received` reports it. */
+export interface SavedPhoto {
+  /** Relative to the character's home folder: `telegram/<timestamp>-<id>.<ext>`. */
+  path: string;
+  mime: string;
+  bytes: number;
+  /** Sent as a file: the original, so EXIF (time, GPS) may be there. A compressed photo never has any. */
+  asFile: boolean;
+  caption?: string;
+}
+
+/** A location the user shared, as `message-received` reports it. Never written into the chat text. */
+export interface SharedLocation {
+  lat: number;
+  lon: number;
+  accuracyM?: number;
+  /** A live location: this is its first position (later updates are not followed). */
+  live: boolean;
+}
+
+/** Pure: the location pin (or the start of a live location) in a message. */
+export function locationOf(message: NonNullable<TelegramUpdate['message']>): SharedLocation | undefined {
+  const loc = message.location;
+  if (!loc || typeof loc.latitude !== 'number' || typeof loc.longitude !== 'number') return undefined;
+  return {
+    lat: loc.latitude,
+    lon: loc.longitude,
+    ...(typeof loc.horizontal_accuracy === 'number' ? { accuracyM: loc.horizontal_accuracy } : {}),
+    live: typeof loc.live_period === 'number' && loc.live_period > 0,
+  };
+}
+
+const MIME_BY_PHOTO_EXTENSION: Record<string, string> = Object.fromEntries(Object.entries(PHOTO_EXTENSIONS).map(([mime, ext]) => [ext, mime]));
+
+/** A failure worth telling the phone about in these words. */
+class PhotoError extends Error {}
+
+/**
+ * Pure: the photo in a message — the largest size of a compressed photo, or an image sent as a file
+ * (original bytes, EXIF kept). Anything else (a PDF, a video, a sticker) is not a photo.
+ */
+export function photoOf(message: NonNullable<TelegramUpdate['message']>): PhotoFile | undefined {
+  if (Array.isArray(message.photo) && message.photo.length > 0) {
+    const area = (p: { width?: unknown; height?: unknown }): number => (typeof p.width === 'number' && typeof p.height === 'number' ? p.width * p.height : 0);
+    const best = [...message.photo].sort((a, b) => area(b) - area(a))[0]!;
+    if (typeof best.file_id !== 'string') return undefined;
+    return { id: best.file_id, asFile: false, ...(typeof best.file_size === 'number' ? { size: best.file_size } : {}) };
+  }
+  const doc = message.document;
+  if (doc && typeof doc.file_id === 'string' && typeof doc.mime_type === 'string') {
+    const extension = PHOTO_EXTENSIONS[doc.mime_type.toLowerCase()];
+    if (!extension) return undefined;
+    return { id: doc.file_id, extension, asFile: true, ...(typeof doc.file_size === 'number' ? { size: doc.file_size } : {}) };
+  }
+  return undefined;
+}
+
+/** Pure: updates with their albums (adjacent messages sharing a `media_group_id`) gathered into one entry. */
+export function groupAlbums(updates: TelegramUpdate[]): TelegramUpdate[][] {
+  const groups: TelegramUpdate[][] = [];
+  for (const update of updates) {
+    const album = update.message?.media_group_id;
+    const last = groups.at(-1);
+    if (album !== undefined && last && last[0]!.message?.media_group_id === album) last.push(update);
+    else groups.push([update]);
+  }
+  return groups;
+}
+
+function extensionFromPath(filePath: string): string | undefined {
+  const ext = path.extname(filePath).slice(1).toLowerCase();
+  const normalised = ext === 'jpeg' ? 'jpg' : ext;
+  return Object.values(PHOTO_EXTENSIONS).includes(normalised) ? normalised : undefined;
+}
+
+/** `2026-12-06T09-30-00-123Z-1a2b3c4d.jpg` — sorts chronologically and never collides. */
+function photoName(extension: string): string {
+  return `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}.${extension}`;
 }
 
 /** The bot's public user id: the part of the token before the colon. Never the secret. */
