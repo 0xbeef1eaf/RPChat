@@ -610,3 +610,16 @@ describe('BridgeOps: net.fetch', () => {
     expect(NET_FETCH_MAX_BYTES).toBe(1024 * 1024);
   });
 });
+
+describe('extension.update', () => {
+  it('asks the browser to check for a newer version now and reports its answer', async () => {
+    const base = fakeChrome().chrome;
+    let checks = 0;
+    const withCheck = { ...base, runtime: { ...base.runtime, requestUpdateCheck: async () => (checks++, { status: 'update_available', version: '0.5.0' }) } } as ChromeLike;
+    expect(await new BridgeOps(withCheck).handlers()['extension.update']!({})).toEqual({ status: 'update_available', version: '0.5.0' });
+    expect(checks).toBe(1);
+    const callbackStyle = { ...base, runtime: { ...base.runtime, requestUpdateCheck: async () => ['throttled', {}] as [string, { version?: string }] } } as ChromeLike;
+    expect(await new BridgeOps(callbackStyle).update()).toEqual({ status: 'throttled' });
+    expect(await new BridgeOps(base).update()).toEqual({ status: 'unsupported' });
+  });
+});

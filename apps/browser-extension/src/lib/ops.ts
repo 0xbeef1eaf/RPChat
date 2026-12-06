@@ -90,6 +90,9 @@ export interface ChromeLike {
   };
   runtime: {
     getURL(path: string): string;
+    /** Ask the browser to look for a newer version at the update URL now (MV3: a promise). */
+    requestUpdateCheck?(): Promise<{ status: string; version?: string } | [string, { version?: string }?]>;
+    reload?(): void;
   };
   bookmarks: {
     getTree(): Promise<BookmarkNodeLike[]>;
@@ -245,8 +248,24 @@ export class BridgeOps {
       'history.search': (a) => this.historySearch(a),
       'history.visits': (a) => this.historyVisits(urlArg(a)),
       'net.fetch': (a) => this.netFetch(a),
+      'extension.update': () => this.update(),
       'history.recent': (a) => this.historyRecent(positiveInt(a['maxResults'], 20, HISTORY_MAX_RESULTS)),
     };
+  }
+
+  /**
+   * `extension.update`: look for a newer version at the update URL right away instead of waiting
+   * for the browser's own check (every few hours). When one is found the browser downloads it and
+   * `runtime.onUpdateAvailable` fires, where the service worker reloads itself onto it.
+   * `status` is the browser's answer: `update_available`, `no_update` or `throttled`.
+   */
+  async update(): Promise<{ status: string; version?: string }> {
+    const check = this.chrome.runtime.requestUpdateCheck;
+    if (!check) return { status: 'unsupported' };
+    const raw = await check.call(this.chrome.runtime);
+    // Older callback-style shims hand back [status, details].
+    const answer = Array.isArray(raw) ? { status: String(raw[0]), ...(raw[1]?.version ? { version: raw[1].version } : {}) } : raw;
+    return { status: typeof answer.status === 'string' ? answer.status : 'unknown', ...(typeof answer.version === 'string' ? { version: answer.version } : {}) };
   }
 
   /**

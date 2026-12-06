@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { AppSettings, BrowserBlock, BrowserBridgeStatus } from '@rp/shared';
+import { ANY_PACK, normaliseFetchPattern } from '@rp/shared';
+import { useAppState } from '../../store/store';
 import { api, errorMessage } from '../../api';
 import { reportError, toast } from '../../store/actions';
 import { Modal } from '../common/Modal';
@@ -27,6 +29,10 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
   const [removeDialog, setRemoveDialog] = useState(false);
   const browser = settings.browser;
   const fetchOrigins = browser.fetchOrigins ?? [];
+  const packs = useAppState((s) => s.packs);
+  const [siteText, setSiteText] = useState('');
+  const [sitePack, setSitePack] = useState<string>(ANY_PACK);
+  const packName = (id: string) => (id === ANY_PACK ? 'every pack' : (packs.find((p) => p.manifest.id === id)?.manifest.name ?? id));
   const blockingManaged = useManaged('browser.allowBlocking');
   const evalManaged = useManaged('browser.allowEval');
   const historyManaged = useManaged('browser.allowHistory');
@@ -91,6 +97,39 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
       await loadBlocks();
     } catch (err) {
       reportError('Could not clear the blocks', err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const addSite = async () => {
+    const origin = normaliseFetchPattern(siteText);
+    if (!origin) {
+      toast('error', `"${siteText.trim()}" is not a site or pattern rpchat accepts: use example.com or *.example.com (not a path, a top-level domain or this computer)`);
+      return;
+    }
+    if (fetchOrigins.some((f) => f.packId === sitePack && f.origin === origin)) {
+      toast('info', `${origin} is already allowed for ${packName(sitePack)}`);
+      return;
+    }
+    if (await patchBrowser({ fetchOrigins: [...fetchOrigins, { packId: sitePack, origin, approvedAt: new Date().toISOString() }] })) {
+      setSiteText('');
+      toast('success', `${origin} allowed for ${packName(sitePack)}`);
+    }
+  };
+
+  const updateExtension = async () => {
+    setBusy(true);
+    try {
+      const r = await api().browser.updateExtension();
+      if (r.status === 'current') toast('success', `The extension is up to date (${r.from ?? r.to ?? 'current'})`);
+      else if (r.status === 'update_available') toast('success', `Updating the extension${r.to ? ` to ${r.to}` : ''}; it reconnects in a few seconds`);
+      else if (r.status === 'no_update') toast('info', 'The browser found no newer version yet. If rpchat was just updated, try again in a minute.');
+      else if (r.status === 'throttled') toast('info', 'The browser checked for updates very recently; it will try again on its own shortly.');
+      else toast('error', r.message ?? `The extension could not be updated (${r.status})`);
+      await load();
+    } catch (err) {
+      reportError('Could not update the extension', err);
     } finally {
       setBusy(false);
     }
@@ -214,6 +253,20 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
                 <dd>{status.browser ?? 'unknown'}</dd>
                 <dt>Extension id</dt>
                 <dd className="mono">{status.extensionId}</dd>
+                <dt>Version</dt>
+                <dd>
+                  <span className="row" style={{ gap: 6 }}>
+                    <span>
+                      {status.connectedVersion ?? 'unknown'}
+                      {status.connectedVersion && status.extensionVersion && status.connectedVersion !== status.extensionVersion ? (
+                        <span className="muted"> (rpchat has {status.extensionVersion})</span>
+                      ) : null}
+                    </span>
+                    <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void updateExtension()}>
+                      Update now
+                    </button>
+                  </span>
+                </dd>
               </>
             ) : (
               <>
@@ -348,8 +401,33 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
           </div>
           <p className="muted small" style={{ margin: '0 0 8px' }}>
             A character can read pages of these sites in the background, signed in as you, with no tab open (<code>sdk.browser.fetchAs</code>). You
-            allowed each one when its pack first asked. Remove a site and the pack has to ask again.
+            allowed each one when its pack first asked, or added it here. <code>*.example.com</code> covers every subdomain of example.com (add
+            example.com too for the site itself). Remove a site and the pack has to ask again.
           </p>
+          <div className="row" style={{ gap: 6, marginBottom: 8 }}>
+            <input
+              className="grow"
+              type="text"
+              placeholder="example.com or *.example.com"
+              value={siteText}
+              onChange={(e) => setSiteText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void addSite();
+              }}
+              aria-label="Site or pattern"
+            />
+            <select value={sitePack} onChange={(e) => setSitePack(e.target.value)} aria-label="For which pack">
+              <option value={ANY_PACK}>Every pack</option>
+              {packs.map((p) => (
+                <option key={p.manifest.id} value={p.manifest.id}>
+                  {p.manifest.name}
+                </option>
+              ))}
+            </select>
+            <button type="button" className="btn btn-sm" disabled={busy || siteText.trim().length === 0} onClick={() => void addSite()}>
+              Add
+            </button>
+          </div>
           {fetchOrigins.length === 0 ? (
             <p className="muted small">No site allowed yet.</p>
           ) : (
@@ -359,7 +437,7 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
                   <span className="grow stack" style={{ gap: 2 }}>
                     <code style={{ overflowWrap: 'anywhere' }}>{f.origin}</code>
                     <span className="muted small">
-                      for {f.packId}
+                      for {packName(f.packId)}
                       {f.approvedAt ? ` · since ${new Date(f.approvedAt).toLocaleDateString()}` : ''}
                     </span>
                   </span>

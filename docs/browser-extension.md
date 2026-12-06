@@ -228,6 +228,11 @@ truncated }`; the body is text, capped at `maxBytes` (default 256 KiB, max 1 MiB
   approvedAt }`) and listed under Settings → Browser → **Sites read with your sign-in**, where
   **Remove** takes it back. A no fails the call with `PERMISSION_DENIED` and is not asked again
   until rpchat restarts. Calls that arrive together share one question.
+- **Wildcards.** In the same list the user can add sites ahead of time, for one pack or for every
+  pack (`packId: "*"`), and use patterns: `*.example.com` covers every subdomain of example.com
+  (not example.com itself, as in the web allowlist). Patterns are normalised by
+  `normaliseFetchPattern` (`@rp/shared`): no paths, no bare `*`, no `*.com`, nothing on this
+  computer. A pack never asks for a pattern; its question is always about the one site it reads.
 - When the site redirects to another site (a sign-in page, usually), the body is withheld:
   `body` is empty and `redirectedTo` names the other site.
 - An extension older than 0.4.0 has no `net.fetch`; the call fails with a message saying so.
@@ -340,6 +345,17 @@ app on this computer**, installs it as a force-installed extension the user cann
 and the extension connects. The app must be running for the download to succeed; a browser
 started while rpchat is closed retries later. `chrome://policy` shows the policy and any
 error; `chrome://extensions` shows the extension as "Installed by your administrator".
+
+**Updating right away (0.4.0 and later).** The app does not wait for the browser's own check.
+When an extension connects with an older version than the one the app serves, the bridge sends
+it `extension.update`; the extension calls `chrome.runtime.requestUpdateCheck()`, the browser
+fetches the new CRX from the update URL, and `runtime.onUpdateAvailable` makes the service worker
+reload onto it at once (it reconnects a few seconds later). Settings → Browser shows the
+connected and bundled versions and has an *Update now* button that does the same by hand.
+`IpcApi.browser.updateExtension()` reports `current`, `update_available`, `no_update`,
+`throttled` (the browser checked moments ago and will retry on its own), `unsupported` (a copy
+from before 0.4.0, which has no `extension.update`: it still updates on the browser's schedule,
+or by hand from `chrome://extensions`), `not-connected` or `failed`.
 
 The file says nothing else — in particular no home page: that is a character's to set through
 `sdk.browser.setHomePage`, which the extension applies as its new-tab override.

@@ -6,7 +6,7 @@ import * as url from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { RpError } from '@rp/shared';
 import type { BrowserBridgeEvent, BrowserBridgeStatus } from '@rp/shared';
-import { BrowserBridge, CLOSE_CODES, NOT_CONNECTED_MESSAGE, extensionIdFromOrigin, rpChatFor } from './bridge.js';
+import { BrowserBridge, CLOSE_CODES, NOT_CONNECTED_MESSAGE, compareVersions, extensionIdFromOrigin, rpChatFor } from './bridge.js';
 import type { BridgeSocket, BrowserBridgeDeps } from './bridge.js';
 import { ExtensionService, START_PAGE_HTML } from './extension.js';
 import { BROWSER_POLICY_DIRS, LEGACY_BROWSER_POLICY_FILENAME, browserPolicy, browserPolicyFilename, browserPolicyText, startUrlFor, updateXml } from './policy.js';
@@ -92,6 +92,39 @@ describe('extensionIdFromOrigin / rpChatFor', () => {
     expect(rpChatFor('NOT_FOUND')).toBe('NOT_FOUND');
     expect(rpChatFor('INVALID_URL')).toBe('INVALID_ARGUMENT');
     expect(rpChatFor('INJECT_FAILED')).toBe('CAPABILITY_FAILED');
+  });
+});
+
+describe('extension updates', () => {
+  it('compares versions numerically', () => {
+    expect(compareVersions('0.10.0', '0.9.3')).toBe(1);
+    expect(compareVersions('0.4', '0.4.0')).toBe(0);
+    expect(compareVersions('0.3.9', '0.4.0')).toBe(-1);
+  });
+
+  it('asks an older extension to update as soon as it connects, and leaves a current one alone', async () => {
+    const { bridge, connect } = setup({ autoTrust: true, extension: { id: async () => ID_B, version: async () => '0.4.0', dir: () => undefined, updateUrl: () => 'u' } });
+    const current = await connect(ID_A, { version: '0.4.0', browser: 'Chromium', extensionId: ID_A });
+    expect(current.sent.some((f) => f['op'] === 'extension.update')).toBe(false);
+    expect(await bridge.updateExtension({ onlyIfOlder: true })).toEqual({ status: 'current', from: '0.4.0', to: '0.4.0' });
+
+    const old = await connect(ID_A, { version: '0.3.2', browser: 'Chromium', extensionId: ID_A });
+    const request = old.lastRequest();
+    expect(request.op).toBe('extension.update');
+    old.receive({ id: request.id, ok: true, value: { status: 'update_available', version: '0.4.0' } });
+    expect((await bridge.status()).connectedVersion).toBe('0.3.2');
+
+    // By hand (Settings → Browser → Update now), and an extension too old to know the op.
+    const asking = bridge.updateExtension();
+    await tick();
+    const manual = old.lastRequest();
+    old.receive({ id: manual.id, ok: false, error: { code: 'UNKNOWN_OP', message: 'Unknown op "extension.update"' } });
+    expect(await asking).toMatchObject({ status: 'unsupported', from: '0.3.2', to: '0.4.0' });
+  });
+
+  it('says so when no extension is connected', async () => {
+    const { bridge } = setup();
+    expect(await bridge.updateExtension()).toMatchObject({ status: 'not-connected' });
   });
 });
 

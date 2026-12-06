@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Json } from '@rp/shared';
+import { fetchPatternMatches, normaliseFetchPattern } from '@rp/shared';
 import {
   DEFAULT_FETCH_ACCEPT,
   FETCH_AS_DEFAULT_BYTES,
@@ -166,5 +167,37 @@ describe('BrowserHandler.fetchAs', () => {
   it('without an approval store it is unavailable', async () => {
     const h = new BrowserHandler({ commands, bridge: { connected: true, request: async () => null, status: async () => ({ connected: true }) } });
     await expect(h.invoke('fetchAs', ['example.com', '/'], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_FAILED' });
+  });
+});
+
+describe('wildcard approvals', () => {
+  it('normalises what the user types and refuses what is too broad or local', () => {
+    expect(normaliseFetchPattern('Example.com')).toBe('https://example.com');
+    expect(normaliseFetchPattern('*.bambicloud.com')).toBe('https://*.bambicloud.com');
+    expect(normaliseFetchPattern('http://*.example.com:8080/')).toBe('http://*.example.com:8080');
+    expect(normaliseFetchPattern('https://example.com:443')).toBe('https://example.com');
+    for (const bad of ['', '*', '*.com', 'a.*.com', 'example.com/path', 'ftp://example.com', '*.localhost', 'localhost', '127.0.0.1', 'example..com']) {
+      expect(normaliseFetchPattern(bad), bad).toBeUndefined();
+    }
+  });
+
+  it('matches subdomains like the web allowlist (not the bare domain), with the same scheme and port', () => {
+    expect(fetchPatternMatches('https://*.example.com', 'https://www.example.com')).toBe(true);
+    expect(fetchPatternMatches('https://*.example.com', 'https://a.b.example.com')).toBe(true);
+    expect(fetchPatternMatches('https://*.example.com', 'https://example.com')).toBe(false);
+    expect(fetchPatternMatches('https://*.example.com', 'https://badexample.com')).toBe(false);
+    expect(fetchPatternMatches('https://*.example.com', 'http://www.example.com')).toBe(false);
+    expect(fetchPatternMatches('https://*.example.com', 'https://www.example.com:8443')).toBe(false);
+    expect(fetchPatternMatches('https://example.com', 'https://example.com')).toBe(true);
+  });
+
+  it('approves through a pattern or an every-pack entry', () => {
+    const list = [
+      { packId: 'p', origin: 'https://*.bambicloud.com', approvedAt: '' },
+      { packId: '*', origin: 'https://news.test', approvedAt: '' },
+    ];
+    expect(isFetchOriginApproved(list, 'p', 'https://www.bambicloud.com')).toBe(true);
+    expect(isFetchOriginApproved(list, 'q', 'https://www.bambicloud.com')).toBe(false);
+    expect(isFetchOriginApproved(list, 'q', 'https://news.test')).toBe(true);
   });
 });

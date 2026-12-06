@@ -429,6 +429,7 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         await services.browser.trust(requireString(id, 'id'));
         return services.browser.status();
       },
+      updateExtension: () => services.browser.updateExtension(),
       untrust: async (_e, id) => {
         const wanted = requireString(id, 'id');
         const current = (await engine.settings.get()).browser;

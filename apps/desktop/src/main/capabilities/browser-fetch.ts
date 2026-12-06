@@ -4,7 +4,7 @@
  * the user once per pack and origin and keeps the answer in `settings.browser.fetchOrigins`.
  */
 import type { BrowserFetchOrigin, Json } from '@rp/shared';
-import { RpError } from '@rp/shared';
+import { ANY_PACK, RpError, fetchPatternMatches } from '@rp/shared';
 
 /** Body cap when the caller gives none, and the most it may ask for (text, in bytes). */
 export const FETCH_AS_DEFAULT_BYTES = 256 * 1024;
@@ -80,13 +80,14 @@ export function parseFetchOrigins(raw: unknown): BrowserFetchOrigin[] {
   });
 }
 
+/** Approved when an entry for this pack (or for every pack, `*`) names the origin or a `*.` pattern covering it. */
 export function isFetchOriginApproved(list: readonly BrowserFetchOrigin[], packId: string, origin: string): boolean {
-  return list.some((e) => e.packId === packId && e.origin === origin);
+  return list.some((e) => (e.packId === packId || e.packId === ANY_PACK) && fetchPatternMatches(e.origin, origin));
 }
 
 /** The list with this approval added once (already there: unchanged), capped at `FETCH_ORIGINS_MAX`. */
 export function withFetchOrigin(list: readonly BrowserFetchOrigin[], packId: string, origin: string, at: Date): BrowserFetchOrigin[] {
-  if (isFetchOriginApproved(list, packId, origin)) return [...list];
+  if (list.some((e) => e.packId === packId && e.origin === origin)) return [...list];
   return [...list, { packId, origin, approvedAt: at.toISOString() }].slice(-FETCH_ORIGINS_MAX);
 }
 
