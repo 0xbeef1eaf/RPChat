@@ -173,6 +173,23 @@ Nothing is hidden or reworded. iOS has no "sensitive" flag on a single notificat
 **Settings → Notifications → Show Previews** decides. Set it to **When Unlocked** to hide the
 text on the lock screen.
 
+## What the desktop may do on this phone
+
+Settings → **What the desktop may do on this phone**. Each one is off until you turn it on. None of
+them runs while you are driving. Stop undoes all of them at once.
+
+- **Vibration patterns.** Short patterns on the vibrator. Pick the longest run (10 s to 2 min).
+- **Alarms.** One-off alarms, up to a week ahead. They ring from this app, with an alarm sound, and
+  come back after a restart of the phone.
+- **Do Not Disturb.** Turns on "priority only" for a while, then turns it back off. Android asks you
+  to allow Do Not Disturb access once: tap **Open settings** under the switch.
+- **Wallpaper.** Your wallpaper is saved first and put back on restore or Stop. If Android does not
+  let the app read your wallpaper, the phone's default wallpaper comes back instead. The lock screen
+  has its own switch, because anyone near the phone sees it.
+- **Overlays.** A picture or a few words over other apps, for up to 5 seconds. They never block your
+  taps. Never during a call. Android asks you to allow "Display over other apps": tap
+  **Open settings** under the switch.
+
 ## Lock screen
 
 Nothing is hidden or reworded. Notifications are marked private, so your phone decides what the
@@ -192,7 +209,11 @@ Android:
 | Run at startup | To reconnect after a reboot, if the background connection is on. |
 | Biometrics | Only for the optional app lock. |
 | Calendar (read and write, asked when you turn it on) | Only to copy a character's events to its own calendar in your phone's calendar app. |
-| Vibrate | For notification alerts. |
+| Vibrate | For notification alerts and vibration patterns. |
+| Do Not Disturb access (`ACCESS_NOTIFICATION_POLICY`, you allow it in the system settings) | Only when **Do Not Disturb** is on. |
+| Alarms and reminders (`USE_EXACT_ALARM`, `SCHEDULE_EXACT_ALARM` up to Android 12) | Only when **Alarms** is on: to ring at the exact time. |
+| Display over other apps (`SYSTEM_ALERT_WINDOW`, you allow it in the system settings) | Only when **Overlays** is on. |
+| Set wallpaper | Only when **Wallpaper** is on. |
 | Location, fine and coarse (asked when you turn on Location) | For characters to ask where you are, and for geofences. |
 | Background location, "Allow all the time" (asked as a second step) | Only for geofences: Android watches them while the app is closed. |
 | Activity recognition (asked when you turn on driving) | To tell when you are in a vehicle or on a bike. |
@@ -330,7 +351,9 @@ upload a debug-signed APK as a workflow artifact only.
 | `lib/src/abilities/` | One file per ability the desktop can call (`notifications.dart`, `location.dart`), listed in `registry.dart`. |
 | `lib/src/location/` | Rounding and distance (`geo.dart`), the fence list (`fences.dart`), home and the OS fences (`location_service.dart`), and the platform side (`location_platform.dart`: geolocator and permission_handler; `geofence_platform.dart`: the Kotlin channel). |
 | `lib/src/ui/` | The screens. |
-| `android/app/src/main/kotlin/` | The foreground service, the Stop tile and receiver, boot restart, the device channel, and geofences (`GeofenceChannel.kt` around `GeofencingClient`, `GeofenceReceiver.kt`, `GeofenceQueue.kt`). Sensors: `SensorsChannel.kt`, `ActivityTransitionReceiver.kt`. The calendar channel: `CalendarChannel.kt`. |
+| `lib/src/abilities/` | What the desktop may ask (`notifications`, `vibrate`, `alarm`, `focus`, `wallpaper`, `overlay`), one file each, listed in `registry.dart`. |
+| `lib/src/device/phone_actions.dart` | The Kotlin side of those abilities, behind an interface tests fake. |
+| `android/app/src/main/kotlin/` | The foreground service, the Stop tile and receiver, boot restart, the device channel, geofences (`GeofenceChannel.kt` around `GeofencingClient`, `GeofenceReceiver.kt`, `GeofenceQueue.kt`), and the phone actions (`PhoneChannel.kt`, `PhoneAlarms.kt`, `OverlayWindow.kt`). |
 | `ios/Runner/AppDelegate.swift` | The app's own Flutter engine (started at launch, so a push can run Dart with no window), the device channel, APNs registration, push wakes and background refresh. |
 | `ios/Runner/SceneDelegate.swift` | Shows that engine when the app opens. |
 

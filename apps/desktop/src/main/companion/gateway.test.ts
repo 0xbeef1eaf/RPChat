@@ -461,6 +461,43 @@ describe('chat sync', () => {
   });
 });
 
+describe('shared pack assets', () => {
+  const fetchBlob = async (phone: FakePhone, id: string): Promise<Uint8Array | string> => {
+    phone.send({ t: 'blob.request', id });
+    const asm = new BlobAssembler();
+    for (;;) {
+      const c = await phone.next('blob.chunk', (f) => f.id === id);
+      if (c.error) return c.error.code;
+      const out = asm.add(c);
+      if (out) return out;
+    }
+  };
+
+  it('serves a shared asset only to the device it was shared with, and only while the token lives', async () => {
+    const r = await rig();
+    const a = new FakePhone('Pixel 9');
+    await a.ready(r);
+    const b = new FakePhone('Pixel 8');
+    await b.ready(r);
+    const image = new Uint8Array([9, 8, 7]);
+    const shared = r.gw.shareBlob('Pixel 9', async () => ({ data: image, mime: 'image/png' }));
+    expect(shared.blob).toMatch(/^asset:[0-9a-f-]{36}$/);
+    expect(shared.device).toBe('dev-Pixel9');
+    expect(await fetchBlob(b, shared.blob)).toBe('NOT_FOUND');
+    expect(await fetchBlob(a, shared.blob)).toEqual(image);
+    expect(await fetchBlob(a, 'asset:guessed')).toBe('NOT_FOUND');
+
+    const short = r.gw.shareBlob('Pixel 9', async () => ({ data: image }), 1);
+    await new Promise((res) => setTimeout(res, 10));
+    expect(await fetchBlob(a, short.blob)).toBe('NOT_FOUND');
+  });
+
+  it('refuses to share without a paired phone', async () => {
+    const r = await rig();
+    expect(() => r.gw.shareBlob('phone', async () => undefined)).toThrow(expect.objectContaining({ code: 'CAPABILITY_FAILED' }));
+  });
+});
+
 describe('send', () => {
   it('goes into the chat with via companion, raises message-received, and drops repeats', async () => {
     const r = await rig();

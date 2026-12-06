@@ -1,6 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { ActionContext, LoadedPack } from '@rp/shared';
 import { RpError } from '@rp/shared';
-import { PhoneHandler, healthSince } from './phone.js';
+import type { DisplayBackend } from '../display/backend.js';
+import type { CommandRunner } from './commands-runner.js';
+import { PhoneHandler, alarmTime, healthSince, phoneSteps } from './phone.js';
+import { WallpaperHandler } from './wallpaper.js';
 
 const NOW = Date.parse('2026-12-06T12:00:00.000Z');
 const DAY = 86_400_000;
@@ -58,5 +65,153 @@ describe('sdk.phone.health', () => {
     const offline = new RpError('CAPABILITY_FAILED', 'Pixel 9 is offline', { reason: 'device-offline', lastSeen: null });
     await expect(handler(offline).h.invoke('health', [{ since: NOW - DAY }])).rejects.toMatchObject({ code: 'CAPABILITY_FAILED', details: { reason: 'device-offline' } });
     await expect(new PhoneHandler({}).invoke('health', [{ since: NOW - DAY }])).rejects.toMatchObject({ code: 'CAPABILITY_FAILED', details: { reason: 'no-device' } });
+  });
+});
+
+const ctx: ActionContext = { packId: 'p', characterId: 'c', sessionId: 's', packRoot: '/', trigger: { kind: 'llm', actionId: 'a', messageId: 'm' } };
+const ACTION_NOW = Date.parse('2026-12-06T20:00:00Z');
+
+function rig(opts: { hushed?: boolean; offline?: boolean } = {}) {
+  const calls: Array<{ device: string; ability: string; method: string; args: Record<string, unknown>; timeoutMs?: number }> = [];
+  const shares: Array<{ device: string; packId: string; asset: string }> = [];
+  const phone = {
+    call: async (device: string, ability: string, method: string, args: Record<string, unknown>, timeoutMs?: number) => {
+      if (opts.offline) throw new RpError('CAPABILITY_FAILED', 'Pixel 9 is offline', { reason: 'device-offline', lastSeen: '2026-12-06T19:00:00.000Z' });
+      calls.push({ device, ability, method, args, ...(timeoutMs !== undefined ? { timeoutMs } : {}) });
+      return { ok: true };
+    },
+    shareAsset: (device: string, packId: string, asset: string) => {
+      shares.push({ device, packId, asset });
+      return { blob: 'asset:token-1', device: 'dev-1' };
+    },
+  };
+  const handler = new PhoneHandler({ call: phone.call, shareAsset: phone.shareAsset, allowNotify: () => !opts.hushed, now: () => ACTION_NOW });
+  return { handler, calls, shares };
+}
+
+describe('PhoneHandler', () => {
+  it('vibrate: checked steps go to vibrate.play on "phone" by default', async () => {
+    const r = rig();
+    const out = await r.handler.invoke('vibrate', [[{ strength: 0.5, durationMs: 10 }, { strength: 0, durationMs: 200.4 }], { repeat: 3 }], ctx);
+    expect(r.calls).toEqual([{ device: 'phone', ability: 'vibrate', method: 'play', args: { steps: [{ strength: 0.5, durationMs: 50 }, { strength: 0, durationMs: 200 }], repeat: 3 } }]);
+    expect(out).toEqual({ ok: true, device: 'phone' });
+  });
+
+  it('routes to a named device, and refuses "desktop"', async () => {
+    const r = rig();
+    await r.handler.invoke('stopVibrate', [{ device: 'Pixel 9' }], ctx);
+    expect(r.calls[0]).toMatchObject({ device: 'Pixel 9', ability: 'vibrate', method: 'stop' });
+    await expect(r.handler.invoke('vibrate', [[{ strength: 1, durationMs: 100 }], { device: 'desktop' }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  });
+
+  it('bad steps fail before anything is sent', async () => {
+    const r = rig();
+    expect(() => phoneSteps([])).toThrow(RpError);
+    await expect(r.handler.invoke('vibrate', [[{ strength: 2, durationMs: 100 }]], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(r.handler.invoke('vibrate', [[{ strength: 1, durationMs: 100 }], { repeat: 0 }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(r.calls).toEqual([]);
+  });
+
+  it('an offline phone fails fast with device-offline', async () => {
+    const r = rig({ offline: true });
+    await expect(r.handler.invoke('focus', [{ on: true }], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_FAILED', details: { reason: 'device-offline' } });
+  });
+
+  it('alarm: an ISO time becomes ms, the label is cut, the past is refused', async () => {
+    const r = rig();
+    expect(alarmTime('2026-12-07T07:00:00Z')).toBe(Date.parse('2026-12-07T07:00:00Z'));
+    await r.handler.invoke('alarm', [{ at: '2026-12-07T07:00:00Z', label: `  ${'x'.repeat(60)} ` }], ctx);
+    expect(r.calls[0]).toEqual({ device: 'phone', ability: 'alarm', method: 'set', args: { at: Date.parse('2026-12-07T07:00:00Z'), label: 'x'.repeat(40) } });
+    await expect(r.handler.invoke('alarm', [{ at: ACTION_NOW - 1 }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(r.handler.invoke('alarm', [{ at: 'soon' }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await r.handler.invoke('cancelAlarm', [42], ctx);
+    expect(r.calls[1]).toMatchObject({ ability: 'alarm', method: 'cancel', args: { id: 42 } });
+  });
+
+  it('focus: on/off with untilMs', async () => {
+    const r = rig();
+    await r.handler.invoke('focus', [{ on: true, untilMs: 1800000.7 }], ctx);
+    expect(r.calls[0]).toEqual({ device: 'phone', ability: 'focus', method: 'set', args: { on: true, untilMs: 1800001 } });
+    await expect(r.handler.invoke('focus', [{}], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  });
+
+  it('flash: text goes as is; an asset is shared as a one-use blob with a longer timeout', async () => {
+    const r = rig();
+    await r.handler.invoke('flash', [{ text: ' Good girl ', durationMs: 800 }], ctx);
+    expect(r.calls[0]).toEqual({ device: 'phone', ability: 'overlay', method: 'show', args: { text: 'Good girl', durationMs: 800 } });
+    await r.handler.invoke('flash', [{ asset: { path: 'images/spiral.png', kind: 'image' } }], ctx);
+    expect(r.shares).toEqual([{ device: 'phone', packId: 'p', asset: 'images/spiral.png' }]);
+    expect(r.calls[1]).toEqual({ device: 'dev-1', ability: 'overlay', method: 'show', args: { blob: 'asset:token-1' }, timeoutMs: 60000 });
+    await expect(r.handler.invoke('flash', [{}], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(r.handler.invoke('flash', [{ text: 'a', asset: 'b.png' }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(r.handler.invoke('flash', [{ asset: { source: 'home', path: 'x.png' } }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  });
+
+  it('in the quiet window after Stop, vibrate, alarm and flash do nothing; focus still works', async () => {
+    const r = rig({ hushed: true });
+    expect(await r.handler.invoke('vibrate', [[{ strength: 1, durationMs: 100 }]], ctx)).toMatchObject({ hushed: true });
+    expect(await r.handler.invoke('alarm', [{ at: ACTION_NOW + 60000 }], ctx)).toMatchObject({ hushed: true });
+    expect(await r.handler.invoke('flash', [{ text: 'x' }], ctx)).toMatchObject({ hushed: true });
+    expect(r.calls).toEqual([]);
+    await r.handler.invoke('focus', [{ on: false }], ctx);
+    expect(r.calls).toHaveLength(1);
+  });
+
+  it('unknown methods: CAPABILITY_UNKNOWN', async () => {
+    await expect(rig().handler.invoke('capture', [], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_UNKNOWN' });
+  });
+});
+
+describe('sdk.wallpaper with device', () => {
+  let tmp: string;
+  beforeAll(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-wp-phone-'));
+    fs.mkdirSync(path.join(tmp, 'pack', 'images'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'pack', 'images', 'spiral.png'), 'png');
+  });
+  afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  function harness() {
+    const sets: Array<{ device: string; packId: string; asset: string; screen: string }> = [];
+    const restores: string[] = [];
+    const ran: string[] = [];
+    const handler = new WallpaperHandler({
+      commands: { runChecked: async (name: string) => void ran.push(name), isConfigured: async () => false } as unknown as CommandRunner,
+      packs: { getLoaded: () => ({ root: path.join(tmp, 'pack') }) as LoadedPack },
+      backend: () => ({}) as DisplayBackend,
+      restoreFile: async () => '',
+      phone: {
+        set: async (device, packId, asset, screen) => void sets.push({ device, packId, asset, screen }),
+        restore: async (device) => {
+          restores.push(device);
+          return { restored: { home: 'saved' } };
+        },
+      },
+    });
+    return { handler, sets, restores, ran };
+  }
+
+  it('sends set to the phone with the screen, never running the desktop command', async () => {
+    const h = harness();
+    expect(await h.handler.invoke('set', ['images/spiral.png', { device: 'phone', screen: 'both' }], ctx)).toEqual({ asset: 'images/spiral.png', device: 'phone', screen: 'both' });
+    expect(h.sets).toEqual([{ device: 'phone', packId: 'p', asset: 'images/spiral.png', screen: 'both' }]);
+    expect(h.ran).toEqual([]);
+  });
+
+  it('defaults to the home screen and checks the asset path and screen', async () => {
+    const h = harness();
+    await h.handler.invoke('set', ['images/spiral.png', { device: 'Pixel 9' }], ctx);
+    expect(h.sets[0]!.screen).toBe('home');
+    await expect(h.handler.invoke('set', ['images/spiral.png', { device: 'phone', screen: 'car' }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(h.handler.invoke('set', ['../../etc/passwd', { device: 'phone' }], ctx)).rejects.toBeTruthy();
+  });
+
+  it('restore({ device }) restores on the phone; "desktop" stays on the desktop', async () => {
+    const h = harness();
+    expect(await h.handler.invoke('restore', [{ device: 'phone' }], ctx)).toBe(true);
+    expect(h.restores).toEqual(['phone']);
+    await h.handler.invoke('set', ['images/spiral.png', { device: 'desktop' }], ctx);
+    expect(h.ran).toEqual(['wallpaper']);
+    expect(h.sets).toEqual([]);
   });
 });

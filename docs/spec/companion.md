@@ -275,11 +275,11 @@ next).
 | Presence | `sdk.presence.status().devices[]` | `{ id, kind: 'phone', online, lastSeen, chatVisible, foreground, screenOn, driving, onCall, headphones, battery }` (**built**) |
 | Audio | `sdk.media.playAudio(asset, { device: "phone", fadeOutMs? })`, `playPlaylist` too | headphones-only by default; respects silent mode; volume cap |
 | TTS voice | `sdk.voice.speak(text, { device: "phone" })` | synthesised on the desktop, played on the phone (same rules as audio) |
-| Vibration patterns | `sdk.phone.vibrate(steps)` | the pulse code; same step format as `sdk.toys.pattern` |
-| Wallpaper | `sdk.wallpaper.set(asset, { device: "phone", screen: "home" \| "lock" })` | Android only; lock screen defaults to tame images; `restore()` puts the old one back |
-| Alarms | `sdk.phone.alarm({ at, label })` | opt-in; the label is discreet |
-| Do Not Disturb | `sdk.phone.focus({ on, untilMs })` | Android with notification-policy access |
-| Overlays | `sdk.phone.flash(...)` | Android "draw over other apps"; off by default, private situations only, never while driving or on a call |
+| Vibration patterns | `sdk.phone.vibrate(steps, { repeat? })` | **built**; the pulse code; same step format as `sdk.toys.pattern`; capped by the phone |
+| Wallpaper | `sdk.wallpaper.set(asset, { device: "phone", screen: "home" \| "lock" \| "both" })` | **built**; Android only; the lock screen has its own switch, off by default; `restore({ device })` puts the old one back |
+| Alarms | `sdk.phone.alarm({ at, label })`, `cancelAlarm(id)` | **built**; opt-in; the label is discreet |
+| Do Not Disturb | `sdk.phone.focus({ on, untilMs })` | **built**; Android with notification-policy access |
+| Overlays | `sdk.phone.flash({ asset \| text, durationMs?, opacity? })` | **built**; Android "draw over other apps"; off by default, private situations only, never while driving or on a call |
 | Media control | `sdk.media.control({ device: "phone", ... })` | the phone's media session |
 | Health | `sdk.phone.health({ since, kinds?, device? })` | optional; Health Connect / HealthKit; steps and workouts only (**built** for Android) |
 | Calendar | `sdk.calendar.create(..., { device: "phone" })` | §7.2 |
@@ -708,3 +708,38 @@ Not built yet: iOS region monitoring (20 fences, "Always" permission).
   app goes to the background, so the desktop knows at once to push.
 - **Not built:** FCM on Android (the app has no Firebase; the desktop sender is ready for a build
   that adds it), buttons on desktop notifications on iOS, and iOS signing.
+
+Not built yet: iOS region monitoring (20 fences, "Always" permission), and speed from location for
+`driving` (§6.4).
+
+## What the phone actions built
+
+- **Abilities** (one file each in `apps/companion/lib/src/abilities/`): `vibrate`, `alarm`, `focus`,
+  `wallpaper` and `overlay` (`sdk.phone.flash`). Each has its own switch in the app's settings, off by default. `hello`
+  offers one only when it is switched on and Android allows it (vibrator present, Do Not Disturb
+  access, exact alarms, "display over other apps", wallpaper allowed). Changing a switch, or coming
+  back from the system settings with a new permission, reconnects so the desktop sees the new list.
+- **Vibration**: the phone plays the steps as one Android waveform, with strengths where the vibrator
+  supports them. It cuts each run at its own cap (10, 30, 60 or 120 s; 60 by default).
+- **Alarms**: `AlarmManager.setAlarmClock`, rung by an insistent notification on an alarm channel. Not
+  the clock app's `ACTION_SET_ALARM`: that intent starts an activity, which Android 10+ blocks from the
+  background; it takes only an hour and minute; and the clock's list would show the label to anyone.
+  Ours can be cancelled, survive a reboot (re-armed at boot) and are silenced by Stop.
+- **Do Not Disturb**: "priority only" through `setInterruptionFilter`. It ends after `untilMs`, on
+  Stop, or at the next app start when the time has passed. It only undoes its own mode.
+- **Wallpaper**: the desktop shares the pack image as a one-use blob for that phone (`asset:<uuid>`,
+  5 minutes). Before the first change of each screen the phone saves a copy of the wallpaper. When
+  Android does not hand it over (newer versions keep it from apps, and live wallpapers have no file),
+  restore puts the phone's default back.
+- **Overlays**: a window above other apps that never takes touches, at most 5 s. Its opacity stays at
+  0.8 or below, because Android 12+ blocks touches under a more opaque overlay. Refused during a call
+  (the audio mode says so; no phone permission needed).
+- **Driving**: every action that changes something is refused while `DrivingGuard.active`
+  (`PERMISSION_DENIED`, `reason: 'driving'`): each ability calls `check` itself. `vibrate` and
+  `overlay` are also on the shared `DRIVING_BLOCKED_ABILITIES` list, so the call router and the
+  desktop refuse them too. The abilities never refuse undoing (stop, hide, restore, cancel, focus off).
+- **Stop and panic hide** on the phone stop the vibration, take the overlay down, end the Do Not
+  Disturb the app set, restore every changed wallpaper and silence a ringing alarm. They do this
+  locally, at once, even while the desktop is offline. Unpairing does the same.
+- **Hush**: the 15-minute window after Stop is now saved in storage, so a desktop restart keeps it.
+  `vibrate`, `alarm` and `flash` are hushed with notifications.
