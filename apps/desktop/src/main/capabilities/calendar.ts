@@ -1,4 +1,9 @@
-/** `sdk.calendar`: events from the user's ICS sources (files or http(s) URLs), cached 5 minutes. */
+/**
+ * `sdk.calendar`: events from the user's ICS sources (files, http(s) or webcal URLs), cached 5
+ * minutes, and the character's own calendar (`create` / `delete` / `list` / `feed`, own-calendar.ts).
+ * A source that is one of the characters' own calendars is read from disk and named after it
+ * ("<character> (rpchat)"), never "127.0.0.1", and counted once however often it is listed.
+ */
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { ActionContext, CalendarEvent, CapabilityHandler, Json } from '@rp/shared';
@@ -6,6 +11,8 @@ import { RpError } from '@rp/shared';
 import { expandHome } from '../commands.js';
 import { expandEvents, parseIcs } from './ics.js';
 import type { RawEvent } from './ics.js';
+import type { OwnCalendarStore } from './own-calendar.js';
+import { ownCalendarTokenForSource, webcalUrl } from './own-calendar.js';
 
 export const CALENDAR_CACHE_MS = 5 * 60_000;
 export const CALENDAR_MAX_HOURS = 14 * 24;
@@ -15,6 +22,13 @@ export interface CalendarHandlerDeps {
   logger: Pick<Console, 'warn' | 'debug'>;
   fetchImpl?: typeof fetch;
   now?: () => Date;
+  /** The characters' own calendars; without it create/delete/list/feed are unavailable. */
+  own?: {
+    store: OwnCalendarStore;
+    characterName(context: ActionContext): string;
+    /** The http URL the loopback server serves a calendar at (`/calendar/<token>.ics`). */
+    feedUrl(token: string): string;
+  };
 }
 
 interface CacheEntry {
@@ -28,7 +42,7 @@ export class CalendarHandler implements CapabilityHandler {
 
   constructor(private readonly deps: CalendarHandlerDeps) {}
 
-  async invoke(method: string, args: Json[], _context: ActionContext): Promise<Json | void> {
+  async invoke(method: string, args: Json[], context: ActionContext): Promise<Json | void> {
     const now = (this.deps.now ?? (() => new Date()))();
     switch (method) {
       case 'upcoming': {
@@ -42,9 +56,29 @@ export class CalendarHandler implements CapabilityHandler {
         const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
         return (await this.events(start, new Date(end.getTime() - 1))) as unknown as Json;
       }
+      case 'create':
+        return this.ownStore().create(this.owner(context), args[0]);
+      case 'delete':
+        return this.ownStore().delete(this.owner(context), args[0]);
+      case 'list':
+        return (await this.ownStore().list(this.owner(context))) as unknown as Json;
+      case 'feed': {
+        const info = await this.ownStore().ensure(this.owner(context));
+        const url = this.deps.own!.feedUrl(info.token);
+        return { name: info.name, url, webcal: webcalUrl(url), file: info.file, events: info.events };
+      }
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.calendar.${method}`);
     }
+  }
+
+  private ownStore(): OwnCalendarStore {
+    if (!this.deps.own) throw new RpError('CAPABILITY_FAILED', 'Writing to a calendar is not available in this build');
+    return this.deps.own.store;
+  }
+
+  private owner(context: ActionContext): { packId: string; characterId: string; characterName: string } {
+    return { packId: context.packId, characterId: context.characterId, characterName: this.deps.own?.characterName(context) ?? context.characterId };
   }
 
   /**
@@ -57,7 +91,20 @@ export class CalendarHandler implements CapabilityHandler {
     const out: CalendarEvent[] = [];
     const failures: string[] = [];
     let readable = 0;
-    for (const source of await this.deps.sources()) {
+    const sources = await this.deps.sources();
+    const own = this.deps.own ? await this.ownFiles(sources) : [];
+    const seenOwn = new Set<string>();
+    for (const source of sources) {
+      const token = own.length > 0 ? ownCalendarTokenForSource(source, own) : undefined;
+      if (token) {
+        // One of the characters' own calendars: read it from disk, name it after itself, once.
+        if (seenOwn.has(token)) continue;
+        seenOwn.add(token);
+        const ics = await this.deps.own!.store.icsForToken(token);
+        readable += 1;
+        if (ics) out.push(...expandEvents(parseIcs(ics), own.find((f) => f.token === token)!.name, from, to));
+        continue;
+      }
       const loaded = await this.load(source);
       if (loaded.ok) readable += 1;
       else failures.push(`${source}: ${loaded.error}`);
@@ -69,6 +116,13 @@ export class CalendarHandler implements CapabilityHandler {
       });
     }
     return out.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
+  }
+
+  /** The own calendars, only looked up when a source could be one (a file, or a URL on this computer). */
+  private async ownFiles(sources: string[]): Promise<Array<{ token: string; icsPath: string; name: string }>> {
+    if (!sources.some((s) => !/^(https?|webcal):\/\//i.test(s.trim()) || /^(https?|webcal):\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/i.test(s.trim()))) return [];
+    const store = this.deps.own!.store;
+    return (await store.all()).map((f) => ({ token: f.token, icsPath: store.icsPath(f.packId, f.characterId), name: f.name }));
   }
 
   private async load(source: string): Promise<{ ok: boolean; events: RawEvent[]; error?: string }> {
@@ -88,7 +142,11 @@ export class CalendarHandler implements CapabilityHandler {
     }
   }
 
-  private async read(source: string): Promise<string> {
+  private async read(rawSource: string): Promise<string> {
+    // webcal:// is http(s) by another name: https on the internet, http on this computer.
+    const source = /^webcal:\/\//i.test(rawSource)
+      ? rawSource.replace(/^webcal:\/\//i, /^webcal:\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/i.test(rawSource) ? 'http://' : 'https://')
+      : rawSource;
     if (/^https?:\/\//i.test(source)) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 20_000);
@@ -105,9 +163,9 @@ export class CalendarHandler implements CapabilityHandler {
 }
 
 export function calendarName(source: string): string {
-  if (/^https?:\/\//i.test(source)) {
+  if (/^(https?|webcal):\/\//i.test(source)) {
     try {
-      return new URL(source).hostname;
+      return new URL(source.replace(/^webcal:/i, 'https:')).hostname;
     } catch {
       return source;
     }

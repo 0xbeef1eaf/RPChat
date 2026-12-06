@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const widgetsModule: CapabilityModuleSpec = {
   id: 'widgets',
-  version: '1.3.0',
+  version: '1.4.0',
   title: 'Widgets',
   summary: 'Put small self-made HTML windows or transparent overlays on the desktop (timers, notes, mini games, screen effects), talk to them, and ask the user to fill in an HTML form.',
   permission: 'pack',
@@ -63,6 +63,15 @@ interface WidgetsApi {
    * @example await sdk.widgets.update("deck", { width: 480, height: 720 });
    */
   update(id: string, patch: { width?: number; height?: number; html?: string; title?: string; postMessage?: Json }): Promise<void>;
+  /**
+   * Go to another page in the same widget: the window (or overlay) stays where it is, at its size, with its id
+   * and your 'widget-message' subscriptions. The new page comes in with a transition: "fade" (default), "slide"
+   * (the new page pushes the old one out to the left) or "none". State inside the old page is lost, scroll
+   * position included: carry what the next page needs in its HTML. Messages come from the newest page only.
+   * @param page html: the new page; transition; title: a new title (optional).
+   * @example await sdk.widgets.navigate("wizard", { html: step2Html, transition: "slide", title: "Step 2 of 3" });
+   */
+  navigate(id: string, page: { html: string; transition?: "fade" | "slide" | "none"; title?: string }): Promise<void>;
   /** Close one widget. No error if it is already closed. */
   close(id: string): Promise<void>;
   /** Close all widgets of this character. */
@@ -76,6 +85,7 @@ interface WidgetsApi {
 - Pack images: \`{{asset:<pack-relative path>}}\` in the HTML (\`<img src="{{asset:media/images/a.png}}">\`, \`url({{asset:…}})\` in CSS) becomes a loadable URL; the path must exist in the pack (INVALID_ARGUMENT names a bad one). Nothing else can be loaded.
 - Two-way talk: in the widget, \`parent.postMessage({ choice: "tea" }, "*")\` → subscribe with \`sdk.events.on("widget-message", async (input) => { ... }, { filter: { widgetId: "poll" } })\`. From you: \`update(id, { postMessage })\`.
 - Use stable ids and \`closeAll()\` when the play is over; do not leave stale windows around.
+- Multi-page flows (a wizard, a deck, a course): keep one widget and \`navigate(id, { html, transition: "slide" })\` from page to page instead of closing and opening windows. A page button sends \`parent.postMessage({ next: 2 }, "*")\`; your subscription answers with the next page.
 - \`window: false\` turns a widget into a see-through overlay with no frame (screen washes, spirals, flashes); add \`fullscreen: true\` to cover the monitor and \`clickThrough: true\` so the user can keep working under it. Close it yourself: the user cannot.
 - Need several answers at once (checkboxes, dropdowns, validation)? \`await sdk.widgets.ask({ html })\` shows a form and returns its \`parent.postMessage({ kind: "submit", ... }, "*")\` message (or null on timeout). It works from \`onInstall\` too, and the wait does not eat your action's time.
 
@@ -90,6 +100,7 @@ await sdk.events.on("widget-message", async (input) => {
     show: { description: 'Open or replace a widget window or overlay.' },
     ask: { description: 'Show an HTML form widget and wait for its submitted answer.' },
     update: { description: 'Update a widget (size, html, title or postMessage).' },
+    navigate: { description: 'Replace a widget page with a new one, with a transition.' },
     close: { description: 'Close a widget.' },
     closeAll: { description: 'Close all widgets of the character.' },
     list: { description: 'List open widgets.' },

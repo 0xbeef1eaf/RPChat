@@ -244,6 +244,10 @@ export interface MediaItem {
  * Commands sent from main to an overlay page (media.html). `url` is an `rp-asset://` URL in
  * Electron windows or a loopback URL inside the native helper.
  */
+/** How `sdk.widgets.navigate` swaps a widget's page: a cross-fade, a slide to the left, or at once. */
+export type WidgetTransition = 'fade' | 'slide' | 'none';
+export const WIDGET_TRANSITIONS: readonly WidgetTransition[] = ['fade', 'slide', 'none'];
+
 export type MediaCommand =
   | { type: 'show-image'; id: MediaItemId; url: string; options: ShowImageOptions }
   | { type: 'play-video'; id: MediaItemId; url: string; options: PlayVideoOptions }
@@ -260,7 +264,8 @@ export type MediaCommand =
   // widget page
   /** `windowed`: the page is an ordinary window of its own — the widget fills it and cannot be closed from the page. */
   | { type: 'widget-show'; id: MediaItemId; widget: WidgetSpec; options: OverlayOptions; windowed?: boolean; bare?: boolean }
-  | { type: 'widget-update'; id: MediaItemId; html?: string; title?: string; postMessage?: Json }
+  /** `transition` (from `sdk.widgets.navigate`): the new page replaces the old one with this animation, even when the HTML is the same. */
+  | { type: 'widget-update'; id: MediaItemId; html?: string; title?: string; postMessage?: Json; transition?: WidgetTransition }
   // draw page (one full-monitor click-through surface per monitor)
   | { type: 'draw-set'; id: MediaItemId; shapes: Array<DrawShape & { shapeId: string }> }
   | { type: 'draw-clear'; id: MediaItemId };

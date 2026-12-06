@@ -12,6 +12,8 @@
  * until it is lifted, and names either the pages that may not open (a denylist, the default) or the
  * only ones that may (`{ allow }`) — top-level pages either way, never the assets one loads. A new
  * allowlist replaces the one in place (`replacedAllowlist` names it).
+ * `fetchAs` reads a page in the background with the user's browser sign-in, only from sites the
+ * user approved for that pack (asked once per pack and site, kept in `settings.browser.fetchOrigins`).
  */
 import { randomUUID } from 'node:crypto';
 import { shell } from 'electron';
@@ -22,6 +24,7 @@ import { resolvePackAsset } from '@rp/core';
 import type { CommandRunner } from './commands-runner.js';
 import { commandFailed, isConfigured } from '../commands.js';
 import { isAllowlisted } from './allowlist.js';
+import { FETCH_AS_TIMEOUT_MS, fetchAsAccept, fetchAsMaxBytes, fetchAsResult, fetchAsUrl, normaliseFetchOrigin } from './browser-fetch.js';
 import { httpUrlArg } from './system.js';
 
 /** The slice of `BrowserBridge` the handler needs (injectable for tests). */
@@ -56,6 +59,15 @@ export interface BrowserHandlerDeps {
   startUrl?: () => string;
   /** Raise a host event (`browser-message`, from `window.__rpchat.post` in code `eval` injected). */
   emit?: (event: HostEvent) => void;
+  /** `fetchAs` approvals (`settings.browser.fetchOrigins`); without them `fetchAs` is unavailable. */
+  fetchOrigins?: {
+    approved(packId: string, origin: string): Promise<boolean>;
+    approve(packId: string, origin: string): Promise<void>;
+  };
+  /** Ask the user a yes/no question for the acting character (the `sdk.ui.confirm` prompt). */
+  confirm?: (question: string, context: ActionContext) => Promise<boolean>;
+  /** Display name of the acting character's pack, for the approval question. */
+  packName?: (context: ActionContext) => string;
   now?: () => number;
 }
 
@@ -68,6 +80,7 @@ export const LAUNCH_FAILED_MESSAGE = `rpchat started the browser, but the extens
 export const BLOCKING_DISABLED_MESSAGE = 'Blocking pages is disabled in Settings → Browser';
 export const EVAL_DISABLED_MESSAGE = 'JavaScript injection is disabled in Settings → Browser';
 export const HISTORY_DISABLED_MESSAGE = 'Browser history access is disabled in Settings → Browser';
+export const FETCH_AS_UNAVAILABLE_MESSAGE = 'Reading sites with the browser sign-in is not available in this build';
 export const MAX_BLOCK_PATTERNS = 50;
 /** Longest `eval` wait; the bridge request is stretched to fit it. */
 export const EVAL_TIMEOUT_MAX_MS = 60_000;
@@ -180,6 +193,10 @@ export class BrowserHandler implements CapabilityHandler {
    */
   private readonly channels = new Map<string, { characterRef: string; tabId: number }>();
   private readonly pageMessageTimes = new Map<number, number[]>();
+  /** `fetchAs` questions the user said no to in this run (`packId\norigin`): asked again after a restart, not on every call. */
+  private readonly fetchDenied = new Set<string>();
+  /** `fetchAs` questions on screen, so calls that arrive together share one. */
+  private readonly fetchAsking = new Map<string, Promise<boolean>>();
 
   constructor(private readonly deps: BrowserHandlerDeps) {
     if (deps.emit && deps.bridge?.onEvent) deps.bridge.onEvent((ev) => this.handleBridgeEvent(ev));
@@ -343,6 +360,8 @@ export class BrowserHandler implements CapabilityHandler {
       case 'historyVisits':
         await this.requireHistory();
         return this.bridged('history.visits', { url: httpUrlArg(args[0]) });
+      case 'fetchAs':
+        return this.fetchAs(args[0], args[1], record(args[2]), context);
       case 'recentHistory': {
         await this.requireHistory();
         const limit = optionalNumber(args[0]);
@@ -438,6 +457,50 @@ export class BrowserHandler implements CapabilityHandler {
     // The page gets `window.__rpchat.post(msg)`, tagged with this nonce, for answering later (`browser-message`).
     const nonce = this.openChannel(context, tabId);
     return bridge.request('page.eval', { tabId, code: src, world, timeoutMs, nonce }, { timeoutMs: timeoutMs + 5_000 });
+  }
+
+  // ---- fetchAs -----------------------------------------------------------------------------
+
+  /**
+   * A GET by the extension's service worker with the browser's cookies for `origin`, no tab needed.
+   * The first call per pack and site asks the user; a yes is kept in settings, a no lasts the run.
+   */
+  private async fetchAs(rawOrigin: Json | undefined, rawPath: Json | undefined, options: Record<string, Json>, context: ActionContext): Promise<Json> {
+    const origin = normaliseFetchOrigin(rawOrigin);
+    const url = await this.allowed(fetchAsUrl(origin, rawPath));
+    const accept = fetchAsAccept(options['accept']);
+    const maxBytes = fetchAsMaxBytes(options['maxBytes']);
+    await this.requireFetchOrigin(origin, context);
+    const bridge = await this.liveBridge();
+    const raw = await bridge.request('net.fetch', { url, accept, maxBytes }, { timeoutMs: FETCH_AS_TIMEOUT_MS + 5_000 }).catch((err: unknown) => {
+      // An extension older than 0.4.0 has no `net.fetch`.
+      if (err instanceof Error && /unknown op/i.test(err.message)) throw new RpError('CAPABILITY_FAILED', 'The browser extension is too old for fetchAs (it needs 0.4.0); the browser updates it from rpchat on its own, or reload it under Settings → Browser');
+      throw err;
+    });
+    return fetchAsResult(raw, origin);
+  }
+
+  private async requireFetchOrigin(origin: string, context: ActionContext): Promise<void> {
+    const store = this.deps.fetchOrigins;
+    if (!store || !this.deps.confirm) throw new RpError('CAPABILITY_FAILED', FETCH_AS_UNAVAILABLE_MESSAGE);
+    if (await store.approved(context.packId, origin)) return;
+    const key = `${context.packId}\n${origin}`;
+    const denied = () => new RpError('PERMISSION_DENIED', `The user did not allow reading ${origin} with their browser sign-in. They can be asked again after rpchat restarts, or allow it when you ask next time.`, { origin });
+    if (this.fetchDenied.has(key)) throw denied();
+    let asking = this.fetchAsking.get(key);
+    if (!asking) {
+      const who = this.deps.characterName ? this.deps.characterName(context) : context.characterId;
+      const pack = this.deps.packName ? this.deps.packName(context) : context.packId;
+      const question = `${who} (${pack}) wants to read pages on ${origin} in the background, signed in as you in your browser. No tab opens. Allow this for ${pack}? You can take it back in Settings → Browser.`;
+      asking = this.deps.confirm(question, context).finally(() => this.fetchAsking.delete(key));
+      this.fetchAsking.set(key, asking);
+    }
+    if (!(await asking)) {
+      this.fetchDenied.add(key);
+      throw denied();
+    }
+    this.fetchDenied.delete(key);
+    await store.approve(context.packId, origin);
   }
 
   // ---- history -----------------------------------------------------------------------------

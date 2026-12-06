@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActionContext, LoadedPack, MediaCommand, MonitorInfo, OverlayUpdate } from '@rp/shared';
 import type { DisplayBackend, OverlayHandle, OverlaySpec } from '../display/backend.js';
-import { WidgetsHandler, substituteAssetPlaceholders } from './widgets.js';
+import { WIDGET_HTML_MAX, WidgetsHandler, parseNavigateArgs, substituteAssetPlaceholders } from './widgets.js';
 
 const MONITOR: MonitorInfo = { id: 'm0', name: 'Main', index: 0, primary: true, x: 0, y: 0, width: 1920, height: 1080, scale: 1, hasCursor: true };
 
@@ -258,5 +258,32 @@ describe('WidgetsHandler.ask', () => {
     await expect(handler.invoke('ask', [{ html: 'x', timeoutMs: -1 }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await expect(handler.invoke('ask', [{ html: '{{asset:nope.png}}' }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(backend.specs).toHaveLength(0);
+  });
+});
+
+describe('WidgetsHandler.navigate', () => {
+  it('checks its arguments', () => {
+    expect(parseNavigateArgs({ html: '<p>2</p>' })).toEqual({ html: '<p>2</p>', transition: 'fade' });
+    expect(parseNavigateArgs({ html: '<p>2</p>', transition: 'slide', title: 'Step 2' })).toEqual({ html: '<p>2</p>', transition: 'slide', title: 'Step 2' });
+    expect(parseNavigateArgs({ html: 'x', transition: 'none' }).transition).toBe('none');
+    for (const bad of [undefined, 'html', { html: '' }, { html: 'x', transition: 'zoom' }, { html: 'x', title: 3 }, { html: 'x'.repeat(WIDGET_HTML_MAX + 1) }]) {
+      expect(() => parseNavigateArgs(bad), JSON.stringify(bad)?.slice(0, 40)).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
+    }
+  });
+
+  it('swaps the page in the same surface with a transition, keeps messages flowing, and remembers the page for a restart', async () => {
+    const { handler, backend, events } = make();
+    await handler.invoke('show', [{ id: 'wizard', title: 'Contract', html: '<p>1</p>', width: 300, height: 200 }], ctx);
+    await handler.invoke('navigate', ['wizard', { html: '<img src="{{asset:media/images/a.png}}">', transition: 'slide', title: 'Step 2' }], ctx);
+    expect(backend.handles).toHaveLength(1);
+    expect(backend.handles[0]?.updates).toEqual([]);
+    expect(backend.handles[0]?.sent.at(-1)).toEqual({ type: 'widget-update', id: 'widget-wizard', html: '<img src="rp-asset://com.x.p/media/images/a.png">', transition: 'slide', title: 'Step 2' });
+    backend.handles[0]?.fire('widget-message', { step: 2 });
+    expect(events.at(-1)).toMatchObject({ name: 'widget-message', data: { widgetId: 'wizard', message: { step: 2 } } });
+    expect(handler.snapshot()[0]).toMatchObject({ html: '<img src="{{asset:media/images/a.png}}">', title: 'Step 2', width: 300, height: 200 });
+    expect(await handler.invoke('list', [], ctx)).toEqual([{ id: 'wizard', title: 'Step 2' }]);
+    await expect(handler.invoke('navigate', ['nope', { html: 'x' }], ctx)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(handler.invoke('navigate', ['wizard', { html: '{{asset:nope.png}}' }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(handler.invoke('navigate', ['wizard', { html: 'x' }], { ...ctx, characterId: 'other' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
   });
 });

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { AppSettings, PresenceSnapshot } from '@rp/shared';
+import type { AppSettings, OwnCalendarInfo, PresenceSnapshot } from '@rp/shared';
 import { api, errorMessage } from '../../api';
 import { formatDuration } from '../../lib/format';
 import { StringListEditor } from '../common/StringListEditor';
 import { ManagedBadge, useManaged } from './Managed';
+import { toast } from '../../store/actions';
 
 interface SensesSectionProps {
   settings: AppSettings;
@@ -66,6 +67,7 @@ export function SensesSection({ settings, onPatch, NumberField }: SensesSectionP
         <span className="field-hint">ICS files or http(s) URLs read by sdk.calendar (cached 5 min).</span>
         <StringListEditor id="senses-calendars" values={senses.calendarSources} disabled={calendarsManaged} placeholder="/home/me/calendar.ics or https://…/basic.ics" onChange={(calendarSources) => patch({ calendarSources })} />
       </div>
+      <OwnCalendars />
       <div className="field">
         <label htmlFor="senses-watch">
           Watched directories
@@ -155,6 +157,58 @@ function LiveSnapshot({ auto, onAutoChange }: { auto: boolean; onAutoChange: (au
           <span className="spinner" /> Sampling…
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/** The calendars characters write to (`sdk.calendar.create`), with the links to subscribe to them. */
+function OwnCalendars() {
+  const [calendars, setCalendars] = useState<OwnCalendarInfo[] | null>(null);
+  const load = useCallback(async () => {
+    try {
+      setCalendars(await api().senses.ownCalendars());
+    } catch {
+      setCalendars([]);
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  const copy = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('success', 'Copied');
+    } catch (err) {
+      toast('error', errorMessage(err));
+    }
+  };
+  if (!calendars || calendars.length === 0) return null;
+  return (
+    <div className="field">
+      <span className="field-label">Characters' own calendars</span>
+      <span className="field-hint">
+        Events your characters add with sdk.calendar.create. Subscribe to one in a calendar app on this computer (Thunderbird, GNOME Calendar,
+        Apple Calendar) with its webcal link, or open its .ics file. The link works while rpchat runs. Web calendars such as Google Calendar cannot
+        reach it.
+      </span>
+      <ul className="plain-list" style={{ margin: 0, padding: 0, listStyle: 'none' }}>
+        {calendars.map((c) => (
+          <li key={`${c.packId}/${c.characterId}`} className="stack" style={{ gap: 4, padding: '6px 0' }}>
+            <span>
+              <strong>{c.name}</strong> <span className="muted small">· {c.events} event{c.events === 1 ? '' : 's'}</span>
+            </span>
+            <span className="row wrap" style={{ gap: 6 }}>
+              <code className="grow" style={{ overflowWrap: 'anywhere' }}>{c.webcalUrl}</code>
+              <button type="button" className="btn btn-sm" onClick={() => void copy(c.webcalUrl)}>
+                Copy link
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => void copy(c.file)}>
+                Copy file path
+              </button>
+            </span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

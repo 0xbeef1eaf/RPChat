@@ -6,12 +6,12 @@ import type { CharacterSummary, InstalledPackRecord, MediaManifest, PackManifest
 import type { VoicePreview, VoiceStudioState } from './voice.js';
 import type { AppSettings, CommandTemplate, CommandTemplates } from './settings.js';
 import type { EmbeddingStatus, MemoryEntry, MemoryImportance } from './memory.js';
-import type { EventSubscription, MoodState, PresenceSnapshot, RoutineEntry, RoutineStatus, TelegramChat } from './senses.js';
+import type { EventSubscription, MoodState, OwnCalendarInfo, PresenceSnapshot, RoutineEntry, RoutineStatus, TelegramChat } from './senses.js';
 import type { BehaviourTemplate, CreateProjectInput, EditorProject, EditorProjectSummary, EditorValidation, MediaTagSuggestion, SaveCharacterInput, SaveLibraryFileInput, ScriptKind, ScriptProblem, TagMediaOptions } from './editor.js';
 import type { PluginInfo } from './plugin.js';
 import type { AppRestrictions, ChainAuthorStatus, ChainLink, GuardAttemptRecord, ManagedSettingsPaths, PolicyChain, PolicyFile, PolicySnapshot, RemoteLink, SealMode, SystemIntegrationStatus } from './system.js';
 import type { CryptoStatus } from './crypto.js';
-import type { BrowserBlock, BrowserBridgeStatus } from './browser.js';
+import type { BrowserBlock, BrowserBridgeStatus, BrowserExtensionUpdate } from './browser.js';
 import type { UpdatePackaging, UpdateStatus } from './updates.js';
 import type { SandboxRunRequest, SandboxRunResult } from './sandbox.js';
 
@@ -221,6 +221,8 @@ export interface IpcApi {
   senses: {
     /** Current presence snapshot as the host sees it (for the settings/debug view). */
     snapshot(): Promise<PresenceSnapshot>;
+    /** The characters' own calendars (`sdk.calendar.create`), with the URL and file to subscribe to. */
+    ownCalendars(): Promise<OwnCalendarInfo[]>;
   };
   sessions: {
     list(): Promise<Session[]>;
@@ -422,6 +424,8 @@ export interface IpcApi {
     trust(id: string): Promise<BrowserBridgeStatus>;
     /** Forget an extension id; its live connection, if any, is closed. */
     untrust(id: string): Promise<BrowserBridgeStatus>;
+    /** Have the connected extension update itself from the app's update URL now (it reloads onto the new version). */
+    updateExtension(): Promise<BrowserExtensionUpdate>;
     /** Write the Chromium policy (force-install + port) through the installer with pkexec (Linux). */
     installPolicy(): Promise<{ ok: boolean; output: string }>;
     /** Remove the policy files written by `installPolicy` (pkexec). */

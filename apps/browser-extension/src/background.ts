@@ -166,6 +166,12 @@ chrome.runtime.onInstalled.addListener(() => {
   void ops.purgeExpired().catch(() => undefined);
   void connect();
 });
+// A newer version is downloaded (the browser's own check, or `extension.update` from the app):
+// move onto it now rather than whenever the worker next sleeps. The new worker reconnects.
+chrome.runtime.onUpdateAvailable.addListener(() => {
+  disconnect('updating');
+  chrome.runtime.reload();
+});
 chrome.runtime.onStartup.addListener(() => {
   void ops.purgeExpired().catch(() => undefined);
   void connect();

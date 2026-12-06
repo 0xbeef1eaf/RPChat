@@ -1,5 +1,6 @@
 import type { RunLimits } from './action.js';
 import type { ProviderConfig } from './llm.js';
+import type { BrowserFetchOrigin } from './browser.js';
 import { DEFAULT_MEMORY_SETTINGS, type MemorySettings } from './memory.js';
 
 /**
@@ -342,6 +343,11 @@ export interface AppSettings {
     homePage: string;
     /** Extra managed-policy directories the installer writes the per-user `rpchat-<user>.json` into (Chromium forks not in the built-in list). */
     extraPolicyDirs: string[];
+    /**
+     * Sites each pack may read in the background with the user's browser sign-in
+     * (`sdk.browser.fetchAs`). Added when the user says yes to the first request; removed in Settings → Browser.
+     */
+    fetchOrigins?: BrowserFetchOrigin[];
   };
   messaging: {
     channels: MessagingChannel[];
@@ -442,7 +448,7 @@ export const DEFAULT_SETTINGS: Omit<AppSettings, 'runLimits'> & { runLimits?: Ru
   senses: { includeInPrompt: true, pollMs: 5000, idleThresholdMs: 120_000, appIdleThresholdMs: 300_000, calendarSources: [], watchDirs: [], liveSnapshotAutoRefresh: false },
   web: { allowlist: [], maxBytes: 512 * 1024 },
   desktop: { launchAllowlist: [] },
-  browser: { bridgePort: 47821, trustedExtensionIds: [], allowBlocking: true, allowEval: true, allowHistory: true, autoLaunch: true, homePage: '', extraPolicyDirs: [] },
+  browser: { bridgePort: 47821, trustedExtensionIds: [], allowBlocking: true, allowEval: true, allowHistory: true, autoLaunch: true, homePage: '', extraPolicyDirs: [], fetchOrigins: [] },
   messaging: { channels: [] },
   permissions: { functionAllow: {} },
   maxInputLockMs: 5 * 60_000,

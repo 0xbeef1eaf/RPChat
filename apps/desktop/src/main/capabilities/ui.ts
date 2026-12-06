@@ -176,6 +176,11 @@ export class UiHandler implements CapabilityHandler {
     this.actionNotifier?.dispose();
   }
 
+  /** A host-side yes/no question in the character's name (the same prompt as `sdk.ui.confirm`). */
+  async confirmFor(question: string, context: ActionContext): Promise<boolean> {
+    return (await this.ask({ kind: 'confirm', question: question.slice(0, 1000) }, context)) === true;
+  }
+
   /**
    * Ask for a secret in a masked field (`sdk.secrets.request`). The answer goes back to the host
    * caller only — never to the character's code. `null` when dismissed or left empty.

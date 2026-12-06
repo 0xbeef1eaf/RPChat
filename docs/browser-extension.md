@@ -50,7 +50,8 @@ Vivaldi, Opera. Firefox is not supported (different extension platform).
 - Ops: `tabs.list/open/activate/close/navigate/back/forward/reload`,
   `page.read/query/click/type/scroll/screenshot/find`, and (2.1) `page.imageEffect`,
   `page.clearImageEffects`, `page.eval`, `rules.block/unblock/list/clear`, `home.set/get`,
-  `bookmarks.list/search/add/remove`, `history.search/visits/recent`. Page ops inject a
+  `bookmarks.list/search/add/remove`, `history.search/visits/recent`, and (extension 0.4.0)
+  `net.fetch` (see "Reading a site without a tab" below). Page ops inject a
   self-contained function with `chrome.scripting.executeScript` for that one call; there are no
   persistent content scripts. Internal pages (`chrome://…`, the Web Store) are listed without URL
   or title and can never be read or scripted.
@@ -211,6 +212,31 @@ is something the page claims — fine for "the user finished the quiz", not for 
 must not be spoofed. An older extension ignores `nonce` (no `window.__rpchat`); an older app sends
 none (the extension defines nothing extra).
 
+### Reading a site without a tab
+
+`sdk.browser.fetchAs(origin, path?, { accept?, maxBytes? })` (2.5, extension 0.4.0) reads a page of
+a site the user is signed in to, with no tab open. The extension's service worker makes a `GET`
+with `credentials: 'include'`, so the browser sends its own cookies for that site (the
+`<all_urls>` host permission lets them through). It returns `{ status, contentType, body, url,
+truncated }`; the body is text, capped at `maxBytes` (default 256 KiB, max 1 MiB).
+
+- Only `GET`. The only header a pack can set is `Accept`. No cookies or other headers can be added.
+- `origin` is a site (`https://example.com`; a bare host means https), and `path` starts with `/`
+  and stays on it. Loopback hosts are refused. The web allowlist applies as for every other URL.
+- **The user approves each site per pack.** The first call for a site shows a yes/no question in
+  the character's name. A yes is kept in `settings.browser.fetchOrigins` (`{ packId, origin,
+  approvedAt }`) and listed under Settings → Browser → **Sites read with your sign-in**, where
+  **Remove** takes it back. A no fails the call with `PERMISSION_DENIED` and is not asked again
+  until rpchat restarts. Calls that arrive together share one question.
+- **Wildcards.** In the same list the user can add sites ahead of time, for one pack or for every
+  pack (`packId: "*"`), and use patterns: `*.example.com` covers every subdomain of example.com
+  (not example.com itself, as in the web allowlist). Patterns are normalised by
+  `normaliseFetchPattern` (`@rp/shared`): no paths, no bare `*`, no `*.com`, nothing on this
+  computer. A pack never asks for a pattern; its question is always about the one site it reads.
+- When the site redirects to another site (a sign-in page, usually), the body is withheld:
+  `body` is empty and `redirectedTo` names the other site.
+- An extension older than 0.4.0 has no `net.fetch`; the call fails with a message saying so.
+
 ### History
 
 `sdk.browser.history({ text?, since?, until?, limit? })` (`since`/`until`: ISO date-time or a
@@ -320,6 +346,17 @@ and the extension connects. The app must be running for the download to succeed;
 started while rpchat is closed retries later. `chrome://policy` shows the policy and any
 error; `chrome://extensions` shows the extension as "Installed by your administrator".
 
+**Updating right away (0.4.0 and later).** The app does not wait for the browser's own check.
+When an extension connects with an older version than the one the app serves, the bridge sends
+it `extension.update`; the extension calls `chrome.runtime.requestUpdateCheck()`, the browser
+fetches the new CRX from the update URL, and `runtime.onUpdateAvailable` makes the service worker
+reload onto it at once (it reconnects a few seconds later). Settings → Browser shows the
+connected and bundled versions and has an *Update now* button that does the same by hand.
+`IpcApi.browser.updateExtension()` reports `current`, `update_available`, `no_update`,
+`throttled` (the browser checked moments ago and will retry on its own), `unsupported` (a copy
+from before 0.4.0, which has no `extension.update`: it still updates on the browser's schedule,
+or by hand from `chrome://extensions`), `not-connected` or `failed`.
+
 The file says nothing else — in particular no home page: that is a character's to set through
 `sdk.browser.setHomePage`, which the extension applies as its new-tab override.
 
@@ -416,7 +453,9 @@ Can (unless you switched `browser`, or the single function named, off under Sett
 - (2.1) block pages for a while — or (2.2) allow only a few —, restyle or swap a page's pictures, set the home page, list,
   search, add and remove bookmarks, read the history, and run a script in a page — each
   described above, and each of blocking, scripting and history switchable off in Settings →
-  Browser.
+  Browser;
+- (2.5) read pages of a site with your sign-in, without a tab (`fetchAs`), once you allowed that
+  site for its pack.
 
 Cannot:
 
@@ -428,6 +467,8 @@ Cannot:
 - run JavaScript in pages while `Run JavaScript in pages` is off in Settings → Browser (with it
   on, `eval` is a *dangerous* method: audited, and refused by the page's CSP in the main world);
   every other page op only injects the fixed, self-contained helpers with the arguments above;
+- read a site with your sign-in (`fetchAs`) that you did not allow for its pack, send anything
+  but a `GET`, or set cookies or headers other than `Accept`;
 - block the app's own pages, `localhost` or browser pages, block for longer than the cap in
   Settings → Browser, or block anything while blocking is switched off;
 - reach the extension when it is not installed, refused, or does not connect within 20 s of

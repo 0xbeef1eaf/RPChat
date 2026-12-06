@@ -17,7 +17,9 @@ import { hasExecutable, spawnCapture } from './commands.js';
 import { AvatarHandler } from './capabilities/avatar.js';
 import { AVATAR_STATE_FILENAME, AvatarFileStore } from './capabilities/avatar-store.js';
 import { BrowserHandler } from './capabilities/browser.js';
+import { isFetchOriginApproved, parseFetchOrigins, withFetchOrigin } from './capabilities/browser-fetch.js';
 import { CalendarHandler } from './capabilities/calendar.js';
+import { OWN_CALENDAR_ROUTE, OwnCalendarStore, ownCalendarUrl, tokenFromCalendarPath } from './capabilities/own-calendar.js';
 import { DesktopHandler } from './capabilities/desktop.js';
 import { FilesHandler, HomeAssetRoots, characterHomeDir } from './capabilities/files.js';
 import { CryptoHandler, CryptoService } from './capabilities/crypto.js';
@@ -118,6 +120,10 @@ export interface AppServices {
   uiPrompts: PendingPrompts<UiPromptAnswer>;
   /** `sdk.secrets` / `sdk.oauth` values; cleared per character on a reset and per pack on uninstall. */
   secrets: SecretStore;
+  /** The characters' own calendars (`sdk.calendar.create`); emptied on a reset, removed on uninstall. */
+  ownCalendars: OwnCalendarStore;
+  /** The http URL the loopback server serves an own calendar at. */
+  ownCalendarUrl(token: string): string;
   /** Replies from the user's phone in each character's own Telegram thread (telegram-inbox.ts). */
   telegram: TelegramInbox;
   /** The characters' own tray menu items (`sdk.ui.tray.setMenu`); cleared like `secrets`. */
@@ -534,7 +540,28 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     oauth: { authorization: (owner, id) => oauth!.authorization(owner, id) },
   });
   oauth = new OAuthHandler({ store: secretStore, openExternal: (url) => shell.openExternal(url), assertAllowed: (url) => web.assertAllowed(url), logger });
-  const calendar = new CalendarHandler({ sources: async () => (await settingsOf()).senses.calendarSources, logger });
+  // A character's own calendar: files in userData/calendars, served read-only for subscribing.
+  const ownCalendars = new OwnCalendarStore({ dir: path.join(opts.userData, 'calendars') });
+  loopback.route(OWN_CALENDAR_ROUTE, async (req, res, url) => {
+    const token = tokenFromCalendarPath(url.pathname);
+    const ics = token && (req.method === 'GET' || req.method === 'HEAD') ? await ownCalendars.icsForToken(token) : undefined;
+    if (!ics) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('Not found');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Length': String(Buffer.byteLength(ics, 'utf8')), 'Cache-Control': 'no-cache' });
+    res.end(req.method === 'HEAD' ? undefined : ics);
+  });
+  const calendar = new CalendarHandler({
+    sources: async () => (await settingsOf()).senses.calendarSources,
+    logger,
+    own: {
+      store: ownCalendars,
+      characterName: (context) => characterOf(context.packId, context.characterId).name,
+      feedUrl: (token) => ownCalendarUrl(loopback.listeningPort, token),
+    },
+  });
 
   const mock = isMockLlm(env);
   const providerFactory: ProviderFactory = mock ? mockProviderFactory() : createProvider;
@@ -615,6 +642,15 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
         assetUrl: (packId, asset) => loopback.rewriteAssetUrl(assetUrl(packId, asset)),
         startUrl: () => startUrlFor(loopback.listeningPort),
         emit,
+        fetchOrigins: {
+          approved: async (packId, origin) => isFetchOriginApproved(parseFetchOrigins((await settingsOf()).browser.fetchOrigins), packId, origin),
+          approve: async (packId, origin) => {
+            const current = (await settingsOf()).browser;
+            await engine.settings.update({ browser: { ...current, fetchOrigins: withFetchOrigin(parseFetchOrigins(current.fetchOrigins), packId, origin, new Date()) } });
+          },
+        },
+        confirm: (question, context) => ui.confirmFor(question, context),
+        packName: (context) => characterOf(context.packId, context.characterId).packName,
       }),
       input,
       new PresenceHandler(senses.provider),
@@ -902,6 +938,8 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     permissionPrompts,
     uiPrompts,
     secrets: secretStore,
+    ownCalendars,
+    ownCalendarUrl: (token) => ownCalendarUrl(loopback.listeningPort, token),
     telegram,
     trayMenu,
     telegramChats: (token) => telegramChatsWithInbox(token, telegram, fetchTelegramChats),
