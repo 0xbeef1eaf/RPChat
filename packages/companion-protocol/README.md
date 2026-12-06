@@ -116,7 +116,7 @@ Every frame has:
 | `hello` | phone → desktop | no | `deviceId`, `name`, `platform`, `appVersion`, `protocol`, `abilities`, `battery?`, `network?`, `push?: { kind: 'apns' \| 'fcm', token, sandbox? }` |
 | `welcome` | desktop → phone | no | `name`, `protocol`, `characters[{ ref, name, avatar? }]`, `serverTime` |
 | `sync.request` | phone → desktop | no | `requestId`, `cursor` (null = everything), `sessionId?`, `limit?` |
-| `sync.batch` | desktop → phone | no | `requestId` (null = unasked), `sessions`, `messages`, `removedMessageIds?`, `cursor`, `more` |
+| `sync.batch` | desktop → phone | no | `requestId` (null = unasked), `sessions`, `messages`, `removedMessageIds?`, `removedSessionIds?`, `cursor`, `more` |
 | `stream.delta` | desktop → phone | no | `sessionId`, `messageId`, `delta` |
 | `send` | phone → desktop | **yes** | `sessionId`, `clientMessageId`, `text` |
 | `call` | desktop → phone | no | `id`, `ability`, `method`, `args`, `timeoutMs?` |
@@ -128,6 +128,12 @@ Every frame has:
 | `blob.chunk` | desktop → phone | no | `id`, `offset`, `total`, `mime?`, `data` (base64), `last`, `error?` |
 | `ping` / `pong` | both | no | `time` (pong echoes the ping's) |
 | `bye` | both | no | `reason`, `message?` |
+
+A session in `sync.batch` has `id`, `characterRef`, `title`, `createdAt`, `updatedAt`, `messageCount`,
+`lastMessagePreview?`, and on a character's chat thread (`sdk.chat.threads`) also `parentId` (the
+main session) and `thread: { id, title, icon?, archived?, muted? }`. Show threads under their main
+session, and hide archived ones from the list. `removedSessionIds` lists threads deleted on the
+desktop: drop them and their messages. A thread's standing note and function list stay on the desktop.
 
 A message in `sync.batch` has the visible fields of the desktop's `ChatMessage`: `id`, `sessionId`,
 `role`, `content`, `createdAt`, `kind?`, `origin?`, `turnId?`, `via?`, `sentVia?`,
@@ -316,7 +322,7 @@ A `fence` is `{ id, center: "home" | "here" | { lat, lon }, radiusM, on, dwellMs
 
 | `event` | What the desktop does |
 |---|---|
-| `button` | Raises `message-button` `{ characterRef, channel: <device name>, kind: "companion", id: buttonId, label: buttonId, messageId }` for the message's character. |
+| `button` | Raises `message-button` `{ characterRef, channel: <device name>, kind: "companion", id: buttonId, label, messageId, threadId }` for the message's character. `label` comes from the message's own buttons; a tap on a button the message does not have is dropped. `threadId` is the message's thread (null: the main conversation). |
 | `notify-action` | Raises `notify-action` `{ characterRef, id: actionId, label, notificationId, by: "phone", device }`. Unknown notification ids are dropped. |
 | `safe-stop` | Stops every toy and all media, hushes every character for 15 minutes, and raises `safe-stop` `{ by: "phone", at, source, device }` for every character. |
 | `presence` | Updates the device's presence, unless a newer one already arrived. |

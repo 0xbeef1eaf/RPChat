@@ -387,7 +387,7 @@ describe('ChatService turns', () => {
     pack.characters[0]!.behaviourSources.onUserMessage = 'await sdk.chat.emote("scripted: " + input.text); return { skipLlm: true };';
     t.runner.setHandler(async (request, runner) => {
       if (request.context.trigger.kind === 'behaviour' && request.context.trigger.hook === 'onUserMessage') {
-        expect(request.code.startsWith('const input = {"text":"ping"}; ')).toBe(true);
+        expect(request.code.startsWith('const input = {"text":"ping","threadId":null}; ')).toBe(true);
         await runner.call(request, 'chat', 'emote', 'scripted: ping');
         return { skipLlm: true };
       }

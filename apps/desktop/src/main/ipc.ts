@@ -28,6 +28,7 @@ import type {
 } from '@rp/shared';
 import { IPC_EVENT_CHANNELS, RpError, parseCharacterRef } from '@rp/shared';
 import type { Engine, Logger } from '@rp/core';
+import { chatButtonEvent } from './chat-buttons.js';
 import { resolveAssetUrl } from './asset-protocol.js';
 import { webcalUrl } from './capabilities/own-calendar.js';
 import { LAUNCHING_TEMPLATES, notConfigured } from './commands.js';
@@ -262,7 +263,7 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         // `requireCharacterSession` keeps the app inside a conversation, so the last one may not go.
         const { restrictions, managedBy } = await services.policy.current();
         if (restrictions.requireCharacterSession) {
-          const sessions = await engine.sessions.list();
+          const sessions = (await engine.sessions.list()).filter((x) => !x.parentId);
           if (sessions.length <= 1 && sessions.some((x) => x.id === id)) {
             throw new RpError('PERMISSION_DENIED', `The system policy${managedBy ? ` (managed by ${managedBy})` : ''} keeps a conversation open: the last session cannot be deleted`);
           }
@@ -276,6 +277,8 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         await services.toys.stopAll();
         return engine.chat.resetState(requireString(sessionId, 'sessionId'));
       },
+      setThreadMuted: (_e, sessionId, muted) => engine.threads.setMuted(requireString(sessionId, 'sessionId'), muted === true),
+      closeThread: (_e, sessionId) => engine.threads.close(requireString(sessionId, 'sessionId')),
     },
     chat: {
       send: (_e, sessionId, text) => {
@@ -286,6 +289,15 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
       abort: (_e, sessionId) => engine.chat.abort(requireString(sessionId, 'sessionId')),
       queued: async (_e, sessionId) => engine.chat.queued(requireString(sessionId, 'sessionId')),
       unqueue: (_e, sessionId, messageId) => engine.chat.unqueue(requireString(sessionId, 'sessionId'), requireString(messageId, 'messageId')),
+      tapButton: async (_e, sessionId, messageId, buttonId) => {
+        const id = requireString(sessionId, 'sessionId');
+        const session = await engine.sessions.require(id);
+        const message = (await engine.sessions.messages(id)).find((m) => m.id === requireString(messageId, 'messageId'));
+        const event = message ? chatButtonEvent(session, message, requireString(buttonId, 'buttonId'), { kind: 'chat', channel: 'app' }) : undefined;
+        if (!event) throw new RpError('NOT_FOUND', 'That button is no longer there', { sessionId: id, messageId, buttonId });
+        services.senses.activity.mark('button tapped');
+        engine.hostEvents.emit(event);
+      },
     },
     permissions: {
       respond: async (_e, requestId, decision: PermissionDecision) => {

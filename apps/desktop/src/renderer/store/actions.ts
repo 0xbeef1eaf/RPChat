@@ -339,6 +339,39 @@ export async function deleteSession(sessionId: SessionId): Promise<void> {
   }
 }
 
+/** A tap on a button under a chat message: the character gets `message-button` (`kind: 'chat'`). */
+export async function tapButton(sessionId: SessionId, messageId: string, buttonId: string): Promise<void> {
+  try {
+    await api().chat.tapButton(sessionId, messageId, buttonId);
+  } catch (err) {
+    reportError('Could not send that tap', err);
+  }
+}
+
+/** Mute or unmute a character's thread: no notifications for it. */
+export async function setThreadMuted(sessionId: SessionId, muted: boolean): Promise<void> {
+  try {
+    const session = await api().sessions.setThreadMuted(sessionId, muted);
+    update((s) => upsertSession(s, session));
+  } catch (err) {
+    reportError('Could not change the thread', err);
+  }
+}
+
+/** Close a character's thread: it is archived (the character can open it again). */
+export async function closeThread(sessionId: SessionId): Promise<void> {
+  try {
+    const session = await api().sessions.closeThread(sessionId);
+    update((s) => {
+      const next = upsertSession(s, session);
+      // Leave a closed thread for its main conversation.
+      return next.activeSessionId === sessionId && session.parentId ? { ...next, activeSessionId: session.parentId } : next;
+    });
+  } catch (err) {
+    reportError('Could not close the thread', err);
+  }
+}
+
 export async function deleteMessage(sessionId: SessionId, messageId: string): Promise<void> {
   try {
     await api().sessions.removeMessage(sessionId, messageId);

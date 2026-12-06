@@ -29,6 +29,13 @@ void main() {
       expect(n(msg('m'), visible: 's-1', fg: false), isNotNull);
     });
 
+    test('in a thread: its title follows the name, and a muted thread stays quiet', () {
+      MessageNotice? t(SessionThread thread) =>
+          noticeFor(msg('m'), characterName: 'Luna', visibleSessionId: null, appInForeground: false, initialSync: false, thread: thread);
+      expect(t(const SessionThread(id: 'p', title: 'Practice'))!.title, 'Luna · Practice');
+      expect(t(const SessionThread(id: 'p', title: 'Practice', muted: true)), isNull);
+    });
+
     test('not on the first full sync, and not for empty text', () {
       expect(n(msg('m'), initial: true), isNull);
       expect(n(msg('m', content: '   ')), isNull);

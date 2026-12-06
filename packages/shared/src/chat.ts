@@ -38,6 +38,11 @@ export interface ChatMessage {
    * `replyTo`, or the answer to a message from the phone), so the app need not announce it again.
    */
   sentVia?: MessageVia;
+  /**
+   * Buttons under an assistant message (`sdk.chat.say(text, { buttons })`). A tap in the app or on
+   * the companion phone raises `message-button` with `kind: 'chat'` or `'companion'`.
+   */
+  buttons?: ChatButton[];
   /** Provider usage for the turn that produced this message. */
   usage?: { inputTokens: number; outputTokens: number };
   error?: SerializedError;
@@ -73,10 +78,51 @@ export interface HistorySummary {
   updatedAt: string;
 }
 
+/** One button under a chat message (`ChatMessage.buttons`). */
+export interface ChatButton {
+  id: string;
+  label: string;
+}
+
+/**
+ * What makes a session a character's thread (`sdk.chat.threads`): a side conversation next to the
+ * main one, with its own transcript, history summary and session state. Character state, memories
+ * and the persona are shared with the main session.
+ */
+export interface SessionThread {
+  /** The id the character chose (`threads.create({ id })`), unique per character. */
+  id: string;
+  title: string;
+  /** A standing `<turn_note>` on every turn in the thread. */
+  note?: string;
+  /** The library functions the prompt lists in the thread (`<library>`); null lists everything. */
+  promptLibrary?: string[] | null;
+  /** Where replies in the thread go by default (`sdk.llm.wake` `replyTo`). */
+  replyTo?: ReplyTarget;
+  /** A short emoji or symbol shown next to the title. */
+  icon?: string;
+  /** Archived: hidden from the active list and receives no wakes, timers or events. */
+  archived?: boolean;
+  /** Muted by the user: no desktop or phone notifications for it. */
+  muted?: boolean;
+  /**
+   * Messaging topics opened for the thread, by channel name (a Telegram forum topic). The host keeps
+   * these; `chatId` is the chat the topic lives in, so a channel moved to another chat opens a new one.
+   */
+  topics?: Record<string, { chatId: string; topicId: number }>;
+}
+
+/** Most active (not archived) threads one character may have. */
+export const THREADS_MAX_ACTIVE = 8;
+
 export interface Session {
   id: SessionId;
   characterRef: CharacterRef;
   title: string;
+  /** Set on a thread: the character's main session. */
+  parentId?: SessionId;
+  /** Set on a thread (see `SessionThread`). */
+  thread?: SessionThread;
   createdAt: string;
   updatedAt: string;
   /** Optional user-written scenario prepended to the prompt. */
@@ -94,6 +140,9 @@ export const SELF_WAKE_PREFIX = '[self-wake] ';
 export interface CreateSessionInput {
   characterRef: CharacterRef;
   title?: string;
+  /** Create a thread under this main session (with `thread`); see `ThreadService`. */
+  parentId?: SessionId;
+  thread?: SessionThread;
   scenario?: string;
   providerId?: string;
   model?: string;
@@ -132,6 +181,10 @@ export interface MessageVia {
  */
 export type ChatEvent =
   | { type: 'turn-started'; sessionId: SessionId; turnId: string }
+  /** A thread was created or changed (title, note, archived, muted); `session` is the new record. */
+  | { type: 'session-updated'; sessionId: SessionId; session: Session }
+  /** A thread was deleted (with its messages). */
+  | { type: 'session-removed'; sessionId: SessionId }
   | { type: 'message-added'; sessionId: SessionId; message: ChatMessage }
   | { type: 'text-delta'; sessionId: SessionId; messageId: MessageId; delta: string }
   | { type: 'message-updated'; sessionId: SessionId; message: ChatMessage }

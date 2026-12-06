@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const uiModule: CapabilityModuleSpec = {
   id: 'ui',
-  version: '1.4.0',
+  version: '1.5.0',
   title: 'User interface',
   summary: 'OS notifications (with buttons), also on the paired phone; items in the tray menu; ask the user yes/no, multiple-choice or free-text questions; let them pick files or folders.',
   permission: 'pack',
@@ -32,6 +32,9 @@ interface UiApi {
    *   name and default avatar; a tap on an action raises 'notify-action' with by: "phone". A phone that
    *   is offline fails at once with CAPABILITY_FAILED, details { reason: "device-offline", lastSeen }:
    *   nothing is queued. Check sdk.presence.status().devices first when it matters.
+   *   threadId: which of your chat threads (sdk.chat.threads) it is about (null: the main conversation;
+   *   default: the conversation this code runs in). The thread's title is added to the title, and a
+   *   thread the user muted shows nothing (muted: true).
    * @returns notificationId: matches the 'notify-action' events of this notification; actions: whether
    *   its buttons are shown; device: the phone's name when sent there; hushed: true when nothing was
    *   shown because the user pressed Stop in the last 15 minutes.
@@ -40,7 +43,7 @@ interface UiApi {
    * @example const n = await sdk.ui.notify("Luna", "Stretch break?", { actions: [{ id: "done", label: "Done" }, { id: "snooze", label: "Snooze 30 min" }] });
    * @example await sdk.ui.notify("Luna", "Home yet?", { device: "phone", actions: [{ id: "yes", label: "Yes" }] });
    */
-  notify(title: string, body?: string, opts?: { urgency?: "low" | "normal" | "critical"; actions?: Array<{ id: string; label: string }>; device?: "desktop" | "phone" | string }): Promise<{ notificationId: string; actions: boolean; device?: string; hushed?: true }>;
+  notify(title: string, body?: string, opts?: { urgency?: "low" | "normal" | "critical"; actions?: Array<{ id: string; label: string }>; device?: "desktop" | "phone" | string; threadId?: string | null }): Promise<{ notificationId: string; actions: boolean; device?: string; hushed?: true; muted?: true }>;
   /**
    * Ask a yes/no question in a window of its own, in front of whatever the user is doing.
    * @param question The question to show.

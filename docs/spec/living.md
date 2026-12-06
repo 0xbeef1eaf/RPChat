@@ -482,6 +482,48 @@ that voice bugs must be reproduced under Electron, because the addon behaves dif
   `confirm` prompt); the answer is kept with the tokens. A revoke from Settings forgets it, so the
   next URL asks again.
 
+## Character threads (request 36, M4)
+
+A character can open side threads next to its main conversation (docs/spec/companion.md §8).
+
+- **A thread is a session** with `parentId` (the main session) and `thread` `{ id, title, note?,
+  promptLibrary?, replyTo?, icon?, archived?, muted?, topics? }`. It has its own transcript, history
+  summary and `sdk.state.session` values. `sdk.state`, memories and the persona are shared.
+- **`sdk.chat.threads`** (chat 1.1.0): `create({ id, title, note?, promptLibrary?, replyTo?, icon? })` →
+  `{ threadId, created }` (an existing id is updated and brought back from the archive); `list()`;
+  `current()`; `rename(id, title)`; `archive(id)`; `delete(id)`; `summary(id)` (the thread's history
+  summary text, or null). At most 8 active threads per character (`THREADS_MAX_ACTIVE`); archived ones
+  do not count.
+- **Prompting.** The thread's `note` is the first `<turn_note>` of every turn in it, and its
+  `promptLibrary` the `<library>` listing unless the turn or the session chose one
+  (`threadExtras`, `promptLibraryFor`). Its `replyTo` applies when a turn asks for none.
+- **Routing.** `onUserMessage` input has `threadId` (null in the main session). `sdk.llm.wake` (llm 1.4.0),
+  `sdk.messaging.notify` (messaging 1.2.0) and `sdk.ui.notify` (ui 1.5.0) take `{ threadId }`
+  (undefined: the calling session; null: the main one). `ReplyChannel.channelFor(ref, threadId?)` and
+  `deliver(ref, texts, via, threadId?)` carry it.
+- **Archived threads** receive no wakes: `llm.wake` refuses them, and timers, wakes and event
+  subscriptions in them are dropped when they fire. `onEvent` behaviours run in the main session.
+- **Muted threads** (the user's switch): `ui.notify` returns `{ muted: true }`, `messaging.notify`
+  returns `{ ok: false, muted: true }`, replies stay in the app, and neither the desktop nor the phone
+  notifies.
+- **Telegram.** In a forum supergroup each thread gets a topic (`createForumTopic`, then
+  `message_thread_id`), stored in `thread.topics[<channel>]`. A message in that topic goes into the
+  thread and its answer back to the topic. Without topics, thread messages start with `[Title] `, and a
+  reply to such a message goes into that thread. `message-received` and `message-button` carry
+  `threadId` when a thread is involved.
+- **The app** shows threads under their main session, with mute and close (close archives). Chat
+  events `session-updated` and `session-removed` keep the list current.
+- **The phone** gets `parentId` and `thread: { id, title, icon?, archived?, muted? }` on the protocol
+  `Session`, and `removedSessionIds` on `sync.batch`. The note, function list and topics stay on the desktop.
+
+## Chat message buttons
+
+`sdk.chat.say(text, { buttons?, threadId? })` → `{ messageId, threadId }` posts an assistant message
+from code, with up to 8 buttons (`ChatMessage.buttons`, the same limits as `sdk.messaging` buttons). The
+chat view and the phone show them under the message. A tap raises `message-button`
+`{ characterRef, channel, kind: 'chat' | 'companion', id, label, messageId, threadId }` (`channel` is
+`app` or the phone's name); no model turn runs, and the buttons stay.
+
 ## Phone companion (M1)
 
 The phone app talks to the desktop's `CompanionGateway` (docs/spec/companion.md). What packs see:
@@ -500,7 +542,7 @@ The phone app talks to the desktop's `CompanionGateway` (docs/spec/companion.md)
 - **Messages from the phone** go through `chat.send(session, text, { via: { kind: 'companion', channel: <device name> } })`,
   so `onUserMessage` sees `source.kind === 'companion'`. `message-received` is raised first, with
   `kind: 'companion'` and `photos: []`. A tap on a button under a message raises `message-button` with
-  `kind: 'companion'` (the label is the button id: chat messages do not keep their buttons yet).
+  `kind: 'companion'`. The label comes from the message's own buttons (`ChatMessage.buttons`).
 - **Routing.** `replyTo: "auto"` counts a chat open on a phone as seen. `"messaging"` and `"auto"` send the
   reply to a connected phone (or one that dropped off in the last 2 minutes) before Telegram.
 - **`sdk.todo`** (todo 1.0.0) shows on the phone too: a To-do tab, a set timer for steps and due

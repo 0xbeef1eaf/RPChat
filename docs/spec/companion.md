@@ -190,8 +190,8 @@ This is the main pay-off of round 2's `ReplyChannel` (`packages/core/src/service
 
 ### 5.3 Cards
 
-Buttons under a message (`sdk.messaging.notify(text, { buttons })`, round 2 #146) render as native
-buttons in the companion chat and as notification actions. A tap raises the same `message-button`
+Buttons under a chat message (`sdk.chat.say(text, { buttons })`, kept as `ChatMessage.buttons`) render as
+native buttons in the companion chat. `sdk.messaging.notify(text, { buttons })` buttons go to Telegram. A tap raises the same `message-button`
 event with `kind: 'companion'`. Packs that handle Telegram taps already handle these.
 
 ## 6. Phone abilities
@@ -344,29 +344,35 @@ displays it.
 - **Edits on the phone** (a dragged block, "someone's home tonight") come back as `calendar-edit` `{
   kind: 'block' | 'override', id?, change }` events. The pack applies them and re-sends the week.
 
-## 8. Threads (request 36)
+## 8. Threads (request 36) — built (M4)
 
-Desktop work, independent of the phone, which then shows threads natively.
+Built on the desktop and the phone. Details for pack authors: `docs/spec/living.md`, "Character threads".
 
-- **A thread is a session.** It gets `Session.parentId` (the character's main session) and
-  `Session.thread` `{ id, title, note?, promptLibrary?, icon?, archived? }`.
-  - Shared with the main session: character state, memories and persona (all per character already).
+- **A thread is a session.** It has `Session.parentId` (the character's main session) and
+  `Session.thread` `{ id, title, note?, promptLibrary?, replyTo?, icon?, archived?, muted?, topics? }`.
+  - Shared with the main session: character state, memories and persona.
   - Its own: transcript, history summary and session state.
-- **The API:** `sdk.chat.threads.create/list/rename/archive/delete`, plus `summary(id)` (the thread's
-  history summary, for the main conversation). There is a cap per character (8 active).
-- **Prompting:** a thread's `note` becomes a standing `<turn_note>`, using the round-2 `TurnExtras`
-  path, and its `promptLibrary` the `<library>` listing. Both are applied to every turn in it.
+- **The API:** `sdk.chat.threads.create/list/current/rename/archive/delete`, plus `summary(id)`. At most 8
+  active threads per character. Creating an existing id updates it and brings it back from the archive.
+- **Prompting:** the thread's `note` is a standing `<turn_note>` and its `promptLibrary` the `<library>`
+  listing, on every turn in it (the round-2 `TurnExtras` path).
 - **Routing:**
-  - `onUserMessage` input gets `threadId`.
-  - Wakes, `messaging.notify` and `ui.notify` take `{ threadId }`.
-  - `ReplyChannel.channelFor(ref, threadId)` picks the thread's channel.
-  - Telegram maps a thread to a forum topic when the user's channel is a forum group (`message_thread_id`), else
-    labelled messages in the main chat.
-- **Code that assumes one session per character, to change:**
-  - `SessionService.forCharacter` → main session only;
-  - the Telegram inbox's `sessionFor` → by topic;
-  - the session list in the renderer → threads under their parent;
-  - memory consolidation → per session, already fine.
+  - `onUserMessage` input has `threadId` (null in the main session).
+  - `sdk.llm.wake`, `sdk.messaging.notify` and `sdk.ui.notify` take `{ threadId }`.
+  - `ReplyChannel.channelFor(ref, threadId)` and `deliver(..., threadId)` carry the thread.
+  - Telegram: in a forum supergroup each thread gets its own topic (`createForumTopic`, stored on the
+    thread). A message in the topic goes into the thread. Elsewhere, thread messages start with
+    `[Title]`, and a reply to one goes into that thread.
+- **Limits:** archived threads get no wakes, timers or events. The user can mute a thread (no
+  notifications, replies stay in the app) or close it (it is archived).
+- **One session per character, fixed:** `SessionService.forCharacter` returns the main session; the
+  Telegram inbox routes by topic or label; the app lists threads under their parent; `onEvent` and
+  routine wakes use the main session.
+- **On the phone:** a thread list under each conversation. The protocol `Session` has `parentId` and
+  `thread: { id, title, icon?, archived?, muted? }`, and `sync.batch` has `removedSessionIds`.
+- **Chat buttons:** `sdk.chat.say(text, { buttons })` keeps buttons on the message (`ChatMessage.buttons`).
+  The app and the phone show them; a tap raises `message-button` with `kind: 'chat'` or `'companion'`
+  and the button's real label.
 
 ## 9. Building it
 
@@ -487,8 +493,8 @@ Answered by the Velvet pack (2026-12-06) and folded in above:
 - **Stop**: `safe-stop` stops toys and media, raises `safe-stop` for every character and starts the
   15-minute hush in core (`HushService`).
 
-Not in M1 yet: voice messages and photos from the phone, buttons kept on chat
-messages (a phone `button` tap uses the button id as its label), and the other abilities of §6.
+Not in M1 yet: voice messages and photos from the phone, and the other abilities of §6. Push (APNs/FCM)
+came with the iOS work (§4); buttons kept on chat messages came with threads (§8).
 
 
 ## What `sdk.todo` built (§7.1)

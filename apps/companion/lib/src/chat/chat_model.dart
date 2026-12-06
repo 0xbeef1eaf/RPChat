@@ -75,9 +75,16 @@ class ChatModel extends ChangeNotifier {
 
   Session? session(String id) => _sessions[id];
 
-  /// A character's sessions, newest first.
+  /// A character's main sessions, newest first. Its threads hang under one of these ([threadsOf]).
   List<Session> sessionsOf(String ref) =>
-      _sessions.values.where((s) => s.characterRef == ref).toList()..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      _sessions.values.where((s) => s.characterRef == ref && s.parentId == null).toList()..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+
+  /// The threads (`sdk.chat.threads`) under a main session, oldest first. Archived ones are left
+  /// out unless [archived] is true.
+  List<Session> threadsOf(String sessionId, {bool archived = false}) => _sessions.values
+      .where((s) => s.parentId == sessionId && s.thread != null && (archived || s.thread!.archived != true))
+      .toList()
+    ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
 
   /// Every character the desktop sent, plus any that only appear through a session.
   List<String> get characterRefs {
@@ -163,6 +170,13 @@ class ChatModel extends ChangeNotifier {
     final fresh = <Message>[];
     for (final s in b.sessions) {
       _sessions[s.id] = s;
+    }
+    // Threads deleted on the desktop go, with their messages.
+    for (final id in b.removedSessionIds ?? const <String>[]) {
+      _sessions.remove(id);
+      _messages.remove(id);
+      _pending.removeWhere((p) => p.sessionId == id);
+      await _store.delete(_msgDoc(id));
     }
     final removed = b.removedMessageIds?.toSet() ?? const <String>{};
     if (removed.isNotEmpty) {
