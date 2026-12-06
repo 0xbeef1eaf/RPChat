@@ -68,7 +68,7 @@ A new main-process service next to the browser bridge and the callback server, i
 
 ### 2.2 Phone: `apps/companion`
 
-A React Native app (see §9 for the framework choice). Its screens are Chats, To-do and Calendar,
+A Flutter app (§9.1). Its screens are Chats, To-do and Calendar,
 plus an always-reachable **Stop** button. Further parts:
 
 - a background part (an Android foreground service; on iOS, push plus background fetch);
@@ -150,8 +150,8 @@ counters as nonces. Consequences:
 
 ### 5.1 Same conversations
 
-A paired phone sees every session of the characters the user allowed for it. A Settings toggle per
-character defaults to all.
+A paired phone sees every session of every character: all of them are available on the phone,
+with no per-character opt-in (user decision, 2026-12-06).
 
 - **Sync** is incremental by message id with an `updatedAt` cursor. It carries the visible fields of
   `ChatMessage` (content, role, kind, origin, createdAt, turnId, `via` / `sentVia`, error). Actions
@@ -261,9 +261,13 @@ camera at another screen. `sdk.vision.meta()` reports the signed fields for such
 
 - **A neutral app.** Icon and name are neutral (user-chosen from a few), with an app PIN or
   biometric lock.
-- **Lock-screen text** defaults to "New message", with no character name. A character may set its
-  own neutral `lockScreenTitle` (in `character.json`), and the user can override it per character
-  in Settings → Companion. Full text only appears once the phone is unlocked.
+- **The lock screen** (user decision, 2026-12-06):
+  - **No app-wide default text.** A notification on the lock screen shows the character's **default
+    avatar** as its icon, with the character's `lockScreenTitle` when the pack sets one (in
+    `character.json`), else the character's name.
+  - The user can override the title per character in Settings → Companion.
+  - The message text appears only once the phone is unlocked (Android's public notification
+    version; on iOS, "show previews when unlocked").
 - **The Stop button** is always one tap away (in the app, its notification and a quick tile). It
   stops toys, audio, vibration and overlays on the phone at once.
   - **Always delivered.** It raises `safe-stop` `{ by: 'phone', at }` for every character on the
@@ -353,23 +357,35 @@ Desktop work, independent of the phone, which then shows threads natively.
 
 ## 9. Building it
 
-### 9.1 Framework (user's choice)
+### 9.1 Framework: Flutter (user decision, 2026-12-06)
 
-| | React Native (bare + native modules) | Kotlin (Android native) |
-|---|---|---|
-| Code sharing | protocol and message types straight from `@rp/shared`, the chat/markdown rendering logic, tests in vitest | none: types duplicated in Kotlin |
-| iOS later | same codebase | a second app (Swift) |
-| Foreground service, Bluetooth, geofences, wallpaper | through native modules (small Kotlin/Swift pieces) | first-class |
-| Build in this monorepo's CI | Node + Gradle | Gradle only |
-
-**Recommendation: React Native**, with a handful of small native modules (foreground service,
-geofences, wallpaper, overlays). The shared TypeScript types are what keep the phone and the
-desktop from drifting, and iOS stays one codebase.
+- **Language:** Flutter (Dart), Android first. iOS comes later from the same codebase.
+- **Packages:** maintained plugins cover what the abilities need, with small Kotlin/Swift platform
+  channels where none fits (wallpaper, overlays, Do Not Disturb):
+  - Bluetooth: `flutter_blue_plus`;
+  - a foreground service and background work: `flutter_foreground_task`, `workmanager`;
+  - geofences;
+  - the camera: `camera`;
+  - local notifications with actions: `flutter_local_notifications`;
+  - secure storage: `flutter_secure_storage`;
+  - X25519 and ChaCha20-Poly1305: `cryptography`.
+- **Keeping the two sides in step.** Dart cannot import the desktop's TypeScript types. The protocol
+  is defined once as JSON Schema in `packages/companion-protocol/schema/`. TypeScript types (for the
+  desktop) and Dart classes (for the app) are generated from it, and CI fails when either is stale.
+- **The Noise channel.** It is implemented on both sides from the same primitives and checked
+  against the published Noise test vectors, so the two implementations cannot drift.
 
 ### 9.2 Distribution
 
-- **Android:** CI builds an APK. The user signs it with their own key (a documented one-time
-  step) and sideloads it, or installs it through Obtainium / F-Droid-style self-hosting.
+- **Android:** CI builds a release APK signed with the repo's companion key. The user sideloads
+  it, or installs it through Obtainium, which follows the GitHub releases.
+  - **The key** is held in GitHub Actions secrets:
+    - `COMPANION_KEYSTORE_BASE64`: a PKCS12 keystore, base64;
+    - `COMPANION_KEYSTORE_PASSWORD` and `COMPANION_KEY_PASSWORD`;
+    - `COMPANION_KEY_ALIAS` (`rpchat-companion`).
+  - **Why it matters:** the same key must sign every release, or Android refuses to install the
+    update over the old app. Pull requests from forks get no secrets and build an unsigned debug
+    APK instead.
 - **iOS:** the user's own Apple developer account, through TestFlight or direct install. APNs uses
   that account's key.
 - **Stores:** rules on adult and toy-control content make store listing unlikely; not planned.
@@ -395,8 +411,8 @@ modules gain `device` options.
 
 ### 9.4 Testing
 
-- **Protocol and crypto:** unit tests on both sides, plus a cross-implementation test in which the
-  desktop gateway talks to the companion's TypeScript protocol layer under Node.
+- **Protocol and crypto:** unit tests on both sides against shared fixtures, frames and Noise
+  handshakes, in `packages/companion-protocol/fixtures/`. Each side must decode the other's output.
 - **Gateway:** tests against a fake phone over a real socket. These cover pairing, revocation,
   outbox replay and offline calls.
 - **Phone abilities:** native modules behind interfaces with fakes; the device tests are manual
@@ -414,12 +430,13 @@ modules gain `device` options.
 - **Callback URLs:** the user's public base URL for callbacks (#150). The same tunnel serves the
   gateway when there is no tailnet.
 
-## 11. Open questions
+## 11. Decisions
 
-- **Framework:** React Native (recommended) or Kotlin. This one is the user's to decide.
-- **Characters per phone:** all characters on one phone by default, or opt-in per character?
-- **Lock screen:** the Velvet pack recommends "New message" by default, with a per-character
-  `lockScreenTitle`. The user has the final say.
+The user decided (2026-12-06):
+- the framework is Flutter (§9.1);
+- every character is available on the phone (§5.1);
+- the lock screen has no default text and uses the character's default avatar (§6.4);
+- release builds are signed with a key kept in GitHub secrets (§9.2).
 
 Answered by the Velvet pack (2026-12-06) and folded in above:
 - geofence `"here"` and `distanceFrom` (§6.1, §6.3);
