@@ -1,20 +1,26 @@
 import { useCallback, useEffect, useState } from 'react';
-import { DEFAULT_TOYS_SETTINGS, TOYS_MAX_DURATION_MAX_MS, TOYS_MAX_DURATION_MIN_MS, type AppSettings, type ToysStatus } from '@rp/shared';
+import { DEFAULT_TOYS_SETTINGS, TOYS_MAX_DURATION_MAX_MS, TOYS_MAX_DURATION_MIN_MS, migrateToysSettings, type AppSettings, type ToysSettings, type ToysStatus } from '@rp/shared';
 import { api, errorMessage } from '../../api';
 import { toast } from '../../store/actions';
+import { connectionPatch, pairPatch, serverUrlProblem, statusLine, toyRows } from '../../lib/toys';
 
 interface ToysSectionProps {
   settings: AppSettings;
   onPatch: (patch: Partial<AppSettings>) => Promise<boolean>;
 }
 
-/** Settings → Toys: `sdk.toys` through Intiface, the user's caps, and the global stop. */
+/**
+ * Settings → Toys: `sdk.toys` through the built-in Bluetooth engine (pair toys here) or, under
+ * Advanced, an external Intiface server; the user's caps; and the global stop.
+ */
 export function ToysSection({ settings, onPatch }: ToysSectionProps) {
-  const toys = settings.toys ?? DEFAULT_TOYS_SETTINGS;
-  const patch = (p: Partial<AppSettings['toys']>) => onPatch({ toys: { ...toys, ...p } });
+  const toys = settings.toys ? migrateToysSettings(settings.toys) : DEFAULT_TOYS_SETTINGS;
+  const builtin = toys.connection === 'builtin';
+  const patch = (p: Partial<ToysSettings>) => onPatch({ toys: { ...toys, ...p } });
   const [url, setUrl] = useState(toys.serverUrl);
   const [status, setStatus] = useState<ToysStatus | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'connect' | 'scan' | null>(null);
+  const [advanced, setAdvanced] = useState(!builtin);
 
   useEffect(() => setUrl(toys.serverUrl), [toys.serverUrl]);
 
@@ -28,9 +34,10 @@ export function ToysSection({ settings, onPatch }: ToysSectionProps) {
 
   useEffect(() => {
     void load();
-    const t = window.setInterval(() => void load(), 3000);
+    // Faster while a scan runs, so found toys show up as they appear.
+    const t = window.setInterval(() => void load(), status?.scanning ? 1000 : 3000);
     return () => window.clearInterval(t);
-  }, [load, toys.enabled, toys.serverUrl]);
+  }, [load, toys.enabled, toys.serverUrl, toys.connection, status?.scanning]);
 
   const stopAll = async () => {
     try {
@@ -42,22 +49,25 @@ export function ToysSection({ settings, onPatch }: ToysSectionProps) {
     void load();
   };
 
-  const connect = async () => {
-    setBusy(true);
+  const run = async (what: 'connect' | 'scan') => {
+    setBusy(what);
     try {
-      setStatus(await api().toys.connect());
+      setStatus(await (what === 'scan' ? api().toys.scan() : api().toys.connect()));
     } catch (err) {
       toast('error', errorMessage(err));
       void load();
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
+
+  const rows = toyRows(toys, status);
+  const engineMissing = builtin && status?.engine?.state === 'missing';
 
   return (
     <div className="stack" style={{ gap: 16 }}>
       <p className="muted small">
-        Characters with <code>sdk.toys</code> can drive your toys through Intiface Central (intiface.com). Start its server, pair your toys there, then switch this on. The caps below apply to every command. A character cannot change them.
+        Characters with <code>sdk.toys</code> can drive your Bluetooth toys. RPChat connects to them itself: switch this on, press Scan with your toy switched on nearby, and pair it. The caps below apply to every command. A character cannot change them.
       </p>
 
       <div className="row" style={{ gap: 8 }}>
@@ -69,7 +79,7 @@ export function ToysSection({ settings, onPatch }: ToysSectionProps) {
 
       <div className="field-grid">
         <div className="field">
-          <span className="field-label">Connection</span>
+          <span className="field-label">Toys</span>
           <label className="check">
             <input type="checkbox" checked={toys.enabled} onChange={(e) => void patch({ enabled: e.target.checked })} />
             Let characters use my toys
@@ -77,24 +87,12 @@ export function ToysSection({ settings, onPatch }: ToysSectionProps) {
           <span className="field-hint">Off by default. Turning it off stops every toy and disconnects.</span>
         </div>
         <div className="field">
-          <label htmlFor="toys-url">Intiface server address</label>
-          <input
-            id="toys-url"
-            type="text"
-            value={url}
-            placeholder={DEFAULT_TOYS_SETTINGS.serverUrl}
-            onChange={(e) => setUrl(e.target.value)}
-            onBlur={() => {
-              const next = url.trim() || DEFAULT_TOYS_SETTINGS.serverUrl;
-              if (!/^wss?:\/\//i.test(next)) {
-                toast('error', 'The address must start with ws:// or wss://');
-                setUrl(toys.serverUrl);
-                return;
-              }
-              if (next !== toys.serverUrl) void patch({ serverUrl: next });
-            }}
-          />
-          <span className="field-hint">Default {DEFAULT_TOYS_SETTINGS.serverUrl} (this computer). A server on another device works too, for example your phone over a VPN.</span>
+          <span className="field-label">Connection</span>
+          <label className="check">
+            <input type="radio" name="toys-connection" checked={builtin} onChange={() => void patch(connectionPatch('builtin'))} />
+            Built-in (Bluetooth)
+          </label>
+          <span className="field-hint">RPChat finds and drives your toys over this computer’s Bluetooth (and USB dongles). No other app needed.</span>
         </div>
         <div className="field">
           <label htmlFor="toys-strength">Maximum strength: {Math.round(toys.maxStrength * 100)}%</label>
@@ -120,31 +118,87 @@ export function ToysSection({ settings, onPatch }: ToysSectionProps) {
       </div>
 
       <div className="card" style={{ padding: '10px 14px' }}>
-        <div className="row" style={{ marginBottom: 6 }}>
+        <div className="row" style={{ marginBottom: 6, gap: 8 }}>
           <h3 className="grow">Status</h3>
-          <button type="button" className="btn btn-sm" disabled={!toys.enabled || busy || status?.connected === true} onClick={() => void connect()}>
-            {busy ? 'Connecting…' : status?.connected ? 'Connected' : 'Connect'}
-          </button>
+          {builtin ? (
+            <button type="button" className="btn btn-sm" disabled={!toys.enabled || busy !== null || status?.scanning === true || engineMissing} onClick={() => void run('scan')}>
+              {busy === 'scan' || status?.scanning ? 'Scanning…' : 'Scan for toys'}
+            </button>
+          ) : (
+            <button type="button" className="btn btn-sm" disabled={!toys.enabled || busy !== null || status?.connected === true} onClick={() => void run('connect')}>
+              {busy === 'connect' ? 'Connecting…' : status?.connected ? 'Connected' : 'Connect'}
+            </button>
+          )}
         </div>
-        {status ? (
+        <p className="small" style={{ margin: '0 0 8px' }}>
+          {statusLine(toys, status)}
+        </p>
+        {builtin ? (
+          rows.length > 0 ? (
+            <ul className="stack small" style={{ listStyle: 'none', padding: 0, margin: 0, gap: 6 }}>
+              {rows.map((row) => (
+                <li key={row.name} className="row" style={{ gap: 8 }}>
+                  <span className="grow">
+                    {row.name}
+                    <span className="muted">
+                      {' '}
+                      · {row.paired ? (row.present ? 'paired, connected' : 'paired, not nearby') : 'found, not paired'}
+                      {row.features.length > 0 ? ` · ${row.features.join(', ')}` : ''}
+                    </span>
+                  </span>
+                  <button type="button" className="btn btn-sm" onClick={() => void patch(pairPatch(toys, row.name, !row.paired))}>
+                    {row.paired ? 'Forget' : 'Pair'}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <span className="muted small">{toys.enabled ? 'No toys yet. Switch your toy on, keep it close, and press Scan.' : 'Switch toys on above to scan for them.'}</span>
+          )
+        ) : status ? (
           <dl className="kv small">
-            <dt>Server</dt>
-            <dd>{status.connected ? `${status.serverName ?? 'connected'} (${status.serverUrl})` : toys.enabled ? <span className="muted">not connected</span> : <span className="muted">off</span>}</dd>
-            {status.lastError && !status.connected ? (
-              <>
-                <dt>Last error</dt>
-                <dd>{status.lastError}</dd>
-              </>
-            ) : null}
             <dt>Toys</dt>
             <dd>{status.devices.length > 0 ? status.devices.map((d) => `${d.name} (${d.features.join(', ') || 'no features'})`).join(' · ') : <span className="muted">none</span>}</dd>
             <dt>Playing</dt>
             <dd>{status.playing}</dd>
           </dl>
-        ) : (
-          <span className="muted small">Status unavailable.</span>
-        )}
+        ) : null}
+        {builtin ? <p className="muted small" style={{ margin: '8px 0 0' }}>Only paired toys can be used by characters. Toys are recognised by their model name, so two of the same model count as one entry.</p> : null}
       </div>
+
+      <details open={advanced} onToggle={(e) => setAdvanced((e.target as HTMLDetailsElement).open)}>
+        <summary className="small">Advanced: use an external Intiface server</summary>
+        <div className="field-grid" style={{ marginTop: 8 }}>
+          <div className="field">
+            <label className="check">
+              <input type="radio" name="toys-connection" checked={!builtin} onChange={() => void patch(connectionPatch('external'))} />
+              External Intiface server
+            </label>
+            <span className="field-hint">For Intiface Central, or an engine on another device (for example your phone over a VPN). Toys are then paired in that app, not here.</span>
+          </div>
+          <div className="field">
+            <label htmlFor="toys-url">Server address</label>
+            <input
+              id="toys-url"
+              type="text"
+              value={url}
+              placeholder={DEFAULT_TOYS_SETTINGS.serverUrl}
+              onChange={(e) => setUrl(e.target.value)}
+              onBlur={() => {
+                const next = url.trim() || DEFAULT_TOYS_SETTINGS.serverUrl;
+                const problem = serverUrlProblem(next);
+                if (problem) {
+                  toast('error', problem);
+                  setUrl(toys.serverUrl);
+                  return;
+                }
+                if (next !== toys.serverUrl) void patch({ serverUrl: next });
+              }}
+            />
+            <span className="field-hint">Default {DEFAULT_TOYS_SETTINGS.serverUrl} (Intiface Central on this computer). Kept when you switch back to built-in.</span>
+          </div>
+        </div>
+      </details>
     </div>
   );
 }

@@ -243,22 +243,63 @@ export function clampVisionMaxImagePx(value: unknown): number {
 }
 
 /**
- * `sdk.toys`: sex toys driven through Intiface Central / Intiface Engine (the Buttplug protocol)
- * over a WebSocket. Off until the user switches it on. The caps are enforced by the host on every
- * command a character sends; a character cannot raise them.
+ * How rpchat reaches the toys: `builtin` runs the bundled Intiface Engine itself (Bluetooth, USB
+ * serial and the Lovense dongle, on a loopback-only port); `external` connects to a Buttplug server
+ * the user runs (Intiface Central, or an engine on another device) at `serverUrl`.
+ */
+export type ToysConnection = 'builtin' | 'external';
+
+/**
+ * `sdk.toys`: sex toys over the Buttplug protocol, through the engine rpchat bundles or an Intiface
+ * server the user runs. Off until the user switches it on. The caps are enforced by the host on
+ * every command a character sends; a character cannot raise them.
  */
 export interface ToysSettings {
-  /** Connect to the Intiface server and accept `sdk.toys` commands. Default false. */
+  /** Connect and accept `sdk.toys` commands. Default false. */
   enabled: boolean;
-  /** WebSocket address of the Intiface server. Default `ws://127.0.0.1:12345`; a remote one (another device over a VPN) works too. */
+  /** Built-in engine (default for new setups) or an external server. Settings saved before this existed migrate to `external` when they had the module on or a non-default address. */
+  connection: ToysConnection;
+  /** WebSocket address of the external Intiface server (`connection: 'external'`). Default `ws://127.0.0.1:12345`; a remote one (another device over a VPN) works too. */
   serverUrl: string;
+  /**
+   * Built-in connection only: the toys the user paired in Settings → Toys, by their Buttplug device
+   * name. Only these can be driven by characters; anything else the engine finds nearby is listed
+   * in Settings and left alone. (With an external server, Intiface Central decides which toys connect.)
+   */
+  pairedDevices: string[];
   /** Strongest output a command may ask for, 0..1. Stronger requests are lowered to this. Default 0.5. */
   maxStrength: number;
   /** Longest one vibrate or one pattern (all its repeats together) may run, ms. Longer ones stop at this. Default 60 s. */
   maxDurationMs: number;
 }
 
-export const DEFAULT_TOYS_SETTINGS: ToysSettings = { enabled: false, serverUrl: 'ws://127.0.0.1:12345', maxStrength: 0.5, maxDurationMs: 60_000 };
+export const DEFAULT_TOYS_SERVER_URL = 'ws://127.0.0.1:12345';
+export const DEFAULT_TOYS_SETTINGS: ToysSettings = { enabled: false, connection: 'builtin', serverUrl: DEFAULT_TOYS_SERVER_URL, pairedDevices: [], maxStrength: 0.5, maxDurationMs: 60_000 };
+
+/**
+ * Pure: a stored `toys` block (or a patch of one) merged over `base` as it is used now.
+ *
+ * A block saved before the built-in engine existed has `serverUrl` but neither `connection` nor
+ * `pairedDevices`. Anyone who had switched toys on or typed their own address was using Intiface, so
+ * they keep it (`external`); an untouched default block becomes `builtin`. Anything else without a
+ * valid `connection` (a partial patch such as `{ enabled: true }`) keeps `base.connection`.
+ */
+export function migrateToysSettings(stored: Partial<ToysSettings>, base: ToysSettings = DEFAULT_TOYS_SETTINGS): ToysSettings {
+  const merged: ToysSettings = { ...base, ...stored };
+  if (stored.connection !== 'builtin' && stored.connection !== 'external') {
+    const legacy = stored.pairedDevices === undefined && typeof stored.serverUrl === 'string';
+    if (legacy) {
+      const customUrl = stored.serverUrl!.trim() !== '' && stored.serverUrl !== DEFAULT_TOYS_SERVER_URL;
+      merged.connection = stored.enabled === true || customUrl ? 'external' : 'builtin';
+    } else merged.connection = base.connection === 'external' ? 'external' : 'builtin';
+  }
+  if (typeof merged.serverUrl !== 'string' || merged.serverUrl.trim() === '') merged.serverUrl = base.serverUrl || DEFAULT_TOYS_SERVER_URL;
+  const paired = Array.isArray(merged.pairedDevices) ? merged.pairedDevices : [];
+  merged.pairedDevices = [...new Set(paired.filter((n): n is string => typeof n === 'string' && n.trim() !== ''))];
+  merged.enabled = merged.enabled === true;
+  return merged;
+}
+
 /** One toy as `sdk.toys.list()` and Settings → Toys show it. */
 export interface ToyDeviceView {
   /** `bp:<device index>`; stable while the connection lasts. */
@@ -266,6 +307,15 @@ export interface ToyDeviceView {
   name: string;
   /** Lower-case Buttplug actuator types (`vibrate`, `rotate`, …). */
   features: string[];
+}
+
+/** The bundled engine's state (`connection: 'builtin'`), in Settings → Toys. */
+export type ToyEngineState = 'stopped' | 'starting' | 'running' | 'failed' | 'missing';
+
+/** A toy the built-in engine found, paired or not (Settings → Toys only). */
+export interface ToyFoundDevice extends ToyDeviceView {
+  /** The user paired it: characters can drive it. */
+  paired: boolean;
 }
 
 /** `sdk.toys.status()` and the Settings card. */
@@ -276,11 +326,20 @@ export interface ToysStatus {
   serverUrl: string;
   maxStrength: number;
   maxDurationMs: number;
+  /** The toys characters can drive (with the built-in connection: the paired ones that are connected). */
   devices: ToyDeviceView[];
   /** Vibrates and patterns running now. */
   playing: number;
   /** Why the last connection attempt or connection failed, when it did. */
   lastError?: string;
+  /** Which connection is in use. */
+  connection?: ToysConnection;
+  /** Built-in connection: the bundled engine's state, and why it failed when it did. */
+  engine?: { state: ToyEngineState; error?: string };
+  /** Built-in connection: looking for toys right now. */
+  scanning?: boolean;
+  /** Built-in connection: every toy the engine has found, paired or not. */
+  found?: ToyFoundDevice[];
 }
 
 /** Shortest and longest duration cap the user can set. */
@@ -387,7 +446,7 @@ export interface AppSettings {
   maxInputLockMs: number;
   /** Wallpaper file to restore with `sdk.wallpaper.restore()`; empty = unknown. */
   wallpaperRestoreFile: string;
-  /** `sdk.toys` (Intiface / Buttplug): off by default, with the user's strength and duration caps. */
+  /** `sdk.toys` (Buttplug: the bundled engine or an Intiface server): off by default, with the user's strength and duration caps. */
   toys: ToysSettings;
   /** The phone companion's gateway: off by default. */
   companion: CompanionSettings;

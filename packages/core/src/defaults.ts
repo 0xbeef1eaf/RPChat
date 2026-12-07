@@ -1,4 +1,4 @@
-import { DEFAULT_RUN_LIMITS, DEFAULT_SETTINGS, clampChatZoom, clampToyMaxDuration, clampToyMaxStrength, clampVisionMaxImagePx, mergeLegacyModuleAllow } from '@rp/shared';
+import { DEFAULT_RUN_LIMITS, DEFAULT_SETTINGS, clampChatZoom, clampToyMaxDuration, clampToyMaxStrength, clampVisionMaxImagePx, mergeLegacyModuleAllow, migrateToysSettings } from '@rp/shared';
 import type { AppSettings, CommandTemplates, RunLimits } from '@rp/shared';
 
 /** A fresh, fully populated `AppSettings` (deep copies of the defaults). */
@@ -8,7 +8,7 @@ export function defaultSettings(): AppSettings {
     ...rest,
     providers: [],
     vision: { ...rest.vision },
-    toys: { ...rest.toys },
+    toys: { ...rest.toys, pairedDevices: [...rest.toys.pairedDevices] },
     companion: { ...rest.companion },
     runLimits: { ...(runLimits ?? DEFAULT_RUN_LIMITS) },
     media: { maxConcurrent: { ...media.maxConcurrent }, maxQueued: { ...media.maxQueued } },
@@ -74,7 +74,7 @@ export function mergeSettings(stored: Partial<AppSettings> | undefined, base: Ap
   if (stored.vision && typeof stored.vision === 'object') merged.vision = { ...base.vision, ...stored.vision };
   else if (!merged.vision || typeof merged.vision !== 'object') merged.vision = { ...base.vision };
   merged.vision = { ...merged.vision, maxImagePx: clampVisionMaxImagePx(merged.vision.maxImagePx) };
-  if (stored.toys && typeof stored.toys === 'object') merged.toys = { ...base.toys, ...stored.toys };
+  if (stored.toys && typeof stored.toys === 'object') merged.toys = migrateToysSettings(stored.toys, base.toys);
   else if (!merged.toys || typeof merged.toys !== 'object') merged.toys = { ...base.toys };
   // The caps are safety limits: a hand-edited file must not be able to lift them out of range.
   merged.toys = { ...merged.toys, maxStrength: clampToyMaxStrength(merged.toys.maxStrength), maxDurationMs: clampToyMaxDuration(merged.toys.maxDurationMs) };

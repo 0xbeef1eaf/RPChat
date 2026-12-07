@@ -24,7 +24,7 @@ export const INVOKE_METHODS: { [K in Namespaces]: ReadonlyArray<keyof IpcApi[K] 
   events: ['list', 'remove'],
   senses: ['snapshot', 'ownCalendars'],
   companion: ['status', 'pair', 'cancelPairing', 'revoke', 'setPush', 'setCloudflareToken', 'setupCloudflare', 'newCloudflareAddress', 'installCloudflared'],
-  toys: ['status', 'connect', 'stopAll'],
+  toys: ['status', 'connect', 'scan', 'stopAll'],
   todo: ['list', 'act', 'remove'],
   sessions: ['list', 'create', 'get', 'update', 'remove', 'messages', 'removeMessage', 'clearMessages', 'resetState', 'setThreadMuted', 'closeThread'],
   chat: ['send', 'retry', 'abort', 'queued', 'unqueue', 'tapButton'],
