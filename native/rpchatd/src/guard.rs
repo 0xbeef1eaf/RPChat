@@ -3689,10 +3689,26 @@ garbage line\n";
                     .unwrap()
                     .insert("lock".into(), serde_json::json!({}));
             }
+            // The enforce runs also parse the `noctaliaPluginSources: "allow"` rules, whose
+            // character-class globs only the real parser can vouch for.
+            if mode == "enforce" {
+                policy["guard"]
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("noctaliaPluginSources".into(), serde_json::json!("allow"));
+            }
             let r = rules(policy);
             let mut ctx = noctalia_hyprland_ctx(&["work", "o'neil"]);
             ctx.abi = abi.clone();
             let plan = render(&r, &ctx);
+            if mode == "enforce" {
+                assert!(
+                    plan.files
+                        .iter()
+                        .any(|f| f.text.contains("plugins/sources?*/**")),
+                    "the enforce runs must render the plugin-sources carve-out"
+                );
+            }
             let mut files = Vec::new();
             for f in &plan.files {
                 let path = dir.path().join(format!("{}-{mode}-{ipc}-{lock}", f.name));
