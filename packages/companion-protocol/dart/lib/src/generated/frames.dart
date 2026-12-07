@@ -145,6 +145,9 @@ sealed class EventData {
         EventName.audioEnded => AudioEndedEventData.fromJson(json, path),
         EventName.toyConnected => ToyConnectedEventData.fromJson(json, path),
         EventName.toyDisconnected => ToyDisconnectedEventData.fromJson(json, path),
+        EventName.lockChanged => LockChangedEventData.fromJson(json, path),
+        EventName.lockRequest => LockRequestEventData.fromJson(json, path),
+        EventName.lockProposal => LockProposalEventData.fromJson(json, path),
       };
 }
 
@@ -276,7 +279,10 @@ enum EventName {
   audioTrack('audio-track'),
   audioEnded('audio-ended'),
   toyConnected('toy-connected'),
-  toyDisconnected('toy-disconnected');
+  toyDisconnected('toy-disconnected'),
+  lockChanged('lock-changed'),
+  lockRequest('lock-request'),
+  lockProposal('lock-proposal');
 
   const EventName(this.wire);
 
@@ -288,7 +294,7 @@ enum EventName {
     for (final v in values) {
       if (v.wire == s) return v;
     }
-    fail(path, 'must be one of button, notify-action, safe-stop, presence, todo-action, geofence, calendar-edit, calendar-answer, audio-track, audio-ended, toy-connected, toy-disconnected');
+    fail(path, 'must be one of button, notify-action, safe-stop, presence, todo-action, geofence, calendar-edit, calendar-answer, audio-track, audio-ended, toy-connected, toy-disconnected, lock-changed, lock-request, lock-proposal');
   }
 }
 
@@ -432,6 +438,98 @@ enum ToyLostReason {
       if (v.wire == s) return v;
     }
     fail(path, 'must be one of lost, forgotten, bluetooth-off, switched-off');
+  }
+}
+
+/// What changed in a lock session (sdk.lock): it started, its end moved, it was frozen or unfrozen, the timer was hidden or shown, a hygiene opening began, ended or ran late, a linked task applied its reward or penalty, it can be opened, or it ended.
+enum LockChange {
+  started('started'),
+  time('time'),
+  frozen('frozen'),
+  unfrozen('unfrozen'),
+  hidden('hidden'),
+  shown('shown'),
+  hygieneOpened('hygiene-opened'),
+  hygieneClosed('hygiene-closed'),
+  hygieneLate('hygiene-late'),
+  task('task'),
+  unlockable('unlockable'),
+  ended('ended');
+
+  const LockChange(this.wire);
+
+  /// The value on the wire.
+  final String wire;
+
+  static LockChange fromJson(Object? json, [String path = r'$']) {
+    final s = checkString(json, path);
+    for (final v in values) {
+      if (v.wire == s) return v;
+    }
+    fail(path, 'must be one of started, time, frozen, unfrozen, hidden, shown, hygiene-opened, hygiene-closed, hygiene-late, task, unlockable, ended');
+  }
+}
+
+/// Why: the keyholder did it, the time ran out, the wearer's hard limit was reached, the wearer pressed emergency release, a linked task was done or declined, a hygiene opening ran late, or the wearer did it.
+enum LockChangeReason {
+  keyholder('keyholder'),
+  timeUp('time-up'),
+  maxReached('max-reached'),
+  emergency('emergency'),
+  taskDone('task-done'),
+  taskDeclined('task-declined'),
+  late('late'),
+  wearer('wearer');
+
+  const LockChangeReason(this.wire);
+
+  /// The value on the wire.
+  final String wire;
+
+  static LockChangeReason fromJson(Object? json, [String path = r'$']) {
+    final s = checkString(json, path);
+    for (final v in values) {
+      if (v.wire == s) return v;
+    }
+    fail(path, 'must be one of keyholder, time-up, max-reached, emergency, task-done, task-declined, late, wearer');
+  }
+}
+
+/// What the wearer asks the keyholder for.
+enum LockRequestKind {
+  hygiene('hygiene'),
+  release('release');
+
+  const LockRequestKind(this.wire);
+
+  /// The value on the wire.
+  final String wire;
+
+  static LockRequestKind fromJson(Object? json, [String path = r'$']) {
+    final s = checkString(json, path);
+    for (final v in values) {
+      if (v.wire == s) return v;
+    }
+    fail(path, 'must be one of hygiene, release');
+  }
+}
+
+/// The wearer's answer to a lock proposal.
+enum LockProposalAnswer {
+  accepted('accepted'),
+  declined('declined');
+
+  const LockProposalAnswer(this.wire);
+
+  /// The value on the wire.
+  final String wire;
+
+  static LockProposalAnswer fromJson(Object? json, [String path = r'$']) {
+    final s = checkString(json, path);
+    for (final v in values) {
+      if (v.wire == s) return v;
+    }
+    fail(path, 'must be one of accepted, declined');
   }
 }
 
@@ -1421,6 +1519,130 @@ final class ToyDisconnectedEventData extends EventData {
         'id': id,
         'label': label,
         'reason': reason.wire,
+      };
+}
+
+/// Something changed in a lock session on the phone. Sent to the keyholder character only.
+final class LockChangedEventData extends EventData {
+  const LockChangedEventData({required this.characterRef, required this.sessionId, required this.change, this.reason, this.deltaMs, this.endsAt, this.todoId});
+
+  /// The keyholder, `<packId>/<characterId>`.
+  final String characterRef;
+
+  final String sessionId;
+
+  final LockChange change;
+
+  final LockChangeReason? reason;
+
+  /// How far the end moved (negative: earlier).
+  final int? deltaMs;
+
+  /// The session's end now (ms), when it has one.
+  final int? endsAt;
+
+  /// The linked to-do item, for change "task".
+  final String? todoId;
+
+  @override
+  EventName get name => EventName.lockChanged;
+
+  static const _keys = <String>{'characterRef', 'sessionId', 'change', 'reason', 'deltaMs', 'endsAt', 'todoId'};
+  static const _required = <String>{'characterRef', 'sessionId', 'change'};
+
+  factory LockChangedEventData.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return LockChangedEventData(
+      characterRef: checkString(m['characterRef'], '$path.characterRef', minLength: 3, maxLength: 200),
+      sessionId: checkString(m['sessionId'], '$path.sessionId', minLength: 1, maxLength: 128),
+      change: LockChange.fromJson(m['change'], '$path.change'),
+      reason: m.containsKey('reason') ? LockChangeReason.fromJson(m['reason'], '$path.reason') : null,
+      deltaMs: m.containsKey('deltaMs') ? checkInt(m['deltaMs'], '$path.deltaMs', minimum: -31536000000, maximum: 31536000000) : null,
+      endsAt: m.containsKey('endsAt') ? checkInt(m['endsAt'], '$path.endsAt', minimum: 0, maximum: 9007199254740991) : null,
+      todoId: m.containsKey('todoId') ? checkString(m['todoId'], '$path.todoId', pattern: r'^[A-Za-z0-9_.:-]{1,64}$') : null,
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        'characterRef': characterRef,
+        'sessionId': sessionId,
+        'change': change.wire,
+        if (reason != null) 'reason': reason!.wire,
+        if (deltaMs != null) 'deltaMs': deltaMs!,
+        if (endsAt != null) 'endsAt': endsAt!,
+        if (todoId != null) 'todoId': todoId!,
+      };
+}
+
+/// The wearer asked the keyholder for a hygiene opening or to be released.
+final class LockRequestEventData extends EventData {
+  const LockRequestEventData({required this.characterRef, required this.sessionId, required this.kind, this.note});
+
+  final String characterRef;
+
+  final String sessionId;
+
+  final LockRequestKind kind;
+
+  /// What the wearer wrote, if anything.
+  final String? note;
+
+  @override
+  EventName get name => EventName.lockRequest;
+
+  static const _keys = <String>{'characterRef', 'sessionId', 'kind', 'note'};
+  static const _required = <String>{'characterRef', 'sessionId', 'kind'};
+
+  factory LockRequestEventData.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return LockRequestEventData(
+      characterRef: checkString(m['characterRef'], '$path.characterRef', minLength: 3, maxLength: 200),
+      sessionId: checkString(m['sessionId'], '$path.sessionId', minLength: 1, maxLength: 128),
+      kind: LockRequestKind.fromJson(m['kind'], '$path.kind'),
+      note: m.containsKey('note') ? checkString(m['note'], '$path.note', maxLength: 300) : null,
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        'characterRef': characterRef,
+        'sessionId': sessionId,
+        'kind': kind.wire,
+        if (note != null) 'note': note!,
+      };
+}
+
+/// The wearer answered a lock proposal (lock.propose). An accepted one is followed by lock-changed "started" once the lock is set.
+final class LockProposalEventData extends EventData {
+  const LockProposalEventData({required this.characterRef, required this.proposalId, required this.answer});
+
+  final String characterRef;
+
+  final String proposalId;
+
+  final LockProposalAnswer answer;
+
+  @override
+  EventName get name => EventName.lockProposal;
+
+  static const _keys = <String>{'characterRef', 'proposalId', 'answer'};
+  static const _required = <String>{'characterRef', 'proposalId', 'answer'};
+
+  factory LockProposalEventData.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return LockProposalEventData(
+      characterRef: checkString(m['characterRef'], '$path.characterRef', minLength: 3, maxLength: 200),
+      proposalId: checkString(m['proposalId'], '$path.proposalId', minLength: 1, maxLength: 128),
+      answer: LockProposalAnswer.fromJson(m['answer'], '$path.answer'),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        'characterRef': characterRef,
+        'proposalId': proposalId,
+        'answer': answer.wire,
       };
 }
 

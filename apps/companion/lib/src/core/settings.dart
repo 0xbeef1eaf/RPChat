@@ -72,6 +72,15 @@ class Settings extends ChangeNotifier {
   double toysMaxStrength = 1.0;
   int toysMaxMs = 600000;
 
+  /// Let characters be the keyholder of your combination lock (the `lock` ability). Off by default.
+  bool phoneLock = false;
+
+  /// The hard limit on any lock session, ms: it can be opened then, whatever the keyholder says.
+  int lockMaxMs = 7 * 86400000;
+
+  /// How long "clear memory" flashes and reads numbers after a combination is set, ms.
+  int memoryClearMs = 20000;
+
   Future<void> load() async {
     final j = await _store.read('settings');
     if (j is Map) {
@@ -98,6 +107,9 @@ class Settings extends ChangeNotifier {
       phoneToys = j['phoneToys'] as bool? ?? false;
       toysMaxStrength = ((j['toysMaxStrength'] as num?)?.toDouble() ?? 1.0).clamp(0.05, 1.0);
       toysMaxMs = ((j['toysMaxMs'] as num?)?.toInt() ?? 600000).clamp(1000, 3600000);
+      phoneLock = j['phoneLock'] as bool? ?? false;
+      lockMaxMs = ((j['lockMaxMs'] as num?)?.toInt() ?? 7 * 86400000).clamp(3600000, 90 * 86400000);
+      memoryClearMs = ((j['memoryClearMs'] as num?)?.toInt() ?? 20000).clamp(10000, 60000);
     }
     notifyListeners();
   }
@@ -126,6 +138,9 @@ class Settings extends ChangeNotifier {
     bool? phoneToys,
     double? toysMaxStrength,
     int? toysMaxMs,
+    bool? phoneLock,
+    int? lockMaxMs,
+    int? memoryClearMs,
   }) async {
     this.serviceEnabled = serviceEnabled ?? this.serviceEnabled;
     this.appLock = appLock ?? this.appLock;
@@ -150,6 +165,9 @@ class Settings extends ChangeNotifier {
     this.phoneToys = phoneToys ?? this.phoneToys;
     this.toysMaxStrength = (toysMaxStrength ?? this.toysMaxStrength).clamp(0.05, 1.0);
     this.toysMaxMs = (toysMaxMs ?? this.toysMaxMs).clamp(1000, 3600000);
+    this.phoneLock = phoneLock ?? this.phoneLock;
+    this.lockMaxMs = (lockMaxMs ?? this.lockMaxMs).clamp(3600000, 90 * 86400000);
+    this.memoryClearMs = (memoryClearMs ?? this.memoryClearMs).clamp(10000, 60000);
     await _store.write('settings', {
       'serviceEnabled': this.serviceEnabled,
       'appLock': this.appLock,
@@ -174,6 +192,9 @@ class Settings extends ChangeNotifier {
       'phoneToys': this.phoneToys,
       'toysMaxStrength': this.toysMaxStrength,
       'toysMaxMs': this.toysMaxMs,
+      'phoneLock': this.phoneLock,
+      'lockMaxMs': this.lockMaxMs,
+      'memoryClearMs': this.memoryClearMs,
     });
     notifyListeners();
   }

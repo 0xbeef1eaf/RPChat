@@ -220,6 +220,18 @@ interface SharedBlob {
   read: () => Promise<{ data: Uint8Array; mime?: string } | undefined>;
 }
 
+/** A phone's lock event as the host event of the same name (`endsAt` as ISO, `device` added). */
+export function lockEventData(event: EventFrame, device: string): Record<string, Json> {
+  const d = event.data as unknown as Record<string, Json>;
+  const out: Record<string, Json> = {};
+  for (const [k, v] of Object.entries(d)) {
+    if (v === undefined) continue;
+    out[k] = k === 'endsAt' && typeof v === 'number' ? new Date(v).toISOString() : v;
+  }
+  out['device'] = device;
+  return out;
+}
+
 /** An event from a phone that the gateway does not handle itself (`onPhoneEvent`). */
 export interface PhoneEvent {
   device: { id: string; name: string };
@@ -1317,6 +1329,18 @@ export class CompanionGateway {
           data: { characterRef: ref, eventId: event.data.eventId, id: event.data.answerId, label: found.label, title: found.title, by: 'phone', device: device.name },
           at,
         });
+        return;
+      }
+      case 'lock-changed':
+      case 'lock-request':
+      case 'lock-proposal': {
+        // Only to the keyholder (data.characterRef scopes the dispatch), and only while it exists.
+        const ref = event.data.characterRef;
+        if (!this.deps.characters().some((c) => c.ref === ref)) {
+          this.deps.logger.info(`[companion] a ${event.name} from ${device.name} for an unknown character`);
+          return;
+        }
+        this.deps.emit({ name: event.name, data: lockEventData(event, device.name), at });
         return;
       }
       default:

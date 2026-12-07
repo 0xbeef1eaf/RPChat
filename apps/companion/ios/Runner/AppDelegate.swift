@@ -1,3 +1,4 @@
+import AVFoundation
 import BackgroundTasks
 import Flutter
 import UIKit
@@ -17,6 +18,7 @@ import UserNotifications
     engine.run()
     GeneratedPluginRegistrant.register(with: engine)
     let device = DeviceChannel.make(engine.registrar(forPlugin: "CompanionDeviceChannel")!)
+    SpeechChannel.shared.attach(messenger: engine.registrar(forPlugin: "CompanionSpeechChannel")!.messenger())
     BackgroundRefresh.register(device: device)
     // Notification callbacks go through FlutterAppDelegate to every plugin: this channel takes the
     // desktop's pushes, flutter_local_notifications takes its own notifications.
@@ -264,5 +266,43 @@ final class DeviceChannel: NSObject, FlutterPlugin, FlutterStreamHandler {
       let ids = list.filter { $0.request.trigger is UNPushNotificationTrigger }.map { $0.request.identifier }
       if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
     }
+  }
+}
+
+/// The Dart `PlatformSpeech` on iOS: numbers read aloud for the lock's "clear memory" step.
+/// `speak` answers once the text has been read (true), or false when it was cut off.
+final class SpeechChannel: NSObject, AVSpeechSynthesizerDelegate {
+  static let shared = SpeechChannel()
+  private let synth = AVSpeechSynthesizer()
+  private var pending: [ObjectIdentifier: FlutterResult] = [:]
+
+  func attach(messenger: FlutterBinaryMessenger) {
+    synth.delegate = self
+    FlutterMethodChannel(name: "app.rpchat.companion/speech", binaryMessenger: messenger).setMethodCallHandler { [weak self] call, result in
+      guard let self = self else { return result(false) }
+      switch call.method {
+      case "speak":
+        let text = (call.arguments as? [String: Any])?["text"] as? String ?? ""
+        if text.isEmpty { return result(false) }
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try? AVAudioSession.sharedInstance().setActive(true)
+        let u = AVSpeechUtterance(string: text)
+        self.pending[ObjectIdentifier(u)] = result
+        self.synth.speak(u)
+      case "stop":
+        self.synth.stopSpeaking(at: .immediate)
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+    pending.removeValue(forKey: ObjectIdentifier(utterance))?(true)
+  }
+
+  func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+    pending.removeValue(forKey: ObjectIdentifier(utterance))?(false)
   }
 }

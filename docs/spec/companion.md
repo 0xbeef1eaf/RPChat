@@ -5,7 +5,8 @@ notifications on the phone, `safe-stop`; see "What M1 built" at the end). **Loca
 `sdk.location`, geofences; see "What M2 built: location"). **Phone sensors built**
 (presence driving / on a call / headphones / screen, the driving guard, health; see "What the phone
 sensors built"). **Phone toys built** (`sdk.toys` with `{ device: "phone" }`, Lovense over BLE in
-the app; see "Toys on the phone"). The rest is design. Covers
+the app; see "Toys on the phone"). **Lock sessions built** (`sdk.lock`, a character as keyholder of
+a combination lock; see "Lock sessions"). The rest is design. Covers
 requests 35 (the companion), 36 (character threads) and 37
 (`sdk.todo`) from the Velvet pack's `docs/sandbox-requests.md`. Round 2 (PRs #144–#151) shaped
 its APIs so this can be added without changing pack code; the "Round 2 hooks" section lists where.
@@ -295,6 +296,7 @@ next).
 | Media control | `sdk.media.control({ device: "phone", ... })` | the phone's media session |
 | Health | `sdk.phone.health({ since, kinds?, device? })` | optional; Health Connect / HealthKit; steps and workouts only (**built** for Android) |
 | Calendar | `sdk.calendar.create(..., { device: "phone" })` | §7.2 |
+| Lock sessions | `sdk.lock.*({ device? })` | **built** ("Lock sessions" below); chaster.app-style keyholding of an ordinary combination lock; the phone keeps the code, the session and the wearer's hard limit |
 
 ### 6.2 Trusted captures
 
@@ -880,3 +882,53 @@ toys. No Intiface, Buttplug engine or other app runs on the phone.
     scan; iOS: `NSBluetoothAlwaysUsageDescription`.
 - **Not built:** other brands, rotation and other Lovense features (Nora's rotate, Max's air), and
   toys from the background on iOS (BLE stops when the app leaves the screen there).
+
+## Lock sessions (built)
+
+Timed lock sessions in the style of chaster.app, on an ordinary resettable **combination lock**
+(user decision, 2026-12-07: no smart lock, no TTLock; an earlier plan for TTLock over Bluetooth was
+dropped). A character may be the keyholder.
+
+- **The code.** The phone makes up a random combination (3–8 digits, `Random.secure`) when a session
+  starts. The wearer sets the lock to it while the app shows it, then **clear memory** runs: a
+  full-screen run of random numbers of the same length (one every 300 ms) and other random numbers
+  read aloud, digit by digit, by the phone's own text to speech (Android `TextToSpeech`, iOS
+  `AVSpeechSynthesizer`; without a voice only the flashes run). The real code, and any number one
+  digit away from it, is never flashed or said. Length: Settings, 10–60 s, 20 s by default. The code
+  is then kept only in the phone's sealed `lock` document and shown again at the end, on a hygiene
+  opening, or on the emergency release. A code being set survives a restart (the same code is shown
+  again).
+- **Where things live.** The session (keyholder, ends, freeze, hidden, hygiene, linked tasks) lives
+  on the phone, so the end, the hard limit, task penalties and the emergency release all work
+  offline. The desktop only calls the `lock` ability and hears events.
+- **The wearer's limits.** A hard limit (Lock tab: 1 hour – 90 days, 7 days by default) is fixed when
+  a session starts (`maxEndsAt`); nothing the keyholder does passes it, and at it the session can be
+  opened whatever `requireKeyholder` says. **Emergency release**: a confirmation with a 10-second
+  countdown, then the code; offline, at any time, also during a re-lock (both codes are shown, since
+  either may be on the lock). Stop (`safe-stop`) does not touch the lock. Unpairing keeps a running
+  session and its code, as the wearer's own timer (no keyholder, no waiting).
+- **States.** `locked`; `hygiene` (opened for an allowed hygiene opening); `waiting` (time is up but
+  `requireKeyholder`); `unlockable` (time up, released, or the hard limit). A frozen timer does not run:
+  the end moves with the clock until unfrozen. When the wearer opens an `unlockable` session it ends,
+  and the code stays on screen until dismissed.
+- **API** (`sdk.lock` 1.0.0, module `lock`, desktop `capabilities/lock.ts`; phone ability `lock`,
+  `lib/src/abilities/lock.dart`): `status`, `propose` (the wearer accepts or declines; a `minMs`–`maxMs`
+  range is picked on the phone), `addTime` (reports `clamped` at the hard limit), `removeTime` (not
+  past now), `freeze`, `unfreeze`, `setHidden` (hides the time from the wearer, never from the
+  keyholder), `release`, `allowHygiene({ durationMs, withinMs? })`, `task` (an `sdk.todo` item linked
+  with `linkTask`: its reward removes time when ticked done **on the phone**, its penalty adds time
+  when declined there), and `verify` (a trusted phone photo with a fresh code in the viewfinder, for
+  `sdk.vision.look`). Only the keyholder may change a session (`PERMISSION_DENIED`, `not-keyholder`);
+  other characters see `{ id, mine: false, state }`. `status` never returns the code. Refusals:
+  `no-lock`, `no-session`, `busy`, `ability-off`.
+- **Events** (protocol `lock-changed`, `lock-request`, `lock-proposal`; host events of the same names,
+  only to the keyholder, no model turn): `lock-changed` with `change` `started` / `time` / `frozen` /
+  `unfrozen` / `hidden` / `shown` / `hygiene-opened` / `hygiene-closed` / `hygiene-late` / `task` /
+  `unlockable` / `ended` and a `reason` (`keyholder`, `time-up`, `max-reached`, `emergency`, `task-done`,
+  `task-declined`, `late`, `wearer`); `lock-request` (`hygiene` or `release`, with the wearer's note);
+  `lock-proposal` (`accepted` or `declined`).
+- **The switch.** "Let characters hold the lock" (off by default) decides whether `hello` offers
+  `lock`. Off does not end a session.
+- **Honest limits.** This is a commitment device, not a safe. The code sits encrypted on the phone and
+  someone who can read the app's storage can find it; the wearer can always cut the lock. A to-do item
+  ticked on the desktop gives no reward (only the phone applies them).

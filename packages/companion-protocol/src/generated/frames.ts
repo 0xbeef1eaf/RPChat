@@ -47,8 +47,8 @@ export const MESSAGE_KIND_VALUES: readonly MessageKind[] = ['text', 'emote'];
 export type MessageOrigin = 'llm' | 'behaviour' | 'timer' | 'event' | 'routine' | 'greeting';
 export const MESSAGE_ORIGIN_VALUES: readonly MessageOrigin[] = ['llm', 'behaviour', 'timer', 'event', 'routine', 'greeting'];
 
-export type EventName = 'button' | 'notify-action' | 'safe-stop' | 'presence' | 'todo-action' | 'geofence' | 'calendar-edit' | 'calendar-answer' | 'audio-track' | 'audio-ended' | 'toy-connected' | 'toy-disconnected';
-export const EVENT_NAME_VALUES: readonly EventName[] = ['button', 'notify-action', 'safe-stop', 'presence', 'todo-action', 'geofence', 'calendar-edit', 'calendar-answer', 'audio-track', 'audio-ended', 'toy-connected', 'toy-disconnected'];
+export type EventName = 'button' | 'notify-action' | 'safe-stop' | 'presence' | 'todo-action' | 'geofence' | 'calendar-edit' | 'calendar-answer' | 'audio-track' | 'audio-ended' | 'toy-connected' | 'toy-disconnected' | 'lock-changed' | 'lock-request' | 'lock-proposal';
+export const EVENT_NAME_VALUES: readonly EventName[] = ['button', 'notify-action', 'safe-stop', 'presence', 'todo-action', 'geofence', 'calendar-edit', 'calendar-answer', 'audio-track', 'audio-ended', 'toy-connected', 'toy-disconnected', 'lock-changed', 'lock-request', 'lock-proposal'];
 
 /** What the user did with a to-do item (sdk.todo). */
 export type TodoActionKind = 'done' | 'snooze' | 'decline' | 'open';
@@ -80,6 +80,22 @@ export const TOY_FEATURE_VALUES: readonly ToyFeature[] = ['vibrate', 'rotate', '
 /** Why a phone toy went away: Bluetooth lost it, the user forgot it or turned it off, Bluetooth is off, or the user switched desktop control off. */
 export type ToyLostReason = 'lost' | 'forgotten' | 'bluetooth-off' | 'switched-off';
 export const TOY_LOST_REASON_VALUES: readonly ToyLostReason[] = ['lost', 'forgotten', 'bluetooth-off', 'switched-off'];
+
+/** What changed in a lock session (sdk.lock): it started, its end moved, it was frozen or unfrozen, the timer was hidden or shown, a hygiene opening began, ended or ran late, a linked task applied its reward or penalty, it can be opened, or it ended. */
+export type LockChange = 'started' | 'time' | 'frozen' | 'unfrozen' | 'hidden' | 'shown' | 'hygiene-opened' | 'hygiene-closed' | 'hygiene-late' | 'task' | 'unlockable' | 'ended';
+export const LOCK_CHANGE_VALUES: readonly LockChange[] = ['started', 'time', 'frozen', 'unfrozen', 'hidden', 'shown', 'hygiene-opened', 'hygiene-closed', 'hygiene-late', 'task', 'unlockable', 'ended'];
+
+/** Why: the keyholder did it, the time ran out, the wearer's hard limit was reached, the wearer pressed emergency release, a linked task was done or declined, a hygiene opening ran late, or the wearer did it. */
+export type LockChangeReason = 'keyholder' | 'time-up' | 'max-reached' | 'emergency' | 'task-done' | 'task-declined' | 'late' | 'wearer';
+export const LOCK_CHANGE_REASON_VALUES: readonly LockChangeReason[] = ['keyholder', 'time-up', 'max-reached', 'emergency', 'task-done', 'task-declined', 'late', 'wearer'];
+
+/** What the wearer asks the keyholder for. */
+export type LockRequestKind = 'hygiene' | 'release';
+export const LOCK_REQUEST_KIND_VALUES: readonly LockRequestKind[] = ['hygiene', 'release'];
+
+/** The wearer's answer to a lock proposal. */
+export type LockProposalAnswer = 'accepted' | 'declined';
+export const LOCK_PROPOSAL_ANSWER_VALUES: readonly LockProposalAnswer[] = ['accepted', 'declined'];
 
 /** What told the phone it is driving: activity recognition, or speed from location. */
 export type DrivingSource = 'activity' | 'speed';
@@ -333,6 +349,37 @@ export interface ToyDisconnectedEventData {
   /** The toy's name as the phone shows it. */
   label: string;
   reason: ToyLostReason;
+}
+
+/** Something changed in a lock session on the phone. Sent to the keyholder character only. */
+export interface LockChangedEventData {
+  /** The keyholder, `<packId>/<characterId>`. */
+  characterRef: string;
+  sessionId: Id;
+  change: LockChange;
+  reason?: LockChangeReason;
+  /** How far the end moved (negative: earlier). */
+  deltaMs?: number;
+  /** The session's end now (ms), when it has one. */
+  endsAt?: Timestamp;
+  /** The linked to-do item, for change "task". */
+  todoId?: string;
+}
+
+/** The wearer asked the keyholder for a hygiene opening or to be released. */
+export interface LockRequestEventData {
+  characterRef: string;
+  sessionId: Id;
+  kind: LockRequestKind;
+  /** What the wearer wrote, if anything. */
+  note?: string;
+}
+
+/** The wearer answered a lock proposal (lock.propose). An accepted one is followed by lock-changed "started" once the lock is set. */
+export interface LockProposalEventData {
+  characterRef: string;
+  proposalId: Id;
+  answer: LockProposalAnswer;
 }
 
 /** The JSON inside the pairing QR code. */
@@ -639,6 +686,9 @@ export interface EventDataMap {
   'audio-ended': AudioEndedEventData;
   'toy-connected': ToyConnectedEventData;
   'toy-disconnected': ToyDisconnectedEventData;
+  'lock-changed': LockChangedEventData;
+  'lock-request': LockRequestEventData;
+  'lock-proposal': LockProposalEventData;
 }
 
 /** Any frame. Switch on `t`. */
@@ -817,7 +867,10 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           "audio-track",
           "audio-ended",
           "toy-connected",
-          "toy-disconnected"
+          "toy-disconnected",
+          "lock-changed",
+          "lock-request",
+          "lock-proposal"
         ]
       },
       TodoActionKind: {
@@ -894,6 +947,54 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           "forgotten",
           "bluetooth-off",
           "switched-off"
+        ]
+      },
+      LockChange: {
+        description: "What changed in a lock session (sdk.lock): it started, its end moved, it was frozen or unfrozen, the timer was hidden or shown, a hygiene opening began, ended or ran late, a linked task applied its reward or penalty, it can be opened, or it ended.",
+        type: "string",
+        enum: [
+          "started",
+          "time",
+          "frozen",
+          "unfrozen",
+          "hidden",
+          "shown",
+          "hygiene-opened",
+          "hygiene-closed",
+          "hygiene-late",
+          "task",
+          "unlockable",
+          "ended"
+        ]
+      },
+      LockChangeReason: {
+        description: "Why: the keyholder did it, the time ran out, the wearer's hard limit was reached, the wearer pressed emergency release, a linked task was done or declined, a hygiene opening ran late, or the wearer did it.",
+        type: "string",
+        enum: [
+          "keyholder",
+          "time-up",
+          "max-reached",
+          "emergency",
+          "task-done",
+          "task-declined",
+          "late",
+          "wearer"
+        ]
+      },
+      LockRequestKind: {
+        description: "What the wearer asks the keyholder for.",
+        type: "string",
+        enum: [
+          "hygiene",
+          "release"
+        ]
+      },
+      LockProposalAnswer: {
+        description: "The wearer's answer to a lock proposal.",
+        type: "string",
+        enum: [
+          "accepted",
+          "declined"
         ]
       },
       DrivingSource: {
@@ -1644,6 +1745,99 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           },
           reason: {
             $ref: "defs.json#/$defs/ToyLostReason"
+          }
+        }
+      },
+      "lock-changed": {
+        description: "Something changed in a lock session on the phone. Sent to the keyholder character only.",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "characterRef",
+          "sessionId",
+          "change"
+        ],
+        properties: {
+          characterRef: {
+            description: "The keyholder, `<packId>/<characterId>`.",
+            type: "string",
+            minLength: 3,
+            maxLength: 200
+          },
+          sessionId: {
+            $ref: "defs.json#/$defs/Id"
+          },
+          change: {
+            $ref: "defs.json#/$defs/LockChange"
+          },
+          reason: {
+            $ref: "defs.json#/$defs/LockChangeReason"
+          },
+          deltaMs: {
+            description: "How far the end moved (negative: earlier).",
+            type: "integer",
+            minimum: -31536000000,
+            maximum: 31536000000
+          },
+          endsAt: {
+            description: "The session's end now (ms), when it has one.",
+            $ref: "defs.json#/$defs/Timestamp"
+          },
+          todoId: {
+            description: "The linked to-do item, for change \"task\".",
+            type: "string",
+            pattern: "^[A-Za-z0-9_.:-]{1,64}$"
+          }
+        }
+      },
+      "lock-request": {
+        description: "The wearer asked the keyholder for a hygiene opening or to be released.",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "characterRef",
+          "sessionId",
+          "kind"
+        ],
+        properties: {
+          characterRef: {
+            type: "string",
+            minLength: 3,
+            maxLength: 200
+          },
+          sessionId: {
+            $ref: "defs.json#/$defs/Id"
+          },
+          kind: {
+            $ref: "defs.json#/$defs/LockRequestKind"
+          },
+          note: {
+            description: "What the wearer wrote, if anything.",
+            type: "string",
+            maxLength: 300
+          }
+        }
+      },
+      "lock-proposal": {
+        description: "The wearer answered a lock proposal (lock.propose). An accepted one is followed by lock-changed \"started\" once the lock is set.",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "characterRef",
+          "proposalId",
+          "answer"
+        ],
+        properties: {
+          characterRef: {
+            type: "string",
+            minLength: 3,
+            maxLength: 200
+          },
+          proposalId: {
+            $ref: "defs.json#/$defs/Id"
+          },
+          answer: {
+            $ref: "defs.json#/$defs/LockProposalAnswer"
           }
         }
       }

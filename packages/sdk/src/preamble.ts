@@ -458,6 +458,15 @@ interface CalendarEvent {
  * data and call setWeek again; filter { kind?, id? });
  * 'calendar-answer' { characterRef, eventId, id, label, title, by: 'phone', device } (the user tapped one of the answers
  * you gave an event of your own calendar, on their phone; filter { id?, eventId? });
+ * 'lock-changed' { characterRef, sessionId, change, reason?, deltaMs?, endsAt?, todoId?, device } (the lock session you
+ * hold with sdk.lock changed on the phone: change 'started' | 'time' | 'frozen' | 'unfrozen' | 'hidden' | 'shown' |
+ * 'hygiene-opened' | 'hygiene-closed' | 'hygiene-late' | 'task' | 'unlockable' | 'ended'; reason 'keyholder' | 'time-up' |
+ * 'max-reached' | 'emergency' | 'task-done' | 'task-declined' | 'late' | 'wearer'; endsAt is ISO. 'ended' with reason
+ * 'emergency' is the wearer's emergency release: stop the scene and look after them; filter { change?, reason? });
+ * 'lock-request' { characterRef, sessionId, kind: 'hygiene' | 'release', note?, device } (the wearer asks you for a
+ * hygiene opening or to be released; answer with sdk.lock.allowHygiene / release, or say no; filter { kind? });
+ * 'lock-proposal' { characterRef, proposalId, answer: 'accepted' | 'declined', device } (the wearer answered your
+ * sdk.lock.propose; an accepted one is followed by 'lock-changed' 'started' once the lock is set; filter { answer? });
  * 'safe-stop' { by: 'phone', at, source?, device? } (the user pressed Stop on their phone; every character gets it, even
  * late. The host already stopped toys and media. For 15 minutes your notifications are dropped and your wakes paused,
  * except one priority: "high" wake for aftercare. Run your own safe stop: cancel game timers, end the scene).
@@ -513,6 +522,9 @@ type HostEventName =
   | 'phone-driving-ended'
   | 'calendar-edit'
   | 'calendar-answer'
+  | 'lock-changed'
+  | 'lock-request'
+  | 'lock-proposal'
   | 'safe-stop';
 
 /** A host event or one of your own custom events ('custom:<name>', raised with sdk.events.emit()). */

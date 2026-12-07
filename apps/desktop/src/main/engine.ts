@@ -105,6 +105,7 @@ import { VIDEO_CACHE_DIRNAME, VIDEO_CACHE_PACK_ID, VideoCompat } from './capabil
 import { REMOTE_MEDIA_DIRNAME, REMOTE_MEDIA_PACK_ID, RemoteMediaCache } from './capabilities/remote-media.js';
 import { WallpaperHandler } from './capabilities/wallpaper.js';
 import { PHONE_BLOB_CALL_TIMEOUT_MS, PhoneHandler } from './capabilities/phone.js';
+import { LockHandler } from './capabilities/lock.js';
 import type { PhoneCalls } from './capabilities/phone.js';
 import type { DisplayBackend } from './display/backend.js';
 import { selectBackend } from './display/backend.js';
@@ -607,6 +608,16 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     },
     logger,
   });
+  // `sdk.lock`: keyholding on the phone; tasks are this character's to-do items.
+  const lock = new LockHandler({
+    call: (device, ability, method, args, timeoutMs) => phoneCalls().call(device, ability, method, args, timeoutMs),
+    addTodo: (ref, item) => todo.add(ref, item),
+    removeTodo: (ref, id) => todo.remove(ref, id),
+    capture: (device, ref, o) => {
+      if (!companion) throw new RpError('CAPABILITY_FAILED', 'The phone companion is not ready yet', { reason: 'device-offline', lastSeen: null });
+      return companion.capture(device, ref, o);
+    },
+  });
   const todoCount = async (ref: string): Promise<void> => {
     const { packId, characterId } = parseCharacterRef(ref);
     trayMenu.setTodoCount(ref, characterOf(packId, characterId).name, await todo.openCount(ref));
@@ -859,6 +870,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       new TodoHandler(todo),
       location,
       phone,
+      lock,
     ],
     permissionPrompter,
     appVersion: opts.appVersion,

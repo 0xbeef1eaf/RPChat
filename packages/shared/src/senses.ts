@@ -158,6 +158,9 @@ export type HostEventName =
   | 'phone-driving-ended'   // data: { device, source: 'activity' | 'speed' }  that phone says the drive is over
   | 'calendar-edit'      // data: { characterRef, kind: 'block' | 'override', id?, change: { day?, start?, end?, from?, until?, situation?, note?, remove? }, by: 'phone' | 'desktop', device? }  the user changed the character's week grid (sdk.calendar.setWeek) on the phone; the pack applies it and sends the week again
   | 'calendar-answer'    // data: { characterRef, eventId, id, label, title, by: 'phone', device }  the user tapped an answer on one of the character's own events (sdk.calendar answers) on the phone
+  | 'lock-changed'       // data: { characterRef, sessionId, change, reason?, deltaMs?, endsAt?, todoId?, device }  something changed in the lock session this character holds on the phone (sdk.lock): started, time, frozen, unfrozen, hidden, shown, hygiene-opened, hygiene-closed, hygiene-late, task, unlockable, ended (reason 'emergency': the wearer's emergency release); endsAt is ISO; only the keyholder gets it, late if the phone was offline; no model turn
+  | 'lock-request'       // data: { characterRef, sessionId, kind: 'hygiene' | 'release', note?, device }  the wearer asked the keyholder for a hygiene opening or to be released (sdk.lock); only the keyholder gets it; no model turn
+  | 'lock-proposal'      // data: { characterRef, proposalId, answer: 'accepted' | 'declined', device }  the wearer answered this character's sdk.lock.propose; only that character gets it; no model turn
   | 'safe-stop';         // data: { by: 'phone', at, source?, device? }  the user pressed Stop (the phone companion); toys and media were stopped and every character is quiet for 15 minutes (one high-priority wake allowed); every character gets it
 
 /** Subscribable event names: host events plus character-raised `custom:<name>` events. */
