@@ -76,6 +76,9 @@ class CameraScreen extends StatefulWidget {
 
 class _CameraScreenState extends State<CameraScreen> {
   CameraController? _controller;
+  List<CameraDescription> _cams = const [];
+  CameraLensDirection? _lens;
+  bool _switching = false;
   String? _error;
   CapturedMedia? _taken;
   bool _busy = false;
@@ -95,19 +98,50 @@ class _CameraScreenState extends State<CameraScreen> {
     try {
       final cams = await (widget.cameras ?? availableCameras)();
       if (cams.isEmpty) throw CameraException('none', 'This phone has no camera');
-      final want = r.front == true ? CameraLensDirection.front : CameraLensDirection.back;
-      final cam = cams.firstWhere((c) => c.lensDirection == want, orElse: () => cams.first);
-      final c = CameraController(cam, ResolutionPreset.high, enableAudio: r.video);
-      await c.initialize();
-      if (!mounted) {
-        await c.dispose();
-        return;
-      }
-      setState(() => _controller = c);
+      _cams = cams;
+      await _use(r.front == true ? CameraLensDirection.front : CameraLensDirection.back);
     } on CameraException catch (e) {
       if (mounted) setState(() => _error = e.code == 'CameraAccessDenied' ? 'Camera access is off for Companion.' : (e.description ?? e.code));
     } on Object catch (e) {
       if (mounted) setState(() => _error = '$e');
+    }
+  }
+
+  /// Opens the first camera facing [want] (any camera when the phone has none that way).
+  Future<void> _use(CameraLensDirection want) async {
+    final cam = _cams.firstWhere((c) => c.lensDirection == want, orElse: () => _cams.first);
+    final c = CameraController(cam, ResolutionPreset.high, enableAudio: r.video);
+    await c.initialize();
+    if (!mounted) {
+      await c.dispose();
+      return;
+    }
+    setState(() {
+      _controller = c;
+      _lens = cam.lensDirection;
+    });
+  }
+
+  /// Whether the phone has cameras facing both ways.
+  bool get _canFlip => _cams.any((c) => c.lensDirection == CameraLensDirection.front) && _cams.any((c) => c.lensDirection != CameraLensDirection.front);
+
+  /// The front/back button: closes this camera and opens the one facing the other way.
+  Future<void> _flip() async {
+    final old = _controller;
+    if (old == null || _busy || _recording || _switching) return;
+    setState(() {
+      _switching = true;
+      _controller = null;
+    });
+    try {
+      await old.dispose();
+      await _use(_lens == CameraLensDirection.front ? CameraLensDirection.back : CameraLensDirection.front);
+    } on CameraException catch (e) {
+      if (mounted) setState(() => _error = e.description ?? e.code);
+    } on Object catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _switching = false);
     }
   }
 
@@ -270,13 +304,30 @@ class _CameraScreenState extends State<CameraScreen> {
       ),
       Padding(
         padding: const EdgeInsets.all(16),
-        child: IconButton.filled(
-          key: const Key('camera-shutter'),
-          iconSize: 40,
-          tooltip: r.video ? (_recording ? 'Stop' : 'Record') : 'Take the photo',
-          onPressed: c == null || _busy ? null : _shutter,
-          icon: Icon(r.video ? (_recording ? Icons.stop : Icons.fiber_manual_record) : Icons.camera_alt),
-        ),
+        child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+          // Same width on the left, so the shutter stays in the middle.
+          const SizedBox(width: 64),
+          IconButton.filled(
+            key: const Key('camera-shutter'),
+            iconSize: 40,
+            tooltip: r.video ? (_recording ? 'Stop' : 'Record') : 'Take the photo',
+            onPressed: c == null || _busy ? null : _shutter,
+            icon: Icon(r.video ? (_recording ? Icons.stop : Icons.fiber_manual_record) : Icons.camera_alt),
+          ),
+          SizedBox(
+            width: 64,
+            child: _canFlip
+                ? IconButton(
+                    key: const Key('camera-flip'),
+                    color: Colors.white,
+                    iconSize: 32,
+                    tooltip: _lens == CameraLensDirection.front ? 'Use the back camera' : 'Use the front camera',
+                    onPressed: c == null || _busy || _recording || _switching ? null : _flip,
+                    icon: const Icon(Icons.cameraswitch),
+                  )
+                : null,
+          ),
+        ]),
       ),
     ]);
   }

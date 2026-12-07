@@ -109,6 +109,36 @@ void main() {
     expect(h.core.queuedCount, 1);
   });
 
+  testWidgets('the composer asks for a private keyboard unless switched off', (tester) async {
+    final h = await _harness(tester);
+    await tester.pumpWidget(CompanionApp(core: h.core));
+    await tester.pump();
+    await _openConversation(tester);
+    TextField composer() => tester.widget<TextField>(find.byKey(const Key('composer')));
+    expect(h.core.settings.privateKeyboard, isTrue);
+    expect(composer().enableIMEPersonalizedLearning, isFalse);
+    await tester.runAsync(() => h.core.settings.update(privateKeyboard: false));
+    await tester.pump();
+    expect(composer().enableIMEPersonalizedLearning, isTrue);
+  });
+
+  testWidgets('back in front, the composer has the focus without a tap', (tester) async {
+    final h = await _harness(tester);
+    await tester.pumpWidget(CompanionApp(core: h.core));
+    await tester.pump();
+    await _openConversation(tester);
+    bool focused() => tester.widget<TextField>(find.byKey(const Key('composer'))).focusNode!.hasFocus;
+    expect(focused(), isFalse);
+    for (final state in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused, AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    await tester.pump();
+    expect(focused(), isTrue);
+    // The core reconnects on resume: let that finish before the harness is torn down.
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pump();
+  });
+
   testWidgets('the composer sends, and the message waits as pending', (tester) async {
     final h = await _harness(tester);
     await tester.pumpWidget(CompanionApp(core: h.core));

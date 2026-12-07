@@ -426,10 +426,11 @@ Future<void> _addOverride(BuildContext context, Companion core, CharacterCalenda
                 onChanged: (v) => setState(() => situation = v),
               )
             else
-              TextField(controller: situationText, decoration: const InputDecoration(labelText: 'Situation')),
+              TextField(controller: situationText, enableIMEPersonalizedLearning: !core.settings.privateKeyboard, decoration: const InputDecoration(labelText: 'Situation')),
             TextField(
               key: const Key('override-note'),
               controller: note,
+              enableIMEPersonalizedLearning: !core.settings.privateKeyboard,
               maxLength: 200,
               decoration: const InputDecoration(labelText: 'Note', hintText: "Someone's home tonight"),
             ),

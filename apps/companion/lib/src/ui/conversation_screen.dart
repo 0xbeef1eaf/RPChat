@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
@@ -49,9 +50,30 @@ class ConversationScreen extends StatefulWidget {
   State<ConversationScreen> createState() => _ConversationScreenState();
 }
 
-class _ConversationScreenState extends State<ConversationScreen> {
+class _ConversationScreenState extends State<ConversationScreen> with WidgetsBindingObserver {
   final _text = TextEditingController();
+  final _composerFocus = FocusNode();
   late final _core = CompanionScope.of(context);
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  /// Back in front: the message box takes the focus with the keyboard up, so typing can start
+  /// without tapping it first. Only while this chat is the screen on top and nothing is recording.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed || !mounted || _recordingPath != null) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? false)) return;
+    if (_composerFocus.hasFocus) {
+      // Android closed the keyboard when the app left; focus alone does not bring it back.
+      unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.show'));
+    } else {
+      _composerFocus.requestFocus();
+    }
+  }
 
   // Hold-to-record.
   String? _recordingPath;
@@ -67,7 +89,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _core.setVisibleChat(null);
+    _composerFocus.dispose();
     _text.dispose();
     _recordTick?.cancel();
     if (_recordingPath != null) unawaited(_core.voiceRecorder?.cancel());
@@ -203,16 +227,22 @@ class _ConversationScreenState extends State<ConversationScreen> {
                     )
                   else
                   Expanded(
-                    child: TextField(
-                      key: const Key('composer'),
-                      controller: _text,
-                      minLines: 1,
-                      maxLines: 5,
-                      maxLength: maxSendChars,
-                      buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
-                      textCapitalization: TextCapitalization.sentences,
-                      decoration: const InputDecoration(hintText: 'Message', border: OutlineInputBorder()),
-                      onChanged: (_) => setState(() {}),
+                    // The private keyboard setting can change while this chat is open.
+                    child: ListenableBuilder(
+                      listenable: _core.settings,
+                      builder: (context, _) => TextField(
+                        key: const Key('composer'),
+                        controller: _text,
+                        focusNode: _composerFocus,
+                        enableIMEPersonalizedLearning: !_core.settings.privateKeyboard,
+                        minLines: 1,
+                        maxLines: 5,
+                        maxLength: maxSendChars,
+                        buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
+                        textCapitalization: TextCapitalization.sentences,
+                        decoration: const InputDecoration(hintText: 'Message', border: OutlineInputBorder()),
+                        onChanged: (_) => setState(() {}),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),

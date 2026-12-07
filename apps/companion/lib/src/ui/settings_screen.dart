@@ -140,6 +140,13 @@ class SettingsScreen extends StatelessWidget {
                 await s.update(appLock: on);
               },
             ),
+            SwitchListTile(
+              key: const Key('setting-private-keyboard'),
+              title: const Text('Private keyboard'),
+              subtitle: const Text("Ask the keyboard not to learn or suggest from what you type here (Gboard's incognito mode). Keyboards that ignore the request still learn."),
+              value: s.privateKeyboard,
+              onChanged: (on) => s.update(privateKeyboard: on),
+            ),
             const Divider(),
             PhoneActionsSettings(core: core),
             ToysSettingsTile(core: core),
