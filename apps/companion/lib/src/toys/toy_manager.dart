@@ -28,9 +28,14 @@ abstract final class ToyLost {
   static const switchedOff = 'switched-off';
 }
 
-/// A toy the user paired in the app.
+/// The bounds a toy's own caps are held to (the same as the phone's global ones, but down to 0%).
+const toyCapMinMs = 1000;
+const toyCapMaxMs = 3600000;
+
+/// A toy the user paired in the app, with its own optional caps (Toys screen). Left out, the
+/// phone's global caps apply; set, the stricter of the two does.
 class RememberedToy {
-  const RememberedToy({required this.id, required this.deviceId, required this.brand, required this.name, this.model});
+  const RememberedToy({required this.id, required this.deviceId, required this.brand, required this.name, this.model, this.maxStrength, this.maxDurationMs});
 
   /// Ours, random, stable: the desktop shows it as `phone:<id>`.
   final String id;
@@ -41,7 +46,32 @@ class RememberedToy {
   final String name;
   final String? model;
 
-  Map<String, Object?> toJson() => {'id': id, 'deviceId': deviceId, 'brand': brand, 'name': name, if (model != null) 'model': model};
+  /// This toy's strongest output, 0..1, or null for the phone's global cap.
+  final double? maxStrength;
+
+  /// This toy's longest run, ms, or null for the phone's global cap.
+  final int? maxDurationMs;
+
+  /// The same toy with other caps; a null argument with its `clear` flag set removes that cap.
+  RememberedToy withCaps({double? maxStrength, int? maxDurationMs, bool clearStrength = false, bool clearDuration = false}) => RememberedToy(
+        id: id,
+        deviceId: deviceId,
+        brand: brand,
+        name: name,
+        model: model,
+        maxStrength: clearStrength ? null : (maxStrength?.clamp(0.0, 1.0) ?? this.maxStrength),
+        maxDurationMs: clearDuration ? null : (maxDurationMs?.clamp(toyCapMinMs, toyCapMaxMs) ?? this.maxDurationMs),
+      );
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'deviceId': deviceId,
+        'brand': brand,
+        'name': name,
+        if (model != null) 'model': model,
+        if (maxStrength != null) 'maxStrength': maxStrength,
+        if (maxDurationMs != null) 'maxDurationMs': maxDurationMs,
+      };
 
   static RememberedToy? fromJson(Object? j) {
     if (j is! Map) return null;
@@ -50,7 +80,18 @@ class RememberedToy {
     final brand = j['brand'];
     final name = j['name'];
     if (id is! String || deviceId is! String || brand is! String || name is! String) return null;
-    return RememberedToy(id: id, deviceId: deviceId, brand: brand, name: name, model: j['model'] as String?);
+    // Toys remembered before per-toy caps have none: the phone's global caps apply, as before.
+    final s = j['maxStrength'];
+    final d = j['maxDurationMs'];
+    return RememberedToy(
+      id: id,
+      deviceId: deviceId,
+      brand: brand,
+      name: name,
+      model: j['model'] as String?,
+      maxStrength: s is num && s.isFinite ? s.toDouble().clamp(0.0, 1.0) : null,
+      maxDurationMs: d is num && d.isFinite ? d.round().clamp(toyCapMinMs, toyCapMaxMs) : null,
+    );
   }
 }
 
@@ -202,6 +243,20 @@ class ToyManager extends ChangeNotifier {
     notifyListeners();
     onConnected?.call(toy);
     return toy;
+  }
+
+  /// Sets or clears a remembered toy's own caps and saves them. Returns the toy as it was before,
+  /// or null if there is no such toy. Stopping what plays is the caller's business.
+  Future<RememberedToy?> setCaps(String id, {double? maxStrength, int? maxDurationMs, bool clearStrength = false, bool clearDuration = false}) async {
+    final i = _toys.indexWhere((t) => t.id == id);
+    if (i < 0) return null;
+    final before = _toys[i];
+    final after = before.withCaps(maxStrength: maxStrength, maxDurationMs: maxDurationMs, clearStrength: clearStrength, clearDuration: clearDuration);
+    _toys[i] = after;
+    _links[id]?.toy = after;
+    await _save();
+    notifyListeners();
+    return before;
   }
 
   /// Forgets a toy: stops it, disconnects it and removes it from the list.

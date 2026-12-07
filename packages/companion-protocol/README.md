@@ -599,15 +599,22 @@ kept with the pairing).
 
 | Method | `args` | `value` |
 |---|---|---|
-| `list` | `{}` | `{ toys: [{ id, name, features, battery? }] }`: the connected toys |
+| `list` | `{}` | `{ toys: [{ id, name, features, battery?, caps? }] }`: the connected toys |
 | `status` | `{}` | `{ on, toys, playing, maxStrength, maxDurationMs }` (the phone's own caps) |
-| `vibrate` | `strength` (0..1), `durationMs`, `caps?`, `toy?` | `{ id, toys: [{ id, name }], strength, durationMs, clamped }` |
+| `vibrate` | `strength` (0..1), `durationMs`, `caps?`, `toy?` | `{ id, toys: [{ id, name, caps? }], strength, durationMs, clamped }` |
 | `pattern` | `steps: [{ strength, durationMs }]` (1–100), `repeat?: true \| n`, `caps?`, `toy?` | `{ id, toys, steps, plays, durationMs, clamped }` |
 | `stop` | `toy?` (none: every toy) | `{ stopped: [{ id, name }] }` |
 
 - `caps` is `{ maxStrength, maxDurationMs }` from the desktop's Settings → Toys, sent with every
   `vibrate` and `pattern`. The phone holds them to 0..1 and 1 s..1 h and plays under the stricter of
-  them and its own caps, so a desktop that sends none, or higher ones, still cannot exceed the phone's.
+  them, its own caps and each toy's own caps, so a desktop that sends none, or higher ones, still
+  cannot exceed the phone's.
+- `caps` on a toy in an answer (apps with per-toy caps; older ones leave it out) is
+  `{ maxStrength, maxDurationMs }`: the stricter of the phone's own caps and that toy's caps, set on
+  the phone's Toys screen. In a `vibrate`/`pattern` answer it also takes in the call's `caps`. Toys
+  with different caps in one call each play under their own; the answer gives the highest
+  `strength`, the longest `durationMs`, the steps of the least capped toy and `clamped` if any toy
+  was clamped, and a pattern stops on each toy at that toy's length.
 - `toy` is a toy `id` or part of its name; none means every connected toy. No match is `NOT_FOUND`.
 - Patterns run on the phone. They end at the duration cap, on `stop`, on the phone's Stop, when the
   user switches desktop control off, and **at once when the desktop link drops** (the dead-man stop).

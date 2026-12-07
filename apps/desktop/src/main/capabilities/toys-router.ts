@@ -20,8 +20,8 @@
  * - The Intiface connection itself is `toys.ts`'s business; this file only routes and merges.
  */
 import { randomUUID } from 'node:crypto';
-import type { ActionContext, CapabilityHandler, HostEvent, Json, ToyDeviceView, ToysSettings, ToysStatus } from '@rp/shared';
-import { RpError, clampToyMaxDuration, clampToyMaxStrength } from '@rp/shared';
+import type { ActionContext, CapabilityHandler, HostEvent, Json, ToyCaps, ToyDeviceView, ToysSettings, ToysStatus } from '@rp/shared';
+import { RpError, globalToyCaps, stricterToyCaps } from '@rp/shared';
 import type { PhoneEvent } from '../companion/gateway.js';
 
 export const PHONE_TOY_PREFIX = 'phone:';
@@ -66,8 +66,8 @@ export interface ToysRouterDeps {
   now?: () => number;
 }
 
-type Caps = { maxStrength: number; maxDurationMs: number };
-type Named = { id: string; name: string; transport: 'desktop' | 'phone'; device?: string };
+type Caps = ToyCaps;
+type Named = { id: string; name: string; transport: 'desktop' | 'phone'; device?: string; caps?: Caps };
 
 /** Where a call goes. `phones` are device ids or names for `gateway.call`; `toy` is passed on as the toy filter. */
 interface Scope {
@@ -110,26 +110,46 @@ const str = (v: unknown, max = 64): string | undefined => (typeof v === 'string'
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 const reasonOf = (err: unknown): string | undefined => (err instanceof RpError ? str(rec(err.details)['reason']) : undefined);
 
-/** A phone toy as the phone describes it, as `list()` shows it. */
-export function phoneToyView(raw: unknown, device: string): ToyDeviceView | undefined {
+/** A `caps` object from the phone, or undefined when it is not one. */
+function capsOf(raw: unknown): Caps | undefined {
+  const c = rec(raw);
+  const strength = num(c['maxStrength']);
+  const duration = num(c['maxDurationMs']);
+  if (strength === undefined || duration === undefined) return undefined;
+  return { maxStrength: Math.max(0, Math.min(1, strength)), maxDurationMs: Math.max(0, Math.round(duration)) };
+}
+
+/**
+ * A phone toy as the phone describes it, as `list()` shows it. `desktopCaps` (Settings → Toys)
+ * lowers the toy's caps as the phone reported them (`caps`: the stricter of the phone's own and
+ * the toy's), since the phone applies all three.
+ */
+export function phoneToyView(raw: unknown, device: string, desktopCaps?: Caps): ToyDeviceView | undefined {
   const t = rec(raw);
   const id = str(t['id'], 32);
   const name = str(t['name']);
   if (!id || !/^[a-z0-9-]+$/.test(id) || !name) return undefined;
   const features = Array.isArray(t['features']) ? t['features'].filter((f): f is string => typeof f === 'string').slice(0, 6) : [];
   const battery = num(t['battery']);
-  return { id: PHONE_TOY_PREFIX + id, name, features, transport: 'phone', device, ...(battery !== undefined ? { battery: Math.max(0, Math.min(100, Math.round(battery))) } : {}) };
+  const phoneCaps = capsOf(t['caps']);
+  // Only a phone that reports a toy's caps (app versions with per-toy caps) gets them: an older
+  // one may have stricter caps of its own that the desktop does not know.
+  const caps = phoneCaps && desktopCaps ? stricterToyCaps(desktopCaps, phoneCaps) : phoneCaps;
+  return { id: PHONE_TOY_PREFIX + id, name, features, transport: 'phone', device, ...(battery !== undefined ? { battery: Math.max(0, Math.min(100, Math.round(battery))) } : {}), ...(caps ? { caps } : {}) };
 }
 
-function phoneNamed(raw: unknown, device: string): Named[] {
+function phoneNamed(raw: unknown, device: string, desktopCaps?: Caps): Named[] {
   return (Array.isArray(raw) ? raw : [])
-    .map((t) => phoneToyView(t, device))
+    .map((t) => phoneToyView(t, device, desktopCaps))
     .filter((t): t is ToyDeviceView => t !== undefined)
-    .map((t) => ({ id: t.id, name: t.name, transport: 'phone' as const, device }));
+    .map((t) => ({ id: t.id, name: t.name, transport: 'phone' as const, device, ...(t.caps ? { caps: t.caps } : {}) }));
 }
 
 function desktopNamed(raw: unknown): Named[] {
-  return (Array.isArray(raw) ? raw : []).map(rec).map((d) => ({ id: String(d['id']), name: String(d['name']), transport: 'desktop' as const }));
+  return (Array.isArray(raw) ? raw : []).map(rec).map((d) => {
+    const caps = capsOf(d['caps']);
+    return { id: String(d['id']), name: String(d['name']), transport: 'desktop' as const, ...(caps ? { caps } : {}) };
+  });
 }
 
 /** The error to throw when every part of a call failed: a real failure beats "no such toy". */
@@ -172,8 +192,7 @@ export class ToysRouter implements CapabilityHandler {
   }
 
   private async caps(): Promise<Caps> {
-    const s = await this.deps.settings();
-    return { maxStrength: clampToyMaxStrength(s.maxStrength), maxDurationMs: clampToyMaxDuration(s.maxDurationMs) };
+    return globalToyCaps(await this.deps.settings());
   }
 
   // ---- routing ------------------------------------------------------------------------------
@@ -272,8 +291,9 @@ export class ToysRouter implements CapabilityHandler {
       },
       async (d) => {
         const name = this.phoneName(d);
+        const caps = await this.caps();
         const r = rec(await this.phoneCall(d, 'list', {}));
-        const views = (Array.isArray(r['toys']) ? r['toys'] : []).map((t) => phoneToyView(t, name)).filter((t): t is ToyDeviceView => t !== undefined);
+        const views = (Array.isArray(r['toys']) ? r['toys'] : []).map((t) => phoneToyView(t, name, caps)).filter((t): t is ToyDeviceView => t !== undefined);
         this.remember(this.gateway()?.device(d)?.id ?? d, name, views);
         return scope.phoneToy && scope.single ? views.filter((v) => v.id === PHONE_TOY_PREFIX + scope.phoneToy) : views;
       },
@@ -295,7 +315,7 @@ export class ToysRouter implements CapabilityHandler {
       async () => rec(await this.deps.desktop.invoke('vibrate', [{ strength, durationMs, ...(scope.desktopDevice ? { device: scope.desktopDevice } : {}) }], context)),
       async (d) => ({ ...rec(await this.phoneCall(d, 'vibrate', { strength, durationMs, caps, ...(scope.phoneToy ? { toy: scope.phoneToy } : {}) })), device: this.phoneName(d) }),
     );
-    return this.merged(parts, skipped, scope, (p) => ({ strength: Math.max(...p.map((x) => num(x['strength']) ?? 0)) }));
+    return this.merged(parts, skipped, scope, caps, (p) => ({ strength: Math.max(...p.map((x) => num(x['strength']) ?? 0)) }));
   }
 
   private async pattern(steps: Json | undefined, opts: Record<string, Json>, context: ActionContext): Promise<Json> {
@@ -308,22 +328,22 @@ export class ToysRouter implements CapabilityHandler {
       async () => rec(await this.deps.desktop.invoke('pattern', [steps, { ...(repeat !== undefined ? { repeat } : {}), ...(scope.desktopDevice ? { device: scope.desktopDevice } : {}) }], context)),
       async (d) => ({ ...rec(await this.phoneCall(d, 'pattern', { steps, caps, ...(repeat !== undefined && repeat !== null ? { repeat } : {}), ...(scope.phoneToy ? { toy: scope.phoneToy } : {}) })), device: this.phoneName(d) }),
     );
-    return this.merged(parts, skipped, scope, (p) => ({ steps: (p[0]!['steps'] ?? []) as Json, plays: (p[0]!['plays'] ?? null) as Json }));
+    return this.merged(parts, skipped, scope, caps, (p) => ({ steps: (p[0]!['steps'] ?? []) as Json, plays: (p[0]!['plays'] ?? null) as Json }));
   }
 
   /** One playback result out of each place's: every toy, the longest duration, clamped if any part was. */
-  private merged(parts: Array<Record<string, unknown>>, skipped: Array<Record<string, Json>>, scope: Scope, extra: (parts: Array<Record<string, unknown>>) => Record<string, Json>): Json {
+  private merged(parts: Array<Record<string, unknown>>, skipped: Array<Record<string, Json>>, scope: Scope, caps: Caps, extra: (parts: Array<Record<string, unknown>>) => Record<string, Json>): Json {
     const devices: Named[] = [];
     for (const p of parts) {
       if (Array.isArray(p['toys'])) {
         // A phone's answer: `toys` with bare ids, and the phone's name added here.
         const device = str(p['device']) ?? '';
-        devices.push(...phoneNamed(p['toys'].map((t) => ({ ...rec(t), features: [] })), device));
+        devices.push(...phoneNamed(p['toys'].map((t) => ({ ...rec(t), features: [] })), device, caps));
       } else devices.push(...desktopNamed(p['devices']));
     }
     const out: Record<string, Json> = {
       id: parts.length === 1 ? (str(parts[0]!['id'], 128) ?? randomUUID()) : randomUUID(),
-      devices: devices.map((d) => ({ id: d.id, name: d.name, transport: d.transport, ...(d.device ? { device: d.device } : {}) })),
+      devices: devices.map((d) => ({ id: d.id, name: d.name, transport: d.transport, ...(d.device ? { device: d.device } : {}), ...(d.caps ? { caps: d.caps } : {}) })) as unknown as Json,
       ...extra(parts),
       durationMs: Math.max(...parts.map((p) => num(p['durationMs']) ?? 0)),
       clamped: parts.some((p) => p['clamped'] === true),
@@ -379,7 +399,8 @@ export class ToysRouter implements CapabilityHandler {
       if (!d.online || !base.enabled) return base;
       try {
         const r = rec(await g!.call(d.id, 'toys', 'status', {}, PHONE_TOYS_STATUS_TIMEOUT_MS));
-        const devices = (Array.isArray(r['toys']) ? r['toys'] : []).map((t) => phoneToyView(t, d.name)).filter((t): t is ToyDeviceView => t !== undefined);
+        const desktopCaps = { maxStrength: desktop.maxStrength, maxDurationMs: desktop.maxDurationMs };
+        const devices = (Array.isArray(r['toys']) ? r['toys'] : []).map((t) => phoneToyView(t, d.name, desktopCaps)).filter((t): t is ToyDeviceView => t !== undefined);
         this.remember(d.id, d.name, devices);
         return {
           ...base,

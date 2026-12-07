@@ -237,6 +237,36 @@ void main() {
       expect(m.toys, isEmpty);
       expect(await docs.read('toys'), isEmpty);
     });
+
+    test('a toy\'s own caps are saved, survive a restart, and can be cleared; toys saved before them have none', () async {
+      // Remembered by an older app: no caps, so the phone's global ones apply as before.
+      await docs.write('toys', [
+        {'id': 'abc123', 'deviceId': 'AA:BB', 'brand': 'Lovense', 'name': 'Lovense Lush', 'model': 'S'},
+      ]);
+      final m = make();
+      await m.load();
+      expect((m.toys.single.maxStrength, m.toys.single.maxDurationMs), (null, null));
+
+      final before = await m.setCaps('abc123', maxStrength: 0.4, maxDurationMs: 30000);
+      expect(before?.maxStrength, isNull);
+      final again = make();
+      await again.load();
+      expect((again.toys.single.maxStrength, again.toys.single.maxDurationMs), (0.4, 30000));
+
+      await again.setCaps('abc123', clearStrength: true);
+      final third = make();
+      await third.load();
+      expect((third.toys.single.maxStrength, third.toys.single.maxDurationMs), (null, 30000));
+
+      // Out of range or junk in the file is held to range or dropped.
+      await docs.write('toys', [
+        {'id': 'abc123', 'deviceId': 'AA:BB', 'brand': 'Lovense', 'name': 'Lovense Lush', 'maxStrength': 7, 'maxDurationMs': 'long'},
+      ]);
+      final fourth = make();
+      await fourth.load();
+      expect((fourth.toys.single.maxStrength, fourth.toys.single.maxDurationMs), (1.0, null));
+      expect(await m.setCaps('nope', maxStrength: 0.1), isNull);
+    });
   });
 
   group('toys ability', () {
@@ -275,7 +305,13 @@ void main() {
       final a = make();
       expect(await a.call('list', {}), {
         'toys': [
-          {'id': lushToy.id, 'name': 'Lovense Lush', 'features': ['vibrate'], 'battery': 85},
+          {
+            'id': lushToy.id,
+            'name': 'Lovense Lush',
+            'features': ['vibrate'],
+            'battery': 85,
+            'caps': {'maxStrength': 1.0, 'maxDurationMs': 600000},
+          },
         ],
       });
       expect(await a.call('status', {}), containsPair('maxStrength', 1.0));
@@ -298,7 +334,11 @@ void main() {
         expect(r, {
           'id': '1000-0',
           'toys': [
-            {'id': lushToy.id, 'name': 'Lovense Lush'},
+            {
+              'id': lushToy.id,
+              'name': 'Lovense Lush',
+              'caps': {'maxStrength': 0.3, 'maxDurationMs': 5000},
+            },
           ],
           'strength': 0.3,
           'durationMs': 5000,
@@ -423,7 +463,11 @@ void main() {
       final a = make();
       final r = await a.call('vibrate', {'strength': 0.5, 'durationMs': 100, 'toy': 'hush'}) as Map;
       expect(r['toys'], [
-        {'id': hushToy.id, 'name': 'Lovense Hush'},
+        {
+          'id': hushToy.id,
+          'name': 'Lovense Hush',
+          'caps': {'maxStrength': 1.0, 'maxDurationMs': 600000},
+        },
       ]);
       expect(ble.vibrations('AA:BB'), isEmpty);
       await a.call('stop', {'toy': lushToy.id});
@@ -469,6 +513,98 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(a.playing, isFalse);
       expect(playing, [true, false]);
+    });
+  });
+
+  group('toys ability: per-toy caps', () {
+    late FakeBle ble;
+    late ToyManager toys;
+    late RememberedToy lushToy;
+    late RememberedToy hushToy;
+
+    setUp(() async {
+      ble = FakeBle()..models['CC:DD'] = 'Z';
+      toys = ToyManager(ble: ble, docs: MemoryDocStore(), queryTimeout: const Duration(milliseconds: 200));
+      lushToy = await toys.pair(lush);
+      hushToy = await toys.pair(hush);
+      ble.writes.clear();
+    });
+
+    ToysAbility make({ToyCaps phone = const ToyCaps(1, 600000)}) => ToysAbility(
+          toys: toys,
+          on: () => true,
+          caps: () => phone,
+          drivingGuard: DrivingGuard(),
+          sendEvent: (e) async {},
+          now: () => 1000,
+        );
+
+    test('list reports each toy\'s caps: the stricter of the phone\'s and its own', () async {
+      await toys.setCaps(lushToy.id, maxStrength: 0.2);
+      await toys.setCaps(hushToy.id, maxStrength: 0.9, maxDurationMs: 5000);
+      final r = await make(phone: const ToyCaps(0.5, 60000)).call('list', {}) as Map;
+      expect([for (final t in r['toys'] as List) (t as Map)['caps']], [
+        {'maxStrength': 0.2, 'maxDurationMs': 60000},
+        {'maxStrength': 0.5, 'maxDurationMs': 5000},
+      ]);
+    });
+
+    test('min(desktop caps, phone caps, toy caps): a vibrate above one toy\'s cap is lowered on that toy only', () async {
+      await toys.setCaps(lushToy.id, maxStrength: 0.2);
+      final a = make(phone: const ToyCaps(0.8, 600000));
+      final r = await a.call('vibrate', {
+        'strength': 1,
+        'durationMs': 1000,
+        'caps': {'maxStrength': 0.6, 'maxDurationMs': 60000},
+      }) as Map;
+      expect(ble.vibrations('AA:BB'), ['Vibrate:4;'], reason: 'Lush: its own 20%');
+      expect(ble.vibrations('CC:DD'), ['Vibrate:12;'], reason: "Hush: the desktop's 60%");
+      expect((r['strength'], r['durationMs'], r['clamped']), (0.6, 1000, true));
+      expect([for (final t in r['toys'] as List) (t as Map)['caps']], [
+        {'maxStrength': 0.2, 'maxDurationMs': 60000},
+        {'maxStrength': 0.6, 'maxDurationMs': 60000},
+      ]);
+      expect((await a.call('status', {}) as Map)['playing'], 1, reason: 'one call is one playing item');
+      await a.stopAll();
+    });
+
+    test('a pattern is cut at a toy\'s own length while the other toy plays on', () {
+      fakeAsync((async) {
+        toys.setCaps(hushToy.id, maxDurationMs: 5000);
+        async.flushMicrotasks();
+        final a = make();
+        Object? r;
+        a.call('pattern', {
+          'steps': [
+            {'strength': 0.5, 'durationMs': 500},
+            {'strength': 0, 'durationMs': 500},
+          ],
+          'repeat': true,
+          'caps': {'maxStrength': 1, 'maxDurationMs': 20000},
+        }).then((v) => r = v);
+        async.flushMicrotasks();
+        expect((r as Map)['durationMs'], 20000);
+        async.elapse(const Duration(milliseconds: 5100));
+        expect(ble.vibrations('CC:DD').last, 'Vibrate:0;');
+        final hushWrites = ble.vibrations('CC:DD').length;
+        final lushWrites = ble.vibrations('AA:BB').length;
+        expect(a.playing, isTrue);
+        async.elapse(const Duration(seconds: 5));
+        expect(ble.vibrations('CC:DD').length, hushWrites, reason: 'Hush stopped for good at its 5 s');
+        expect(ble.vibrations('AA:BB').length, greaterThan(lushWrites), reason: 'Lush plays on');
+        async.elapse(const Duration(seconds: 11));
+        expect(a.playing, isFalse, reason: "Lush stops at the desktop's 20 s");
+        expect(ble.vibrations('AA:BB').last, 'Vibrate:0;');
+      });
+    });
+
+    test('a 0% toy cap keeps that toy still', () async {
+      await toys.setCaps(lushToy.id, maxStrength: 0);
+      final a = make();
+      await a.call('vibrate', {'strength': 0.5, 'durationMs': 1000});
+      expect(ble.vibrations('AA:BB'), ['Vibrate:0;']);
+      expect(ble.vibrations('CC:DD'), ['Vibrate:10;']);
+      await a.stopAll();
     });
   });
 
@@ -552,6 +688,51 @@ void main() {
       expect(ble.vibrations('AA:BB').last, 'Vibrate:0;');
       final r = await roundTrip('vibrate', {'strength': 1, 'durationMs': 30000});
       expect((r.value as Map)['strength'], 0.5);
+      await h.core.safeStop(SafeStopSource.app);
+    });
+
+    test('a toy\'s own cap: lowering it stops that toy, raising it does not, and it survives a restart', () async {
+      ble = FakeBle()..models['CC:DD'] = 'Z';
+      final docs = MemoryDocStore();
+      final secrets = MemorySecretStore();
+      h = await Harness.create(ble: ble, docs: docs, secrets: secrets);
+      final desktop = h.desktop;
+      serveDesktop(h.desktop);
+      await h.core.init();
+      await h.online();
+      final lushToy = await h.core.toys.pair(lush);
+      await h.core.toys.pair(hush);
+      await h.core.setPhoneToys(true);
+      await h.online();
+      expect((await roundTrip('vibrate', {'strength': 0.5, 'durationMs': 30000})).ok, isTrue);
+      expect((ble.vibrations('AA:BB').last, ble.vibrations('CC:DD').last), ('Vibrate:10;', 'Vibrate:10;'));
+
+      // Above what applies already (the phone's global cap is 100%, the call asked 50%): a cap of 90% is still a tighter cap, so it stops.
+      await h.core.setToyCapsFor(lushToy.id, maxStrength: 0.9);
+      expect(ble.vibrations('AA:BB').last, 'Vibrate:0;');
+      expect(ble.vibrations('CC:DD').last, 'Vibrate:10;', reason: 'the other toy plays on');
+      final writes = ble.vibrations('AA:BB').length;
+      expect((await roundTrip('vibrate', {'strength': 1, 'durationMs': 30000})).ok, isTrue);
+      expect(ble.vibrations('AA:BB').last, 'Vibrate:18;');
+      // Looser: nothing stops.
+      await h.core.setToyCapsFor(lushToy.id, clearStrength: true);
+      expect(ble.vibrations('AA:BB').length, writes + 1);
+      await h.core.setToyCapsFor(lushToy.id, maxStrength: 0.3, maxMs: 10000);
+      await h.core.safeStop(SafeStopSource.app);
+      await h.dispose();
+
+      // The app restarts: the caps are still there and still enforced.
+      h = await Harness.create(ble: ble, docs: docs, secrets: secrets, desktop: desktop);
+      serveDesktop(h.desktop);
+      await h.core.init();
+      await h.online();
+      final back = h.core.toys.byId(lushToy.id)!;
+      expect((back.maxStrength, back.maxDurationMs), (0.3, 10000));
+      expect(h.core.settings.phoneToys, isTrue);
+      await h.core.toys.connectAll();
+      final r = await roundTrip('vibrate', {'strength': 1, 'durationMs': 60000, 'toy': lushToy.id});
+      expect(r.ok, isTrue, reason: '${r.error?.message}');
+      expect(((r.value as Map)['strength'], (r.value as Map)['durationMs']), (0.3, 10000));
       await h.core.safeStop(SafeStopSource.app);
     });
   });
