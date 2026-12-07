@@ -38,6 +38,14 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Changing the wallpaper. -->
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
+    <!-- Toys paired over Bluetooth LE (Settings → Toys; the desktop may use them only when the user
+         says so there). Android 12+: "Nearby devices", asked when the user scans. Scanning never
+         derives location (neverForLocation), so no location permission is needed for it; Android
+         11 and older use the location permission above, plus BLUETOOTH / BLUETOOTH_ADMIN merged
+         from the plugin (maxSdkVersion 30). -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <!-- Merged from plugins: CAMERA (mobile_scanner for QR pairing, camera for trusted captures
          and chat photos), RECORD_AUDIO (record for voice messages, camera for video captures) and
          USE_BIOMETRIC (local_auth, the optional app lock). -->

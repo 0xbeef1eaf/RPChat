@@ -6,6 +6,7 @@ shows the same chats. Design: `docs/spec/companion.md`. Wire protocol:
 
 Milestone M1: pairing, chats (sync, send, streaming), notifications, Stop, and the background
 connection. Then: phone sensors (driving, calls, headphones, screen) and health data. M5 adds audio from the desktop.
+Then: Bluetooth toys paired on the phone, which the desktop may drive.
 
 ## Pairing
 
@@ -204,6 +205,24 @@ them runs while you are driving. Stop undoes all of them at once.
   taps. Never during a call. Android asks you to allow "Display over other apps": tap
   **Open settings** under the switch.
 
+## Toys
+
+Settings → **Toys**. Pair a Bluetooth toy with the phone itself, so characters can use it with no
+Intiface or other app on the phone. Lovense toys work today (Lush, Hush, Domi, Edge, Nora, Max, Ambi,
+Osci, and others as "Lovense" plus their code).
+
+- **Pairing.** Switch the toy on, close the Lovense app (a toy talks to one app at a time), tap **Scan
+  for toys**, then **Pair**. The phone remembers it. **Try it** gives a short buzz; **Forget** removes it.
+- **Let the desktop use these toys** is off by default. While it is off the desktop is not offered
+  the toys at all, and the phone does not hold the connection, so other apps can use the toy.
+- **Caps.** **Strongest** and **Longest run** are the phone's own. The desktop's caps (Settings →
+  Toys there) come with every command, and the stricter of the two always wins.
+- **It always stops.** Stop (app, notification, tile) stops every toy. So does losing the desktop:
+  while a toy plays, the phone checks the link every 5 seconds and stops the toys the moment it is
+  gone. Toys never run while you drive.
+- Android 12 and later ask for **Nearby devices** when you first scan. The app never uses Bluetooth
+  to work out where you are.
+
 ## Lock screen
 
 Nothing is hidden or reworded. Notifications are marked private, so your phone decides what the
@@ -233,6 +252,7 @@ Android:
 | Background location, "Allow all the time" (asked as a second step) | Only for geofences: Android watches them while the app is closed. |
 | Activity recognition (asked when you turn on driving) | To tell when you are in a vehicle or on a bike. |
 | Health Connect: steps, exercise (asked when you turn on health data) | To read steps and workouts. Read only. |
+| Nearby devices (`BLUETOOTH_SCAN` with `neverForLocation`, `BLUETOOTH_CONNECT`; asked when you scan for toys, Android 12+) | To find, pair and drive your toys. Android 11 and older use the location permission for Bluetooth scans. |
 
 There is no location foreground service. Android's Geofencing API watches the fences itself and wakes
 the app on a crossing; "where are you" runs while the app is open or with "Allow all the time".
@@ -251,6 +271,7 @@ iOS:
 | Background modes: remote notifications, background fetch | To sync when a push arrives, and now and then. |
 | Camera (asked when you scan) | Only to read the pairing QR code. |
 | Face ID | Only for the optional app lock. |
+| Bluetooth (asked when you scan for toys) | To find, pair and drive your toys. |
 
 The foreground service type is `remoteMessaging`: the service relays your messages between the
 desktop and the phone, which is what Android 14 defines that type for. `dataSync` would be the
@@ -283,6 +304,13 @@ ctx.drivingGuard.check(name); // throws AbilityError(PERMISSION_DENIED, details:
 The call router already checks `audio`, `overlay`, `toys` and `vibrate` (`drivingBlockedAbilities`).
 Use one of those names, or add yours to that list and to `DRIVING_BLOCKED_ABILITIES` in
 `packages/companion-protocol/src/abilities.ts`.
+
+### Adding a toy brand
+
+Write one `ToyProtocol` in `lib/src/toys/toy_protocol.dart` (how to recognise the toy in a scan,
+which GATT characteristic takes commands, how a strength becomes bytes, how to stop it) and add it to
+`toyProtocols`. Pairing, caps, playback, Stop and the dead-man stop work for it unchanged. Test it
+against `FakeBle` in `test/toys_test.dart`.
 
 ## Building
 
@@ -376,6 +404,7 @@ upload a debug-signed APK as a workflow artifact only.
 | `lib/src/ui/` | The screens. |
 | `lib/src/abilities/` | What the desktop may ask (`notifications`, `vibrate`, `alarm`, `focus`, `wallpaper`, `overlay`), one file each, listed in `registry.dart`. |
 | `lib/src/device/phone_actions.dart` | The Kotlin side of those abilities, behind an interface tests fake. |
+| `lib/src/toys/` | Bluetooth toys: `toy_protocol.dart` (one class per brand behind `ToyProtocol`; `LovenseProtocol`), `ble.dart` (`BleTransport`, the `universal_ble` plugin behind it), `toy_manager.dart` (scan, pair, remember, reconnect). The rules and playback are the `toys` ability (`lib/src/abilities/toys.dart`); the screen is `lib/src/ui/toys_screen.dart`. |
 | `android/app/src/main/kotlin/` | The foreground service, the Stop tile and receiver, boot restart, the device channel, geofences (`GeofenceChannel.kt` around `GeofencingClient`, `GeofenceReceiver.kt`, `GeofenceQueue.kt`), and the phone actions (`PhoneChannel.kt`, `PhoneAlarms.kt`, `OverlayWindow.kt`). |
 | `ios/Runner/AppDelegate.swift` | The app's own Flutter engine (started at launch, so a push can run Dart with no window), the device channel, APNs registration, push wakes and background refresh. |
 | `ios/Runner/SceneDelegate.swift` | Shows that engine when the app opens. |

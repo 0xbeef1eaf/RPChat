@@ -8,9 +8,10 @@ export const DRIVING_BLOCKED_ABILITIES: readonly string[] = ['audio', 'capture',
 
 /**
  * Methods that turn something off or only read its state. They stay allowed while driving, so a
- * vibration, overlay or sound can always be stopped (`vibrate.stop`, `overlay.hide`, `audio.stop`).
+ * vibration, overlay, sound or toy can always be stopped (`vibrate.stop`, `overlay.hide`,
+ * `audio.stop`, `toys.stop`) and the toys listed (`toys.list`).
  */
-export const DRIVING_ALLOWED_METHODS: readonly string[] = ['cancel', 'hide', 'restore', 'status', 'stop'];
+export const DRIVING_ALLOWED_METHODS: readonly string[] = ['cancel', 'hide', 'list', 'restore', 'status', 'stop'];
 
 /** Whether the driving guard refuses this call (an ability on the list, and not a method that stops or reads). */
 export function drivingRefuses(ability: string, method: string): boolean {

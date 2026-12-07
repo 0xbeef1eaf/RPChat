@@ -17,7 +17,7 @@ Both are generated from, or tested against, the same files, so they cannot drift
 | `src/pairing.ts` | The QR payload and the pairing proof. |
 | `src/codec.ts` | Frames to bytes and back, size limits, blob chunks. |
 | `src/outbox.ts` | Reliable delivery: seq, ack, replay, dedupe. |
-| `src/abilities.ts` | `DRIVING_BLOCKED_ABILITIES`: what the driving guard refuses. |
+| `src/abilities.ts` | `DRIVING_BLOCKED_ABILITIES` and `DRIVING_ALLOWED_METHODS`: what the driving guard refuses, and the stop and read methods it never refuses. |
 | `src/capture.ts` | Trusted capture proofs: the signed message, Ed25519 sign and verify. |
 | `dart/` | The Dart package `rpchat_companion_protocol`. |
 | `dart/lib/src/generated/frames.dart` | Generated: Dart classes with `fromJson` / `toJson`. |
@@ -164,6 +164,8 @@ The `data` of an event is checked against `schema/events.json`, by event name.
 | `calendar-answer` | `{ characterRef, eventId, answerId }`: a tap on one of an event's answers. |
 | `audio-track` | `{ playId, index }`: a track of an `audio.play` or `audio.playlist` call started (0 is the first). |
 | `audio-ended` | `{ playId, reason }`: that call is over. `reason` is `ended`, `stopped`, `timeout`, `error` or `headphones`. |
+| `toy-connected` | `{ id, label, features, battery? }`: a toy paired on the phone is connected and the desktop may use it. Also sent for each connected toy when the phone comes online. `label` is the toy's name (a Dart event class cannot have a `name` field). |
+| `toy-disconnected` | `{ id, label, reason }`: such a toy went away; whatever it played stopped. `reason` is `lost`, `forgotten`, `bluetooth-off` or `switched-off`. |
 
 The `presence` frame is the live state, and the latest one wins. The `presence` event is for a
 change that happened offline and must still be delivered.
@@ -195,7 +197,9 @@ the phone is not connected (design §4).
 ### Driving guard
 
 While a phone reports `driving: true`, these abilities are refused (`DRIVING_BLOCKED_ABILITIES`, and
-`drivingBlockedAbilities` in the app): `audio`, `overlay`, `toys`, `vibrate`.
+`drivingBlockedAbilities` in the app): `audio`, `capture`, `overlay`, `toys`, `vibrate`. Methods that
+stop something or only read it stay allowed (`DRIVING_ALLOWED_METHODS`): `cancel`, `hide`, `list`,
+`restore`, `status`, `stop`.
 
 - The desktop refuses the call without sending it.
 - The phone refuses it too, whatever the desktop sends.
@@ -586,6 +590,34 @@ does not have that hash, and refuses data whose hash does not match.
   the phone ends every play with `stopped`. Headphones going away end them with `headphones`, unless
   the user allows the speaker.
 
+### `toys.list`, `toys.status`, `toys.vibrate`, `toys.pattern`, `toys.stop`
+
+Toys paired with the phone over Bluetooth, driven by `sdk.toys.*({ device: "phone" })`. Offered in
+`hello` only while the user lets the desktop use them (the app's Toys screen, off by default). The
+desktop shows a phone toy as `phone:<id>`; the phone uses the bare `id` (`^[a-z0-9-]{1,32}$`, random,
+kept with the pairing).
+
+| Method | `args` | `value` |
+|---|---|---|
+| `list` | `{}` | `{ toys: [{ id, name, features, battery? }] }`: the connected toys |
+| `status` | `{}` | `{ on, toys, playing, maxStrength, maxDurationMs }` (the phone's own caps) |
+| `vibrate` | `strength` (0..1), `durationMs`, `caps?`, `toy?` | `{ id, toys: [{ id, name }], strength, durationMs, clamped }` |
+| `pattern` | `steps: [{ strength, durationMs }]` (1–100), `repeat?: true \| n`, `caps?`, `toy?` | `{ id, toys, steps, plays, durationMs, clamped }` |
+| `stop` | `toy?` (none: every toy) | `{ stopped: [{ id, name }] }` |
+
+- `caps` is `{ maxStrength, maxDurationMs }` from the desktop's Settings → Toys, sent with every
+  `vibrate` and `pattern`. The phone holds them to 0..1 and 1 s..1 h and plays under the stricter of
+  them and its own caps, so a desktop that sends none, or higher ones, still cannot exceed the phone's.
+- `toy` is a toy `id` or part of its name; none means every connected toy. No match is `NOT_FOUND`.
+- Patterns run on the phone. They end at the duration cap, on `stop`, on the phone's Stop, when the
+  user switches desktop control off, and **at once when the desktop link drops** (the dead-man stop).
+  While anything plays the phone pings every 5 s and gives up after 5 s without an answer, so a
+  silent drop is noticed within about 10 s, not 35.
+- Refusals: `PERMISSION_DENIED` with `details.reason` `"ability-off"` or `"driving"` (`vibrate` and
+  `pattern` only); `CAPABILITY_FAILED` with `"no-toy"` (nothing connected) or `"write-failed"`.
+- The phone sends `toy-connected` / `toy-disconnected` only while it is online and the desktop may use
+  the toys; when it comes online it sends `toy-connected` for each connected toy.
+
 ### Events the desktop acts on
 
 | `event` | What the desktop does |
@@ -599,6 +631,7 @@ does not have that hash, and refuses data whose hash does not match.
 | `calendar-edit` | Raises `calendar-edit` `{ characterRef, kind, id?, change, by: "phone", device }` for that character. Unknown characters are dropped. |
 | `calendar-answer` | Raises `calendar-answer` `{ characterRef, eventId, id: answerId, label, title, by: "phone", device }`. Unknown events, hidden events and unknown answers are dropped. |
 | `audio-track`, `audio-ended` | Passed to `onPhoneEvent` listeners: `phone-audio.ts` raises `media-track`, `media-closed` and `media-playlist-ended` with `device`. Events for a play the desktop no longer knows are dropped. |
+| `toy-connected`, `toy-disconnected` | Passed to `onPhoneEvent` listeners: `capabilities/toys-router.ts` raises host `toy-connected` `{ server: <device name>, devices: [{ id: "phone:<id>", name, features, transport: "phone", device }], transport: "phone", device }` and `toy-disconnected` `{ reason, transport: "phone", device, devices }`. Events older than 2 minutes (queued offline) are dropped. When the phone drops off, the desktop raises one `toy-disconnected` with `reason: "phone-offline"` for the toys it last reported. |
 
 `send` raises `message-received` `{ characterRef, channel: <device name>, kind: "companion", text, photos: [] }`
 and goes into the chat with `via: { kind: "companion", channel: <device name> }`.

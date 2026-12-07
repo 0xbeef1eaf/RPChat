@@ -61,6 +61,14 @@ class Settings extends ChangeNotifier {
   /// Let characters ask for a photo or clip from this phone's camera (the `capture` ability).
   bool cameraCaptures = true;
 
+  /// Let the desktop drive the toys paired on this phone (the `toys` ability). Off by default.
+  bool phoneToys = false;
+
+  /// The phone's own toy caps, on top of the desktop's: strongest output 0.05..1, and the longest
+  /// one vibrate or pattern may run, ms.
+  double toysMaxStrength = 1.0;
+  int toysMaxMs = 600000;
+
   Future<void> load() async {
     final j = await _store.read('settings');
     if (j is Map) {
@@ -83,6 +91,9 @@ class Settings extends ChangeNotifier {
       audioSpeaker = j['audioSpeaker'] as bool? ?? false;
       audioVolumeCap = ((j['audioVolumeCap'] as num?)?.toDouble() ?? 0.8).clamp(0.1, 1.0);
       cameraCaptures = j['cameraCaptures'] as bool? ?? true;
+      phoneToys = j['phoneToys'] as bool? ?? false;
+      toysMaxStrength = ((j['toysMaxStrength'] as num?)?.toDouble() ?? 1.0).clamp(0.05, 1.0);
+      toysMaxMs = ((j['toysMaxMs'] as num?)?.toInt() ?? 600000).clamp(1000, 3600000);
     }
     notifyListeners();
   }
@@ -107,6 +118,9 @@ class Settings extends ChangeNotifier {
     bool? audioSpeaker,
     double? audioVolumeCap,
     bool? cameraCaptures,
+    bool? phoneToys,
+    double? toysMaxStrength,
+    int? toysMaxMs,
   }) async {
     this.serviceEnabled = serviceEnabled ?? this.serviceEnabled;
     this.appLock = appLock ?? this.appLock;
@@ -127,6 +141,9 @@ class Settings extends ChangeNotifier {
     this.audioSpeaker = audioSpeaker ?? this.audioSpeaker;
     this.audioVolumeCap = (audioVolumeCap ?? this.audioVolumeCap).clamp(0.1, 1.0);
     this.cameraCaptures = cameraCaptures ?? this.cameraCaptures;
+    this.phoneToys = phoneToys ?? this.phoneToys;
+    this.toysMaxStrength = (toysMaxStrength ?? this.toysMaxStrength).clamp(0.05, 1.0);
+    this.toysMaxMs = (toysMaxMs ?? this.toysMaxMs).clamp(1000, 3600000);
     await _store.write('settings', {
       'serviceEnabled': this.serviceEnabled,
       'appLock': this.appLock,
@@ -147,6 +164,9 @@ class Settings extends ChangeNotifier {
       'audioSpeaker': this.audioSpeaker,
       'audioVolumeCap': this.audioVolumeCap,
       'cameraCaptures': this.cameraCaptures,
+      'phoneToys': this.phoneToys,
+      'toysMaxStrength': this.toysMaxStrength,
+      'toysMaxMs': this.toysMaxMs,
     });
     notifyListeners();
   }

@@ -302,11 +302,17 @@ export function migrateToysSettings(stored: Partial<ToysSettings>, base: ToysSet
 
 /** One toy as `sdk.toys.list()` and Settings → Toys show it. */
 export interface ToyDeviceView {
-  /** `bp:<device index>`; stable while the connection lasts. */
+  /** `bp:<device index>` (stable while the connection lasts), or `phone:<id>` for a toy on a paired phone. */
   id: string;
   name: string;
   /** Lower-case Buttplug actuator types (`vibrate`, `rotate`, …). */
   features: string[];
+  /** Where the toy is connected: the desktop (Intiface) or a paired phone's Bluetooth (the companion app). */
+  transport?: 'desktop' | 'phone';
+  /** The phone's name, for a phone toy. */
+  device?: string;
+  /** Battery percent, when the phone knows it. */
+  battery?: number;
 }
 
 /** The bundled engine's state (`connection: 'builtin'`), in Settings → Toys. */

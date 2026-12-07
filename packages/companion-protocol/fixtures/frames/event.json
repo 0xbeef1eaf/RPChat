@@ -160,6 +160,33 @@
         "reason": "headphones"
       },
       "at": 1765044060000
+    },
+    {
+      "t": "event",
+      "seq": 17,
+      "id": "ev-toy-1",
+      "name": "toy-connected",
+      "data": {
+        "id": "a1b2c3",
+        "label": "Lovense Lush",
+        "features": [
+          "vibrate"
+        ],
+        "battery": 85
+      },
+      "at": 1765044070000
+    },
+    {
+      "t": "event",
+      "seq": 18,
+      "id": "ev-toy-2",
+      "name": "toy-disconnected",
+      "data": {
+        "id": "a1b2c3",
+        "label": "Lovense Lush",
+        "reason": "lost"
+      },
+      "at": 1765044080000
     }
   ],
   "invalid": [
@@ -367,6 +394,55 @@
         "data": {
           "playId": "pl-1",
           "reason": "paused"
+        },
+        "at": 1
+      }
+    },
+    {
+      "why": "toy-connected id must be lower-case letters, digits and dashes",
+      "frame": {
+        "t": "event",
+        "seq": 8,
+        "id": "e",
+        "name": "toy-connected",
+        "data": {
+          "id": "AA:BB:CC",
+          "label": "Lush",
+          "features": [
+            "vibrate"
+          ]
+        },
+        "at": 1
+      }
+    },
+    {
+      "why": "toy-connected features must be known actuator types",
+      "frame": {
+        "t": "event",
+        "seq": 9,
+        "id": "e",
+        "name": "toy-connected",
+        "data": {
+          "id": "a1",
+          "label": "Lush",
+          "features": [
+            "buzz"
+          ]
+        },
+        "at": 1
+      }
+    },
+    {
+      "why": "toy-disconnected reason is not in the enum",
+      "frame": {
+        "t": "event",
+        "seq": 10,
+        "id": "e",
+        "name": "toy-disconnected",
+        "data": {
+          "id": "a1",
+          "label": "Lush",
+          "reason": "tired"
         },
         "at": 1
       }

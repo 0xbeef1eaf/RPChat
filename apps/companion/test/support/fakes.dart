@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' hide Platform;
 
+import 'package:companion/src/toys/ble.dart';
 import 'package:companion/src/audio/audio_platform.dart';
 import 'package:companion/src/chat/blob_cache.dart';
 import 'package:companion/src/core/companion.dart';
@@ -190,6 +191,7 @@ class Harness {
     HealthSource? health,
     AudioPlatform? audio,
     VoiceRecorder? voiceRecorder,
+    BleTransport? ble,
   }) async {
     final d = desktop ?? await FakeDesktop.create();
     final s = secrets ?? MemorySecretStore();
@@ -226,6 +228,7 @@ class Harness {
       audio: audio,
       mediaDir: Directory('${tmp.path}/media'),
       voiceRecorder: voiceRecorder,
+      ble: ble,
     );
     return Harness._(d, s, docStore, n, dev, core, tmp, phone);
   }

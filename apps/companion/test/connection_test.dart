@@ -20,7 +20,7 @@ const fast = ConnectionTimings(
 );
 
 class Rig {
-  Rig(this.desktop, this.phone, {this.pairingPayload, List<String>? endpoints, Outbox? outbox})
+  Rig(this.desktop, this.phone, {this.pairingPayload, List<String>? endpoints, Outbox? outbox, this.timings = fast})
       : transport = FakeTransport(desktop),
         outbox = outbox ?? Outbox(),
         endpoints = endpoints ?? ['ws://desk:47841'];
@@ -31,6 +31,7 @@ class Rig {
   final Outbox outbox;
   final List<String> endpoints;
   final dynamic pairingPayload;
+  final ConnectionTimings timings;
   final List<OutboxState> saved = [];
   late final Connection conn = Connection(
     transport: transport,
@@ -41,14 +42,14 @@ class Rig {
     hello: () async => const HelloFrame(
         seq: 0, deviceId: 'dev-1', name: 'Pixel', platform: Platform.android, appVersion: '0.1.0', protocol: 1, abilities: ['notifications']),
     pairingPayload: pairingPayload,
-    timings: fast,
+    timings: timings,
   );
 
-  static Future<Rig> paired({List<String>? endpoints, Outbox? outbox}) async {
+  static Future<Rig> paired({List<String>? endpoints, Outbox? outbox, ConnectionTimings timings = fast}) async {
     final d = await FakeDesktop.create(reachable: {...?endpoints, 'ws://desk:47841'});
     final phone = await NoiseKeyPair.generate();
     d.paired.add(toBase64Url(phone.publicKey));
-    return Rig(d, phone, endpoints: endpoints, outbox: outbox);
+    return Rig(d, phone, endpoints: endpoints, outbox: outbox, timings: timings);
   }
 
   Future<void> online() => conn.phases.firstWhere((p) => p == ConnectionPhase.online).timeout(const Duration(seconds: 5));
@@ -134,6 +135,30 @@ void main() {
     await r.conn.phases.firstWhere((p) => p == ConnectionPhase.backoff).timeout(const Duration(seconds: 3));
     await r.online();
     expect(r.desktop.live, isNot(same(first)));
+    await r.conn.stop();
+  });
+
+  test('fast keep-alive (a toy plays): a silent desktop is given up on within seconds, not minutes', () async {
+    const slow = ConnectionTimings(
+      connectTimeout: Duration(seconds: 2),
+      handshakeTimeout: Duration(seconds: 2),
+      welcomeTimeout: Duration(seconds: 2),
+      pairingWelcomeTimeout: Duration(seconds: 2),
+      pingInterval: Duration(seconds: 30),
+      pongTimeout: Duration(seconds: 30),
+      slowRetry: Duration(milliseconds: 100),
+      fastPingInterval: Duration(milliseconds: 100),
+      fastPongTimeout: Duration(milliseconds: 100),
+    );
+    final r = await Rig.paired(timings: slow);
+    r.desktop.autoPong = false;
+    r.conn.start();
+    await r.online();
+    final gone = r.conn.phases.firstWhere((p) => p == ConnectionPhase.backoff);
+    // The normal pace would take a minute; the fast one notices in well under a second.
+    await expectLater(gone.timeout(const Duration(milliseconds: 300)), throwsA(isA<TimeoutException>()));
+    r.conn.fastKeepAlive = true;
+    await r.conn.phases.firstWhere((p) => p == ConnectionPhase.backoff).timeout(const Duration(seconds: 2));
     await r.conn.stop();
   });
 

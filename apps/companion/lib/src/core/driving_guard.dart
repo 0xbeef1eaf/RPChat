@@ -18,9 +18,9 @@ import '../abilities/ability.dart';
 /// The abilities refused while driving. Keep in sync with `packages/companion-protocol/src/abilities.ts`.
 const drivingBlockedAbilities = {'audio', 'capture', 'overlay', 'toys', 'vibrate'};
 
-/// Methods that stop something or only read it: always allowed, so a buzz, overlay or sound can be
-/// turned off while driving. Keep in sync with `DRIVING_ALLOWED_METHODS`.
-const drivingAllowedMethods = {'cancel', 'hide', 'restore', 'status', 'stop'};
+/// Methods that stop something or only read it: always allowed, so a buzz, overlay, sound or toy can
+/// be turned off (and the toys listed) while driving. Keep in sync with `DRIVING_ALLOWED_METHODS`.
+const drivingAllowedMethods = {'cancel', 'hide', 'list', 'restore', 'status', 'stop'};
 
 class DrivingGuard {
   bool _active = false;

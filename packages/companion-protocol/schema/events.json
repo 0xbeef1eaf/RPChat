@@ -113,6 +113,29 @@
         "playId": { "$ref": "defs.json#/$defs/Id" },
         "reason": { "$ref": "defs.json#/$defs/AudioEndReason" }
       }
+    },
+    "toy-connected": {
+      "description": "A paired toy is connected to the phone over Bluetooth and the desktop may use it. Also sent for each connected toy when the phone connects to the desktop.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "features"],
+      "properties": {
+        "id": { "$ref": "defs.json#/$defs/ToyId" },
+        "label": { "description": "The toy's name as the phone shows it, e.g. Lovense Lush.", "type": "string", "minLength": 1, "maxLength": 64 },
+        "features": { "type": "array", "maxItems": 6, "items": { "$ref": "defs.json#/$defs/ToyFeature" } },
+        "battery": { "type": "integer", "minimum": 0, "maximum": 100 }
+      }
+    },
+    "toy-disconnected": {
+      "description": "A phone toy the desktop could use went away. Whatever it was playing stopped.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "reason"],
+      "properties": {
+        "id": { "$ref": "defs.json#/$defs/ToyId" },
+        "label": { "description": "The toy's name as the phone shows it.", "type": "string", "minLength": 1, "maxLength": 64 },
+        "reason": { "$ref": "defs.json#/$defs/ToyLostReason" }
+      }
     }
   }
 }
