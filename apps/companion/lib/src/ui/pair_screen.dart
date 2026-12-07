@@ -44,7 +44,7 @@ class _PairScreenState extends State<PairScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Paste the pairing code'),
-        content: TextField(controller: c, maxLines: 4, decoration: const InputDecoration(hintText: '{"v":1,…}')),
+        content: TextField(controller: c, maxLines: 4, enableIMEPersonalizedLearning: false, autocorrect: false, enableSuggestions: false, decoration: const InputDecoration(hintText: '{"v":1,…}')),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
           TextButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Pair')),

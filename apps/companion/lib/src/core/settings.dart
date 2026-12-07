@@ -13,6 +13,9 @@ class Settings extends ChangeNotifier {
   /// Ask for a fingerprint, face or the phone's PIN when the app opens.
   bool appLock = false;
 
+  /// Ask the keyboard not to learn from what is typed in the app (Gboard shows its incognito mode).
+  bool privateKeyboard = true;
+
   /// Let the desktop show notifications on this phone (the `notifications` ability).
   bool desktopNotifications = true;
 
@@ -74,6 +77,7 @@ class Settings extends ChangeNotifier {
     if (j is Map) {
       serviceEnabled = j['serviceEnabled'] as bool? ?? true;
       appLock = j['appLock'] as bool? ?? false;
+      privateKeyboard = j['privateKeyboard'] as bool? ?? true;
       desktopNotifications = j['desktopNotifications'] as bool? ?? true;
       todoReminders = j['todoReminders'] as bool? ?? true;
       location = j['location'] as bool? ?? false;
@@ -101,6 +105,7 @@ class Settings extends ChangeNotifier {
   Future<void> update({
     bool? serviceEnabled,
     bool? appLock,
+    bool? privateKeyboard,
     bool? desktopNotifications,
     bool? todoReminders,
     bool? location,
@@ -124,6 +129,7 @@ class Settings extends ChangeNotifier {
   }) async {
     this.serviceEnabled = serviceEnabled ?? this.serviceEnabled;
     this.appLock = appLock ?? this.appLock;
+    this.privateKeyboard = privateKeyboard ?? this.privateKeyboard;
     this.desktopNotifications = desktopNotifications ?? this.desktopNotifications;
     this.todoReminders = todoReminders ?? this.todoReminders;
     this.location = location ?? this.location;
@@ -147,6 +153,7 @@ class Settings extends ChangeNotifier {
     await _store.write('settings', {
       'serviceEnabled': this.serviceEnabled,
       'appLock': this.appLock,
+      'privateKeyboard': this.privateKeyboard,
       'desktopNotifications': this.desktopNotifications,
       'todoReminders': this.todoReminders,
       'location': this.location,
