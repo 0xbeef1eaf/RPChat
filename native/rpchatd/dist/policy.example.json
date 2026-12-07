@@ -79,6 +79,7 @@
     "wallpaper": true,
     "compositorIpc": "shell-only",
     "ipcAllowCompositor": false,
+    "noctaliaPluginSources": "deny",
     "ipcAllowSockets": [],
     "ipcGuard": "off",
     "shell": "auto",

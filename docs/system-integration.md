@@ -684,6 +684,7 @@ reported to the character); `enforce` is a policy switch.
 | `compositorIpc` | `shell-only` | `allow` (nothing), `shell-only` (only the shell and rpchat may talk to the compositor), `deny` (only rpchat). |
 | `ipcAllowSockets` | `[]` | Sockets the IPC guard must leave alone, so a shell that multiplexes its launcher with its wallpaper keeps its keybinds. See [IPC guard](#ipc-guard-bpf-lsm). |
 | `ipcAllowCompositor` | `false` | Let what the compositor launches reach the shell's sockets. **Does nothing on Hyprland** (it scopes everything it spawns) — see [IPC guard](#ipc-guard-bpf-lsm). |
+| `noctaliaPluginSources` | `deny` | `allow` lets the session write noctalia's plugin catalogue checkouts (`~/.local/state/noctalia/plugins/sources/**`), so its background refresh — `git` run as a child of the shell, which returns to `rpchat-session` — stops failing on `.git/config.lock`. **Weakens the wallpaper lock:** plugin auto-update installs from those repos and a plugin runs inside the shell, which may write the wallpaper settings, so a session process can plant an update. Installed plugins, `plugins.json` and `plugin-cache` stay protected; reported in `residual` when on. |
 | `ipcGuard` | `off` | Mediate `connect()` to the shell's sockets with a BPF LSM program where the kernel allows it — the check AppArmor cannot make. **Off by default because it is unproven: the first machine to enforce it could not reach a login.** See [IPC guard](#ipc-guard-bpf-lsm). |
 | `shell` | `auto` | One row or a list. `auto` takes every row whose binary exists. With several (`["noctalia","hyprpaper"]`) each may serve its own socket but none may connect to another's, so a bar cannot set the wallpaper through a wallpaper daemon. |
 | `loginHelpers` | auto-detect | The PAM login helpers whose profile carries the per-user hats (see below). |
@@ -990,6 +991,11 @@ control socket, and that allow-list is a different question.
   The **plugin** directories stay denied, and that is deliberate: a plugin is QML/JS/sh executed
   *inside* the shell, and the shell may write `settings.toml`, so a writable plugin tree is only
   a slower way to set the wallpaper. The cost is that plugin self-update fails under `enforce`.
+  That includes noctalia's background refresh of its plugin catalogues
+  (`~/.local/state/noctalia/plugins/sources/<name>/repo`, refreshed by `git` as a child of the
+  shell, so it fails on `.git/config.lock`): auto-update installs from those repos, so writing
+  them is writing plugins. `guard.noctaliaPluginSources: "allow"` opens only `sources/` for an
+  admin who wants the refresh more than the lock, and the residual list says what it costs.
 - **Links from unnamed inodes are logged but not blocked.** An `O_TMPFILE` inode has no name, so
   AppArmor renders it `<dir>/#<inode>`, fails the lookup and denies `l` — no rule can match a
   name that cannot be resolved, and an explicit `link subset /{,**} -> /{,**},` changes nothing

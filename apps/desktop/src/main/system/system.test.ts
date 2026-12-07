@@ -498,6 +498,10 @@ describe('policy', () => {
     // `auto` is the default and the only other value; a `require` that refuses to engage the
     // guard on an unsupported kernel is deliberately not offered.
     expect(parsePolicy({ version: 1, app: { users: ['a'] }, guard: { mode: 'audit', ipcGuard: 'auto' } }).guard?.ipcGuard).toBe('auto');
+    // Opt-in, two values, absent unless written — exactly as the daemon parses it.
+    expect(parsePolicy({ version: 1, app: { users: ['a'] }, guard: { mode: 'audit', noctaliaPluginSources: 'allow' } }).guard?.noctaliaPluginSources).toBe('allow');
+    expect(parsePolicy({ version: 1, guard: { noctaliaPluginSources: 'deny' } }).guard).toEqual({ noctaliaPluginSources: 'deny' });
+    expect(parsePolicy({ version: 1, guard: { mode: 'off' } }).guard?.noctaliaPluginSources).toBeUndefined();
     expect(guardMode(full)).toBe('enforce');
     expect(guardMode(parsePolicy({ version: 1 }))).toBe('off');
     expect(guardMode(parsePolicy({ version: 1, guard: {} }))).toBe('off');
@@ -510,6 +514,9 @@ describe('policy', () => {
       { version: 1, app: { users: ['a'] }, guard: { compositorIpc: 'maybe' } },
       { version: 1, app: { users: ['a'] }, guard: { ipcGuard: 'require' } },
       { version: 1, app: { users: ['a'] }, guard: { ipcGuard: true } },
+      { version: 1, app: { users: ['a'] }, guard: { noctaliaPluginSources: 'yes' } },
+      { version: 1, app: { users: ['a'] }, guard: { noctaliaPluginSources: true } },
+      { version: 1, app: { users: ['a'] }, guard: { noctaliaPluginSources: 'Allow' } },
       { version: 1, app: { users: ['a'] }, guard: { shell: 'waybar' } },
       { version: 1, app: { users: ['a'] }, guard: { shell: ['noctalia', 'waybar'] } },
       { version: 1, app: { users: ['a'] }, guard: { shell: [] } },

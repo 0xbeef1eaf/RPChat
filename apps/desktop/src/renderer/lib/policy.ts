@@ -197,6 +197,8 @@ export interface PolicyDraft {
     compositorIpc: GuardCompositorIpc;
     ipcGuard: GuardIpcGuard;
     ipcAllowCompositor: boolean;
+    /** `guard.noctaliaPluginSources`, shown as a checkbox: true is `allow`. */
+    noctaliaPluginSources: boolean;
     shell: GuardShell[];
     loginHelpers: string[];
     extraDenyPaths: string[];
@@ -284,6 +286,7 @@ export function policyDraftFrom(policy: PolicyFile): PolicyDraft {
       compositorIpc: policy.guard?.compositorIpc ?? 'shell-only',
       ipcGuard: policy.guard?.ipcGuard ?? 'off',
       ipcAllowCompositor: policy.guard?.ipcAllowCompositor === true,
+      noctaliaPluginSources: policy.guard?.noctaliaPluginSources === 'allow',
       shell: shell === undefined ? ['auto'] : Array.isArray(shell) ? [...shell] : [shell],
       loginHelpers: [...(policy.guard?.loginHelpers ?? [])],
       extraDenyPaths: [...(policy.guard?.extraDenyPaths ?? [])],
@@ -344,6 +347,7 @@ export function policyDraftToFile(draft: PolicyDraft): PolicyFile {
     compositorIpc: draft.guard.compositorIpc,
     ipcGuard: draft.guard.ipcGuard,
     ipcAllowCompositor: draft.guard.ipcAllowCompositor,
+    noctaliaPluginSources: draft.guard.noctaliaPluginSources ? 'allow' : 'deny',
     extraDenyPaths: [...draft.guard.extraDenyPaths],
     extraDenySockets: [...draft.guard.extraDenySockets],
     ipcAllowSockets: [...draft.guard.ipcAllowSockets],

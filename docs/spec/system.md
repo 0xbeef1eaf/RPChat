@@ -208,7 +208,7 @@ Contracts: `@rp/shared/system.ts` (`PolicyFile`, `DaemonRequest/Response`, `Syst
 - **Session guard** (`src/guard.rs`, pure + tested; OS glue in `main.rs::os`; user guide
   `docs/system-integration.md` "Session guard"): `policy.guard` (`GuardPolicy`, `deny_unknown_fields`;
   `mode` off|audit|enforce, `protectApp`, `protectAppData`, `wallpaper`, `compositorIpc` allow|shell-only|deny,
-  `ipcGuard` auto|off, `ipcAllowCompositor`, `ipcAllowSockets`, `shell`
+  `ipcGuard` auto|off, `ipcAllowCompositor`, `noctaliaPluginSources` allow|deny, `ipcAllowSockets`, `shell`
   auto|noctalia|quickshell|hyprpaper|swww|none, `loginHelpers`, `extraDenyPaths`, `extraDenySockets`,
   `allowBinaries`; path entries absolute or `~/`/`@{HOME}/`, no whitespace/quotes; a mode other than
   off requires `app.users`) → `GuardRules` with defaults. A **table** (`NOCTALIA`, `QUICKSHELL`,
@@ -633,7 +633,7 @@ field), and present in both shipped templates.
 
 ### Policy `guard` block
 
-`GuardPolicy` in `@rp/shared/system.ts`; validated identically by `parseGuard` (app) and `validate_guard` (daemon). `mode` `off` (default) \| `audit` \| `enforce`; `protectApp`, `protectAppData`, `wallpaper` booleans (default true); `compositorIpc` `allow` \| `shell-only` (default) \| `deny`; `ipcGuard` `auto` \| `off` (default), `ipcAllowCompositor` boolean (default false) and `ipcAllowSockets` (absolute, `~/…` or `@{HOME}/…`) — the BPF LSM IPC guard, see the *IPC guard* bullet above; `shell` `auto` (default) \| `noctalia` \| `quickshell` \| `hyprpaper` \| `swww` \| `none`; `loginHelpers` (non-empty, absolute), `extraDenyPaths`/`extraDenySockets` (absolute, `~/…` or `@{HOME}/…`), `allowBinaries` (absolute) — no whitespace or quotes anywhere (they become AppArmor rules). A `mode` other than `off` without `app.users` is invalid; the listed users are the ones confined. Not a settings key; reported as `SystemIntegrationStatus.guard`.
+`GuardPolicy` in `@rp/shared/system.ts`; validated identically by `parseGuard` (app) and `validate_guard` (daemon). `mode` `off` (default) \| `audit` \| `enforce`; `protectApp`, `protectAppData`, `wallpaper` booleans (default true); `compositorIpc` `allow` \| `shell-only` (default) \| `deny`; `ipcGuard` `auto` \| `off` (default), `ipcAllowCompositor` boolean (default false) and `ipcAllowSockets` (absolute, `~/…` or `@{HOME}/…`) — the BPF LSM IPC guard, see the *IPC guard* bullet above; `noctaliaPluginSources` `allow` \| `deny` (default) — `allow` drops `~/.local/state/noctalia/plugins/sources/**` from the noctalia rows' protected files (the rest of `plugins/` is written as explicit globs that skip `sources/`, since AppArmor has no glob exception) so noctalia's `git` catalogue refresh works, at the cost that a session process can plant a plugin update auto-update installs; disclosed in `residual`; `shell` `auto` (default) \| `noctalia` \| `quickshell` \| `hyprpaper` \| `swww` \| `none`; `loginHelpers` (non-empty, absolute), `extraDenyPaths`/`extraDenySockets` (absolute, `~/…` or `@{HOME}/…`), `allowBinaries` (absolute) — no whitespace or quotes anywhere (they become AppArmor rules). A `mode` other than `off` without `app.users` is invalid; the listed users are the ones confined. Not a settings key; reported as `SystemIntegrationStatus.guard`.
 
 ### Policy `dev` block
 

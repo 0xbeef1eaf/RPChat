@@ -47,7 +47,7 @@ describe('policyDraftFrom', () => {
     const draft = policyDraftFrom({ version: 1 });
     expect(POLICY_SETTINGS.some((s) => draft.forced[s.path])).toBe(false);
     expect(draft.app).toEqual({ allowQuit: true, users: [], restrictions: expect.objectContaining({ allowSandbox: true, requireCharacterSession: false }) });
-    expect(draft.guard).toMatchObject({ mode: 'off', protectApp: true, protectAppData: true, wallpaper: true, compositorIpc: 'shell-only', ipcGuard: 'off', ipcAllowCompositor: false, ipcAllowSockets: [], shell: ['auto'] });
+    expect(draft.guard).toMatchObject({ mode: 'off', protectApp: true, protectAppData: true, wallpaper: true, compositorIpc: 'shell-only', ipcGuard: 'off', ipcAllowCompositor: false, noctaliaPluginSources: false, ipcAllowSockets: [], shell: ['auto'] });
     expect(draft.inputLock).toEqual({ enabled: true, maxDurationMs: 300_000, emergencyKey: 'esc', emergencyHoldMs: 5000 });
     expect(draft.vtLock).toEqual({ enabled: true, maxDurationMs: 300_000 });
   });
@@ -166,6 +166,20 @@ describe('policyDraftToFile', () => {
     expect(policyDraftToFile(draft).guard?.ipcAllowCompositor).toBe(true);
     draft.guard.ipcAllowCompositor = false;
     expect(policyDraftToFile(draft).guard?.ipcAllowCompositor).toBe(false);
+  });
+
+  it('keeps guard.noctaliaPluginSources through an edit, as allow or deny', () => {
+    // A weakening the admin opted into must not vanish on an unrelated edit — nor appear.
+    const draft = policyDraftFrom({ ...POLICY_TEMPLATE, guard: { ...POLICY_TEMPLATE.guard, mode: 'enforce', noctaliaPluginSources: 'allow' } });
+    expect(draft.guard.noctaliaPluginSources).toBe(true);
+    expect(policyDraftToFile(draft).guard?.noctaliaPluginSources).toBe('allow');
+    draft.guard.noctaliaPluginSources = false;
+    expect(policyDraftToFile(draft).guard?.noctaliaPluginSources).toBe('deny');
+    // Absent reads as the default, deny.
+    const plain = policyDraftFrom({ ...POLICY_TEMPLATE, guard: { mode: 'enforce' } });
+    expect(plain.guard.noctaliaPluginSources).toBe(false);
+    expect(policyDraftToFile(plain).guard?.noctaliaPluginSources).toBe('deny');
+    expect(policyDraftFrom(policyDraftToFile(draft)).guard.noctaliaPluginSources).toBe(false);
   });
 
   it('survives a second round trip through its own output', () => {

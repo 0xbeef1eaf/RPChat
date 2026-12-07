@@ -507,6 +507,15 @@ export function CreatePolicyDialog({
               <SwitchRow label="Protect rpchat" hint="Signals and ptrace from the session to rpchat are refused, so the session cannot kill or attach to it." checked={draft.guard.protectApp} disabled={busy} onChange={(v) => setDraft({ ...draft, guard: { ...draft.guard, protectApp: v } })} />
               <SwitchRow label="Protect rpchat’s data" hint="The session may read ~/.config/@rp but not write it, so characters, packs and settings change only through rpchat." checked={draft.guard.protectAppData} disabled={busy} onChange={(v) => setDraft({ ...draft, guard: { ...draft.guard, protectAppData: v } })} />
               <SwitchRow label="Protect the wallpaper and shell" hint="The shell’s IPC socket and its config and state files are guarded from the session." checked={draft.guard.wallpaper} disabled={busy} onChange={(v) => setDraft({ ...draft, guard: { ...draft.guard, wallpaper: v } })} />
+              {draft.guard.wallpaper ? (
+                <SwitchRow
+                  label="Let Noctalia refresh its plugin catalogue (weakens the wallpaper lock)"
+                  hint="Noctalia updates its plugin catalogues with git, which runs with the session’s rights, so the guard blocks it. Allowing it lets anything in the session write those catalogues — and plugin auto-update installs from them. A plugin is code the shell runs, and the shell may change the wallpaper, so a planted plugin update gets around the lock. Installed plugins stay protected."
+                  checked={draft.guard.noctaliaPluginSources}
+                  disabled={busy}
+                  onChange={(v) => setDraft({ ...draft, guard: { ...draft.guard, noctaliaPluginSources: v } })}
+                />
+              ) : null}
             </div>
             <div className="field">
               <span className="field-label">Who may drive the compositor</span>
