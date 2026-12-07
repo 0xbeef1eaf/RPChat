@@ -7,7 +7,9 @@ import { DEFAULT_TOYS_SETTINGS } from '@rp/shared';
 import { mergeSettings } from '@rp/core';
 import { ButtplugClient, parseDevice } from './buttplug.js';
 import type { ToySocket } from './buttplug.js';
-import { ToysHandler, clampRun } from './toys.js';
+import { TOY_SCAN_MS, ToysHandler, clampRun } from './toys.js';
+import type { ToyEngineControl } from './toys.js';
+import { ToyEngineError } from './toy-engine.js';
 
 const ctx = { packId: 'p', characterId: 'c', sessionId: 's', packRoot: '/', trigger: { kind: 'llm', actionId: 'a', messageId: 'm' } as const };
 
@@ -78,7 +80,8 @@ function fakeSocketFactory(server: ReturnType<typeof fakeIntiface>, opts: { fail
 }
 
 function handlerWith(settings: Partial<ToysSettings>, open?: (url: string) => ToySocket) {
-  const current: ToysSettings = { ...DEFAULT_TOYS_SETTINGS, enabled: true, ...settings };
+  // These tests drive an external server; the built-in engine has its own block below.
+  const current: ToysSettings = { ...DEFAULT_TOYS_SETTINGS, enabled: true, connection: 'external', ...settings };
   const events: HostEvent[] = [];
   const handler = new ToysHandler({
     settings: async () => current,
@@ -127,11 +130,30 @@ describe('clampRun', () => {
 });
 
 describe('settings', () => {
-  it('defaults to off at ws://127.0.0.1:12345 and keeps stored caps in range', () => {
+  it('defaults to off with the built-in engine and keeps stored caps in range', () => {
     const d = mergeSettings(undefined).toys;
-    expect(d).toEqual({ enabled: false, serverUrl: 'ws://127.0.0.1:12345', maxStrength: 0.5, maxDurationMs: 60_000 });
+    expect(d).toEqual({ enabled: false, connection: 'builtin', serverUrl: 'ws://127.0.0.1:12345', pairedDevices: [], maxStrength: 0.5, maxDurationMs: 60_000 });
     const m = mergeSettings({ toys: { enabled: true, maxStrength: 7, maxDurationMs: -5 } as ToysSettings }).toys;
-    expect(m).toEqual({ enabled: true, serverUrl: 'ws://127.0.0.1:12345', maxStrength: 1, maxDurationMs: 1000 });
+    expect(m).toEqual({ enabled: true, connection: 'builtin', serverUrl: 'ws://127.0.0.1:12345', pairedDevices: [], maxStrength: 1, maxDurationMs: 1000 });
+  });
+
+  it('keeps an existing Intiface setup on the external server, and moves an untouched one to built-in', () => {
+    const legacy = (toys: Record<string, unknown>) => mergeSettings({ toys: toys as unknown as ToysSettings }).toys;
+    // Switched on before the built-in engine existed: they were using Intiface Central.
+    expect(legacy({ enabled: true, serverUrl: 'ws://127.0.0.1:12345', maxStrength: 0.5, maxDurationMs: 60_000 })).toMatchObject({ enabled: true, connection: 'external', serverUrl: 'ws://127.0.0.1:12345', pairedDevices: [] });
+    // Off, but with their own address typed in: keep it, on the external connection.
+    expect(legacy({ enabled: false, serverUrl: 'ws://100.64.0.7:12345', maxStrength: 0.4, maxDurationMs: 30_000 })).toMatchObject({ connection: 'external', serverUrl: 'ws://100.64.0.7:12345', maxStrength: 0.4 });
+    // Never touched: the new default.
+    expect(legacy({ enabled: false, serverUrl: 'ws://127.0.0.1:12345', maxStrength: 0.5, maxDurationMs: 60_000 })).toMatchObject({ connection: 'builtin' });
+    // Already migrated blocks keep their choice, and junk in the paired list is dropped.
+    expect(legacy({ enabled: true, connection: 'builtin', serverUrl: 'ws://100.64.0.7:12345', pairedDevices: ['Lovense Hush', 'Lovense Hush', '', 3] })).toMatchObject({ connection: 'builtin', serverUrl: 'ws://100.64.0.7:12345', pairedDevices: ['Lovense Hush'] });
+  });
+
+  it('a partial patch keeps the connection the user chose', () => {
+    const current = mergeSettings({ toys: { ...DEFAULT_TOYS_SETTINGS, connection: 'external', serverUrl: 'ws://100.64.0.7:12345' } });
+    expect(mergeSettings({ toys: { enabled: true } as ToysSettings }, current).toys).toMatchObject({ enabled: true, connection: 'external', serverUrl: 'ws://100.64.0.7:12345' });
+    const builtin = mergeSettings({ toys: { ...DEFAULT_TOYS_SETTINGS, enabled: true, pairedDevices: ['Lovense Hush'] } });
+    expect(mergeSettings({ toys: { maxStrength: 0.2 } as ToysSettings }, builtin).toys).toMatchObject({ connection: 'builtin', pairedDevices: ['Lovense Hush'], maxStrength: 0.2 });
   });
 });
 
@@ -346,7 +368,7 @@ describe('ToysHandler (fake socket)', () => {
     await invoke('list');
     sockets.sockets[0]!.drop('server gone');
     expect(events.map((e) => e.name)).toEqual(['toy-connected', 'toy-disconnected']);
-    expect(events[1]!.data).toEqual({ reason: 'server gone' });
+    expect(events[1]!.data).toEqual({ reason: 'server gone', transport: 'desktop' });
     await vi.advanceTimersByTimeAsync(1999);
     expect(sockets.sockets).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
@@ -415,6 +437,149 @@ describe('ToysHandler (fake socket)', () => {
     await handler.dispose();
     expect(server.types().at(-1)).toBe('StopAllDevices');
     await expect(invoke('list')).rejects.toMatchObject({ code: 'CAPABILITY_FAILED' });
+  });
+});
+
+/** A stand-in for the bundled engine: hands out a new port on every start, counts starts and stops. */
+function fakeEngine(opts: { missing?: boolean } = {}) {
+  let port = 40_000;
+  let running = false;
+  const calls = { starts: 0, stops: 0 };
+  const engine: ToyEngineControl = {
+    ensureRunning: async () => {
+      if (opts.missing) throw new ToyEngineError('This build of RPChat does not include the toy engine (intiface-engine).', 'missing');
+      if (!running) {
+        running = true;
+        calls.starts++;
+        port++;
+      }
+      return `ws://127.0.0.1:${port}`;
+    },
+    stop: async () => {
+      if (running) calls.stops++;
+      running = false;
+    },
+    info: () => ({ state: opts.missing ? 'missing' : running ? 'running' : 'stopped' }),
+  };
+  return { engine, calls, crash: () => (running = false) };
+}
+
+function builtinHandler(settings: Partial<ToysSettings>, open: (url: string) => ToySocket, engine?: ToyEngineControl) {
+  const current: ToysSettings = { ...DEFAULT_TOYS_SETTINGS, enabled: true, connection: 'builtin', ...settings };
+  const events: HostEvent[] = [];
+  const urls: string[] = [];
+  const handler = new ToysHandler({
+    settings: async () => current,
+    openSocket: (url) => {
+      urls.push(url);
+      return open(url);
+    },
+    emit: (e) => events.push(e),
+    timeoutMs: 1000,
+    ...(engine ? { engine } : {}),
+  });
+  return { handler, events, current, urls, invoke: (method: string, ...args: Json[]) => handler.invoke(method, args, ctx) };
+}
+
+describe('ToysHandler (built-in engine)', () => {
+  it('starts the engine, connects to it on loopback and raises toy-connected with transport desktop', async () => {
+    const server = fakeIntiface({ devices: [HUSH, EDGE] });
+    const fake = fakeEngine();
+    const { invoke, events, urls } = builtinHandler({ pairedDevices: ['Lovense Hush'] }, fakeSocketFactory(server).open, fake.engine);
+    expect(await invoke('list')).toEqual([{ id: 'bp:0', name: 'Lovense Hush', features: ['vibrate'] }]);
+    expect(fake.calls.starts).toBe(1);
+    expect(urls).toEqual(['ws://127.0.0.1:40001']);
+    expect(events[0]).toMatchObject({ name: 'toy-connected', data: { transport: 'desktop', devices: [{ id: 'bp:0' }] } });
+  });
+
+  it('only paired toys can be driven; the others are listed in status as found', async () => {
+    const server = fakeIntiface({ devices: [HUSH, EDGE] });
+    const { invoke, handler } = builtinHandler({ pairedDevices: ['Lovense Hush'] }, fakeSocketFactory(server).open, fakeEngine().engine);
+    const r = (await invoke('vibrate', { strength: 0.3, durationMs: 1000 })) as { devices: Array<{ name: string }> };
+    expect(r.devices.map((d) => d.name)).toEqual(['Lovense Hush']);
+    await expect(invoke('vibrate', { strength: 0.3, durationMs: 1000, device: 'Edge' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    const status = await handler.status();
+    expect(status).toMatchObject({ connection: 'builtin', engine: { state: 'running' }, devices: [{ name: 'Lovense Hush' }] });
+    expect(status.found).toEqual([
+      { id: 'bp:0', name: 'Lovense Hush', features: ['vibrate'], paired: true },
+      { id: 'bp:1', name: 'Lovense Edge', features: ['vibrate'], paired: false },
+    ]);
+  });
+
+  it('with nothing paired, says so in plain words and keeps looking', async () => {
+    const server = fakeIntiface({ devices: [HUSH] });
+    const { invoke } = builtinHandler({}, fakeSocketFactory(server).open, fakeEngine().engine);
+    await expect(invoke('vibrate', { strength: 0.3, durationMs: 1000 })).rejects.toThrow(/No toy is paired yet.*Settings → Toys/);
+    expect(server.types()).toContain('StartScanning');
+  });
+
+  it('scan() connects and scans; a paired toy that is missing is looked for on connect', async () => {
+    vi.useFakeTimers();
+    const server = fakeIntiface({ devices: [] });
+    const { handler } = builtinHandler({ pairedDevices: ['Lovense Hush'] }, fakeSocketFactory(server).open, fakeEngine().engine);
+    const pending = handler.scan();
+    await flush();
+    const status = await pending;
+    expect(status.scanning).toBe(true);
+    expect(server.types().filter((t) => t === 'StartScanning')).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(TOY_SCAN_MS);
+    expect(server.types()).toContain('StopScanning');
+    expect((await handler.status()).scanning).toBe(false);
+  });
+
+  it('a missing engine gives a clear error and status says so', async () => {
+    const { invoke, handler } = builtinHandler({}, fakeSocketFactory(fakeIntiface()).open, fakeEngine({ missing: true }).engine);
+    await expect(invoke('list')).rejects.toMatchObject({ code: 'CAPABILITY_FAILED', message: expect.stringMatching(/does not include the toy engine/), details: { reason: 'engine-missing' } });
+    expect(await handler.status()).toMatchObject({ connected: false, engine: { state: 'missing' }, lastError: expect.stringMatching(/does not include/) });
+  });
+
+  it('after the engine dies it is started again on the next call, on its new port', async () => {
+    const server = fakeIntiface({ devices: [HUSH] });
+    const sockets = fakeSocketFactory(server);
+    const fake = fakeEngine();
+    const { invoke, events, urls } = builtinHandler({ pairedDevices: ['Lovense Hush'] }, sockets.open, fake.engine);
+    await invoke('vibrate', { strength: 0.3, durationMs: 30_000 });
+    fake.crash();
+    sockets.sockets[0]!.drop('engine exited');
+    expect(events.at(-1)).toMatchObject({ name: 'toy-disconnected', data: { reason: 'engine exited', transport: 'desktop' } });
+    await invoke('list');
+    expect(fake.calls.starts).toBe(2);
+    expect(urls).toEqual(['ws://127.0.0.1:40001', 'ws://127.0.0.1:40002']);
+  });
+
+  it('switching off or to an external server stops the engine; dispose (quit) stops it too', async () => {
+    const server = fakeIntiface({ devices: [HUSH] });
+    const sockets = fakeSocketFactory(server);
+    const fake = fakeEngine();
+    const { invoke, handler, current } = builtinHandler({ pairedDevices: ['Lovense Hush'] }, sockets.open, fake.engine);
+    await invoke('vibrate', { strength: 0.3, durationMs: 30_000 });
+    current.enabled = false;
+    await handler.applySettings();
+    expect(fake.calls.stops).toBe(1);
+    expect(server.types()).toContain('StopAllDevices');
+
+    current.enabled = true;
+    await invoke('list');
+    current.connection = 'external';
+    await handler.applySettings();
+    expect(fake.calls.stops).toBe(2);
+    expect((await handler.status()).connected).toBe(false);
+
+    current.connection = 'builtin';
+    await invoke('list');
+    await handler.dispose();
+    expect(fake.calls.stops).toBe(3);
+  });
+
+  it('unpairing a toy stops what is playing', async () => {
+    const server = fakeIntiface({ devices: [HUSH] });
+    const { invoke, handler, current } = builtinHandler({ pairedDevices: ['Lovense Hush'] }, fakeSocketFactory(server).open, fakeEngine().engine);
+    await handler.applySettings();
+    await invoke('vibrate', { strength: 0.3, durationMs: 30_000 });
+    current.pairedDevices = [];
+    await handler.applySettings();
+    expect((await handler.status()).playing).toBe(0);
+    expect(server.types().at(-1)).toBe('StopAllDevices');
   });
 });
 

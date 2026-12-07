@@ -4,14 +4,14 @@ export const toysModule: CapabilityModuleSpec = {
   id: 'toys',
   version: '1.0.0',
   title: 'Toys',
-  summary: "Drive the user's sex toys through their Intiface server (Buttplug): list them, vibrate, play patterns, stop.",
+  summary: "Drive the user's sex toys (Bluetooth, through RPChat itself or an Intiface server): list them, vibrate, play patterns, stop.",
   permission: 'pack',
   apiTypeName: 'ToysApi',
-  typings: `/** One toy the user's Intiface server knows about (from sdk.toys.list()). */
+  typings: `/** One toy you can drive (from sdk.toys.list()). */
 interface ToyDevice {
   /** Stable for as long as the connection lasts, e.g. "bp:0". Pass it (or part of the name) as device. */
   id: string;
-  /** The toy's name as Intiface reports it, e.g. "Lovense Hush". */
+  /** The toy's model name, e.g. "Lovense Hush". */
   name: string;
   /** What it can do, lower-case Buttplug actuator types: "vibrate", "rotate", "oscillate", "constrict", "inflate", "position". */
   features: string[];
@@ -38,8 +38,8 @@ interface ToyPlayback {
 }
 
 /**
- * The user's sex toys, through their Intiface Central / Intiface Engine server (the Buttplug
- * protocol). The user switches this on in Settings → Toys and sets two caps the host enforces on
+ * The user's sex toys over the Buttplug protocol: paired over Bluetooth by RPChat itself, or through
+ * an Intiface server the user runs. The user switches this on in Settings → Toys and sets two caps the host enforces on
  * every command: a maximum strength and a maximum running time per vibrate() or pattern(). Off, or
  * with the server unreachable, every call but status() fails with CAPABILITY_FAILED.
  * device is a toy id from list() or part of its name (case-insensitive); leave it out for every toy.
@@ -84,14 +84,14 @@ interface ToysApi {
    */
   status(): Promise<{ enabled: boolean; connected: boolean; serverName: string | null; maxStrength: number; maxDurationMs: number; devices: ToyDevice[]; playing: number }>;
 }`,
-  docs: `The user's sex toys, through their own Intiface server. The user turns it on in Settings → Toys.
+  docs: `The user's sex toys. RPChat drives them over Bluetooth itself (or through an Intiface server the user runs). The user turns it on and pairs toys in Settings → Toys.
 
 - Use it only inside play the user has agreed to. Ask before the first buzz of a session, and say what you are doing.
 - The user's caps always win. \`strength\` and \`durationMs\` are lowered to them; the result says what really ran (\`clamped\`).
 - \`vibrate\` and \`pattern\` return at once and play on their own. A new one on a toy replaces the old one. \`stop()\` ends everything.
 - \`device\` is an id from \`list()\` or part of a name. Leave it out for every toy.
 - Call \`status()\` first: it never fails. Off or offline, the other calls throw CAPABILITY_FAILED; tell the user, do not retry in a loop.
-- Events: \`toy-connected\` and \`toy-disconnected\` (patterns stop when the connection drops).
+- Events: \`toy-connected\` and \`toy-disconnected\`, with \`transport: 'desktop'\` (patterns stop when the connection drops).
 
 \`\`\`ts
 const s = await sdk.toys.status();

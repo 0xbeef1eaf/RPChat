@@ -439,8 +439,8 @@ interface CalendarEvent {
  * for a phone photo the phone cannot take yet; filter { id?, by? }); 'todo-snoozed' { characterRef, id, by, device?,
  * until, times } (they pushed it back, within your snooze rule); 'todo-declined' { characterRef, id, by, device? } (they
  * said they can't do it); 'todo-opened' { characterRef, id, by, device? } (they opened it). Only you get them; no model turn;
- * 'toy-connected' { server, devices: Array<{ id, name, features }> } (rpchat reached the user's Intiface server; sdk.toys works now);
- * 'toy-disconnected' { reason } (the Intiface server went away; every running toy pattern was stopped);
+ * 'toy-connected' { server, devices: Array<{ id, name, features }>, transport: 'desktop' } (rpchat connected to the user's toys, through its built-in engine or their Intiface server; sdk.toys works now);
+ * 'toy-disconnected' { reason, transport: 'desktop' } (that connection went away; every running toy pattern was stopped);
  * 'geofence' { characterRef, id, transition: 'enter' | 'exit' | 'dwell', at, device } (the phone crossed one of your
  * geofences from sdk.location.geofence.add; id is your own id; no coordinates; late when the phone was offline, at is
  * when it happened; only you get it; filter { id?, transition? } exact);

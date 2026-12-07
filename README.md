@@ -230,6 +230,27 @@ again when the app quits. Sessions configured in Lua (`hyprland.lua`, Hyprland
 `hl.window_rule` / `hl.dispatch` instead of the legacy `keyword` and `dispatch`
 commands.
 
+### Toys (Bluetooth)
+
+Settings → Toys pairs and drives Bluetooth toys directly: RPChat ships the headless
+[Intiface Engine](https://github.com/buttplugio/buttplug) (BSD-3; the official release, pinned and
+sha256-checked at build time) and runs it itself, listening on 127.0.0.1 only, while toys are on.
+Switch *Let characters use my toys* on, press **Scan for toys** with the toy switched on nearby, and
+**Pair** it; only paired toys can be used by characters, always under your strength and duration
+caps, and *Stop all toys* is in the tray. An Intiface Central server you run yourself still works
+under *Advanced* (settings from before the built-in engine keep using it).
+
+On Linux the engine reaches Bluetooth through BlueZ on the system D-Bus, like any desktop
+Bluetooth app, so nothing extra is needed when `bluetoothd` is running and the adapter is
+powered and unblocked (`bluetoothctl show`, `rfkill`). No new permissions, udev rules or `rpchatd`
+changes are involved, and the session guard's `rpchat-app` profile already allows D-Bus. Two
+optional extras need access you may not have by default: USB serial toys and the Lovense USB
+dongle in serial mode need `/dev/ttyUSB*`/`ttyACM*` (the `uucp` group on Arch/CachyOS, `dialout` on
+Debian/Ubuntu); the dongle in HID mode needs a udev rule for its `hidraw` device. RPChat does not
+change any of this for you. Release builds are Linux x64; the build script also fetches the
+engine for linux-arm64, macOS arm64 and Windows x64 local builds, and other platforms report the
+engine as missing and keep the external option.
+
 ### Tray icon
 
 RPChat keeps a tray icon on every launch; closing the window hides it there (Settings →

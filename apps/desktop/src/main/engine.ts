@@ -26,6 +26,7 @@ import { FilesHandler, HomeAssetRoots, characterHomeDir } from './capabilities/f
 import { CryptoHandler, CryptoService } from './capabilities/crypto.js';
 import { WebcamHandler } from './capabilities/webcam.js';
 import { ToysHandler } from './capabilities/toys.js';
+import { ToyEngine, findToyEngineBinary } from './capabilities/toy-engine.js';
 import { TodoHandler, TodoStore } from './capabilities/todo.js';
 import { TodoPhoneSync } from './companion/todo-sync.js';
 import { MessagingHandler, fetchTelegramChats } from './capabilities/messaging.js';
@@ -142,7 +143,7 @@ export interface AppServices {
   ownCalendars: OwnCalendarStore;
   /** The http URL the loopback server serves an own calendar at. */
   ownCalendarUrl(token: string): string;
-  /** `sdk.toys` (Intiface): `stopAll()` is the global stop (tray, Settings, quit, resets, uninstall). */
+  /** `sdk.toys` (built-in engine or Intiface): `stopAll()` is the global stop (tray, Settings, quit, resets, uninstall). */
   toys: ToysHandler;
   /** Replies from the user's phone in each character's own Telegram thread (telegram-inbox.ts). */
   telegram: TelegramInbox;
@@ -613,8 +614,18 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     void todoCount(ref).catch((err: unknown) => logger.warn('[todo] could not update the tray count', err));
     windows.sendToMain(IPC_EVENT_CHANNELS.todoChanged, ref);
   });
+  // The built-in toy connection: the bundled Intiface Engine, started on demand on a loopback port.
+  const toyEngine = new ToyEngine({
+    findBinary: () => findToyEngineBinary({ env, resourcesDirs, exists: isRegularFile }),
+    stateDir: path.join(opts.userData, 'toys'),
+    logger,
+  });
+  // If the app goes down without dispose() (a crash in main), do not leave the engine holding the
+  // toy's Bluetooth link; the pid file catches what this cannot (SIGKILL of the app).
+  process.once('exit', () => toyEngine.killNow());
   const toys = new ToysHandler({
     settings: async () => (await settingsOf()).toys,
+    engine: toyEngine,
     emit,
     logger,
   });

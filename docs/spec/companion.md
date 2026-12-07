@@ -277,7 +277,7 @@ next).
 
 | Ability | API | Notes |
 |---|---|---|
-| Toys over the phone's Bluetooth | `sdk.toys.*({ device: "phone" })` | the companion embeds a Buttplug client and enforces its own caps. **Possible today without the companion:** Intiface Central's mobile app as the remote server in Settings → Toys (#151), over Tailscale — to be confirmed. |
+| Toys over the phone's Bluetooth | `sdk.toys.*({ device: "phone" })` | the companion embeds a Buttplug client and enforces its own caps. **Desktop toys no longer need this:** the desktop pairs Bluetooth toys itself (built-in engine, Settings → Toys); Intiface Central's mobile app as an external server over Tailscale remains possible under Advanced. |
 | Camera with trusted time and place | `sdk.phone.capture({ kind: "photo" \| "video", seconds?, facing?: "front" \| "back", overlay? })` | **Built (M2).** Taken in-app only, never from the gallery; `overlay` is text shown in the viewfinder (§6.2); returns a home asset plus `{ takenAt, location?, device, verified: true }` |
 | Location now (**built**) | `sdk.location.current({ device: "phone", round? })` | `round: 3` (the default) rounds to about 100 m **on the phone**, before anything leaves it; coordinates go to the calling code only, never into the transcript |
 | Distance (**built**) | `sdk.location.distanceFrom("home" \| "here" \| geofenceId)` | km rounded to 0.1, computed on the phone; no coordinates leave it |
@@ -492,7 +492,7 @@ The order below follows the Velvet pack's priorities (2026-12-06).
 
 | | Scope | Depends on |
 |---|---|---|
-| **M0** (now, no app) | Toys on the phone through Intiface Central's mobile server over Tailscale (#151's remote URL); buttons through Telegram (#146) | round 2 |
+| **M0** (now, no app) | Toys on the desktop's own Bluetooth through the built-in engine; toys on the phone through Intiface Central's mobile server over Tailscale (an external server, under Advanced in Settings → Toys); buttons through Telegram (#146) | round 2 |
 | **M1** | `CompanionGateway`, pairing, Noise channel, Android app: chats (sync, send, stream), notifications with buttons, foreground service, `presence.devices`, `ReplyChannel` kind `companion`, Stop button and `safe-stop` | — |
 | **M2** | Trusted capture (built), voice messages (built), location now / `distanceFrom`, geofences, presence (driving, on a call, headphones) | M1 |
 | **M3** | `sdk.todo` with steps and the set timer (desktop and phone), and the vibration pulse code | M1 |
