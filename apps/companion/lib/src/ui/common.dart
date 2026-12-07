@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -68,6 +69,41 @@ class ConnectionIndicator extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Icon(Icons.circle, size: 12, color: color, semanticLabel: label),
           ),
+        );
+      },
+    );
+  }
+}
+
+/// Shown while the phone is paired but not connected: why, and a Reconnect button.
+class ReconnectBanner extends StatelessWidget {
+  const ReconnectBanner({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final core = CompanionScope.of(context);
+    return ListenableBuilder(
+      listenable: core,
+      builder: (context, _) {
+        if (!core.paired || core.online) return const SizedBox.shrink();
+        final connecting = switch (core.phase) {
+          ConnectionPhase.connecting || ConnectionPhase.handshaking || ConnectionPhase.waitingWelcome => true,
+          _ => false,
+        };
+        return MaterialBanner(
+          key: const Key('reconnect-banner'),
+          leading: Icon(connecting ? Icons.sync : Icons.cloud_off_outlined),
+          content: Text([
+            connecting ? 'Connecting to the desktop…' : 'Not connected to the desktop.',
+            ?core.notice,
+          ].join('\n')),
+          actions: [
+            TextButton(
+              key: const Key('reconnect-button'),
+              onPressed: connecting ? null : () => unawaited(core.reconnect()),
+              child: const Text('Reconnect'),
+            ),
+          ],
         );
       },
     );

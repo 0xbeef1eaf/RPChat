@@ -191,6 +191,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
             ]),
           ),
           body: Column(children: [
+            const ReconnectBanner(),
             Expanded(
               child: ListView.builder(
                 reverse: true,
