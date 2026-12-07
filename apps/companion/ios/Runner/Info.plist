@@ -36,6 +36,8 @@
 	<string>The microphone records the voice messages you send, and the sound of videos you take in the app.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Characters can ask where you are only if you turn Location on in the app. The position is rounded before it leaves the phone.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Bluetooth connects the toys you pair in the app's Toys screen. Nothing else is scanned for.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Face ID unlocks the app when the app lock is on.</string>
 	<key>UIApplicationSceneManifest</key>

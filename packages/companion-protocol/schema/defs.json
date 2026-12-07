@@ -32,7 +32,7 @@
     "MessageRole": { "type": "string", "enum": ["user", "assistant", "system"] },
     "MessageKind": { "type": "string", "enum": ["text", "emote"] },
     "MessageOrigin": { "type": "string", "enum": ["llm", "behaviour", "timer", "event", "routine", "greeting"] },
-    "EventName": { "type": "string", "enum": ["button", "notify-action", "safe-stop", "presence", "todo-action", "geofence", "calendar-edit", "calendar-answer", "audio-track", "audio-ended"] },
+    "EventName": { "type": "string", "enum": ["button", "notify-action", "safe-stop", "presence", "todo-action", "geofence", "calendar-edit", "calendar-answer", "audio-track", "audio-ended", "toy-connected", "toy-disconnected"] },
     "TodoActionKind": { "description": "What the user did with a to-do item (sdk.todo).", "type": "string", "enum": ["done", "snooze", "decline", "open"] },
     "GeofenceId": {
       "description": "A geofence on the phone: the character ref, a colon, then the pack's own id (location ability).",
@@ -44,6 +44,12 @@
     "AudioEndReason": {
       "description": "Why phone audio stopped: it ran out, the desktop stopped it, its durationMs ran out, it failed, or the headphones went away.",
       "type": "string", "enum": ["ended", "stopped", "timeout", "error", "headphones"]
+    },
+    "ToyId": { "description": "A toy remembered on the phone (the desktop shows it as phone:<id>).", "type": "string", "pattern": "^[a-z0-9-]{1,32}$" },
+    "ToyFeature": { "description": "What a phone toy can do (lower-case, like the desktop's Buttplug actuator types).", "type": "string", "enum": ["vibrate", "rotate", "oscillate", "constrict", "inflate", "position"] },
+    "ToyLostReason": {
+      "description": "Why a phone toy went away: Bluetooth lost it, the user forgot it or turned it off, Bluetooth is off, or the user switched desktop control off.",
+      "type": "string", "enum": ["lost", "forgotten", "bluetooth-off", "switched-off"]
     },
     "DrivingSource": { "description": "What told the phone it is driving: activity recognition, or speed from location.", "type": "string", "enum": ["activity", "speed"] },
     "ByeReason": {

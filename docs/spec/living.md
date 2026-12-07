@@ -419,6 +419,10 @@ optional serial/HID access).
   With no toy known on connect, the host scans for 10 s.
 - `methods`: `vibrate` and `pattern` are `dangerous`; the module is `pack`, like `input` and
   `webcam`, so the user can switch any function off under Settings → Permissions.
+- **Phone toys.** `capabilities/toys-router.ts` (`ToysRouter`) is the registered `toys` module: it
+  wraps `ToysHandler` and adds the toys paired with the phone companion (`phone:<id>`, `transport:
+  'phone'`), routes `device`, merges `list`/`status`, sends the caps with every phone command and
+  makes `stopAll()` stop the phones too. See docs/spec/companion.md, "Toys on the phone".
 
 ### 4a. Voice
 

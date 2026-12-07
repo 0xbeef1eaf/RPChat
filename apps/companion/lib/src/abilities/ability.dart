@@ -9,6 +9,7 @@ abstract final class ErrorCodes {
   static const capabilityUnknown = 'CAPABILITY_UNKNOWN';
   static const capabilityFailed = 'CAPABILITY_FAILED';
   static const invalidArgument = 'INVALID_ARGUMENT';
+  static const notFound = 'NOT_FOUND';
   static const internal = 'INTERNAL';
 }
 

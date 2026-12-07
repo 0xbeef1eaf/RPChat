@@ -47,8 +47,8 @@ export const MESSAGE_KIND_VALUES: readonly MessageKind[] = ['text', 'emote'];
 export type MessageOrigin = 'llm' | 'behaviour' | 'timer' | 'event' | 'routine' | 'greeting';
 export const MESSAGE_ORIGIN_VALUES: readonly MessageOrigin[] = ['llm', 'behaviour', 'timer', 'event', 'routine', 'greeting'];
 
-export type EventName = 'button' | 'notify-action' | 'safe-stop' | 'presence' | 'todo-action' | 'geofence' | 'calendar-edit' | 'calendar-answer' | 'audio-track' | 'audio-ended';
-export const EVENT_NAME_VALUES: readonly EventName[] = ['button', 'notify-action', 'safe-stop', 'presence', 'todo-action', 'geofence', 'calendar-edit', 'calendar-answer', 'audio-track', 'audio-ended'];
+export type EventName = 'button' | 'notify-action' | 'safe-stop' | 'presence' | 'todo-action' | 'geofence' | 'calendar-edit' | 'calendar-answer' | 'audio-track' | 'audio-ended' | 'toy-connected' | 'toy-disconnected';
+export const EVENT_NAME_VALUES: readonly EventName[] = ['button', 'notify-action', 'safe-stop', 'presence', 'todo-action', 'geofence', 'calendar-edit', 'calendar-answer', 'audio-track', 'audio-ended', 'toy-connected', 'toy-disconnected'];
 
 /** What the user did with a to-do item (sdk.todo). */
 export type TodoActionKind = 'done' | 'snooze' | 'decline' | 'open';
@@ -69,6 +69,17 @@ export const SAFE_STOP_SOURCE_VALUES: readonly SafeStopSource[] = ['app', 'notif
 /** Why phone audio stopped: it ran out, the desktop stopped it, its durationMs ran out, it failed, or the headphones went away. */
 export type AudioEndReason = 'ended' | 'stopped' | 'timeout' | 'error' | 'headphones';
 export const AUDIO_END_REASON_VALUES: readonly AudioEndReason[] = ['ended', 'stopped', 'timeout', 'error', 'headphones'];
+
+/** A toy remembered on the phone (the desktop shows it as phone:<id>). */
+export type ToyId = string;
+
+/** What a phone toy can do (lower-case, like the desktop's Buttplug actuator types). */
+export type ToyFeature = 'vibrate' | 'rotate' | 'oscillate' | 'constrict' | 'inflate' | 'position';
+export const TOY_FEATURE_VALUES: readonly ToyFeature[] = ['vibrate', 'rotate', 'oscillate', 'constrict', 'inflate', 'position'];
+
+/** Why a phone toy went away: Bluetooth lost it, the user forgot it or turned it off, Bluetooth is off, or the user switched desktop control off. */
+export type ToyLostReason = 'lost' | 'forgotten' | 'bluetooth-off' | 'switched-off';
+export const TOY_LOST_REASON_VALUES: readonly ToyLostReason[] = ['lost', 'forgotten', 'bluetooth-off', 'switched-off'];
 
 /** What told the phone it is driving: activity recognition, or speed from location. */
 export type DrivingSource = 'activity' | 'speed';
@@ -305,6 +316,23 @@ export interface AudioTrackEventData {
 export interface AudioEndedEventData {
   playId: Id;
   reason: AudioEndReason;
+}
+
+/** A paired toy is connected to the phone over Bluetooth and the desktop may use it. Also sent for each connected toy when the phone connects to the desktop. */
+export interface ToyConnectedEventData {
+  id: ToyId;
+  /** The toy's name as the phone shows it, e.g. Lovense Lush. */
+  label: string;
+  features: ToyFeature[];
+  battery?: number;
+}
+
+/** A phone toy the desktop could use went away. Whatever it was playing stopped. */
+export interface ToyDisconnectedEventData {
+  id: ToyId;
+  /** The toy's name as the phone shows it. */
+  label: string;
+  reason: ToyLostReason;
 }
 
 /** The JSON inside the pairing QR code. */
@@ -609,6 +637,8 @@ export interface EventDataMap {
   'calendar-answer': CalendarAnswerEventData;
   'audio-track': AudioTrackEventData;
   'audio-ended': AudioEndedEventData;
+  'toy-connected': ToyConnectedEventData;
+  'toy-disconnected': ToyDisconnectedEventData;
 }
 
 /** Any frame. Switch on `t`. */
@@ -785,7 +815,9 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           "calendar-edit",
           "calendar-answer",
           "audio-track",
-          "audio-ended"
+          "audio-ended",
+          "toy-connected",
+          "toy-disconnected"
         ]
       },
       TodoActionKind: {
@@ -835,6 +867,33 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           "timeout",
           "error",
           "headphones"
+        ]
+      },
+      ToyId: {
+        description: "A toy remembered on the phone (the desktop shows it as phone:<id>).",
+        type: "string",
+        pattern: "^[a-z0-9-]{1,32}$"
+      },
+      ToyFeature: {
+        description: "What a phone toy can do (lower-case, like the desktop's Buttplug actuator types).",
+        type: "string",
+        enum: [
+          "vibrate",
+          "rotate",
+          "oscillate",
+          "constrict",
+          "inflate",
+          "position"
+        ]
+      },
+      ToyLostReason: {
+        description: "Why a phone toy went away: Bluetooth lost it, the user forgot it or turned it off, Bluetooth is off, or the user switched desktop control off.",
+        type: "string",
+        enum: [
+          "lost",
+          "forgotten",
+          "bluetooth-off",
+          "switched-off"
         ]
       },
       DrivingSource: {
@@ -1528,6 +1587,63 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           },
           reason: {
             $ref: "defs.json#/$defs/AudioEndReason"
+          }
+        }
+      },
+      "toy-connected": {
+        description: "A paired toy is connected to the phone over Bluetooth and the desktop may use it. Also sent for each connected toy when the phone connects to the desktop.",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "id",
+          "label",
+          "features"
+        ],
+        properties: {
+          id: {
+            $ref: "defs.json#/$defs/ToyId"
+          },
+          label: {
+            description: "The toy's name as the phone shows it, e.g. Lovense Lush.",
+            type: "string",
+            minLength: 1,
+            maxLength: 64
+          },
+          features: {
+            type: "array",
+            maxItems: 6,
+            items: {
+              $ref: "defs.json#/$defs/ToyFeature"
+            }
+          },
+          battery: {
+            type: "integer",
+            minimum: 0,
+            maximum: 100
+          }
+        }
+      },
+      "toy-disconnected": {
+        description: "A phone toy the desktop could use went away. Whatever it was playing stopped.",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "id",
+          "label",
+          "reason"
+        ],
+        properties: {
+          id: {
+            $ref: "defs.json#/$defs/ToyId"
+          },
+          label: {
+            description: "The toy's name as the phone shows it.",
+            type: "string",
+            minLength: 1,
+            maxLength: 64
+          },
+          reason: {
+            $ref: "defs.json#/$defs/ToyLostReason"
           }
         }
       }

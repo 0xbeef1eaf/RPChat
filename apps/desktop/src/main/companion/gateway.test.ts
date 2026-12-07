@@ -597,6 +597,18 @@ describe('threads and buttons', () => {
 });
 
 describe('calls', () => {
+  it('tells onConnectionChange listeners when a phone comes online and drops off', async () => {
+    const r = await rig();
+    const seen: Array<[string, boolean]> = [];
+    const off = r.gw.onConnectionChange((d, online) => seen.push([d.name, online]));
+    const phone = new FakePhone();
+    await phone.ready(r);
+    phone.terminate();
+    await until(() => seen.length === 2);
+    expect(seen).toEqual([['Pixel 9', true], ['Pixel 9', false]]);
+    off();
+  });
+
   it('fails fast for an offline phone, with lastSeen', async () => {
     const r = await rig();
     await expect(r.gw.notify('phone', { characterRef: 'p/velvet', title: 'Hi', body: 'x' })).rejects.toMatchObject({ code: 'CAPABILITY_FAILED', details: { reason: 'no-device' } });
