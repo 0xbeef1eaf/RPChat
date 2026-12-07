@@ -290,7 +290,7 @@
           }
         },
         "removedSessionIds": {
-          "description": "Threads deleted on the desktop: drop them and their messages.",
+          "description": "Sessions and threads deleted on the desktop: drop them and their messages.",
           "type": "array",
           "items": {
             "$ref": "defs.json#/$defs/Id"

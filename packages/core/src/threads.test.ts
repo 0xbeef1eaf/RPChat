@@ -93,6 +93,9 @@ describe('sdk.chat.threads', () => {
     const thread = await threadSession(main.id, 'a');
     await t.engine.sessions.remove(main.id);
     expect(await t.engine.sessions.get(thread.id)).toBeUndefined();
+    // Both are announced, so the desktop list and the phone drop them.
+    const removed = t.events.filter((e) => e.type === 'session-removed').map((e) => (e as { sessionId: string }).sessionId);
+    expect(removed).toEqual([thread.id, main.id]);
   });
 
   it('checks the create input', () => {

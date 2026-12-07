@@ -32,7 +32,9 @@ class HomeScreen extends StatelessWidget {
         builder: (context, _) {
           final refs = core.chat.characterRefs;
           return Column(children: [
-            if (core.notice != null)
+            const ReconnectBanner(),
+            // Offline, the reconnect banner carries the notice.
+            if (core.notice != null && (core.online || !core.paired))
               MaterialBanner(
                 content: Text(core.notice!),
                 actions: [TextButton(onPressed: core.dismissNotice, child: const Text('OK'))],

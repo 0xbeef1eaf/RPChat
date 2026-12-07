@@ -68,6 +68,13 @@ class ChatModel extends ChangeNotifier {
   String? _cursor;
   String? _desktopName;
 
+  /// A full sync has finished and dropped what the desktop no longer has. Phones from before
+  /// the desktop announced every deleted session do one such sweep.
+  bool _swept = false;
+
+  /// The sessions a running full sync has seen; null when none runs.
+  Set<String>? _sweep;
+
   static const _indexDoc = 'chat-index';
   static const _pendingDoc = 'pending-sends';
   static String _msgDoc(String sessionId) => 'msgs-${fileKey(sessionId)}';
@@ -77,6 +84,9 @@ class ChatModel extends ChangeNotifier {
 
   List<Character> get characters => _characters;
   String? get cursor => _cursor;
+
+  /// The cursor to sync from: null (everything, then a sweep) until one sweep has finished.
+  String? get syncCursor => _swept ? _cursor : null;
   String? get desktopName => _desktopName;
 
   Character? character(String ref) {
@@ -136,6 +146,7 @@ class ChatModel extends ChangeNotifier {
         }
         _cursor = idx['cursor'] as String?;
         _desktopName = idx['desktopName'] as String?;
+        _swept = idx['swept'] == true;
       } on Object {
         _characters = const [];
         _sessions.clear();
@@ -166,6 +177,7 @@ class ChatModel extends ChangeNotifier {
         'sessions': [for (final s in _sessions.values) s.toJson()],
         'cursor': _cursor,
         'desktopName': _desktopName,
+        'swept': _swept,
       });
 
   Future<void> _savePending() => _store.write(_pendingDoc, [for (final p in _pending) p.toJson()]);
@@ -183,8 +195,9 @@ class ChatModel extends ChangeNotifier {
     final fresh = <Message>[];
     for (final s in b.sessions) {
       _sessions[s.id] = s;
+      _sweep?.add(s.id);
     }
-    // Threads deleted on the desktop go, with their messages.
+    // Sessions and threads deleted on the desktop go, with their messages.
     for (final id in b.removedSessionIds ?? const <String>[]) {
       _sessions.remove(id);
       _messages.remove(id);
@@ -222,6 +235,27 @@ class ChatModel extends ChangeNotifier {
     await _savePending();
     notifyListeners();
     return BatchResult(fresh);
+  }
+
+  /// A full sync starts: note every session it brings.
+  void beginSweep() => _sweep = {};
+
+  /// The full sync has finished: every session it did not bring was deleted on the desktop.
+  Future<void> finishSweep() async {
+    final seen = _sweep;
+    if (seen == null) return;
+    _sweep = null;
+    for (final id in [..._sessions.keys]) {
+      if (seen.contains(id)) continue;
+      _sessions.remove(id);
+      _messages.remove(id);
+      _pending.removeWhere((p) => p.sessionId == id);
+      await _store.delete(_msgDoc(id));
+    }
+    _swept = true;
+    await _saveIndex();
+    await _savePending();
+    notifyListeners();
   }
 
   /// A synced user message that came from this phone's `send` carries its clientMessageId and
@@ -284,6 +318,8 @@ class ChatModel extends ChangeNotifier {
     _pending.clear();
     _cursor = null;
     _desktopName = null;
+    _swept = false;
+    _sweep = null;
     notifyListeners();
   }
 }

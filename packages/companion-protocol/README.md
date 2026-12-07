@@ -141,8 +141,10 @@ Every frame has:
 A session in `sync.batch` has `id`, `characterRef`, `title`, `createdAt`, `updatedAt`, `messageCount`,
 `lastMessagePreview?`, and on a character's chat thread (`sdk.chat.threads`) also `parentId` (the
 main session) and `thread: { id, title, icon?, archived?, muted? }`. Show threads under their main
-session, and hide archived ones from the list. `removedSessionIds` lists threads deleted on the
-desktop: drop them and their messages. A thread's standing note and function list stay on the desktop.
+session, and hide archived ones from the list. `removedSessionIds` lists sessions and threads
+deleted on the desktop: drop them and their messages. It comes live and again in a catch-up sync
+from a cursor, so a phone that was away hears of it too. A full sync (`cursor: null`) brings every
+session, so a phone may drop the ones it did not bring. A thread's standing note and function list stay on the desktop.
 
 A message in `sync.batch` has the visible fields of the desktop's `ChatMessage`: `id`, `sessionId`,
 `role`, `content`, `createdAt`, `kind?`, `origin?`, `turnId?`, `via?`, `sentVia?`,

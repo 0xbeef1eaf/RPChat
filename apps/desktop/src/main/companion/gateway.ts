@@ -1405,11 +1405,12 @@ export class CompanionGateway {
       case 'text-delta':
         this.pushDelta(event.sessionId, event.messageId, event.delta);
         return;
-      // A thread was opened, renamed, archived or muted: the phone's list follows.
+      // A thread was opened, renamed, archived or muted, or a session or thread deleted: the phone's list follows.
       case 'session-updated':
         this.pushSession(event.session, []);
         return;
       case 'session-removed':
+        this.journal.sessionRemoved(event.sessionId, now);
         this.pushSession(undefined, [event.sessionId]);
         return;
       default:

@@ -412,6 +412,15 @@ describe('chat sync', () => {
     expect(later.removedMessageIds).toEqual(['n1']);
     expect(later.more).toBe(false);
     expect(decodeCursor(later.cursor)!.t).toBeGreaterThan(0);
+
+    // A session deleted while the phone was away reaches it on the next catch-up.
+    r.sessions.splice(r.sessions.findIndex((s) => s.id === 's2'), 1);
+    r.messages.delete('s2');
+    r.chat({ type: 'session-removed', sessionId: 's2' });
+    phone.send({ t: 'sync.request', requestId: 'gone', cursor: later.cursor });
+    const gone = await phone.next('sync.batch', (f) => f.requestId === 'gone');
+    expect(gone.removedSessionIds).toEqual(['s2']);
+    expect(gone.removedMessageIds).toBeUndefined();
   });
 
   it('cuts a message that would not fit one frame', async () => {

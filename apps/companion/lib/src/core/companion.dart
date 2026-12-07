@@ -496,6 +496,16 @@ class Companion extends ChangeNotifier {
   /// Reconnect now if waiting (the app came to the front).
   void kick() => _conn?.kick();
 
+  /// The user tapped Reconnect: start a fresh connection now instead of waiting out the retry
+  /// delay, also after the desktop was unreachable for good.
+  Future<void> reconnect() async {
+    if (_pairing == null || online) return;
+    _notice = null;
+    await _stopConnection();
+    _connect();
+    notifyListeners();
+  }
+
   Future<HelloFrame> _hello() async {
     await refreshPhoneCaps();
     // The first hello after start waits briefly for the token, so the desktop can push from then on.
@@ -545,7 +555,7 @@ class Companion extends ChangeNotifier {
       _connect();
     } else {
       kick();
-      if (online && _syncRequestId == null) unawaited(_requestSync(chat.cursor));
+      if (online && _syncRequestId == null) unawaited(_requestSync(chat.syncCursor));
     }
     var synced = true;
     await done.future.timeout(const Duration(seconds: 20), onTimeout: () => synced = false);
@@ -604,7 +614,7 @@ class Companion extends ChangeNotifier {
         await chat.applyWelcome(f);
         _offlinePresenceQueued = false;
         await _sendPresence(force: true);
-        await _requestSync(chat.cursor);
+        await _requestSync(chat.syncCursor);
         unawaited(blobs.resume());
         for (final c in f.characters) {
           final a = c.avatar;
@@ -631,6 +641,7 @@ class Companion extends ChangeNotifier {
     final id = randomId('sync-');
     _syncRequestId = id;
     _initialSync = cursor == null;
+    if (cursor == null) chat.beginSweep();
     await _sendQuiet(SyncRequestFrame(seq: 0, requestId: id, cursor: cursor));
   }
 
@@ -644,6 +655,7 @@ class Companion extends ChangeNotifier {
       await _sendQuiet(SyncRequestFrame(seq: 0, requestId: id, cursor: b.cursor));
     } else if (mine) {
       _syncRequestId = null;
+      if (_initialSync) await chat.finishSweep();
       _initialSync = false;
     }
     // One notification per conversation: its newest new message.
@@ -866,7 +878,7 @@ class Companion extends ChangeNotifier {
     // Back from the system settings, a permission may have been granted.
     unawaited(_safe(() => _offerAbilitiesAgain(), null));
     // The desktop skips stream.delta while the phone is in the background: catch up.
-    if (online && _syncRequestId == null) unawaited(_requestSync(chat.cursor));
+    if (online && _syncRequestId == null) unawaited(_requestSync(chat.syncCursor));
   }
 
   /// The app went to the background (paused or hidden, not just inactive). On iOS the app is

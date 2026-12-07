@@ -1709,7 +1709,7 @@ final class SyncBatchFrame extends Frame {
 
   final List<String>? removedMessageIds;
 
-  /// Threads deleted on the desktop: drop them and their messages.
+  /// Sessions and threads deleted on the desktop: drop them and their messages.
   final List<String>? removedSessionIds;
 
   /// Opaque. Send it in the next sync.request.

@@ -411,7 +411,7 @@ export interface SyncBatchFrame {
   sessions: Session[];
   messages: Message[];
   removedMessageIds?: Id[];
-  /** Threads deleted on the desktop: drop them and their messages. */
+  /** Sessions and threads deleted on the desktop: drop them and their messages. */
   removedSessionIds?: Id[];
   /** Opaque. Send it in the next sync.request. */
   cursor: string;
@@ -2006,7 +2006,7 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
             }
           },
           removedSessionIds: {
-            description: "Threads deleted on the desktop: drop them and their messages.",
+            description: "Sessions and threads deleted on the desktop: drop them and their messages.",
             type: "array",
             items: {
               $ref: "defs.json#/$defs/Id"

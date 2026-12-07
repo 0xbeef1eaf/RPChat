@@ -1,4 +1,5 @@
 // The screens, driven against a real core with fakes and an unreachable desktop.
+import 'package:companion/src/protocol/connection.dart';
 import 'package:companion/src/ui/app.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -63,6 +64,23 @@ void main() {
     expect(find.textContaining('darling', findRichText: true), findsOneWidget);
     expect(find.byKey(const Key('stop-button')), findsOneWidget);
     expect(h.core.presence.chatVisible, 's-1');
+  });
+
+  testWidgets('offline, a banner offers Reconnect, which connects at once', (tester) async {
+    final h = await _harness(tester);
+    await tester.pumpWidget(CompanionApp(core: h.core));
+    await tester.runAsync(() async {
+      while (h.core.phase != ConnectionPhase.backoff) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    });
+    await tester.pump();
+    expect(find.text('Not connected to the desktop.'), findsOneWidget);
+    h.desktop.up = true;
+    await tester.tap(find.byKey(const Key('reconnect-button')));
+    await tester.runAsync(h.online);
+    await tester.pump();
+    expect(find.byKey(const Key('reconnect-banner')), findsNothing);
   });
 
   testWidgets('a message button sends the button event', (tester) async {

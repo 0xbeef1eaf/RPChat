@@ -1,9 +1,12 @@
 // The core: what each desktop frame does, pairing, Stop, presence, calls.
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:companion/src/core/calls.dart';
+import 'package:companion/src/core/ids.dart';
 import 'package:companion/src/device/device_bridge.dart';
 import 'package:companion/src/notify/notices.dart';
+import 'package:companion/src/protocol/connection.dart';
 import 'package:companion/src/protocol/outbox.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
@@ -127,6 +130,69 @@ void main() {
       expect(h2.core.chat.messages('s-1').single.id, 'm1');
       expect(h2.core.chat.characters.single.name, 'Luna');
       await h2.dispose();
+    });
+  });
+
+  group('deleted sessions and reconnecting', () {
+    test('a phone from before the sweep syncs everything once and drops what the desktop no longer has', () async {
+      h = await Harness.create();
+      const stale = Session(id: 's-gone', characterRef: 'p/luna', title: 'Old', createdAt: '2026-12-01T09:00:00Z', updatedAt: '2026-12-01T10:00:00Z', messageCount: 1);
+      await h.docs.write('chat-index', {
+        'characters': const [],
+        'sessions': [session1.toJson(), stale.toJson()],
+        'cursor': 'old',
+      });
+      await h.docs.write('msgs-${fileKey('s-gone')}', [msg('g1', session: 's-gone').toJson()]);
+      serveDesktop(h.desktop);
+      final req = h.desktop.next<SyncRequestFrame>();
+      await h.core.init();
+      expect(h.core.chat.messages('s-gone').single.id, 'g1');
+      expect((await req).cursor, isNull, reason: 'no sweep yet: everything');
+      await h.settle(150);
+      expect(h.core.chat.session('s-gone'), isNull);
+      expect(h.core.chat.messages('s-gone'), isEmpty);
+      expect(h.core.chat.session('s-1'), isNotNull);
+      expect(h.docs.docs.containsKey('msgs-${fileKey('s-gone')}'), isFalse);
+
+      // After the sweep the phone catches up from its cursor again.
+      final h2 = await Harness.create(secrets: h.secrets, docs: h.docs, desktop: h.desktop);
+      final again = h.desktop.next<SyncRequestFrame>();
+      await h2.core.init();
+      expect((await again).cursor, 'c1');
+      await h2.dispose();
+    });
+
+    test('a session deleted on the desktop leaves the phone', () async {
+      h = await Harness.create();
+      serveDesktop(h.desktop, messages: [msg('m1')]);
+      await h.core.init();
+      await h.online();
+      await h.settle(100);
+      await h.desktop.sendLive(const SyncBatchFrame(seq: 0, requestId: null, sessions: [], messages: [], removedSessionIds: ['s-1'], cursor: 'c2', more: false));
+      await h.settle();
+      expect(h.core.chat.session('s-1'), isNull);
+      expect(h.core.chat.messages('s-1'), isEmpty);
+    });
+
+    test('Reconnect connects at once instead of waiting out the retry delay', () async {
+      h = await Harness.create();
+      serveDesktop(h.desktop);
+      h.desktop.up = false;
+      await h.core.init();
+      while (h.core.phase != ConnectionPhase.backoff) {
+        await h.settle(10);
+      }
+      h.desktop.up = true;
+      await h.core.reconnect();
+      // The first retry waits at least 800 ms.
+      final c = Completer<void>();
+      void l() {
+        if (h.core.online && !c.isCompleted) c.complete();
+      }
+      h.core.addListener(l);
+      if (h.core.online) c.complete();
+      await c.future.timeout(const Duration(milliseconds: 500));
+      h.core.removeListener(l);
     });
   });
 
