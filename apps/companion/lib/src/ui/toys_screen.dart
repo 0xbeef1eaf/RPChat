@@ -123,9 +123,9 @@ class _ToysScreenState extends State<ToysScreen> {
     }
   }
 
-  /// A short buzz at the phone's cap, so the user knows which toy is which.
+  /// A short buzz at the toy's cap (or 30%, if lower), so the user knows which toy is which.
   Future<void> _tryIt(RememberedToy t) async {
-    final cap = core.settings.toysMaxStrength;
+    final cap = ToyCaps(core.settings.toysMaxStrength, core.settings.toysMaxMs).forToy(t).maxStrength;
     await toys.setStrength(t.id, cap < 0.3 ? cap : 0.3);
     await Future<void>.delayed(const Duration(milliseconds: 700));
     await toys.stop(t.id);
@@ -177,11 +177,14 @@ class _ToysScreenState extends State<ToysScreen> {
                 key: Key('toy-${t.id}'),
                 leading: Icon(toys.isConnected(t.id) ? Icons.bluetooth_connected : Icons.bluetooth_disabled),
                 title: Text(t.name),
-                subtitle: Text(toys.isConnected(t.id)
-                    ? 'Connected${toys.battery(t.id) != null ? ' · battery ${toys.battery(t.id)}%' : ''}'
-                    : toys.isConnecting(t.id)
-                        ? 'Connecting…'
-                        : 'Not connected'),
+                subtitle: Text([
+                  toys.isConnected(t.id)
+                      ? 'Connected${toys.battery(t.id) != null ? ' · battery ${toys.battery(t.id)}%' : ''}'
+                      : toys.isConnecting(t.id)
+                          ? 'Connecting…'
+                          : 'Not connected',
+                  ?toyCapsSummary(t),
+                ].join(' · ')),
                 trailing: PopupMenuButton<String>(
                   onSelected: (v) async {
                     switch (v) {
@@ -191,6 +194,8 @@ class _ToysScreenState extends State<ToysScreen> {
                         });
                       case 'try':
                         await _tryIt(t);
+                      case 'caps':
+                        if (mounted) await showDialog<void>(context: context, builder: (_) => ToyCapsDialog(core: core, toy: t));
                       case 'forget':
                         await toys.forget(t.id);
                     }
@@ -198,6 +203,7 @@ class _ToysScreenState extends State<ToysScreen> {
                   itemBuilder: (_) => [
                     if (!toys.isConnected(t.id)) const PopupMenuItem(value: 'connect', child: Text('Connect')),
                     if (toys.isConnected(t.id)) const PopupMenuItem(value: 'try', child: Text('Try it')),
+                    const PopupMenuItem(value: 'caps', child: Text('Caps for this toy')),
                     const PopupMenuItem(value: 'forget', child: Text('Forget')),
                   ],
                 ),
@@ -223,6 +229,77 @@ class _ToysScreenState extends State<ToysScreen> {
           ]);
         },
       ),
+    );
+  }
+}
+
+/// "max 40% · 30 s" for a toy with caps of its own, null when it uses the phone's global ones.
+String? toyCapsSummary(RememberedToy t) {
+  final parts = [
+    if (t.maxStrength case final s?) 'max ${(s * 100).round()}%',
+    if (t.maxDurationMs case final ms?) 'max ${_duration(ms)}',
+  ];
+  return parts.isEmpty ? null : parts.join(', ');
+}
+
+String _duration(int ms) => ms < 60000 ? '${ms ~/ 1000} s' : '${ms ~/ 60000} min';
+
+/// The strength choices for a toy's own cap (null: the phone's global cap).
+const toyStrengthChoices = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
+
+/// The duration choices for a toy's own cap, ms (null: the phone's global cap).
+const toyDurationChoicesMs = [5000, 10000, ...toyCapChoicesMs];
+
+/// One toy's own caps: a strength and a longest run, each "Phone's cap" (unset) by default. What
+/// applies is the stricter of these and the phone's global caps (and the desktop's).
+class ToyCapsDialog extends StatelessWidget {
+  const ToyCapsDialog({super.key, required this.core, required this.toy});
+  final Companion core;
+  final RememberedToy toy;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([core.toys, core.settings]),
+      builder: (context, _) {
+        final t = core.toys.byId(toy.id) ?? toy;
+        final s = core.settings;
+        final applies = ToyCaps(s.toysMaxStrength, s.toysMaxMs).forToy(t);
+        return AlertDialog(
+          title: Text('Caps for ${t.name}'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Strongest'),
+              trailing: DropdownButton<double?>(
+                key: const Key('toy-cap-strength'),
+                value: toyStrengthChoices.contains(t.maxStrength) ? t.maxStrength : null,
+                items: [
+                  DropdownMenuItem<double?>(value: null, child: Text("Phone's (${(s.toysMaxStrength * 100).round()}%)")),
+                  for (final v in toyStrengthChoices) DropdownMenuItem<double?>(value: v, child: Text('${(v * 100).round()}%')),
+                ],
+                onChanged: (v) => core.setToyCapsFor(t.id, maxStrength: v, clearStrength: v == null),
+              ),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Longest run'),
+              trailing: DropdownButton<int?>(
+                key: const Key('toy-cap-duration'),
+                value: toyDurationChoicesMs.contains(t.maxDurationMs) ? t.maxDurationMs : null,
+                items: [
+                  DropdownMenuItem<int?>(value: null, child: Text("Phone's (${_duration(s.toysMaxMs)})")),
+                  for (final ms in toyDurationChoicesMs) DropdownMenuItem<int?>(value: ms, child: Text(_duration(ms))),
+                ],
+                onChanged: (ms) => core.setToyCapsFor(t.id, maxMs: ms, clearDuration: ms == null),
+              ),
+            ),
+            Text('Applies: ${(applies.maxStrength * 100).round()}% for at most ${_duration(applies.maxDurationMs)}, and never more than the desktop allows.',
+                style: Theme.of(context).textTheme.bodySmall),
+          ]),
+          actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Done'))],
+        );
+      },
     );
   }
 }

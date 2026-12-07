@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 import type { HostEvent, Json, ToysSettings } from '@rp/shared';
-import { DEFAULT_TOYS_SETTINGS } from '@rp/shared';
+import { DEFAULT_TOYS_SETTINGS, effectiveToyCaps, migrateToysSettings, normalizePairedToy } from '@rp/shared';
 import { mergeSettings } from '@rp/core';
 import { ButtplugClient, parseDevice } from './buttplug.js';
 import type { ToySocket } from './buttplug.js';
@@ -146,14 +146,14 @@ describe('settings', () => {
     // Never touched: the new default.
     expect(legacy({ enabled: false, serverUrl: 'ws://127.0.0.1:12345', maxStrength: 0.5, maxDurationMs: 60_000 })).toMatchObject({ connection: 'builtin' });
     // Already migrated blocks keep their choice, and junk in the paired list is dropped.
-    expect(legacy({ enabled: true, connection: 'builtin', serverUrl: 'ws://100.64.0.7:12345', pairedDevices: ['Lovense Hush', 'Lovense Hush', '', 3] })).toMatchObject({ connection: 'builtin', serverUrl: 'ws://100.64.0.7:12345', pairedDevices: ['Lovense Hush'] });
+    expect(legacy({ enabled: true, connection: 'builtin', serverUrl: 'ws://100.64.0.7:12345', pairedDevices: ['Lovense Hush', 'Lovense Hush', '', 3] })).toMatchObject({ connection: 'builtin', serverUrl: 'ws://100.64.0.7:12345', pairedDevices: [{ name: 'Lovense Hush' }] });
   });
 
   it('a partial patch keeps the connection the user chose', () => {
     const current = mergeSettings({ toys: { ...DEFAULT_TOYS_SETTINGS, connection: 'external', serverUrl: 'ws://100.64.0.7:12345' } });
     expect(mergeSettings({ toys: { enabled: true } as ToysSettings }, current).toys).toMatchObject({ enabled: true, connection: 'external', serverUrl: 'ws://100.64.0.7:12345' });
     const builtin = mergeSettings({ toys: { ...DEFAULT_TOYS_SETTINGS, enabled: true, pairedDevices: ['Lovense Hush'] } });
-    expect(mergeSettings({ toys: { maxStrength: 0.2 } as ToysSettings }, builtin).toys).toMatchObject({ connection: 'builtin', pairedDevices: ['Lovense Hush'], maxStrength: 0.2 });
+    expect(mergeSettings({ toys: { maxStrength: 0.2 } as ToysSettings }, builtin).toys).toMatchObject({ connection: 'builtin', pairedDevices: [{ name: 'Lovense Hush' }], maxStrength: 0.2 });
   });
 });
 
@@ -184,9 +184,10 @@ describe('ToysHandler over a real WebSocket', () => {
     const { url } = await serve(server);
     const { handler, events, invoke } = handlerWith({ serverUrl: url, maxStrength: 0.4, maxDurationMs: 5000 });
 
+    const caps = { maxStrength: 0.4, maxDurationMs: 5000 };
     expect(await invoke('list')).toEqual([
-      { id: 'bp:0', name: 'Lovense Hush', features: ['vibrate'] },
-      { id: 'bp:1', name: 'Lovense Edge', features: ['vibrate'] },
+      { id: 'bp:0', name: 'Lovense Hush', features: ['vibrate'], caps },
+      { id: 'bp:1', name: 'Lovense Edge', features: ['vibrate'], caps },
     ]);
     expect(server.of('RequestServerInfo')[0]).toEqual({ Id: 1, ClientName: 'rpchat', MessageVersion: 3 });
     expect(events.map((e) => e.name)).toEqual(['toy-connected']);
@@ -340,7 +341,7 @@ describe('ToysHandler (fake socket)', () => {
     await flush();
     expect(server.types()).toContain('StartScanning');
     sockets.sockets[0]!.push([{ DeviceAdded: { Id: 0, ...HUSH } }]);
-    expect(await invoke('list')).toEqual([{ id: 'bp:0', name: 'Lovense Hush', features: ['vibrate'] }]);
+    expect(await invoke('list')).toEqual([{ id: 'bp:0', name: 'Lovense Hush', features: ['vibrate'], caps: { maxStrength: 0.5, maxDurationMs: 60_000 } }]);
     await invoke('vibrate', { strength: 0.2, durationMs: 5000 });
     sockets.sockets[0]!.push([{ DeviceRemoved: { Id: 0, DeviceIndex: 0 } }]);
     expect(await handler.status()).toMatchObject({ devices: [], playing: 0 });
@@ -486,7 +487,7 @@ describe('ToysHandler (built-in engine)', () => {
     const server = fakeIntiface({ devices: [HUSH, EDGE] });
     const fake = fakeEngine();
     const { invoke, events, urls } = builtinHandler({ pairedDevices: ['Lovense Hush'] }, fakeSocketFactory(server).open, fake.engine);
-    expect(await invoke('list')).toEqual([{ id: 'bp:0', name: 'Lovense Hush', features: ['vibrate'] }]);
+    expect(await invoke('list')).toEqual([{ id: 'bp:0', name: 'Lovense Hush', features: ['vibrate'], caps: { maxStrength: 0.5, maxDurationMs: 60_000 } }]);
     expect(fake.calls.starts).toBe(1);
     expect(urls).toEqual(['ws://127.0.0.1:40001']);
     expect(events[0]).toMatchObject({ name: 'toy-connected', data: { transport: 'desktop', devices: [{ id: 'bp:0' }] } });
@@ -500,9 +501,10 @@ describe('ToysHandler (built-in engine)', () => {
     await expect(invoke('vibrate', { strength: 0.3, durationMs: 1000, device: 'Edge' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
     const status = await handler.status();
     expect(status).toMatchObject({ connection: 'builtin', engine: { state: 'running' }, devices: [{ name: 'Lovense Hush' }] });
+    const caps = { maxStrength: 0.5, maxDurationMs: 60_000 };
     expect(status.found).toEqual([
-      { id: 'bp:0', name: 'Lovense Hush', features: ['vibrate'], paired: true },
-      { id: 'bp:1', name: 'Lovense Edge', features: ['vibrate'], paired: false },
+      { id: 'bp:0', name: 'Lovense Hush', features: ['vibrate'], caps, paired: true },
+      { id: 'bp:1', name: 'Lovense Edge', features: ['vibrate'], caps, paired: false },
     ]);
   });
 
@@ -591,5 +593,119 @@ describe('ButtplugClient', () => {
     expect(client.serverName).toBe('Fake Intiface');
     client.close('bye');
     await expect(client.stopAll()).rejects.toThrow(/not connected/);
+  });
+});
+
+describe('per-toy caps: the maths and the migration', () => {
+  it('the stricter of the global cap and the toy\'s own applies; no own cap means the global one', () => {
+    const s = { ...DEFAULT_TOYS_SETTINGS, maxStrength: 0.5, maxDurationMs: 60_000, pairedDevices: [{ name: 'A', maxStrength: 0.2 }, { name: 'B', maxStrength: 0.9, maxDurationMs: 5000 }, { name: 'C' }] };
+    expect(effectiveToyCaps(s, 'A')).toEqual({ maxStrength: 0.2, maxDurationMs: 60_000 });
+    // A toy cap can only lower: 0.9 above the global 0.5 changes nothing.
+    expect(effectiveToyCaps(s, 'B')).toEqual({ maxStrength: 0.5, maxDurationMs: 5000 });
+    expect(effectiveToyCaps(s, 'C')).toEqual({ maxStrength: 0.5, maxDurationMs: 60_000 });
+    expect(effectiveToyCaps(s, 'not paired')).toEqual({ maxStrength: 0.5, maxDurationMs: 60_000 });
+    expect(effectiveToyCaps(s, undefined)).toEqual({ maxStrength: 0.5, maxDurationMs: 60_000 });
+    // A 0% toy cap is a real cap, not "unset".
+    expect(effectiveToyCaps({ ...s, pairedDevices: [{ name: 'A', maxStrength: 0 }] }, 'A').maxStrength).toBe(0);
+  });
+
+  it('old settings with bare names load as entries without caps, so nothing changes', () => {
+    const old = { enabled: true, connection: 'builtin' as const, serverUrl: 'ws://127.0.0.1:12345', pairedDevices: ['Lovense Hush', 'Lovense Edge'], maxStrength: 0.4, maxDurationMs: 20_000 };
+    const now = migrateToysSettings(old);
+    expect(now.pairedDevices).toEqual([{ name: 'Lovense Hush' }, { name: 'Lovense Edge' }]);
+    for (const n of ['Lovense Hush', 'Lovense Edge']) expect(effectiveToyCaps(now, n)).toEqual({ maxStrength: 0.4, maxDurationMs: 20_000 });
+    // Through the stored-settings path as well.
+    expect(mergeSettings({ toys: old as unknown as ToysSettings }).toys.pairedDevices).toEqual([{ name: 'Lovense Hush' }, { name: 'Lovense Edge' }]);
+  });
+
+  it('holds stored toy caps to range, drops junk, and keeps the first entry for a name', () => {
+    expect(normalizePairedToy({ name: 'A', maxStrength: 4, maxDurationMs: 10 })).toEqual({ name: 'A', maxStrength: 1, maxDurationMs: 1000 });
+    expect(normalizePairedToy({ name: 'A', maxStrength: 'high', maxDurationMs: null })).toEqual({ name: 'A' });
+    expect(normalizePairedToy({ maxStrength: 0.2 })).toBeUndefined();
+    expect(normalizePairedToy(3)).toBeUndefined();
+    const m = migrateToysSettings({ pairedDevices: [{ name: 'A', maxStrength: 0.1 }, 'A', { name: 'B', maxDurationMs: 9000 }] });
+    expect(m.pairedDevices).toEqual([{ name: 'A', maxStrength: 0.1 }, { name: 'B', maxDurationMs: 9000 }]);
+  });
+});
+
+describe('ToysHandler: per-toy caps', () => {
+  const caps = (s: number, d: number) => ({ maxStrength: s, maxDurationMs: d });
+  /** The last ScalarCmd strength sent to a device index. */
+  const lastScalar = (server: ReturnType<typeof fakeIntiface>, index: number): number | undefined => {
+    const cmds = server.of('ScalarCmd').filter((c) => c['DeviceIndex'] === index);
+    const last = cmds[cmds.length - 1] as { Scalars: Array<{ Scalar: number }> } | undefined;
+    return last?.Scalars[0]?.Scalar;
+  };
+  const stopsOf = (server: ReturnType<typeof fakeIntiface>, index: number): number => server.of('StopDeviceCmd').filter((c) => c['DeviceIndex'] === index).length;
+
+  it('list and status report each toy\'s effective caps', async () => {
+    const server = fakeIntiface({ devices: [HUSH, EDGE] });
+    const { invoke, handler } = builtinHandler({ pairedDevices: [{ name: 'Lovense Hush', maxStrength: 0.2 }, { name: 'Lovense Edge', maxDurationMs: 3000 }] }, fakeSocketFactory(server).open, fakeEngine().engine);
+    const list = (await invoke('list')) as Array<{ name: string; caps: unknown }>;
+    expect(list.map((d) => [d.name, d.caps])).toEqual([
+      ['Lovense Hush', caps(0.2, 60_000)],
+      ['Lovense Edge', caps(0.5, 3000)],
+    ]);
+    expect((await handler.status()).devices.map((d) => d.caps)).toEqual([caps(0.2, 60_000), caps(0.5, 3000)]);
+  });
+
+  it('a vibrate above one toy\'s cap is lowered on that toy only, and reported as clamped', async () => {
+    const server = fakeIntiface({ devices: [HUSH, EDGE] });
+    const { invoke, handler } = builtinHandler({ pairedDevices: [{ name: 'Lovense Hush', maxStrength: 0.2 }, { name: 'Lovense Edge' }] }, fakeSocketFactory(server).open, fakeEngine().engine);
+    const r = (await invoke('vibrate', { strength: 0.4, durationMs: 1000 })) as Record<string, unknown>;
+    expect(lastScalar(server, 0)).toBe(0.2);
+    expect(lastScalar(server, 1)).toBe(0.4);
+    expect(r).toMatchObject({ strength: 0.4, durationMs: 1000, clamped: true });
+    expect(r['devices']).toEqual([
+      { id: 'bp:0', name: 'Lovense Hush', caps: caps(0.2, 60_000) },
+      { id: 'bp:1', name: 'Lovense Edge', caps: caps(0.5, 60_000) },
+    ]);
+    // One call is one playing item, whatever caps its toys have.
+    expect((await handler.status()).playing).toBe(1);
+    // Within every cap: not clamped.
+    const ok = (await invoke('vibrate', { strength: 0.1, durationMs: 1000 })) as Record<string, unknown>;
+    expect(ok['clamped']).toBe(false);
+  });
+
+  it('a pattern stops on a toy at that toy\'s length cap while the others play on', async () => {
+    vi.useFakeTimers();
+    const server = fakeIntiface({ devices: [HUSH, EDGE] });
+    const { invoke, handler } = builtinHandler({ pairedDevices: [{ name: 'Lovense Hush', maxDurationMs: 2000 }, { name: 'Lovense Edge' }] }, fakeSocketFactory(server).open, fakeEngine().engine);
+    const pending = invoke('pattern', [{ strength: 0.3, durationMs: 500 }, { strength: 0.1, durationMs: 500 }], { repeat: 10 });
+    await vi.advanceTimersByTimeAsync(0);
+    const r = (await pending) as Record<string, unknown>;
+    // 10 plays of 1 s: Hush is cut at 2 s (clamped), Edge runs its 10 s.
+    expect(r).toMatchObject({ durationMs: 10_000, clamped: true });
+    await vi.advanceTimersByTimeAsync(2000);
+    await flush();
+    expect(stopsOf(server, 0)).toBe(1);
+    expect(stopsOf(server, 1)).toBe(0);
+    expect((await handler.status()).playing).toBe(1);
+    await vi.advanceTimersByTimeAsync(8000);
+    await flush();
+    expect(stopsOf(server, 1)).toBe(1);
+    expect((await handler.status()).playing).toBe(0);
+  });
+
+  it('lowering one toy\'s cap while it plays stops that toy only; raising it changes nothing', async () => {
+    const server = fakeIntiface({ devices: [HUSH, EDGE] });
+    const { invoke, handler, current } = builtinHandler({ pairedDevices: [{ name: 'Lovense Hush' }, { name: 'Lovense Edge' }] }, fakeSocketFactory(server).open, fakeEngine().engine);
+    await handler.applySettings();
+    await invoke('vibrate', { strength: 0.3, durationMs: 30_000 });
+    current.pairedDevices = [{ name: 'Lovense Hush', maxStrength: 0.8 }, { name: 'Lovense Edge' }];
+    await handler.applySettings();
+    // 0.8 is above the global 0.5: the effective cap did not get stricter.
+    expect(stopsOf(server, 0)).toBe(0);
+    current.pairedDevices = [{ name: 'Lovense Hush', maxStrength: 0.1 }, { name: 'Lovense Edge' }];
+    await handler.applySettings();
+    expect(stopsOf(server, 0)).toBe(1);
+    expect(stopsOf(server, 1)).toBe(0);
+    expect(server.types()).not.toContain('StopAllDevices');
+    expect((await handler.status()).playing).toBe(1);
+    current.pairedDevices = [{ name: 'Lovense Hush', maxStrength: 0.1 }, { name: 'Lovense Edge', maxDurationMs: 5000 }];
+    await handler.applySettings();
+    expect(stopsOf(server, 1)).toBe(1);
+    expect((await handler.status()).playing).toBe(0);
+    await handler.dispose();
   });
 });

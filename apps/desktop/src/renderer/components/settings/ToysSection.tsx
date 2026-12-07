@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { DEFAULT_TOYS_SETTINGS, TOYS_MAX_DURATION_MAX_MS, TOYS_MAX_DURATION_MIN_MS, migrateToysSettings, type AppSettings, type ToysSettings, type ToysStatus } from '@rp/shared';
 import { api, errorMessage } from '../../api';
 import { toast } from '../../store/actions';
-import { connectionPatch, pairPatch, serverUrlProblem, statusLine, toyRows } from '../../lib/toys';
+import { connectionPatch, pairPatch, parseCapField, rowCapsText, serverUrlProblem, statusLine, toyCapPatch, toyRows } from '../../lib/toys';
 
 interface ToysSectionProps {
   settings: AppSettings;
@@ -67,7 +67,7 @@ export function ToysSection({ settings, onPatch }: ToysSectionProps) {
   return (
     <div className="stack" style={{ gap: 16 }}>
       <p className="muted small">
-        Characters with <code>sdk.toys</code> can drive your Bluetooth toys. RPChat connects to them itself: switch this on, press Scan with your toy switched on nearby, and pair it. The caps below apply to every command. A character cannot change them.
+        Characters with <code>sdk.toys</code> can drive your Bluetooth toys. RPChat connects to them itself: switch this on, press Scan with your toy switched on nearby, and pair it. The caps below apply to every command, and each paired toy can have lower caps of its own. A character cannot change them.
       </p>
 
       <div className="row" style={{ gap: 8 }}>
@@ -137,18 +137,70 @@ export function ToysSection({ settings, onPatch }: ToysSectionProps) {
           rows.length > 0 ? (
             <ul className="stack small" style={{ listStyle: 'none', padding: 0, margin: 0, gap: 6 }}>
               {rows.map((row) => (
-                <li key={row.name} className="row" style={{ gap: 8 }}>
-                  <span className="grow">
-                    {row.name}
-                    <span className="muted">
-                      {' '}
-                      · {row.paired ? (row.present ? 'paired, connected' : 'paired, not nearby') : 'found, not paired'}
-                      {row.features.length > 0 ? ` · ${row.features.join(', ')}` : ''}
+                <li key={row.name} className="stack" style={{ gap: 4 }}>
+                  <div className="row" style={{ gap: 8 }}>
+                    <span className="grow">
+                      {row.name}
+                      <span className="muted">
+                        {' '}
+                        · {row.paired ? (row.present ? 'paired, connected' : 'paired, not nearby') : 'found, not paired'}
+                        {row.features.length > 0 ? ` · ${row.features.join(', ')}` : ''}
+                      </span>
                     </span>
-                  </span>
-                  <button type="button" className="btn btn-sm" onClick={() => void patch(pairPatch(toys, row.name, !row.paired))}>
-                    {row.paired ? 'Forget' : 'Pair'}
-                  </button>
+                    <button type="button" className="btn btn-sm" onClick={() => void patch(pairPatch(toys, row.name, !row.paired))}>
+                      {row.paired ? 'Forget' : 'Pair'}
+                    </button>
+                  </div>
+                  {row.paired ? (
+                    <div className="row" style={{ gap: 8, flexWrap: 'wrap', paddingLeft: 12 }}>
+                      <label className="row small" style={{ gap: 4 }}>
+                        Max strength %
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={5}
+                          style={{ width: 64 }}
+                          aria-label={`Maximum strength for ${row.name}, percent`}
+                          placeholder={String(Math.round(toys.maxStrength * 100))}
+                          defaultValue={row.maxStrength !== undefined ? Math.round(row.maxStrength * 100) : ''}
+                          key={`s-${row.maxStrength ?? ''}`}
+                          onBlur={(e) => {
+                            const v = parseCapField(e.target.value, 'percent');
+                            if (v === undefined) {
+                              toast('error', 'Maximum strength is a percentage from 0 to 100, or empty for the global cap.');
+                              e.target.value = row.maxStrength !== undefined ? String(Math.round(row.maxStrength * 100)) : '';
+                              return;
+                            }
+                            if (v !== (row.maxStrength ?? null)) void patch(toyCapPatch(toys, row.name, { maxStrength: v }));
+                          }}
+                        />
+                      </label>
+                      <label className="row small" style={{ gap: 4 }}>
+                        Longest run (s)
+                        <input
+                          type="number"
+                          min={TOYS_MAX_DURATION_MIN_MS / 1000}
+                          max={TOYS_MAX_DURATION_MAX_MS / 1000}
+                          style={{ width: 72 }}
+                          aria-label={`Longest run for ${row.name}, seconds`}
+                          placeholder={String(Math.round(toys.maxDurationMs / 1000))}
+                          defaultValue={row.maxDurationMs !== undefined ? Math.round(row.maxDurationMs / 1000) : ''}
+                          key={`d-${row.maxDurationMs ?? ''}`}
+                          onBlur={(e) => {
+                            const v = parseCapField(e.target.value, 'seconds');
+                            if (v === undefined) {
+                              toast('error', 'Longest run is a number of seconds, or empty for the global cap.');
+                              e.target.value = row.maxDurationMs !== undefined ? String(Math.round(row.maxDurationMs / 1000)) : '';
+                              return;
+                            }
+                            if (v !== (row.maxDurationMs ?? null)) void patch(toyCapPatch(toys, row.name, { maxDurationMs: v }));
+                          }}
+                        />
+                      </label>
+                      <span className="muted small">{rowCapsText(toys, row)}. Empty uses the global cap.</span>
+                    </div>
+                  ) : null}
                 </li>
               ))}
             </ul>

@@ -298,3 +298,49 @@ describe('ToysRouter: events', () => {
     expect(events).toHaveLength(1);
   });
 });
+
+describe('ToysRouter: per-toy caps', () => {
+  const capped = [
+    { id: 'a1b2c3', name: 'Lovense Lush', features: ['vibrate'], caps: { maxStrength: 0.2, maxDurationMs: 600_000 } },
+    { id: 'd4e5f6', name: 'Lovense Hush', features: ['vibrate'], caps: { maxStrength: 0.9, maxDurationMs: 5000 } },
+  ];
+
+  it('list() and status() report each phone toy\'s caps lowered by the desktop\'s, and pass the desktop toys\' caps through', async () => {
+    const desktopCapped = { ...HUSH, caps: { maxStrength: 0.3, maxDurationMs: 60_000 } };
+    const { router } = setup({ desktop: { devices: [desktopCapped] }, gateway: { toys: capped } });
+    const list = (await router.invoke('list', [], ctx)) as unknown as Array<{ id: string; caps?: unknown }>;
+    expect(list.map((d) => [d.id, d.caps])).toEqual([
+      ['bp:0', { maxStrength: 0.3, maxDurationMs: 60_000 }],
+      ['phone:a1b2c3', { maxStrength: 0.2, maxDurationMs: 60_000 }],
+      ['phone:d4e5f6', { maxStrength: 0.5, maxDurationMs: 5000 }],
+    ]);
+    const status = (await router.invoke('status', [], ctx)) as unknown as { devices: Array<{ id: string; caps?: unknown }> };
+    expect(status.devices.find((d) => d.id === 'phone:d4e5f6')?.caps).toEqual({ maxStrength: 0.5, maxDurationMs: 5000 });
+  });
+
+  it('a phone that does not report caps (an older app) gets none rather than a guess', async () => {
+    const { router } = setup();
+    const list = (await router.invoke('list', [{ device: 'phone' }], ctx)) as unknown as Array<Record<string, unknown>>;
+    expect(list[0]).not.toHaveProperty('caps');
+  });
+
+  it('a playback lists each toy with its caps; clamped comes from whichever place clamped', async () => {
+    const { router, gateway } = setup({
+      desktop: { enabled: false },
+      gateway: { toys: capped },
+    });
+    // The fake phone answers with each toy's caps in the result, as the app does.
+    const call = gateway!.call.bind(gateway);
+    gateway!.call = async (device, ability, method, args, t) => {
+      const r = (await call(device, ability, method, args, t)) as Record<string, unknown>;
+      if (method !== 'vibrate') return r;
+      return { ...r, toys: (r['toys'] as Array<Record<string, unknown>>).map((x) => ({ ...x, caps: capped.find((c) => c.id === x['id'])!.caps })), strength: 0.2, clamped: true };
+    };
+    const r = (await router.invoke('vibrate', [{ strength: 0.4, durationMs: 1000, device: 'phone' }], ctx)) as Record<string, unknown>;
+    expect(r['clamped']).toBe(true);
+    expect(r['devices']).toEqual([
+      { id: 'phone:a1b2c3', name: 'Lovense Lush', transport: 'phone', device: 'Pixel', caps: { maxStrength: 0.2, maxDurationMs: 60_000 } },
+      { id: 'phone:d4e5f6', name: 'Lovense Hush', transport: 'phone', device: 'Pixel', caps: { maxStrength: 0.5, maxDurationMs: 5000 } },
+    ]);
+  });
+});

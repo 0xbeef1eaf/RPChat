@@ -265,11 +265,32 @@ export interface ToysSettings {
    * Built-in connection only: the toys the user paired in Settings → Toys, by their Buttplug device
    * name. Only these can be driven by characters; anything else the engine finds nearby is listed
    * in Settings and left alone. (With an external server, Intiface Central decides which toys connect.)
+   * Each entry may carry the toy's own caps; what applies is the stricter of those and the global
+   * ones below. Settings saved before per-toy caps stored bare names; they load as `{ name }`.
    */
-  pairedDevices: string[];
+  pairedDevices: PairedToy[];
   /** Strongest output a command may ask for, 0..1. Stronger requests are lowered to this. Default 0.5. */
   maxStrength: number;
   /** Longest one vibrate or one pattern (all its repeats together) may run, ms. Longer ones stop at this. Default 60 s. */
+  maxDurationMs: number;
+}
+
+/**
+ * A toy paired in Settings → Toys. `maxStrength` / `maxDurationMs` are its own caps: left out, the
+ * global cap applies; set, the stricter of the two does (a toy cap can only lower, never raise).
+ */
+export interface PairedToy {
+  /** The Buttplug device name the toy is recognised by. */
+  name: string;
+  /** 0..1. */
+  maxStrength?: number;
+  /** ms, `TOYS_MAX_DURATION_MIN_MS`..`TOYS_MAX_DURATION_MAX_MS`. */
+  maxDurationMs?: number;
+}
+
+/** The caps that apply to one toy, or the global ones. */
+export interface ToyCaps {
+  maxStrength: number;
   maxDurationMs: number;
 }
 
@@ -284,8 +305,8 @@ export const DEFAULT_TOYS_SETTINGS: ToysSettings = { enabled: false, connection:
  * they keep it (`external`); an untouched default block becomes `builtin`. Anything else without a
  * valid `connection` (a partial patch such as `{ enabled: true }`) keeps `base.connection`.
  */
-export function migrateToysSettings(stored: Partial<ToysSettings>, base: ToysSettings = DEFAULT_TOYS_SETTINGS): ToysSettings {
-  const merged: ToysSettings = { ...base, ...stored };
+export function migrateToysSettings(stored: StoredToysSettings, base: ToysSettings = DEFAULT_TOYS_SETTINGS): ToysSettings {
+  const merged = { ...base, ...stored } as ToysSettings;
   if (stored.connection !== 'builtin' && stored.connection !== 'external') {
     const legacy = stored.pairedDevices === undefined && typeof stored.serverUrl === 'string';
     if (legacy) {
@@ -294,10 +315,63 @@ export function migrateToysSettings(stored: Partial<ToysSettings>, base: ToysSet
     } else merged.connection = base.connection === 'external' ? 'external' : 'builtin';
   }
   if (typeof merged.serverUrl !== 'string' || merged.serverUrl.trim() === '') merged.serverUrl = base.serverUrl || DEFAULT_TOYS_SERVER_URL;
-  const paired = Array.isArray(merged.pairedDevices) ? merged.pairedDevices : [];
-  merged.pairedDevices = [...new Set(paired.filter((n): n is string => typeof n === 'string' && n.trim() !== ''))];
+  const paired: unknown[] = Array.isArray(merged.pairedDevices) ? merged.pairedDevices : [];
+  const byName = new Map<string, PairedToy>();
+  for (const raw of paired) {
+    const toy = normalizePairedToy(raw);
+    if (toy && !byName.has(toy.name)) byName.set(toy.name, toy);
+  }
+  merged.pairedDevices = [...byName.values()];
   merged.enabled = merged.enabled === true;
   return merged;
+}
+
+/** A `toys` block as it may be stored or patched: paired toys may still be bare names (before per-toy caps). */
+export type StoredToysSettings = Partial<Omit<ToysSettings, 'pairedDevices'>> & { pairedDevices?: Array<PairedToy | string> };
+
+/**
+ * Pure: one stored paired-toy entry as used now. A bare name (settings saved before per-toy caps)
+ * becomes `{ name }`, which behaves exactly as before; a cap that is not a number is dropped (the
+ * global one applies) and one out of range is held to range. Anything without a name is dropped.
+ */
+export function normalizePairedToy(raw: unknown): PairedToy | undefined {
+  if (typeof raw === 'string') return raw.trim() !== '' ? { name: raw } : undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r['name'] !== 'string' || r['name'].trim() === '') return undefined;
+  const toy: PairedToy = { name: r['name'] };
+  if (typeof r['maxStrength'] === 'number' && Number.isFinite(r['maxStrength'])) toy.maxStrength = clampToyMaxStrength(r['maxStrength']);
+  if (typeof r['maxDurationMs'] === 'number' && Number.isFinite(r['maxDurationMs'])) toy.maxDurationMs = clampToyMaxDuration(r['maxDurationMs']);
+  return toy;
+}
+
+/** The names of the paired toys, in order. */
+export function pairedToyNames(settings: Pick<ToysSettings, 'pairedDevices'>): string[] {
+  return (settings.pairedDevices ?? []).map((t) => (typeof t === 'string' ? t : t.name));
+}
+
+/** The global caps as used (held to range). */
+export function globalToyCaps(settings: Pick<ToysSettings, 'maxStrength' | 'maxDurationMs'>): ToyCaps {
+  return { maxStrength: clampToyMaxStrength(settings.maxStrength), maxDurationMs: clampToyMaxDuration(settings.maxDurationMs) };
+}
+
+/** Pure: the stricter of two caps. */
+export function stricterToyCaps(a: ToyCaps, b: Partial<ToyCaps> | undefined): ToyCaps {
+  return {
+    maxStrength: typeof b?.maxStrength === 'number' && Number.isFinite(b.maxStrength) ? Math.min(a.maxStrength, b.maxStrength) : a.maxStrength,
+    maxDurationMs: typeof b?.maxDurationMs === 'number' && Number.isFinite(b.maxDurationMs) ? Math.min(a.maxDurationMs, b.maxDurationMs) : a.maxDurationMs,
+  };
+}
+
+/**
+ * Pure: the caps that apply to the toy called `name`: the global ones, lowered by that toy's own
+ * when it is paired with caps. A toy with no entry (or no name) gets the global caps.
+ */
+export function effectiveToyCaps(settings: Pick<ToysSettings, 'maxStrength' | 'maxDurationMs' | 'pairedDevices'>, name: string | undefined): ToyCaps {
+  const global = globalToyCaps(settings);
+  if (name === undefined) return global;
+  const entry = (settings.pairedDevices ?? []).map(normalizePairedToy).find((t) => t?.name === name);
+  return entry ? stricterToyCaps(global, { maxStrength: entry.maxStrength, maxDurationMs: entry.maxDurationMs }) : global;
 }
 
 /** One toy as `sdk.toys.list()` and Settings → Toys show it. */
@@ -313,6 +387,8 @@ export interface ToyDeviceView {
   device?: string;
   /** Battery percent, when the phone knows it. */
   battery?: number;
+  /** The caps that really apply to this toy: the global ones, lowered by the toy's own (and, for a phone toy, the phone's). */
+  caps?: ToyCaps;
 }
 
 /** The bundled engine's state (`connection: 'builtin'`), in Settings → Toys. */

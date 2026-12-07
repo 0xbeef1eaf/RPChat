@@ -1218,6 +1218,17 @@ class Companion extends ChangeNotifier {
     if (tighter) await _safe(() async => calls.find<ToysAbility>()?.stopAll(), null);
   }
 
+  /// One remembered toy's own caps (Toys screen); `clear…` puts that cap back to the phone's
+  /// global one. A lower effective cap stops what the toy plays (started under the old one); the
+  /// other toys play on.
+  Future<void> setToyCapsFor(String id, {double? maxStrength, int? maxMs, bool clearStrength = false, bool clearDuration = false}) async {
+    final global = ToyCaps(settings.toysMaxStrength, settings.toysMaxMs);
+    final before = await toys.setCaps(id, maxStrength: maxStrength, maxDurationMs: maxMs, clearStrength: clearStrength, clearDuration: clearDuration);
+    final after = toys.byId(id);
+    if (before == null || after == null) return;
+    if (global.forToy(before).looserThan(global.forToy(after))) await _safe(() async => calls.find<ToysAbility>()?.stopToy(id), null);
+  }
+
   /// Audio from the desktop. Switching it off stops what plays.
   Future<void> setPhoneAudio(bool on) async {
     await settings.update(phoneAudio: on);

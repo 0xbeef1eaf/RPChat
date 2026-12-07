@@ -8,7 +8,7 @@ export function defaultSettings(): AppSettings {
     ...rest,
     providers: [],
     vision: { ...rest.vision },
-    toys: { ...rest.toys, pairedDevices: [...rest.toys.pairedDevices] },
+    toys: { ...rest.toys, pairedDevices: rest.toys.pairedDevices.map((t) => ({ ...t })) },
     companion: { ...rest.companion },
     runLimits: { ...(runLimits ?? DEFAULT_RUN_LIMITS) },
     media: { maxConcurrent: { ...media.maxConcurrent }, maxQueued: { ...media.maxQueued } },

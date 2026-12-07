@@ -237,7 +237,9 @@ Settings → Toys pairs and drives Bluetooth toys directly: RPChat ships the hea
 sha256-checked at build time) and runs it itself, listening on 127.0.0.1 only, while toys are on.
 Switch *Let characters use my toys* on, press **Scan for toys** with the toy switched on nearby, and
 **Pair** it; only paired toys can be used by characters, always under your strength and duration
-caps, and *Stop all toys* is in the tray. An Intiface Central server you run yourself still works
+caps, and *Stop all toys* is in the tray. Each paired toy can also have a lower maximum strength and
+a shorter longest run of its own (leave them empty to use the global caps); the stricter of the two
+always applies. Toys paired with the phone app get the same per-toy caps on its Toys screen. An Intiface Central server you run yourself still works
 under *Advanced* (settings from before the built-in engine keep using it).
 
 On Linux the engine reaches Bluetooth through BlueZ on the system D-Bus, like any desktop

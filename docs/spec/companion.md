@@ -825,7 +825,7 @@ device id or name).
 Toys paired with the phone over Bluetooth, driven by the same `sdk.toys` as the desktop's Intiface
 toys. No Intiface, Buttplug engine or other app runs on the phone.
 
-- **API** (`sdk.toys` 1.1.0). `list`, `vibrate`, `pattern`, `stop` and `status` take `device`:
+- **API** (`sdk.toys` 1.2.0). `list`, `vibrate`, `pattern`, `stop` and `status` take `device`:
   left out, every toy in both places; `"desktop"` or a `bp:` id, Intiface only; `"phone"`, a paired
   phone's id or name, or a `phone:<id>` id, the phone only; any other text, toys whose name contains
   it, in both places. Every toy carries `transport: 'desktop' | 'phone'` (phone toys also `device`,
@@ -834,11 +834,20 @@ toys. No Intiface, Buttplug engine or other app runs on the phone.
   device?, reason, message }`), e.g. the phone while driving; when every part fails, the call throws.
   `status()` merges both: `connected` is true when either can play, plus `desktop` and `phones[]`
   (each with the caps that really apply there: the stricter of both).
+- **Per-toy caps** (1.2.0, additive). Each toy in `list()`, `status().devices` and a playback's
+  `devices` has `caps: { maxStrength, maxDurationMs }`, what really applies to it. A desktop toy's
+  are the global Settings caps lowered by its own (Settings → Toys, per paired toy). A phone toy's
+  are min(the desktop's caps, the phone's global caps, the toy's own caps on the phone): the phone
+  reports min(its global, the toy's) as `caps` on each toy in its `list`/`status`/`vibrate`/`pattern`
+  answers and the desktop lowers that by its own. A phone app too old to report them gives no
+  `caps` rather than a guess. A `vibrate` above a toy's cap is lowered on that toy and reported as
+  `clamped`; a pattern stops on each toy at its own length cap while the others play on. The phone
+  toy caps are edited on the phone only; the desktop shows the effective values through the API.
 - **Desktop** (`apps/desktop/src/main/capabilities/toys-router.ts`): `ToysRouter` is the `toys`
   module. It wraps `ToysHandler` (Intiface, unchanged) and calls the phone's `toys` ability through
   `CompanionGateway.call`. The Settings caps go with every phone `vibrate`/`pattern`. `stopAll()`
   (tray "Stop all toys", Settings, quit, resets, uninstall, the phone's Stop) stops the phones' toys
-  too; tighter caps in Settings stop what the phones play. The gateway refuses `toys.vibrate` and
+  too; tighter global caps in Settings stop what the phones play. The gateway refuses `toys.vibrate` and
   `toys.pattern` while the phone reports driving; `list`, `status` and `stop` stay allowed
   (`DRIVING_ALLOWED_METHODS` now includes `list`).
 - **Events.** `toy-connected` / `toy-disconnected` gain `transport`; Intiface's keep their fields.
@@ -850,14 +859,21 @@ toys. No Intiface, Buttplug engine or other app runs on the phone.
   - The Toys screen scans, pairs, remembers (encrypted documents), tries and forgets toys, and holds
     the switch **Let the desktop use these toys** (off by default; `hello` offers `toys` only while it
     is on, and only then does the phone keep the toys connected) and the phone's caps (strength
-    5–100 %, longest run 30 s – 60 min, default 100 % and 10 min).
+    5–100 %, longest run 30 s – 60 min, default 100 % and 10 min). Each remembered toy has
+    **Caps for this toy** (its menu): a strength (10–100 %) and a longest run (5 s – 60 min), each
+    "Phone's" (unset) by default, stored with the toy in the `toys` document (`maxStrength`,
+    `maxDurationMs`; toys saved before have neither and keep the phone's caps). The toy's row shows
+    its own caps when set.
   - `ToyProtocol` is one class per brand. `LovenseProtocol`: names `LVS-…`, the Nordic UART service
     or `xx300001-00yy-4bd4-bbd5-a6920e4c5653`; `Vibrate:N;` (N = 0..20), `Battery;`, `DeviceType;`.
   - BLE is `universal_ble` 3.1.0 (BSD-3), pinned, behind `BleTransport`. flutter_blue_plus was not
     used: it moved to a non-OSI licence that needs a paid licence for companies. 3.1.0 is the newest
     version whose Linux dependency (`bluez` → `dbus ^0.7`) agrees with `geolocator_linux`.
-  - The ability plays patterns on timers, under the stricter caps, and stops on Stop, on switching
-    off, on lower phone caps, and at once when the connection leaves `online` (the dead-man stop).
+  - The ability plays patterns on timers, under min(desktop caps from the call, phone caps, the
+    toy's caps); toys with different caps in one call get a run each under one call id, and a
+    toy's run ends at its own length. It stops on Stop, on switching off, on lower phone caps, on a
+    lower cap for one toy (that toy only, `ToysAbility.stopToy`), and at once when the connection
+    leaves `online` (the dead-man stop).
     While a toy plays, the connection pings every 5 s with a 5 s pong timeout
     (`Connection.fastKeepAlive`), so a silent drop stops the toys within about 10 s instead of 35.
   - Android 12+: `BLUETOOTH_SCAN` (`neverForLocation`) and `BLUETOOTH_CONNECT`, asked on the first
