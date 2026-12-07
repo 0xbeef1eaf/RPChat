@@ -12,14 +12,15 @@
  *   A pack that is already installed with the same characters is reinstalled quietly with a toast
  *   — packs declare no permissions (they are app-wide, Settings → Permissions), so there is
  *   nothing else for the user to re-approve.
- * - It is a development switch: on a machine whose policy says `dev.allow: false` (dev-guard.ts)
- *   the request is refused, logged, and the running instance says so in a toast.
+ * - It is allowed exactly when Packs → Install is: under a policy that freezes the pack store
+ *   (`app.allowPackInstall: false`) it is refused with the same words, logged, and toasted. It is
+ *   not a development switch (`dev.allow` does not apply): it opens no debugging channel.
  *
  * Pure decisions plus a handler over injected dependencies, so all of it is unit-tested without
  * Electron.
  */
 import * as path from 'node:path';
-import type { AppRestrictions, CliInstallNotice, DevRules, InstalledPackView, PackInspection } from '@rp/shared';
+import type { AppRestrictions, CliInstallNotice, InstalledPackView, PackInspection } from '@rp/shared';
 import { RpError } from '@rp/shared';
 
 export const INSTALL_PACK_FLAG = '--install-pack';
@@ -75,14 +76,6 @@ export function installPackFromSecondInstance(argv: readonly string[], workingDi
   return parseInstallPackArg(argv, workingDirectory);
 }
 
-/** The sentence logged and toasted when the policy locks development switches off. */
-export const INSTALL_PACK_REFUSED = `${INSTALL_PACK_FLAG} is refused: the system policy locks development switches off`;
-
-/** Pure: whether this app may act on `--install-pack` at all — a development switch, so `dev.allow`. */
-export function installPackRefusal(rules: Pick<DevRules, 'allow'>): string | null {
-  return rules.allow ? null : INSTALL_PACK_REFUSED;
-}
-
 export type InstallDecision =
   /** Already installed with the same characters: reinstall without asking. */
   | { kind: 'quiet' }
@@ -104,8 +97,6 @@ export function installDecision(inspection: Pick<PackInspection, 'manifest' | 'c
 }
 
 export interface InstallPackFlagDeps {
-  /** The boot decision from dev-guard.ts (the lock is applied once, at startup). */
-  devRules: Pick<DevRules, 'allow'>;
   /** `engine.packs.inspect`. */
   inspect(sourcePath: string): Promise<PackInspection>;
   /** `engine.packs.list`. */
@@ -140,9 +131,12 @@ export class InstallPackFlag {
 
   private async run(sourcePath: string | null): Promise<void> {
     const { deps } = this;
-    const refused = installPackRefusal(deps.devRules);
+    // Allowed exactly when Packs → Install is: the same policy rule and the same words. It opens no
+    // debugging channel and runs the same install, so it is not one of the dev switches.
+    const { restrictions, managedBy } = await deps.restrictions();
+    const refused = deps.refusalFor(restrictions, managedBy);
     if (refused) {
-      deps.logger.warn(`[install-pack] ${refused}${sourcePath ? ` (asked for ${sourcePath})` : ''}`);
+      deps.logger.warn(`[install-pack] refused: ${refused}${sourcePath ? ` (asked for ${sourcePath})` : ''}`);
       deps.notify({ kind: 'refused', message: refused });
       return;
     }
@@ -162,9 +156,6 @@ export class InstallPackFlag {
         deps.notify({ kind: 'confirm', sourcePath, inspection });
         return;
       }
-      const { restrictions, managedBy } = await deps.restrictions();
-      const refusal = deps.refusalFor(restrictions, managedBy);
-      if (refusal) throw new RpError('PERMISSION_DENIED', refusal);
       const view = await deps.install(sourcePath);
       deps.logger.info(`[install-pack] reinstalled ${view.packId} ${view.manifest.version} from ${sourcePath}`);
       deps.notify({ kind: 'installed', name: view.manifest.name, version: view.manifest.version });
