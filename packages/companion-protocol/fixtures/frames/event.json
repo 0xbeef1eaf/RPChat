@@ -187,6 +187,60 @@
         "reason": "lost"
       },
       "at": 1765044080000
+    },
+    {
+      "t": "event",
+      "seq": 19,
+      "id": "ev-lock-1",
+      "name": "lock-changed",
+      "data": {
+        "characterRef": "velvet/mira",
+        "sessionId": "ls-1",
+        "change": "time",
+        "reason": "task-declined",
+        "deltaMs": 3600000,
+        "endsAt": 1765130470000,
+        "todoId": "t-1"
+      },
+      "at": 1765044090000
+    },
+    {
+      "t": "event",
+      "seq": 20,
+      "id": "ev-lock-2",
+      "name": "lock-changed",
+      "data": {
+        "characterRef": "velvet/mira",
+        "sessionId": "ls-1",
+        "change": "ended",
+        "reason": "emergency"
+      },
+      "at": 1765044100000
+    },
+    {
+      "t": "event",
+      "seq": 21,
+      "id": "ev-lock-3",
+      "name": "lock-request",
+      "data": {
+        "characterRef": "velvet/mira",
+        "sessionId": "ls-1",
+        "kind": "hygiene",
+        "note": "Shower please"
+      },
+      "at": 1765044110000
+    },
+    {
+      "t": "event",
+      "seq": 22,
+      "id": "ev-lock-4",
+      "name": "lock-proposal",
+      "data": {
+        "characterRef": "velvet/mira",
+        "proposalId": "lp-1",
+        "answer": "declined"
+      },
+      "at": 1765044120000
     }
   ],
   "invalid": [
@@ -443,6 +497,35 @@
           "id": "a1",
           "label": "Lush",
           "reason": "tired"
+        },
+        "at": 1
+      }
+    },
+    {
+      "why": "lock-changed change is not in the enum",
+      "frame": {
+        "t": "event",
+        "seq": 11,
+        "id": "e",
+        "name": "lock-changed",
+        "data": {
+          "characterRef": "velvet/mira",
+          "sessionId": "ls-1",
+          "change": "exploded"
+        },
+        "at": 1
+      }
+    },
+    {
+      "why": "lock-request needs a kind",
+      "frame": {
+        "t": "event",
+        "seq": 12,
+        "id": "e",
+        "name": "lock-request",
+        "data": {
+          "characterRef": "velvet/mira",
+          "sessionId": "ls-1"
         },
         "at": 1
       }

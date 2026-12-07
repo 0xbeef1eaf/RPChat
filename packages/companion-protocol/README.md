@@ -168,6 +168,9 @@ The `data` of an event is checked against `schema/events.json`, by event name.
 | `audio-ended` | `{ playId, reason }`: that call is over. `reason` is `ended`, `stopped`, `timeout`, `error` or `headphones`. |
 | `toy-connected` | `{ id, label, features, battery? }`: a toy paired on the phone is connected and the desktop may use it. Also sent for each connected toy when the phone comes online. `label` is the toy's name (a Dart event class cannot have a `name` field). |
 | `toy-disconnected` | `{ id, label, reason }`: such a toy went away; whatever it played stopped. `reason` is `lost`, `forgotten`, `bluetooth-off` or `switched-off`. |
+| `lock-changed` | `{ characterRef, sessionId, change, reason?, deltaMs?, endsAt?, todoId? }`: something changed in a lock session (see `lock` below). `characterRef` is the keyholder. |
+| `lock-request` | `{ characterRef, sessionId, kind: "hygiene" \| "release", note? }`: the wearer asks the keyholder for a hygiene opening or to be released. |
+| `lock-proposal` | `{ characterRef, proposalId, answer: "accepted" \| "declined" }`: the wearer answered a `lock.propose`. |
 
 The `presence` frame is the live state, and the latest one wins. The `presence` event is for a
 change that happened offline and must still be delivered.
@@ -627,6 +630,44 @@ kept with the pairing).
 - The phone sends `toy-connected` / `toy-disconnected` only while it is online and the desktop may use
   the toys; when it comes online it sends `toy-connected` for each connected toy.
 
+### `lock` (`sdk.lock`)
+
+Keyholding: a timed session on a mechanical combination lock (a resettable combination padlock or
+lockbox) that the wearer sets up in the app. Offered in `hello` only while the user's switch for it
+is on. When a session starts the phone makes up a random combination; the wearer sets it on the
+lock while the app shows it, then the app clears their memory of it (random numbers flashed on
+screen and read aloud). The phone keeps the combination encrypted and shows it only when the
+session is `unlockable`, for a hygiene opening, or on an emergency release; locking again after a
+hygiene opening sets a new combination. The session runs on the phone, offline too.
+
+Every call carries `characterRef`, the calling character (the desktop adds it). Times are ms since
+the epoch.
+
+| Method | `args` | `value` |
+|---|---|---|
+| `status` | `{ characterRef }` | `{ ready, lock?: { name, digits }, session: Session \| { id, mine: false, state } \| null, proposal?: { id, characterRef, mine } }` |
+| `propose` | `characterRef`, `durationMs` or `minMs` + `maxMs` (a random length in between), `hidden?`, `requireKeyholder?`, `message?` (≤ 300) | `{ proposalId, state: "pending" }` |
+| `addTime` | `characterRef`, `ms` (1 ms..365 days) | `Session & { clamped }` (never past `maxEndsAt`) |
+| `removeTime` | `characterRef`, `ms` | `Session` (the end never before now) |
+| `freeze`, `unfreeze` | `characterRef` | `Session` |
+| `setHidden` | `characterRef`, `hidden` | `Session` (hides the time left from the wearer only) |
+| `release` | `characterRef` | `Session` (`state: "unlockable"`) |
+| `allowHygiene` | `characterRef`, `durationMs` (1 min..2 h), `withinMs?` (1 min..24 h, default 1 h) | `Session` (`hygieneAllowedUntil`) |
+| `linkTask` | `characterRef`, `todoId`, `penaltyMs?`, `rewardMs?` | `Session`; ticking that to-do item done removes `rewardMs`, declining it adds `penaltyMs` |
+
+- `Session` (the keyholder's view): `{ id, mine: true, keyholder, state, startedAt, endsAt,
+  maxEndsAt, frozen, frozenAt?, hidden, requireKeyholder, hygiene?: { openedAt, relockBy },
+  hygieneAllowedUntil?, tasks: [{ todoId, penaltyMs, rewardMs }], addedMs, removedMs }`. Other
+  characters see `{ id, mine: false, state }`.
+- `state`: `locked`; `hygiene` (opened for a while); `waiting` (time is up, `requireKeyholder`, waits
+  for `release` or `maxEndsAt`); `unlockable` (the wearer may open it, which ends the session).
+- `maxEndsAt` is the wearer's hard limit, set on the phone: nothing keeps the session past it. The
+  emergency release on the phone always works and ends the session (`lock-changed` `ended`,
+  `reason: "emergency"`).
+- Refusals: `CAPABILITY_FAILED` with `details.reason` `"no-lock"`, `"no-session"` or `"busy"` (a session
+  or a proposal is already there); `PERMISSION_DENIED` with `"not-keyholder"` or `"ability-off"`.
+- Not covered by the driving guard.
+
 ### Events the desktop acts on
 
 | `event` | What the desktop does |
@@ -641,6 +682,7 @@ kept with the pairing).
 | `calendar-answer` | Raises `calendar-answer` `{ characterRef, eventId, id: answerId, label, title, by: "phone", device }`. Unknown events, hidden events and unknown answers are dropped. |
 | `audio-track`, `audio-ended` | Passed to `onPhoneEvent` listeners: `phone-audio.ts` raises `media-track`, `media-closed` and `media-playlist-ended` with `device`. Events for a play the desktop no longer knows are dropped. |
 | `toy-connected`, `toy-disconnected` | Passed to `onPhoneEvent` listeners: `capabilities/toys-router.ts` raises host `toy-connected` `{ server: <device name>, devices: [{ id: "phone:<id>", name, features, transport: "phone", device }], transport: "phone", device }` and `toy-disconnected` `{ reason, transport: "phone", device, devices }`. Events older than 2 minutes (queued offline) are dropped. When the phone drops off, the desktop raises one `toy-disconnected` with `reason: "phone-offline"` for the toys it last reported. |
+| `lock-changed`, `lock-request`, `lock-proposal` | Raise host events of the same names for the keyholder character only (`data.characterRef` scopes them), with `device` added and `endsAt` as ISO. Unknown characters are dropped. |
 
 `send` raises `message-received` `{ characterRef, channel: <device name>, kind: "companion", text, photos: [] }`
 and goes into the chat with `via: { kind: "companion", channel: <device name> }`.

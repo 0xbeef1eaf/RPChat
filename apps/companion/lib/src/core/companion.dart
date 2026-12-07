@@ -15,6 +15,8 @@ import '../chat/chat_model.dart';
 import '../device/device_bridge.dart';
 import '../location/geofence_platform.dart';
 import '../location/location_service.dart';
+import '../lock/lock_model.dart';
+import '../lock/memory_clear.dart';
 import '../health/health_source.dart';
 import '../device/phone_actions.dart';
 import '../media/capture_service.dart';
@@ -109,6 +111,9 @@ class _CaptureLocation implements LocationSource {
 /// Media uploads that fail this often are given up.
 const maxMediaAttempts = 3;
 
+/// How often the lock session is checked (time up, a hygiene opening running late).
+const lockTick = Duration(seconds: 5);
+
 /// How often due to-do items are looked for (reminders).
 const todoReminderCheck = Duration(seconds: 30);
 
@@ -140,6 +145,7 @@ class Companion extends ChangeNotifier {
     int Function()? now,
     LocationService? location,
     BleTransport? ble,
+    this.speech = const PlatformSpeech(),
   })  : audio = audio ?? JustAudioPlatform(),
         toys = ToyManager(ble: ble ?? UniversalBleTransport(), docs: docs),
         chat = ChatModel(docs),
@@ -147,6 +153,7 @@ class Companion extends ChangeNotifier {
         todo = TodoModel(docs),
         location = location ?? LocationService(docs: docs, now: now),
         calendar = CalendarModel(docs),
+        lock = LockModel(docs, now: now ?? (() => DateTime.now().millisecondsSinceEpoch)),
         phoneCalendar = PhoneCalendarSync(docs, phoneCalendar),
         _now = now ?? (() => DateTime.now().millisecondsSinceEpoch);
 
@@ -155,6 +162,12 @@ class Companion extends ChangeNotifier {
 
   /// The toys paired over Bluetooth (Toys screen; the `toys` ability).
   final ToyManager toys;
+
+  /// The combination lock and its session (Lock tab; the `lock` ability).
+  final LockModel lock;
+
+  /// Numbers read aloud by "clear memory".
+  final Speech speech;
   final BlobCache blobs;
   final Notifier notifier;
   final DeviceBridge device;
@@ -236,6 +249,7 @@ class Companion extends ChangeNotifier {
       toys: toys,
       // While a toy plays, check the desktop link every few seconds: the toys stop when it drops.
       onToysPlaying: (playing) => _conn?.fastKeepAlive = playing,
+      lock: lock,
     )),
     guard: drivingGuard,
   );
@@ -269,6 +283,7 @@ class Companion extends ChangeNotifier {
   final List<StreamSubscription<Object?>> _subs = [];
   bool _ready = false;
   Timer? _reminders;
+  Timer? _lockTicker;
 
   /// Notification taps that ask for a screen ("open this conversation"). The UI listens.
   final _navigation = StreamController<String>.broadcast();
@@ -302,6 +317,11 @@ class Companion extends ChangeNotifier {
     identity = await Identity.load(secrets);
     await settings.load();
     await _safe(toys.load, null);
+    lock
+      ..sendEvent = sendEvent
+      ..hardLimitMs = (() => settings.lockMaxMs)
+      ..onUnlockable = _lockUnlockable;
+    await _safe(lock.load, null);
     location.enabled = () => settings.location;
     location.onCrossing = _onCrossing;
     await _safe(location.load, null);
@@ -327,6 +347,8 @@ class Companion extends ChangeNotifier {
     await notifier.init(_onTap);
     _subs.add(device.events.listen(_onDeviceEvent, onError: (_) {}));
     _reminders = Timer.periodic(todoReminderCheck, (_) => unawaited(checkTodoReminders()));
+    _lockTicker = Timer.periodic(lockTick, (_) => unawaited(_safe(lock.tick, null)));
+    await _safe(lock.tick, null);
     await _startSensors();
     await _checkHealth();
     _ready = true;
@@ -429,6 +451,8 @@ class Companion extends ChangeNotifier {
     if (dir != null) await _safe(() async => (await dir.exists()) ? dir.delete(recursive: true) : null, null);
     await docs.clear();
     await settings.update(); // keep the settings
+    // A running lock outlives the pairing: its combination must never be lost.
+    await _safe(lock.unpaired, null);
     // The fences belonged to that desktop's characters; home stays.
     await _safe(location.clearFences, null);
     await calendar.clear();
@@ -765,6 +789,10 @@ class Companion extends ChangeNotifier {
     final no = await todo.apply(characterRef, id, action, DateTime.fromMillisecondsSinceEpoch(_now()));
     if (no != null) return no;
     await sendEvent(TodoActionEventData(characterRef: characterRef, id: id, action: action));
+    // A to-do item linked to the lock session gives its reward or penalty here, offline too.
+    if (action == TodoActionKind.done || action == TodoActionKind.decline) {
+      await _safe(() => lock.todoActed(characterRef, id, done: action == TodoActionKind.done), null);
+    }
     return null;
   }
 
@@ -801,6 +829,25 @@ class Companion extends ChangeNotifier {
   }
 
   Future<void> setCalendarEnabled(bool on) => settings.update(calendar: on);
+
+  /// The lock session can be opened: a notification (the code itself is only shown in the app).
+  void _lockUnlockable(LockSession s, LockChangeReason reason) {
+    final ref = s.keyholder;
+    final who = ref == null ? null : chat.character(ref)?.name;
+    final body = switch (reason) {
+      LockChangeReason.keyholder => '${who ?? 'Your keyholder'} released you. Open the app to see the combination.',
+      LockChangeReason.maxReached => 'Your hard limit is reached. Open the app to see the combination.',
+      _ => 'Your time is up. Open the app to see the combination.',
+    };
+    unawaited(_safe(() => notifier.showDesktop(DesktopNotice(id: 'lock:${s.id}', title: 'Lock', body: body, characterRef: ref)), null));
+  }
+
+  /// Lets characters be the keyholder of the combination lock (off by default). Switching it
+  /// off never ends a running session: only time, the keyholder or the emergency release do.
+  Future<void> setPhoneLock(bool on) async {
+    await settings.update(phoneLock: on);
+    await _offerAbilitiesAgain();
+  }
 
   /// Stop: always delivered, queued while offline. On the phone it stops the vibration, takes
   /// overlays down, ends the Do Not Disturb it set and puts the wallpaper back, at once.
@@ -1266,6 +1313,7 @@ class Companion extends ChangeNotifier {
   @override
   void dispose() {
     _reminders?.cancel();
+    _lockTicker?.cancel();
     for (final s in _subs) {
       unawaited(s.cancel());
     }
