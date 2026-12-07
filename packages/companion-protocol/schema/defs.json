@@ -32,7 +32,7 @@
     "MessageRole": { "type": "string", "enum": ["user", "assistant", "system"] },
     "MessageKind": { "type": "string", "enum": ["text", "emote"] },
     "MessageOrigin": { "type": "string", "enum": ["llm", "behaviour", "timer", "event", "routine", "greeting"] },
-    "EventName": { "type": "string", "enum": ["button", "notify-action", "safe-stop", "presence", "todo-action", "geofence", "calendar-edit", "calendar-answer", "audio-track", "audio-ended", "toy-connected", "toy-disconnected"] },
+    "EventName": { "type": "string", "enum": ["button", "notify-action", "safe-stop", "presence", "todo-action", "geofence", "calendar-edit", "calendar-answer", "audio-track", "audio-ended", "toy-connected", "toy-disconnected", "lock-changed", "lock-request", "lock-proposal"] },
     "TodoActionKind": { "description": "What the user did with a to-do item (sdk.todo).", "type": "string", "enum": ["done", "snooze", "decline", "open"] },
     "GeofenceId": {
       "description": "A geofence on the phone: the character ref, a colon, then the pack's own id (location ability).",
@@ -51,6 +51,18 @@
       "description": "Why a phone toy went away: Bluetooth lost it, the user forgot it or turned it off, Bluetooth is off, or the user switched desktop control off.",
       "type": "string", "enum": ["lost", "forgotten", "bluetooth-off", "switched-off"]
     },
+    "LockChange": {
+      "description": "What changed in a lock session (sdk.lock): it started, its end moved, it was frozen or unfrozen, the timer was hidden or shown, a hygiene opening began, ended or ran late, a linked task applied its reward or penalty, it can be opened, or it ended.",
+      "type": "string",
+      "enum": ["started", "time", "frozen", "unfrozen", "hidden", "shown", "hygiene-opened", "hygiene-closed", "hygiene-late", "task", "unlockable", "ended"]
+    },
+    "LockChangeReason": {
+      "description": "Why: the keyholder did it, the time ran out, the wearer's hard limit was reached, the wearer pressed emergency release, a linked task was done or declined, a hygiene opening ran late, or the wearer did it.",
+      "type": "string",
+      "enum": ["keyholder", "time-up", "max-reached", "emergency", "task-done", "task-declined", "late", "wearer"]
+    },
+    "LockRequestKind": { "description": "What the wearer asks the keyholder for.", "type": "string", "enum": ["hygiene", "release"] },
+    "LockProposalAnswer": { "description": "The wearer's answer to a lock proposal.", "type": "string", "enum": ["accepted", "declined"] },
     "DrivingSource": { "description": "What told the phone it is driving: activity recognition, or speed from location.", "type": "string", "enum": ["activity", "speed"] },
     "ByeReason": {
       "type": "string",

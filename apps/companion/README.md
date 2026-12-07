@@ -223,6 +223,38 @@ Osci, and others as "Lovense" plus their code).
 - Android 12 and later ask for **Nearby devices** when you first scan. The app never uses Bluetooth
   to work out where you are.
 
+## Lock
+
+The **Lock** tab runs timed lock sessions on an ordinary combination lock (a padlock or a key box
+whose code you can reset yourself), with a character as the keyholder if you like.
+
+- **Set-up.** Give the lock a name and the number of digits (3 to 8). Nothing else: no app, account or
+  Bluetooth on the lock's side.
+- **Starting.** Pick a keyholder (or none, for your own timer), a length (a fixed one, or random
+  between two), whether to hide the timer from yourself, and whether to wait for the keyholder at
+  the end. A character can also **propose** a session; you accept or decline it here.
+- **Setting the combination.** The app makes up a random code. Set your lock to it, close it, scramble
+  the dials, and press the button. **Clear memory** then flashes random numbers on the screen and reads
+  other random numbers aloud (the phone's own voice, through the speaker or your headphones) for
+  20 seconds (Settings: 10 to 60). The real code is never among them. Then the session starts and the
+  code is not shown again until the end.
+- **The keyholder** can add or remove time, freeze the timer, hide it, allow a hygiene opening,
+  link a to-do item as a task (done: time off; "Can't do it": time on, applied on the phone even
+  offline), and release you. You can ask for a hygiene opening or to be released.
+- **Hygiene openings.** When the keyholder allows one, **Open for hygiene** shows the code. Lock it
+  again in time with **Lock it again with a new combination**: a new code, and memory clearing again.
+  Late re-locks are reported to the keyholder.
+- **The end.** When time is up (or the keyholder released you), a notification says so, and **Show
+  the combination and end** shows it. It stays on screen until you dismiss it.
+- **Your limits.** **Hard limit** (Lock tab, default 7 days, up to 90): no session lasts longer, whatever
+  the keyholder does. **Emergency release** is always there: confirm, wait 10 seconds, and the code is
+  shown. It works offline; the keyholder is told it was an emergency. Unpairing never loses a running
+  session: it carries on as your own timer.
+- **Let characters hold the lock** (off by default) decides whether the desktop is offered the lock at
+  all. Switching it off does not end a session. Stop does not open the lock either.
+- The code is kept in the app's encrypted storage. It is an honour system against yourself, not a
+  safe: someone who can read the phone's storage can find it.
+
 ## Lock screen
 
 Nothing is hidden or reworded. Notifications are marked private, so your phone decides what the
@@ -409,6 +441,7 @@ upload a debug-signed APK as a workflow artifact only.
 | `ios/Runner/AppDelegate.swift` | The app's own Flutter engine (started at launch, so a push can run Dart with no window), the device channel, APNs registration, push wakes and background refresh. |
 | `ios/Runner/SceneDelegate.swift` | Shows that engine when the app opens. |
 | `lib/src/ui/` | The screens; `camera_screen.dart` is the camera for photos and photo requests. |
+| `lib/src/lock/` | The combination lock: `lock_model.dart` (the session, proposals, the code being set, the reveal; one encrypted document), `memory_clear.dart` (the numbers to flash and say, and the speech bridge). The `lock` ability is `lib/src/abilities/lock.dart`; the screen is `lib/src/ui/lock_screen.dart`; speech is `SpeechChannel.kt` (Android `TextToSpeech`) and `SpeechChannel` in `AppDelegate.swift` (`AVSpeechSynthesizer`). |
 
 The Dart side runs in a Flutter engine that starts with the process (`MainApplication`), not with
 the screen. So the connection keeps going when the app is closed, and a Stop press in the

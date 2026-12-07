@@ -136,6 +136,44 @@
         "label": { "description": "The toy's name as the phone shows it.", "type": "string", "minLength": 1, "maxLength": 64 },
         "reason": { "$ref": "defs.json#/$defs/ToyLostReason" }
       }
+    },
+    "lock-changed": {
+      "description": "Something changed in a lock session on the phone. Sent to the keyholder character only.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["characterRef", "sessionId", "change"],
+      "properties": {
+        "characterRef": { "description": "The keyholder, `<packId>/<characterId>`.", "type": "string", "minLength": 3, "maxLength": 200 },
+        "sessionId": { "$ref": "defs.json#/$defs/Id" },
+        "change": { "$ref": "defs.json#/$defs/LockChange" },
+        "reason": { "$ref": "defs.json#/$defs/LockChangeReason" },
+        "deltaMs": { "description": "How far the end moved (negative: earlier).", "type": "integer", "minimum": -31536000000, "maximum": 31536000000 },
+        "endsAt": { "description": "The session's end now (ms), when it has one.", "$ref": "defs.json#/$defs/Timestamp" },
+        "todoId": { "description": "The linked to-do item, for change \"task\".", "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,64}$" }
+      }
+    },
+    "lock-request": {
+      "description": "The wearer asked the keyholder for a hygiene opening or to be released.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["characterRef", "sessionId", "kind"],
+      "properties": {
+        "characterRef": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "sessionId": { "$ref": "defs.json#/$defs/Id" },
+        "kind": { "$ref": "defs.json#/$defs/LockRequestKind" },
+        "note": { "description": "What the wearer wrote, if anything.", "type": "string", "maxLength": 300 }
+      }
+    },
+    "lock-proposal": {
+      "description": "The wearer answered a lock proposal (lock.propose). An accepted one is followed by lock-changed \"started\" once the lock is set.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["characterRef", "proposalId", "answer"],
+      "properties": {
+        "characterRef": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "proposalId": { "$ref": "defs.json#/$defs/Id" },
+        "answer": { "$ref": "defs.json#/$defs/LockProposalAnswer" }
+      }
     }
   }
 }

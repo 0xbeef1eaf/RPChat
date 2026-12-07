@@ -1,0 +1,190 @@
+import type { CapabilityModuleSpec } from '@rp/shared';
+
+/**
+ * `sdk.lock`: the character as keyholder of a timed lock session on the user's paired phone (the
+ * rpchat companion app, docs/spec/companion.md "Lock sessions"). The phone holds the session, the
+ * combination and the wearer's hard limit; this module only asks it to change things.
+ */
+export const lockModule: CapabilityModuleSpec = {
+  id: 'lock',
+  version: '1.0.0',
+  title: 'Lock',
+  summary: "Be the keyholder of a timed lock session on the user's phone: propose a session, add or remove time, freeze the timer, hide it, allow a hygiene opening, link tasks with rewards and penalties, ask for a verification photo, and release.",
+  permission: 'pack',
+  apiTypeName: 'LockApi',
+  typings: `/** Which paired phone: "phone" (the default: the one seen most recently) or a device id or name from sdk.presence.status().devices. */
+type LockDevice = "phone" | string;
+
+/**
+ * Where a session is:
+ * - "locked": running;
+ * - "hygiene": opened for a while (allowHygiene), to be locked again by hygiene.relockBy;
+ * - "waiting": the time is up but you asked to release it yourself (requireKeyholder); the phone
+ *   releases it anyway at maxEndsAt;
+ * - "unlockable": the wearer may open it now and see the combination, which ends the session.
+ */
+type LockState = "locked" | "hygiene" | "waiting" | "unlockable";
+
+/** A lock session as its keyholder sees it. Times are ms since the epoch. */
+interface LockSession {
+  id: string;
+  mine: true;
+  /** The keyholder's character ref, or null for a session the wearer runs alone. */
+  keyholder: string | null;
+  state: LockState;
+  startedAt: number;
+  /** When the time runs out (moves with addTime/removeTime, and while frozen). */
+  endsAt: number;
+  /** The wearer's hard limit: nothing can keep it locked past this. */
+  maxEndsAt: number;
+  frozen: boolean;
+  frozenAt?: number;
+  /** Whether the wearer's timer is hidden from them (you always see it). */
+  hidden: boolean;
+  /** Whether the session waits for your release() when the time is up. */
+  requireKeyholder: boolean;
+  /** A hygiene opening in progress. */
+  hygiene?: { openedAt: number; relockBy: number };
+  /** Until when the wearer may start the hygiene opening you allowed. */
+  hygieneAllowedUntil?: number;
+  /** To-do items linked with task(). */
+  tasks: Array<{ todoId: string; penaltyMs: number; rewardMs: number }>;
+  /** Time added and removed so far, ms. */
+  addedMs: number;
+  removedMs: number;
+  /** The phone's name. */
+  device?: string;
+}
+
+/** Another character's session: only that it exists and where it is. */
+interface LockSessionOther {
+  id: string;
+  mine: false;
+  state: LockState;
+}
+
+/** A verification photo (from sdk.lock.verify()): the same as sdk.phone.capture's result. */
+interface LockCapture {
+  /** The saved photo, under "companion/" in your home folder (source: 'home'). */
+  asset: AssetRef;
+  kind: "photo";
+  /** When the shutter fired (ISO), as the phone signed it. */
+  takenAt: string;
+  location?: { lat: number; lon: number; accuracyM?: number };
+  /** The phone's name. */
+  device: string;
+  verified: true;
+}
+
+interface LockStatus {
+  /** Whether a combination lock is set up in the phone app. */
+  ready: boolean;
+  /** The lock: its name and how many digits its combination has (3..8). */
+  lock?: { name: string; digits: number };
+  /** The session, or null when there is none. */
+  session: LockSession | LockSessionOther | null;
+  /** A proposal waiting for the wearer's answer. */
+  proposal?: { id: string; characterRef: string; mine: boolean };
+  device?: string;
+}
+
+/**
+ * Keyholding on the user's phone (the rpchat companion app). The user locks a combination lock
+ * (a padlock or lockbox) with a combination the phone makes up and then hides; you hold the
+ * session: its time, its timer, its openings, its tasks.
+ *
+ * The wearer stays in control: their hard limit (maxEndsAt) always wins, and an emergency release
+ * on the phone works at any time, even offline. You hear it as 'lock-changed' { change: "ended",
+ * reason: "emergency" }. Treat it as a safeword: stop the scene and look after them.
+ *
+ * Errors: CAPABILITY_FAILED with details.reason "device-offline", "no-lock" (no lock set up in the
+ * app), "no-session" or "busy" (a session or a proposal is already there); PERMISSION_DENIED with
+ * details.reason "not-keyholder" (another character holds it), or when the user has not switched
+ * keyholding on in the app.
+ */
+interface LockApi {
+  /**
+   * The lock, the session and any proposal. Other characters' sessions show only their state.
+   * @example const s = await sdk.lock.status(); if (s.session?.mine) return s.session.endsAt;
+   */
+  status(opts?: { device?: LockDevice }): Promise<LockStatus>;
+  /**
+   * Propose a session. The wearer sees it in the app and accepts or declines ('lock-proposal');
+   * once they have set the lock, 'lock-changed' { change: "started" } follows. The phone shortens
+   * it to the wearer's hard limit.
+   * @param opts durationMs: a fixed length; or minMs and maxMs: a random length in between (the
+   *   wearer is not told which). hidden: hide the timer from the wearer. requireKeyholder: when the
+   *   time is up, wait for your release() (the hard limit still ends it). message: up to 300
+   *   characters shown with the proposal.
+   * @example await sdk.lock.propose({ minMs: 2 * 3600_000, maxMs: 6 * 3600_000, hidden: true, message: "Lock up for me." });
+   */
+  propose(opts: { durationMs?: number; minMs?: number; maxMs?: number; hidden?: boolean; requireKeyholder?: boolean; message?: string; device?: LockDevice }): Promise<{ proposalId: string; state: "pending"; device?: string }>;
+  /**
+   * Add time. It cannot go past the wearer's hard limit: clamped is true when it was cut there.
+   * @param ms 1 ms to 365 days.
+   */
+  addTime(ms: number, opts?: { device?: LockDevice }): Promise<LockSession & { clamped: boolean }>;
+  /** Remove time (the end is never moved before now). */
+  removeTime(ms: number, opts?: { device?: LockDevice }): Promise<LockSession>;
+  /** Freeze the timer: the end moves forward with every moment it stays frozen. */
+  freeze(opts?: { device?: LockDevice }): Promise<LockSession>;
+  /** Let a frozen timer run again. */
+  unfreeze(opts?: { device?: LockDevice }): Promise<LockSession>;
+  /** Hide the remaining time from the wearer, or show it again. */
+  setHidden(hidden: boolean, opts?: { device?: LockDevice }): Promise<LockSession>;
+  /** Release now: the session becomes "unlockable" and the wearer may open the lock. */
+  release(opts?: { device?: LockDevice }): Promise<LockSession>;
+  /**
+   * Allow a hygiene opening: the wearer may open the lock in the app within withinMs (default 1
+   * hour), sees the combination, and must lock it again within durationMs. Locking again sets a
+   * new combination. Late, they get the phone's penalty ('lock-changed' { change: "hygiene-late" }).
+   * @param opts durationMs: 1 minute to 2 hours; withinMs: 1 minute to 24 hours.
+   */
+  allowHygiene(opts: { durationMs: number; withinMs?: number; device?: LockDevice }): Promise<LockSession>;
+  /**
+   * A task with a reward and a penalty: a to-do item of yours (sdk.todo) linked to the session.
+   * When the wearer ticks it done, the phone removes rewardMs; when they decline it, it adds
+   * penaltyMs. Both apply on the phone, offline too, and arrive as 'lock-changed' { change: "task" }.
+   * @param opts title, notes, due, proof: as sdk.todo.add; penaltyMs, rewardMs: 0 to 365 days.
+   * @example await sdk.lock.task({ title: "20 squats", proof: "photo", penaltyMs: 3600_000, rewardMs: 900_000 });
+   */
+  task(opts: { title: string; notes?: string; due?: string | number; proof?: "photo" | "webcam" | "none"; penaltyMs?: number; rewardMs?: number; device?: LockDevice }): Promise<{ todoId: string; session: LockSession }>;
+  /**
+   * Ask for a verification photo: a fresh code the wearer writes on paper and photographs next to
+   * the lock, with the phone's trusted camera (sdk.phone.capture). Check it with sdk.vision.look.
+   * The user may cancel (CAPABILITY_FAILED, details.reason "cancelled").
+   * @example const v = await sdk.lock.verify(); const seen = await sdk.vision.look(v.capture.asset, { question: "Is the code " + v.code + " written next to a closed lock?", answer: { ok: "boolean" } });
+   */
+  verify(opts?: { facing?: "front" | "back"; timeoutMs?: number; device?: LockDevice }): Promise<{ code: string; capture: LockCapture }>;
+}`,
+  docs: `Keyholding: a timed lock session on the user's phone (the rpchat companion app), with you as keyholder.
+
+- **How it works.** The user has a combination lock (a resettable padlock or lockbox) set up in the app. When a session starts, the phone makes up a random combination; the wearer sets it on the lock while the app shows it, and the app then clears their memory of it (a run of random numbers on screen and read aloud). The phone keeps the combination encrypted and shows it again only when the session can be opened (time up, or your \`release()\`), for a hygiene opening, or on an emergency release. Locking again after a hygiene opening sets a new combination.
+- **The wearer is in control.** Their hard limit (\`maxEndsAt\`) always wins over added time and \`requireKeyholder\`, and the emergency release on the phone always works, even offline. You hear it as \`lock-changed\` \`{ change: "ended", reason: "emergency" }\`: stop the scene and look after them. Never pressure them out of it.
+- **Starting.** \`propose(...)\`: the wearer accepts or declines in the app (\`lock-proposal\`), then \`lock-changed\` \`{ change: "started" }\` once the lock is set. A session the wearer starts in the app with you as keyholder also raises \`started\`.
+- **Holding.** \`addTime\`, \`removeTime\`, \`freeze\`/\`unfreeze\`, \`setHidden\` (hides the timer from the wearer, not from you), \`release\`, \`allowHygiene\`. Only the keyholder may: others get \`PERMISSION_DENIED\` \`details.reason: "not-keyholder"\`.
+- **Tasks.** \`task(...)\` adds a to-do item (as \`sdk.todo.add\`) and links it: done removes \`rewardMs\`, declined adds \`penaltyMs\`, on the phone. You still get the usual \`todo-done\` / \`todo-declined\` with any proof photo.
+- **Verification.** \`verify()\` asks for a photo of a fresh code next to the lock, from the phone's trusted camera. Check it with \`sdk.vision.look\`; ask once, do not loop on a cancel.
+- **Events, only to the keyholder, no model turn:** \`lock-changed\` \`{ sessionId, change, reason?, deltaMs?, endsAt?, todoId?, device }\`, \`lock-request\` \`{ sessionId, kind: "hygiene" | "release", note?, device }\` (the wearer asks; answer with \`allowHygiene\` or \`release\`, or tell them no), \`lock-proposal\` \`{ proposalId, answer, device }\`. Subscribe with \`sdk.events.on\` or handle them in \`onEvent\`.
+- The phone must be online for every call (\`details.reason: "device-offline"\`); the session itself keeps running on the phone while it is offline.
+
+\`\`\`ts
+const s = await sdk.lock.status();
+if (!s.ready) return "no lock set up";
+if (!s.session) return sdk.lock.propose({ minMs: 3600_000, maxMs: 4 * 3600_000, hidden: true });
+if (s.session.mine && s.session.state === "locked") return sdk.lock.addTime(15 * 60_000);
+\`\`\``,
+  methods: {
+    status: { description: 'Read the lock, the lock session and any proposal on the phone.' },
+    propose: { description: 'Propose a lock session to the user, with you as keyholder.', dangerous: true },
+    addTime: { description: 'Add time to the lock session you hold.', dangerous: true },
+    removeTime: { description: 'Remove time from the lock session you hold.', dangerous: true },
+    freeze: { description: 'Freeze the timer of the lock session you hold.', dangerous: true },
+    unfreeze: { description: 'Let the timer of the lock session you hold run again.', dangerous: true },
+    setHidden: { description: "Hide or show the lock session's timer to the user.", dangerous: true },
+    release: { description: 'Release the lock session you hold: the user may open the lock.', dangerous: true },
+    allowHygiene: { description: 'Allow a short hygiene opening of the lock session you hold.', dangerous: true },
+    task: { description: 'Add a to-do task linked to the lock session, with a reward and a penalty in time.', dangerous: true },
+    verify: { description: "Ask for a verification photo of the lock with a fresh code, from the phone's trusted camera.", dangerous: true },
+  },
+};

@@ -11,6 +11,7 @@ import '../calendar/calendar_model.dart';
 import '../calendar/phone_calendar.dart';
 import '../core/driving_guard.dart';
 import '../core/settings.dart';
+import '../lock/lock_model.dart';
 import '../device/phone_actions.dart';
 import '../health/health_source.dart';
 import '../location/location_service.dart';
@@ -27,6 +28,7 @@ import 'capture.dart';
 import 'focus.dart';
 import 'health.dart';
 import 'location.dart';
+import 'lock.dart';
 import 'notifications.dart';
 import 'overlay.dart';
 import 'todo.dart';
@@ -60,6 +62,7 @@ class AbilityContext {
     this.cancelCapture,
     this.toys,
     this.onToysPlaying,
+    this.lock,
   });
 
   final Notifier notifier;
@@ -111,6 +114,9 @@ class AbilityContext {
 
   /// A toy started playing (true) or everything stopped (false).
   final void Function(bool playing)? onToysPlaying;
+
+  /// The combination lock and its session. Null: no `lock` ability.
+  final LockModel? lock;
 }
 
 List<Ability> buildAbilities(AbilityContext ctx) => [
@@ -121,6 +127,7 @@ List<Ability> buildAbilities(AbilityContext ctx) => [
       CaptureAbility(on: () => ctx.settings.cameraCaptures, take: ctx.capture, cancel: ctx.cancelCapture),
       FocusAbility(phone: ctx.phone, caps: ctx.phoneCaps, on: () => ctx.settings.phoneFocus, drivingGuard: ctx.drivingGuard, docs: ctx.docs, now: ctx.now),
       LocationAbility(service: ctx.location),
+      if (ctx.lock case final lock?) LockAbility(model: lock, on: () => ctx.settings.phoneLock),
       NotificationsAbility(notifier: ctx.notifier, on: () => ctx.settings.desktopNotifications, avatarFor: ctx.avatarFor),
       OverlayAbility(phone: ctx.phone, caps: ctx.phoneCaps, on: () => ctx.settings.phoneOverlay, drivingGuard: ctx.drivingGuard, fetchBlob: ctx.fetchBlob),
       TodoAbility(model: ctx.todo),

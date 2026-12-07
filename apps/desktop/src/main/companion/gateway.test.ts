@@ -1115,6 +1115,25 @@ describe('calendar', () => {
     ]);
   });
 
+  it('turns lock-changed, lock-request and lock-proposal into host events for the keyholder only', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    const at = Date.now();
+    const endsAt = Date.parse('2026-12-08T12:00:00.000Z');
+    phone.send({ t: 'event', id: 'l1', name: 'lock-changed', data: { characterRef: 'q/nobody', sessionId: 's1', change: 'started' }, at });
+    phone.send({ t: 'event', id: 'l2', name: 'lock-changed', data: { characterRef: 'p/velvet', sessionId: 's1', change: 'time', reason: 'task-declined', deltaMs: 3_600_000, endsAt, todoId: 't-1' }, at });
+    phone.send({ t: 'event', id: 'l3', name: 'lock-request', data: { characterRef: 'p/velvet', sessionId: 's1', kind: 'hygiene', note: 'Shower' }, at });
+    phone.send({ t: 'event', id: 'l4', name: 'lock-proposal', data: { characterRef: 'p/velvet', proposalId: 'lp-1', answer: 'declined' }, at });
+    await until(() => r.emitted.some((e) => e.name === 'lock-proposal'));
+    const iso = new Date(at).toISOString();
+    expect(r.emitted.filter((e) => e.name.startsWith('lock-'))).toEqual([
+      { name: 'lock-changed', data: { characterRef: 'p/velvet', sessionId: 's1', change: 'time', reason: 'task-declined', deltaMs: 3_600_000, endsAt: '2026-12-08T12:00:00.000Z', todoId: 't-1', device: 'Pixel 9' }, at: iso },
+      { name: 'lock-request', data: { characterRef: 'p/velvet', sessionId: 's1', kind: 'hygiene', note: 'Shower', device: 'Pixel 9' }, at: iso },
+      { name: 'lock-proposal', data: { characterRef: 'p/velvet', proposalId: 'lp-1', answer: 'declined', device: 'Pixel 9' }, at: iso },
+    ]);
+  });
+
   it('syncs a phone with the calendar ability when it connects, and pushes changes after', async () => {
     const r = await rig();
     const { CalendarSync } = await import('./calendar-sync.js');
