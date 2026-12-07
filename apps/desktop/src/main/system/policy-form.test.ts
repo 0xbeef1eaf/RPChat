@@ -38,6 +38,7 @@ function drafts(): Array<[string, PolicyDraft]> {
     compositorIpc: 'deny',
     ipcGuard: 'auto',
     ipcAllowCompositor: true,
+    noctaliaPluginSources: true,
     ipcAllowSockets: ['@{HOME}/.cache/x.sock'],
     shell: ['noctalia', 'awww'],
     loginHelpers: ['/usr/bin/greetd'],

@@ -255,6 +255,33 @@ impl IpcGuardMode {
     }
 }
 
+/// `guard.noctaliaPluginSources`: whether a guarded session may write noctalia's plugin
+/// catalogue checkouts (`~/.local/state/noctalia/plugins/sources/**`).
+///
+/// Noctalia refreshes those `--no-checkout` git repos in the background by running `git` as a
+/// child process, and that child lands back in `rpchat-session`, so under enforce the refresh is
+/// denied (`.git/config.lock`). It cannot simply be allowed: installs and plugin auto-update
+/// (`plugins.auto_update`) copy from those repos into `~/.config/noctalia/plugins/`, and a plugin
+/// is code the shell runs — the shell may write `settings.toml`. A session that can write the
+/// catalogue can plant a commit that auto-update installs, which defeats the wallpaper lock.
+/// So `allow` is an opt-in trade, and the residual list says so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginSources {
+    Allow,
+    #[default]
+    Deny,
+}
+
+impl PluginSources {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PluginSources::Allow => "allow",
+            PluginSources::Deny => "deny",
+        }
+    }
+}
+
 /// `guard.shell` as written in the policy: one name or a list of them. A machine often has
 /// more than one — a bar/shell that owns its own IPC socket and a separate wallpaper daemon —
 /// and guarding only the first leaves the other's socket open to everyone.
@@ -323,6 +350,8 @@ pub struct GuardPolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ipc_allow_compositor: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noctalia_plugin_sources: Option<PluginSources>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<GuardShells>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_helpers: Option<Vec<String>>,
@@ -366,6 +395,9 @@ pub struct GuardRules {
     /// denied under `compositorIpc: shell-only`, so in practice it costs a re-login — but it is a
     /// door, and that is why this is off unless asked for.
     pub ipc_allow_compositor: bool,
+    /// Let the session write noctalia's plugin catalogue checkouts, so its background refresh
+    /// works (`guard.noctaliaPluginSources`, default `deny`; see [`PluginSources`] for the cost).
+    pub noctalia_plugin_sources: PluginSources,
     /// Every shell row the policy asks for. `[Auto]` means "every one whose binary is present".
     pub shells: Vec<GuardShell>,
     /// `None`: auto-detect the login helpers present on the box.
@@ -408,6 +440,7 @@ impl Default for GuardRules {
             compositor_ipc: CompositorIpc::ShellOnly,
             ipc_guard: IpcGuardMode::Off,
             ipc_allow_compositor: false,
+            noctalia_plugin_sources: PluginSources::Deny,
             shells: vec![GuardShell::Auto],
             login_helpers: None,
             extra_deny_paths: Vec::new(),
@@ -432,6 +465,9 @@ impl GuardRules {
             compositor_ipc: g.compositor_ipc.unwrap_or(d.compositor_ipc),
             ipc_guard: g.ipc_guard.unwrap_or(d.ipc_guard),
             ipc_allow_compositor: g.ipc_allow_compositor.unwrap_or(d.ipc_allow_compositor),
+            noctalia_plugin_sources: g
+                .noctalia_plugin_sources
+                .unwrap_or(d.noctalia_plugin_sources),
             shells: g
                 .shell
                 .clone()
@@ -1762,6 +1798,8 @@ mod tests {
         // compositor's keybinds through is a door (see `GuardRules::ipc_allow_compositor`).
         assert_eq!(none.ipc_guard, IpcGuardMode::Off);
         assert!(!none.ipc_allow_compositor);
+        // The plugin catalogue stays protected unless asked for (see `PluginSources`).
+        assert_eq!(none.noctalia_plugin_sources, PluginSources::Deny);
         assert_eq!(none.shells, vec![GuardShell::Auto]);
         // An empty block is the defaults; mode off needs no users.
         assert_eq!(
@@ -1774,7 +1812,7 @@ mod tests {
             "mode":"enforce","protectApp":false,"protectAppData":false,"wallpaper":true,"compositorIpc":"deny","shell":"noctalia",
             "loginHelpers":["/usr/lib/sddm/sddm-helper"],"extraDenyPaths":["~/.config/hypr/hyprpaper.conf","@{HOME}/x"],
             "extraDenySockets":["/run/user/1000/foo.sock"],"allowBinaries":["/usr/bin/hyprctl"],
-            "ipcGuard":"auto","ipcAllowCompositor":true}}))
+            "ipcGuard":"auto","ipcAllowCompositor":true,"noctaliaPluginSources":"allow"}}))
         .unwrap();
         let rules = full.guard_rules();
         assert!(rules.enabled());
@@ -1785,6 +1823,18 @@ mod tests {
         assert_eq!(rules.shells, vec![GuardShell::Noctalia]);
         assert_eq!(rules.ipc_guard, IpcGuardMode::Auto);
         assert!(rules.ipc_allow_compositor);
+        assert_eq!(rules.noctalia_plugin_sources, PluginSources::Allow);
+        assert_eq!(
+            serde_json::to_value(&full).unwrap()["guard"]["noctaliaPluginSources"],
+            json!("allow")
+        );
+        assert_eq!(
+            policy(json!({"version":1,"guard":{"noctaliaPluginSources":"deny"}}))
+                .unwrap()
+                .guard_rules()
+                .noctalia_plugin_sources,
+            PluginSources::Deny
+        );
 
         // The same key takes a list, so a bar and a wallpaper daemon can both be guarded.
         let many = parse_policy(
@@ -1821,6 +1871,9 @@ mod tests {
             json!({"version":1,"guard":{"mode":"audit"}}),
             json!({"version":1,"app":{"users":["a"]},"guard":{"mode":"audit","reassert":true}}),
             json!({"version":1,"app":{"users":["a"]},"guard":{"compositorIpc":"maybe"}}),
+            json!({"version":1,"app":{"users":["a"]},"guard":{"noctaliaPluginSources":"yes"}}),
+            json!({"version":1,"app":{"users":["a"]},"guard":{"noctaliaPluginSources":true}}),
+            json!({"version":1,"app":{"users":["a"]},"guard":{"noctaliaPluginSources":"Allow"}}),
             json!({"version":1,"app":{"users":["a"]},"guard":{"shell":"waybar"}}),
             json!({"version":1,"app":{"users":["a"]},"guard":{"loginHelpers":[]}}),
             json!({"version":1,"app":{"users":["a"]},"guard":{"loginHelpers":["sddm-helper"]}}),

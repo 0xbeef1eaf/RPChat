@@ -43,7 +43,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::ipcguard::{IpcMediation, IpcOutcome, IpcPlan, IpcRequest};
-use crate::policy::{CompositorIpc, GuardMode, GuardRules, GuardShell, PolicyFile};
+use crate::policy::{CompositorIpc, GuardMode, GuardRules, GuardShell, PluginSources, PolicyFile};
 
 /// Where the generated profiles go.
 pub const DEFAULT_PROFILE_DIR: &str = "/etc/apparmor.d";
@@ -146,15 +146,53 @@ pub const NOCTALIA: TableEntry = TableEntry {
     // settings.toml, so a writable plugin tree is only a slower way to set the wallpaper. The
     // cost is that plugin self-update stops working under enforce; the cost of the alternative
     // is the guard.
+    //
+    // That includes `~/.local/state/noctalia/plugins/sources/<name>/repo`, the `--no-checkout`
+    // git repos of the plugin catalogues. Noctalia refreshes them in the background with `git`
+    // as a child process — which lands in `rpchat-session`, so under enforce it is denied
+    // (`.git/config.lock`). They are not harmless data like the palettes: installs and plugin
+    // auto-update (`plugins.auto_update`) copy from those repos into `~/.config/noctalia/plugins/`,
+    // so a session that may write them can plant a commit that the shell installs and runs.
+    // `guard.noctaliaPluginSources: "allow"` trades that away on request: `render` swaps
+    // [`NOCTALIA_PLUGIN_STATE`] for [`NOCTALIA_PLUGIN_STATE_BUT_SOURCES`], which keeps the rest
+    // of the plugin state protected, and the residual list discloses it.
     files: &[
         "@{HOME}/.local/state/noctalia/settings.toml",
         "@{HOME}/.config/noctalia/settings.json",
         "@{HOME}/.config/noctalia/plugins/**",
         "@{HOME}/.config/noctalia/plugins.json",
-        "@{HOME}/.local/state/noctalia/plugins/**",
+        NOCTALIA_PLUGIN_STATE,
         "@{HOME}/.local/state/noctalia/plugin-cache/**",
     ],
 };
+/// Noctalia's plugin state, in both noctalia rows' `files`. `sources/` under it holds the plugin
+/// catalogue checkouts that `guard.noctaliaPluginSources` may open up.
+pub const NOCTALIA_PLUGIN_STATE: &str = "@{HOME}/.local/state/noctalia/plugins/**";
+
+/// [`NOCTALIA_PLUGIN_STATE`] minus `plugins/sources/**`, for `guard.noctaliaPluginSources:
+/// "allow"`. AppArmor has no "except" for a glob, and a deny rule always wins over an allow, so
+/// the hole is made by never naming `sources/`: the files directly in `plugins/`, then every
+/// subdirectory whose name differs from `sources` — at its first differing character
+/// (`s[^o]*`), by being a strict prefix of it (`{s,…,source}`), or by being longer (`sources?*`).
+///
+/// A path under `plugins/sources/` cannot match any of these: at each position the bracket
+/// excludes exactly the character `sources` has there. Whether `[^x]` may also match `/` does not
+/// matter — that only adds subtrees of the prefix names, which are protected anyway. `plugins/*`
+/// also covers a *file or symlink* named `sources`, so the directory cannot be swapped for a
+/// link pointing elsewhere; `*` never matches `/`, so it does not reach inside the directory.
+pub const NOCTALIA_PLUGIN_STATE_BUT_SOURCES: [&str; 10] = [
+    "@{HOME}/.local/state/noctalia/plugins/*",
+    "@{HOME}/.local/state/noctalia/plugins/[^s]*/**",
+    "@{HOME}/.local/state/noctalia/plugins/s[^o]*/**",
+    "@{HOME}/.local/state/noctalia/plugins/so[^u]*/**",
+    "@{HOME}/.local/state/noctalia/plugins/sou[^r]*/**",
+    "@{HOME}/.local/state/noctalia/plugins/sour[^c]*/**",
+    "@{HOME}/.local/state/noctalia/plugins/sourc[^e]*/**",
+    "@{HOME}/.local/state/noctalia/plugins/source[^s]*/**",
+    "@{HOME}/.local/state/noctalia/plugins/sources?*/**",
+    "@{HOME}/.local/state/noctalia/plugins/{s,so,sou,sour,sourc,source}/**",
+];
+
 /// Quickshell (Noctalia v4 and other shells): `$XDG_RUNTIME_DIR/quickshell/by-id/<id>/ipc.sock`
 /// (`src/core/paths.cpp`, `src/ipc/ipc.cpp`).
 pub const QUICKSHELL: TableEntry = TableEntry {
@@ -174,7 +212,7 @@ pub const QUICKSHELL: TableEntry = TableEntry {
         "@{HOME}/.config/noctalia/settings.json",
         "@{HOME}/.config/noctalia/plugins/**",
         "@{HOME}/.config/noctalia/plugins.json",
-        "@{HOME}/.local/state/noctalia/plugins/**",
+        NOCTALIA_PLUGIN_STATE,
     ],
 };
 /// hyprpaper: `$XDG_RUNTIME_DIR/hypr/<instance>/.hyprpaper.sock` (`hyprctl hyprpaper …`).
@@ -573,7 +611,17 @@ pub fn render(rules: &GuardRules, ctx: &GuardContext) -> GuardPlan {
                 shell_sockets.insert((*s).to_string());
             }
             for f in shell.files {
-                deny_files.insert((*f).to_string());
+                if *f == NOCTALIA_PLUGIN_STATE
+                    && rules.noctalia_plugin_sources == PluginSources::Allow
+                {
+                    deny_files.extend(
+                        NOCTALIA_PLUGIN_STATE_BUT_SOURCES
+                            .iter()
+                            .map(|p| (*p).to_string()),
+                    );
+                } else {
+                    deny_files.insert((*f).to_string());
+                }
             }
         }
     }
@@ -1028,6 +1076,17 @@ pub fn render(rules: &GuardRules, ctx: &GuardContext) -> GuardPlan {
     if shell_profile {
         residual.push("if the audit log shows the shell denied getattr on its own socket, the shell needs r too and `<shell> msg` from a terminal becomes the residual gap".to_string());
         residual.push("the shell's own helpers return to rpchat-session like any other child, so under enforce they may not write what the session may not: palettes, templates and colour schemes are left writable and keep updating, but plugin self-update does not, because a plugin is code the shell executes and could set the wallpaper from inside it".to_string());
+    }
+    // Disclosed whenever it is set and a noctalia row is guarded — the trade it makes is the
+    // whole point of it being opt-in.
+    if rules.wallpaper
+        && rules.noctalia_plugin_sources == PluginSources::Allow
+        && ctx
+            .shells
+            .iter()
+            .any(|s| s.files.contains(&NOCTALIA_PLUGIN_STATE))
+    {
+        residual.push("guard.noctaliaPluginSources is allow, so the session may write noctalia's plugin catalogues (~/.local/state/noctalia/plugins/sources/): a session process can plant a plugin update there that auto-update will install, and a plugin is code the shell runs — the shell may write the wallpaper settings, so this weakens the wallpaper lock. The installed plugins, plugins.json and plugin-cache stay protected".to_string());
     }
     residual.push(
         "a link whose source is an unnamed inode (O_TMPFILE) is logged as a denied `l`: AppArmor cannot resolve the name, so no rule can match it. The kernel refuses that link for unprivileged callers anyway, so it is audit noise, not a blocked operation.".to_string(),
@@ -2135,6 +2194,171 @@ pub mod tests {
 
     fn text_of<'a>(plan: &'a GuardPlan, name: &str) -> &'a str {
         &plan.files.iter().find(|f| f.name == name).unwrap().text
+    }
+
+    /// A small AppArmor glob matcher for the tests below: `**` crosses `/`, `*` and `?` do not,
+    /// `{a,b}` alternates, and `[...]`/`[^...]` is one character. A negated class is allowed to
+    /// match `/` here, which is the *more* generous reading — a rule that still misses a path
+    /// under it misses it under the parser's reading too.
+    fn aa_match(pattern: &str, path: &str) -> bool {
+        fn expand(p: &str) -> Vec<String> {
+            let Some(open) = p.find('{') else {
+                return vec![p.to_string()];
+            };
+            let close = open + p[open..].find('}').unwrap();
+            p[open + 1..close]
+                .split(',')
+                .flat_map(|alt| expand(&format!("{}{}{}", &p[..open], alt, &p[close + 1..])))
+                .collect()
+        }
+        fn go(p: &[char], n: &[char]) -> bool {
+            match p {
+                [] => n.is_empty(),
+                ['*', '*', rest @ ..] => (0..=n.len()).any(|i| go(rest, &n[i..])),
+                ['*', rest @ ..] => (0..=n.len())
+                    .take_while(|i| *i == 0 || n[i - 1] != '/')
+                    .any(|i| go(rest, &n[i..])),
+                ['?', rest @ ..] => !n.is_empty() && n[0] != '/' && go(rest, &n[1..]),
+                ['[', rest @ ..] => {
+                    let close = rest.iter().position(|c| *c == ']').unwrap();
+                    let (neg, set) = match rest[0] {
+                        '^' => (true, &rest[1..close]),
+                        _ => (false, &rest[..close]),
+                    };
+                    !n.is_empty() && set.contains(&n[0]) != neg && go(&rest[close + 1..], &n[1..])
+                }
+                [c, rest @ ..] => !n.is_empty() && n[0] == *c && go(rest, &n[1..]),
+            }
+        }
+        let n: Vec<char> = path.chars().collect();
+        expand(&pattern.replace("@{HOME}/", "/home/u/"))
+            .iter()
+            .any(|p| go(&p.chars().collect::<Vec<_>>(), &n))
+    }
+
+    /// The paths a profile's `audit deny … wl` rules cover.
+    fn denied_writes(profile: &str) -> Vec<String> {
+        profile
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("audit deny "))
+            .filter_map(|l| l.strip_suffix(" wl,"))
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn the_aa_matcher_reads_globs_like_apparmor() {
+        assert!(aa_match("/a/**", "/a/b/c"));
+        assert!(aa_match("/a/*", "/a/b"));
+        assert!(!aa_match("/a/*", "/a/b/c"));
+        assert!(aa_match("/a/{x,y}/**", "/a/y/z"));
+        assert!(!aa_match("/a/[^s]*/**", "/a/s/z"));
+        assert!(aa_match("/a/[^s]*/**", "/a/t/z"));
+        assert!(!aa_match("/a/s?*/**", "/a/s/z"));
+        assert!(aa_match("@{HOME}/x", "/home/u/x"));
+    }
+
+    /// `guard.noctaliaPluginSources: "allow"` opens exactly `plugins/sources/**`: git's lock file
+    /// in a catalogue checkout becomes writable, and every other part of the plugin state —
+    /// files directly in `plugins/`, any other subdirectory, names that merely start like
+    /// `sources`, the installed plugins, `plugins.json`, `plugin-cache` — stays denied.
+    #[test]
+    fn noctalia_plugin_sources_allow_opens_only_the_catalogue_checkouts() {
+        let lock = "/home/u/.local/state/noctalia/plugins/sources/community/repo/.git/config.lock";
+        let official = "/home/u/.local/state/noctalia/plugins/sources/official/repo/.git/HEAD";
+        let still_denied = [
+            "/home/u/.local/state/noctalia/plugins/foo",
+            "/home/u/.local/state/noctalia/plugins/sources",
+            "/home/u/.local/state/noctalia/plugins/.hidden",
+            "/home/u/.local/state/noctalia/plugins/other/x",
+            "/home/u/.local/state/noctalia/plugins/other/deep/x",
+            "/home/u/.local/state/noctalia/plugins/s/x",
+            "/home/u/.local/state/noctalia/plugins/so/x",
+            "/home/u/.local/state/noctalia/plugins/source/x",
+            "/home/u/.local/state/noctalia/plugins/sourcez/x",
+            "/home/u/.local/state/noctalia/plugins/sourcesx/x",
+            "/home/u/.local/state/noctalia/plugins/sources2/repo/.git/config.lock",
+            "/home/u/.local/state/noctalia/plugins/xsources/x",
+            "/home/u/.local/state/noctalia/plugins/.sources/x",
+            "/home/u/.local/state/noctalia/plugin-cache/x",
+            "/home/u/.local/state/noctalia/settings.toml",
+            "/home/u/.config/noctalia/plugins/evil/Main.qml",
+            "/home/u/.config/noctalia/plugins.json",
+            "/home/u/.config/noctalia/settings.json",
+        ];
+        let base =
+            serde_json::json!({"version":1,"app":{"users":["work"]},"guard":{"mode":"enforce"}});
+        let mut allow = base.clone();
+        allow["guard"]["noctaliaPluginSources"] = "allow".into();
+        let mut deny = base.clone();
+        deny["guard"]["noctaliaPluginSources"] = "deny".into();
+
+        for shell in [&NOCTALIA, &QUICKSHELL] {
+            let mut ctx = noctalia_hyprland_ctx(&["work"]);
+            ctx.shells = vec![shell];
+            let default_plan = render(&rules(base.clone()), &ctx);
+            // Unset and `deny` are byte-for-byte the behaviour before the switch existed.
+            assert_eq!(
+                default_plan.files,
+                render(&rules(deny.clone()), &ctx).files,
+                "{}",
+                shell.id
+            );
+            let before = denied_writes(text_of(&default_plan, "rpchat-session"));
+            assert!(
+                before.iter().any(|r| r == NOCTALIA_PLUGIN_STATE),
+                "{}",
+                shell.id
+            );
+            assert!(before.iter().any(|r| aa_match(r, lock)), "{}", shell.id);
+
+            let plan = render(&rules(allow.clone()), &ctx);
+            for profile in ["rpchat-session", "rpchat-compositor"] {
+                let after = denied_writes(text_of(&plan, profile));
+                assert!(!after.iter().any(|r| r == NOCTALIA_PLUGIN_STATE));
+                for p in [lock, official] {
+                    let hit: Vec<_> = after.iter().filter(|r| aa_match(r, p)).collect();
+                    assert!(
+                        hit.is_empty(),
+                        "{} {profile}: {p} denied by {hit:?}",
+                        shell.id
+                    );
+                }
+                for p in still_denied {
+                    // Quickshell's row never listed plugin-cache; it is not this switch's to add.
+                    if shell.id == "quickshell" && p.contains("plugin-cache") {
+                        continue;
+                    }
+                    assert!(
+                        after.iter().any(|r| aa_match(r, p)),
+                        "{} {profile}: {p} is no longer denied",
+                        shell.id
+                    );
+                }
+            }
+            assert!(
+                plan.residual
+                    .iter()
+                    .any(|l| l.contains("guard.noctaliaPluginSources is allow")
+                        && l.contains("auto-update will install")),
+                "{}",
+                shell.id
+            );
+            assert!(!default_plan
+                .residual
+                .iter()
+                .any(|l| l.contains("noctaliaPluginSources")));
+        }
+
+        // A row that never listed the plugin state is untouched, and nothing is disclosed.
+        let mut ctx = noctalia_hyprland_ctx(&["work"]);
+        ctx.shells = vec![&SWWW];
+        let plan = render(&rules(allow), &ctx);
+        assert_eq!(plan.files, render(&rules(base), &ctx).files);
+        assert!(!plan
+            .residual
+            .iter()
+            .any(|l| l.contains("noctaliaPluginSources")));
     }
 
     #[test]
@@ -3465,10 +3689,26 @@ garbage line\n";
                     .unwrap()
                     .insert("lock".into(), serde_json::json!({}));
             }
+            // The enforce runs also parse the `noctaliaPluginSources: "allow"` rules, whose
+            // character-class globs only the real parser can vouch for.
+            if mode == "enforce" {
+                policy["guard"]
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("noctaliaPluginSources".into(), serde_json::json!("allow"));
+            }
             let r = rules(policy);
             let mut ctx = noctalia_hyprland_ctx(&["work", "o'neil"]);
             ctx.abi = abi.clone();
             let plan = render(&r, &ctx);
+            if mode == "enforce" {
+                assert!(
+                    plan.files
+                        .iter()
+                        .any(|f| f.text.contains("plugins/sources?*/**")),
+                    "the enforce runs must render the plugin-sources carve-out"
+                );
+            }
             let mut files = Vec::new();
             for f in &plan.files {
                 let path = dir.path().join(format!("{}-{mode}-{ipc}-{lock}", f.name));

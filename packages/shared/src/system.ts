@@ -184,6 +184,8 @@ export type GuardCompositorIpc = 'allow' | 'shell-only' | 'deny';
 export type GuardIpcGuard = 'auto' | 'off';
 /** Which mechanism mediates `connect()` to the guarded sockets (`GuardInfo.ipcMediation`). */
 export type GuardIpcMediation = 'apparmor' | 'bpf' | 'none';
+/** `guard.noctaliaPluginSources`: whether the session may write noctalia's plugin catalogue checkouts. */
+export type GuardPluginSources = 'allow' | 'deny';
 export type GuardShell = 'auto' | 'noctalia' | 'quickshell' | 'hyprpaper' | 'swww' | 'awww' | 'none';
 
 export interface GuardPolicy {
@@ -226,6 +228,20 @@ export interface GuardPolicy {
    * is guarded, so in practice it costs a re-login — but it is a door, and `residual` says so.
    */
   ipcAllowCompositor?: boolean;
+  /**
+   * Let the session write noctalia's plugin catalogue checkouts
+   * (`~/.local/state/noctalia/plugins/sources/**`), so noctalia's background refresh — `git`
+   * run as a child, which lands back in the session's confinement — stops being denied.
+   * Default `deny`.
+   *
+   * The cost: installs and plugin auto-update copy from those repos into
+   * `~/.config/noctalia/plugins/`, and a plugin is code the shell runs, which may write the
+   * wallpaper settings. With `allow` a session process can plant a plugin update that
+   * auto-update installs, so this weakens the wallpaper lock, and `residual` says so. The
+   * installed plugins, `plugins.json`, `plugin-cache` and the rest of the plugin state stay
+   * protected.
+   */
+  noctaliaPluginSources?: GuardPluginSources;
   /** Which shell table row applies. Default `auto` (first whose binary exists). */
   /** One shell, or several: a bar with its own IPC socket and a wallpaper daemon are commonly both present. */
   shell?: GuardShell | GuardShell[];
@@ -256,6 +272,7 @@ export interface GuardPolicy {
 export const GUARD_MODES: readonly GuardMode[] = ['off', 'audit', 'enforce'];
 export const GUARD_COMPOSITOR_IPC: readonly GuardCompositorIpc[] = ['allow', 'shell-only', 'deny'];
 export const GUARD_IPC_GUARD: readonly GuardIpcGuard[] = ['auto', 'off'];
+export const GUARD_PLUGIN_SOURCES: readonly GuardPluginSources[] = ['allow', 'deny'];
 /** `awww` is `swww` after its rename; both select the same row in the daemon. */
 export const GUARD_SHELLS: readonly GuardShell[] = ['auto', 'noctalia', 'quickshell', 'hyprpaper', 'swww', 'awww', 'none'];
 
