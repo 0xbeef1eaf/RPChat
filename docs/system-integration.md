@@ -393,14 +393,11 @@ debugging channel:
 [dev-guard] refusing to start: --remote-debugging-port=9222 would open a debugging channel, and the system policy locks development switches off
 ```
 
-The pack developers' `rpchat --install-pack <folder>` (reinstall a pack into the running app) is a
-development switch too. It does not stop the app from starting, but the app will not act on it:
-
-```
-[install-pack] --install-pack is refused: the system policy locks development switches off (asked for /home/kid/luna)
-```
-
-and the running app shows the same sentence as a toast.
+The pack developers' `rpchat --install-pack <folder>` (reinstall a pack into the running app) is
+*not* a development switch: it opens no debugging channel and runs the same install as Packs →
+Install, so `dev.allow` does not affect it. It is allowed exactly when Packs → Install is: under
+`"app": { "allowPackInstall": false }` it is refused with the same words, logged as
+`[install-pack] refused: …`, and the running app shows them as a toast.
 
 DevTools follow `allow` unless you say otherwise: `"dev": { "allow": false, "devTools": true }`
 keeps the inspector (for support on a machine you manage), `"dev": { "devTools": false }` closes

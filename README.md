@@ -442,10 +442,9 @@ rpchat --install-pack ./my-pack          # or a .rppack file
 The running app takes the request (or the app starts and then installs it),
 reinstalls over the installed version and runs `onInstall`, and says
 "Reinstalled <pack> <version>". A pack it has not seen before, or one whose
-characters changed, gets the usual Install dialog first. It is a development
-switch, so a machine whose policy locks those off
-([docs/system-integration.md](docs/system-integration.md#locking-down-development-mode-devallow))
-refuses it.
+characters changed, gets the usual Install dialog first. It is allowed exactly
+when Packs → Install is, so a policy that freezes the pack store refuses it with
+the same message; it is not a development switch.
 
 For the on-disk format, see [examples/packs/README.md](examples/packs/README.md), the
 behaviour hooks and a tour of the SDK. The SDK reference the characters see is

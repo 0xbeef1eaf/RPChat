@@ -483,7 +483,7 @@ with `pkexec` for the current user.
   which engine.ts feeds from the keepalive link's events. `install()` adds `--guard` when the
   policy's `guard.mode` is not `off`.
 - App flag `--hidden`: start minimized to tray (add a tray icon with Show/Quit) so autostart is quiet.
-- App flag `--install-pack <dir|.rppack>`: reinstall a pack into the running app (docs/spec/desktop.md); a development switch, refused under `dev.allow: false` (below).
+- App flag `--install-pack <dir|.rppack>`: reinstall a pack into the running app (docs/spec/desktop.md); allowed exactly when Packs → Install is (`app.allowPackInstall`), not a development switch.
 - **`app.allowQuit: false`** (`src/main/quit-guard.ts`, pure + tested; wired in `index.ts`):
   `trayMenuTemplate(allowQuit)` omits Quit; the window `close` handler always hides (tray or
   not); `window-all-closed` does not quit; `before-quit` is cancelled unless `QuitGuard.allowQuitOnce()`

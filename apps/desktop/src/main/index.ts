@@ -375,7 +375,6 @@ async function main(): Promise<void> {
   countdown = watchUpdateReady(active, windows);
   // `rpchat --install-pack`: on this launch's own command line, and on any second launch since.
   installPack = new InstallPackFlag({
-    devRules: devGuard.rules,
     inspect: (sourcePath) => engine.packs.inspect(sourcePath),
     installed: () => engine.packs.list(),
     install: (sourcePath) => engine.packs.install(sourcePath),

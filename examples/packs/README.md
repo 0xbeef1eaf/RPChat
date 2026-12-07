@@ -525,5 +525,5 @@ same install as Packs → Install, over the installed version and with
 `onInstall` run again, ending in a "Reinstalled <pack> <version>" toast. A new
 pack, or one whose characters changed, shows the Install dialog first; errors
 show as they do in the packs view. With no app running it starts the app and
-then installs. Machines whose system policy locks development switches off
-(`dev.allow: false`) refuse it.
+then installs. It is allowed exactly when Packs → Install is: a policy that
+freezes the pack store refuses it with the same message.

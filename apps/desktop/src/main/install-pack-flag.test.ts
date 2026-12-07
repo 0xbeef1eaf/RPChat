@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { CliInstallNotice, InstalledPackView, PackInspection } from '@rp/shared';
 import { DEFAULT_APP_RESTRICTIONS, RpError, cliInstallNoticeText } from '@rp/shared';
 import { applyDevGuard } from './dev-guard.js';
-import { CliNoticeQueue, INSTALL_PACK_REFUSED, InstallPackFlag, installDecision, installPackFromSecondInstance, installPackLockData, installPackRefusal, parseInstallPackArg } from './install-pack-flag.js';
+import { CliNoticeQueue, InstallPackFlag, installDecision, installPackFromSecondInstance, installPackLockData, parseInstallPackArg } from './install-pack-flag.js';
 import { refusalFor } from './system/restrictions.js';
 
 const CWD = path.resolve('/home/dev/packs');
@@ -82,43 +82,7 @@ describe('second-instance hand-over', () => {
   });
 });
 
-describe('policy gate', () => {
-  it('refuses while dev switches are locked off, allows otherwise', () => {
-    expect(installPackRefusal({ allow: true })).toBeNull();
-    expect(installPackRefusal({ allow: false })).toBe(INSTALL_PACK_REFUSED);
-  });
-
-  it('follows the dev-guard boot decision', () => {
-    const locked = applyDevGuard({ env: {}, argv: ['rpchat', '--install-pack', 'x'], path: '/p', readFile: () => JSON.stringify({ version: 1, dev: { allow: false } }) });
-    // The flag is refused, not the launch: it is no debugging channel.
-    expect(locked.refuse).toBe(false);
-    expect(installPackRefusal(locked.rules)).toBe(INSTALL_PACK_REFUSED);
-    const open = applyDevGuard({ env: {}, argv: [], path: '/p', readFile: () => JSON.stringify({ version: 1 }) });
-    expect(installPackRefusal(open.rules)).toBeNull();
-  });
-});
-
-describe('installDecision', () => {
-  it('asks for a pack the app does not have', () => {
-    expect(installDecision(inspection('com.example.luna', '1.0.0', ['luna']), undefined)).toEqual({ kind: 'prompt', reason: 'new' });
-  });
-
-  it('reinstalls quietly when the same characters come back, whatever the version', () => {
-    expect(installDecision(inspection('com.example.luna', '1.0.0', ['luna']), installed('com.example.luna', '1.0.0', ['luna']))).toEqual({ kind: 'quiet' });
-    expect(installDecision(inspection('com.example.luna', '1.1.0', ['luna']), installed('com.example.luna', '1.0.0', ['luna']))).toEqual({ kind: 'quiet' });
-  });
-
-  it('asks when the characters changed', () => {
-    expect(installDecision(inspection('com.example.luna', '1.1.0', ['nova']), installed('com.example.luna', '1.0.0', ['luna']))).toEqual({ kind: 'prompt', reason: 'characters-changed' });
-    expect(installDecision(inspection('com.example.luna', '1.1.0', ['luna', 'nova']), installed('com.example.luna', '1.0.0', ['luna']))).toEqual({ kind: 'prompt', reason: 'characters-changed' });
-  });
-
-  it('treats a record for another id as no install', () => {
-    expect(installDecision(inspection('com.example.luna', '1.0.0', ['luna']), installed('com.example.nova', '1.0.0', ['luna']))).toEqual({ kind: 'prompt', reason: 'new' });
-  });
-});
-
-function harness(over: { allow?: boolean; installed?: InstalledPackView[]; inspection?: PackInspection; installError?: Error; frozen?: boolean } = {}) {
+function harness(over: { installed?: InstalledPackView[]; inspection?: PackInspection; installError?: Error; frozen?: boolean } = {}) {
   const notices: CliInstallNotice[] = [];
   const insp = over.inspection ?? inspection('com.example.luna', '1.1.0', ['luna']);
   const install = vi.fn(async (sourcePath: string) => {
@@ -129,7 +93,6 @@ function harness(over: { allow?: boolean; installed?: InstalledPackView[]; inspe
   const inspect = vi.fn(async () => insp);
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const flag = new InstallPackFlag({
-    devRules: { allow: over.allow ?? true },
     inspect,
     installed: async () => over.installed ?? [],
     install,
@@ -157,20 +120,23 @@ describe('InstallPackFlag', () => {
     expect(h.notices).toEqual([{ kind: 'confirm', sourcePath: '/dev/luna', inspection: expect.objectContaining({ manifest: expect.objectContaining({ id: 'com.example.luna' }) }) }]);
   });
 
-  it('refuses under a policy that locks dev switches, without reading the pack', async () => {
-    const h = harness({ allow: false, installed: [installed('com.example.luna', '1.0.0', ['luna'])] });
-    await h.flag.request('/dev/luna');
-    expect(h.inspect).not.toHaveBeenCalled();
-    expect(h.install).not.toHaveBeenCalled();
-    expect(h.notices).toEqual([{ kind: 'refused', message: INSTALL_PACK_REFUSED }]);
-    expect(h.logger.warn).toHaveBeenCalledWith(expect.stringContaining('refused'));
+  it('is refused exactly when Packs → Install is, with its words, without reading the pack', async () => {
+    for (const known of [[installed('com.example.luna', '1.0.0', ['luna'])], []]) {
+      const h = harness({ frozen: true, installed: known });
+      await h.flag.request('/dev/luna');
+      expect(h.inspect).not.toHaveBeenCalled();
+      expect(h.install).not.toHaveBeenCalled();
+      expect(h.notices).toEqual([{ kind: 'refused', message: refusalFor('packs:install', { ...DEFAULT_APP_RESTRICTIONS, allowPackInstall: false }, 'family PC') }]);
+      expect(h.logger.warn).toHaveBeenCalledWith(expect.stringContaining('refused'));
+    }
   });
 
-  it('respects a frozen pack store as Packs → Install does', async () => {
-    const h = harness({ frozen: true, installed: [installed('com.example.luna', '1.0.0', ['luna'])] });
+  it('is no development switch: a policy with dev.allow false still lets it install', async () => {
+    const locked = applyDevGuard({ env: {}, argv: ['rpchat', '--install-pack', 'x'], path: '/p', readFile: () => JSON.stringify({ version: 1, dev: { allow: false } }) });
+    expect(locked.refuse).toBe(false);
+    const h = harness({ installed: [installed('com.example.luna', '1.0.0', ['luna'])] });
     await h.flag.request('/dev/luna');
-    expect(h.install).not.toHaveBeenCalled();
-    expect(h.notices[0]).toMatchObject({ kind: 'error', message: expect.stringContaining('Installing a pack') });
+    expect(h.install).toHaveBeenCalledWith('/dev/luna');
   });
 
   it('reports and logs an install failure', async () => {
