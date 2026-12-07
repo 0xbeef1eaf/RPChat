@@ -5,7 +5,8 @@
  *
  * - Off until the user enables it (`settings.toys.enabled`); nothing connects before that.
  * - Every strength is lowered to `settings.toys.maxStrength` and every vibrate/pattern run is cut
- *   at `settings.toys.maxDurationMs`; the result says what really runs.
+ *   at `settings.toys.maxDurationMs`, or at the toy's own caps (a paired toy's `maxStrength` /
+ *   `maxDurationMs`) where those are stricter; the result says what really runs.
  * - Patterns are played by the host, so they outlive the action, and every one of them is
  *   cancelled by `stopAll()` — the tray item, the Settings button, app quit, engine stop, a
  *   character or session reset and a pack uninstall — and by the connection dropping.
@@ -14,8 +15,8 @@
  *   to is shown in Settings and otherwise ignored (the global stop still stops it).
  */
 import { randomUUID } from 'node:crypto';
-import type { ActionContext, CapabilityHandler, HostEvent, Json, ToyDeviceView, ToyEngineState, ToysSettings, ToysStatus } from '@rp/shared';
-import { RpError, clampToyMaxDuration, clampToyMaxStrength } from '@rp/shared';
+import type { ActionContext, CapabilityHandler, HostEvent, Json, ToyCaps, ToyDeviceView, ToyEngineState, ToysSettings, ToysStatus } from '@rp/shared';
+import { RpError, effectiveToyCaps, globalToyCaps, pairedToyNames } from '@rp/shared';
 import { ButtplugClient } from './buttplug.js';
 import type { ButtplugDevice, ToySocket } from './buttplug.js';
 import { ToyEngineError } from './toy-engine.js';
@@ -61,6 +62,8 @@ interface Step {
 
 interface Playback {
   id: string;
+  /** The sdk call it belongs to: one call makes one playback per set of caps among its toys. */
+  callId: string;
   devices: Set<number>;
   steps: Step[];
   /** null = loop until stopped or the duration cap. */
@@ -80,9 +83,11 @@ export function toyId(index: number): string {
   return `bp:${index}`;
 }
 
-function view(device: ButtplugDevice): ToyDeviceView {
-  return { id: toyId(device.index), name: device.displayName ?? device.name, features: device.features };
+function view(device: ButtplugDevice, s?: ToysSettings): ToyDeviceView {
+  return { id: toyId(device.index), name: device.displayName ?? device.name, features: device.features, ...(s ? { caps: effectiveToyCaps(s, device.name) } : {}) };
 }
+
+const capsKey = (c: ToyCaps): string => `${c.maxStrength}/${c.maxDurationMs}`;
 
 function failed(message: string, details?: Record<string, Json>): RpError {
   return new RpError('CAPABILITY_FAILED', message, details);
@@ -111,7 +116,7 @@ function deviceArg(value: Json | undefined): string | undefined {
 }
 
 /** Pure: the user's caps applied to a run. `requestedMs` is Infinity for a loop. */
-export function clampRun(steps: Step[], plays: number | null, caps: { maxStrength: number; maxDurationMs: number }): { steps: Step[]; durationMs: number; clamped: boolean } {
+export function clampRun(steps: Step[], plays: number | null, caps: ToyCaps): { steps: Step[]; durationMs: number; clamped: boolean } {
   let clamped = false;
   const out = steps.map((s) => {
     const strength = Math.min(s.strength, caps.maxStrength);
@@ -138,7 +143,9 @@ export class ToysHandler implements CapabilityHandler {
   private reconnectDelay = TOY_RECONNECT_MIN_MS;
   private scanTimer: ReturnType<typeof setTimeout> | undefined;
   private lastError: string | undefined;
-  private lastCaps: { maxStrength: number; maxDurationMs: number } | undefined;
+  private lastCaps: ToyCaps | undefined;
+  /** Each paired toy's effective caps at the last `applySettings`, by device name. */
+  private lastToyCaps = new Map<string, ToyCaps>();
   private disposed = false;
 
   constructor(private readonly deps: ToysHandlerDeps) {}
@@ -149,14 +156,15 @@ export class ToysHandler implements CapabilityHandler {
         return (await this.status()) as unknown as Json;
       case 'list': {
         const client = await this.ensureConnected();
-        return this.usable(client, await this.deps.settings()).map(view) as unknown as Json;
+        const s = await this.deps.settings();
+        return this.usable(client, s).map((d) => view(d, s)) as unknown as Json;
       }
       case 'vibrate': {
         const opts = asObject(args[0], 'opts');
         const strength = strengthArg(opts['strength'], 'strength');
         const durationMs = durationArg(opts['durationMs'], 'durationMs');
         const result = await this.play(deviceArg(opts['device']), [{ strength, durationMs }], 1);
-        return { id: result.id, devices: result.devices, strength: result.steps[0]!.strength, durationMs: result.durationMs, clamped: result.clamped } as unknown as Json;
+        return { id: result.id, devices: result.devices, strength: result.strength, durationMs: result.durationMs, clamped: result.clamped } as unknown as Json;
       }
       case 'pattern': {
         const raw = args[0];
@@ -198,23 +206,24 @@ export class ToysHandler implements CapabilityHandler {
     const s = await this.deps.settings();
     const client = this.client?.connected ? this.client : undefined;
     const builtin = s.connection === 'builtin';
-    const paired = new Set(s.pairedDevices);
+    const paired = new Set(pairedToyNames(s));
+    const global = globalToyCaps(s);
     return {
       enabled: s.enabled,
       connected: client !== undefined,
       serverName: client?.serverName ?? null,
       serverUrl: builtin ? (client ? this.clientUrl : '') : s.serverUrl,
-      maxStrength: clampToyMaxStrength(s.maxStrength),
-      maxDurationMs: clampToyMaxDuration(s.maxDurationMs),
-      devices: client ? this.usable(client, s).map(view) : [],
-      playing: this.playbacks.size,
+      maxStrength: global.maxStrength,
+      maxDurationMs: global.maxDurationMs,
+      devices: client ? this.usable(client, s).map((d) => view(d, s)) : [],
+      playing: this.playing,
       ...(this.lastError ? { lastError: this.lastError } : {}),
       connection: builtin ? 'builtin' : 'external',
       ...(builtin
         ? {
             engine: this.deps.engine?.info() ?? { state: 'missing' as const, error: 'This build of RPChat does not include the toy engine.' },
             scanning: this.scanning,
-            found: client ? [...client.devices.values()].map((d) => ({ ...view(d), paired: paired.has(d.name) })) : [],
+            found: client ? [...client.devices.values()].map((d) => ({ ...view(d, s), paired: paired.has(d.name) })) : [],
           }
         : {}),
     };
@@ -225,7 +234,7 @@ export class ToysHandler implements CapabilityHandler {
    * device. Never throws and never connects; resolves once the server answered (or gave up).
    */
   async stopAll(): Promise<{ cancelled: number; sent: boolean }> {
-    const cancelled = this.playbacks.size;
+    const cancelled = this.playing;
     for (const p of [...this.playbacks.values()]) this.cancel(p);
     let sent = false;
     const client = this.client?.connected ? this.client : undefined;
@@ -259,15 +268,18 @@ export class ToysHandler implements CapabilityHandler {
 
   /**
    * Settings changed: switched off → stop and disconnect; another server → stop and drop the old
-   * connection (the next call connects to the new one); tighter caps → stop what is playing.
+   * connection (the next call connects to the new one); tighter global caps → stop what is
+   * playing; a tighter cap on one toy → stop what plays on that toy.
    */
   async applySettings(): Promise<void> {
     const s = await this.deps.settings();
-    const caps = { maxStrength: clampToyMaxStrength(s.maxStrength), maxDurationMs: clampToyMaxDuration(s.maxDurationMs) };
+    const caps = globalToyCaps(s);
     const before = this.lastCaps;
     this.lastCaps = caps;
+    const toyCapsBefore = this.lastToyCaps;
+    this.lastToyCaps = new Map(pairedToyNames(s).map((n) => [n, effectiveToyCaps(s, n)]));
     const pairedBefore = this.lastPaired;
-    this.lastPaired = (s.pairedDevices ?? []).join('\n');
+    this.lastPaired = pairedToyNames(s).join('\n');
     if (!s.enabled) {
       this.cancelReconnect();
       if (this.client || this.playbacks.size > 0) {
@@ -288,7 +300,28 @@ export class ToysHandler implements CapabilityHandler {
       await this.stopAll();
       return;
     }
-    if (before && (caps.maxStrength < before.maxStrength || caps.maxDurationMs < before.maxDurationMs) && this.playbacks.size > 0) await this.stopAll();
+    if (before && (caps.maxStrength < before.maxStrength || caps.maxDurationMs < before.maxDurationMs) && this.playbacks.size > 0) {
+      await this.stopAll();
+      return;
+    }
+    // One toy's own cap lowered: what it plays was started under the old one, so it stops.
+    const client = this.client?.connected ? this.client : undefined;
+    if (!client || this.playbacks.size === 0) return;
+    const tighter = (name: string): boolean => {
+      const old = toyCapsBefore.get(name) ?? before;
+      const now = this.lastToyCaps.get(name) ?? caps;
+      return old !== undefined && (now.maxStrength < old.maxStrength || now.maxDurationMs < old.maxDurationMs);
+    };
+    const playing = new Set([...this.playbacks.values()].flatMap((p) => [...p.devices]));
+    const hit = [...playing].map((i) => client.devices.get(i)).filter((d): d is ButtplugDevice => d !== undefined && tighter(d.name));
+    for (const d of hit) this.release(d.index);
+    if (hit.length > 0) this.deps.logger?.info(`[toys] cap lowered for ${hit.map((d) => d.name).join(', ')}: stopped what was playing`);
+    await Promise.all(hit.map((d) => client.stopDevice(d.index).catch((err: unknown) => this.deps.logger?.warn(`[toys] stop ${d.name} failed`, err))));
+  }
+
+  /** Calls with something still playing (one call may have a playback per set of caps). */
+  private get playing(): number {
+    return new Set([...this.playbacks.values()].map((p) => p.callId)).size;
   }
 
   private lastPaired: string | undefined;
@@ -304,27 +337,55 @@ export class ToysHandler implements CapabilityHandler {
 
   // ---- playback ----------------------------------------------------------------------------
 
-  private async play(device: string | undefined, steps: Step[], plays: number | null): Promise<{ id: string; devices: Array<{ id: string; name: string }>; steps: Step[]; durationMs: number; clamped: boolean }> {
+  /**
+   * Start a run on the toys `device` names. Each toy runs under its own effective caps, so toys
+   * with different caps get a playback each (under one call id); the result reports the strongest
+   * strength, the longest duration and the steps that really run anywhere, `clamped` when a cap
+   * changed any part, and each toy with its caps.
+   */
+  private async play(device: string | undefined, steps: Step[], plays: number | null): Promise<{ id: string; devices: Array<{ id: string; name: string; caps: ToyCaps }>; steps: Step[]; strength: number; durationMs: number; clamped: boolean }> {
     const client = await this.ensureConnected();
     const s = await this.deps.settings();
-    const caps = { maxStrength: clampToyMaxStrength(s.maxStrength), maxDurationMs: clampToyMaxDuration(s.maxDurationMs) };
-    const run = clampRun(steps, plays, caps);
     const targets = this.resolve(client, s, device, true);
+    const groups = new Map<string, { caps: ToyCaps; devices: ButtplugDevice[] }>();
+    for (const d of targets) {
+      const caps = effectiveToyCaps(s, d.name);
+      const g = groups.get(capsKey(caps)) ?? { caps, devices: [] };
+      g.devices.push(d);
+      groups.set(capsKey(caps), g);
+    }
     for (const d of targets) this.release(d.index);
-    const p: Playback = { id: randomUUID(), devices: new Set(targets.map((d) => d.index)), steps: run.steps, plays, step: 0, play: 0 };
-    this.playbacks.set(p.id, p);
+    const callId = randomUUID();
+    const started = [...groups.values()].map((g) => {
+      const run = clampRun(steps, plays, g.caps);
+      const p: Playback = { id: randomUUID(), callId, devices: new Set(g.devices.map((d) => d.index)), steps: run.steps, plays, step: 0, play: 0 };
+      this.playbacks.set(p.id, p);
+      return { p, run };
+    });
     // The first step is sent before the call returns, so a server that refuses it fails the call.
     try {
-      await this.send(client, p, run.steps[0]!.strength);
+      await Promise.all(started.map(({ p, run }) => this.send(client, p, run.steps[0]!.strength)));
     } catch (err) {
-      this.cancel(p);
+      for (const { p } of started) this.cancel(p);
       await Promise.all(targets.map((d) => client.stopDevice(d.index).catch(() => undefined)));
       throw failed(`The toy server refused the command: ${err instanceof Error ? err.message : String(err)}`);
     }
-    if (!this.playbacks.has(p.id)) throw failed('The toys were stopped before the command started');
-    p.endTimer = setTimeout(() => void this.finish(p), run.durationMs);
-    p.stepTimer = setTimeout(() => this.next(p), run.steps[0]!.durationMs);
-    return { id: p.id, devices: targets.map((d) => ({ id: toyId(d.index), name: view(d).name })), steps: run.steps, durationMs: run.durationMs, clamped: run.clamped };
+    if (!started.some(({ p }) => this.playbacks.has(p.id))) throw failed('The toys were stopped before the command started');
+    for (const { p, run } of started) {
+      if (!this.playbacks.has(p.id)) continue;
+      p.endTimer = setTimeout(() => void this.finish(p), run.durationMs);
+      p.stepTimer = setTimeout(() => this.next(p), run.steps[0]!.durationMs);
+    }
+    // The least capped part stands for the call: what runs at most, anywhere.
+    const widest = started.reduce((a, b) => (b.run.steps[0]!.strength > a.run.steps[0]!.strength || (b.run.steps[0]!.strength === a.run.steps[0]!.strength && b.run.durationMs > a.run.durationMs) ? b : a));
+    return {
+      id: callId,
+      devices: targets.map((d) => ({ id: toyId(d.index), name: view(d).name, caps: effectiveToyCaps(s, d.name) })),
+      steps: widest.run.steps,
+      strength: Math.max(...started.map(({ run }) => run.steps[0]!.strength)),
+      durationMs: Math.max(...started.map(({ run }) => run.durationMs)),
+      clamped: started.some(({ run }) => run.clamped),
+    };
   }
 
   private next(p: Playback): void {
@@ -380,7 +441,7 @@ export class ToysHandler implements CapabilityHandler {
   private usable(client: ButtplugClient, s: ToysSettings): ButtplugDevice[] {
     const all = [...client.devices.values()];
     if (s.connection !== 'builtin') return all;
-    const paired = new Set(s.pairedDevices);
+    const paired = new Set(pairedToyNames(s));
     return all.filter((d) => paired.has(d.name));
   }
 
@@ -393,7 +454,7 @@ export class ToysHandler implements CapabilityHandler {
       throw failed(
         s.pairedDevices.length === 0
           ? 'No toy is paired yet. The user can pair one in Settings → Toys.'
-          : `No paired toy is connected. RPChat is looking for ${s.pairedDevices.join(', ')}: the user should switch it on nearby.`,
+          : `No paired toy is connected. RPChat is looking for ${pairedToyNames(s).join(', ')}: the user should switch it on nearby.`,
         { devices: [] },
       );
     }
@@ -478,12 +539,12 @@ export class ToysHandler implements CapabilityHandler {
     this.lastError = undefined;
     this.reconnectDelay = TOY_RECONNECT_MIN_MS;
     this.cancelReconnect();
-    const devices = this.usable(client, s).map(view);
+    const devices = this.usable(client, s).map((d) => view(d, s));
     this.deps.logger?.info(`[toys] connected to ${client.serverName ?? 'Buttplug server'} at ${url}${builtin ? ' (built-in engine)' : ''} (${devices.length} toy(s))`);
     this.deps.emit?.({ name: 'toy-connected', data: { server: client.serverName, devices, transport: TOY_TRANSPORT_DESKTOP } as unknown as Json, at: new Date().toISOString() });
     // Look for toys when none is known yet, or (built-in) when a paired one is not connected.
     const names = new Set([...client.devices.values()].map((d) => d.name));
-    if (client.devices.size === 0 || (builtin && s.pairedDevices.some((n) => !names.has(n)))) this.scanFor(client);
+    if (client.devices.size === 0 || (builtin && pairedToyNames(s).some((n) => !names.has(n)))) this.scanFor(client);
     return client;
   }
 

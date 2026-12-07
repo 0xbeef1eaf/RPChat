@@ -5,8 +5,9 @@
 /// - **Off by default.** Offered in `hello` only while the user lets the desktop use the toys
 ///   (Toys screen). Switching it off stops everything.
 /// - **Caps.** Every call carries the desktop's caps (Settings → Toys); the phone applies the
-///   stricter of those and its own (Toys screen), so a desktop that sends none or higher ones
-///   still cannot exceed the phone's.
+///   strictest of those, its own global caps and each toy's own caps (Toys screen), so a desktop
+///   that sends none or higher ones still cannot exceed the phone's. Toys with different caps in
+///   one call each run under their own: a pattern stops on a toy at that toy's length cap.
 /// - **Patterns run here**, on timers, and stop at once when the desktop link drops (the
 ///   dead-man stop: [ToysAbility.linkChanged]). While anything plays, the core checks the link
 ///   every few seconds, so a silent drop is noticed quickly.
@@ -45,6 +46,23 @@ class ToyCaps {
   ToyCaps min(ToyCaps? other) => other == null
       ? this
       : ToyCaps(other.maxStrength < maxStrength ? other.maxStrength : maxStrength, other.maxDurationMs < maxDurationMs ? other.maxDurationMs : maxDurationMs);
+
+  /// These caps lowered by a remembered toy's own (either may be unset).
+  ToyCaps forToy(RememberedToy t) => ToyCaps(
+        t.maxStrength != null && t.maxStrength! < maxStrength ? t.maxStrength! : maxStrength,
+        t.maxDurationMs != null && t.maxDurationMs! < maxDurationMs ? t.maxDurationMs! : maxDurationMs,
+      );
+
+  /// True when [other] is stricter than these in either cap.
+  bool looserThan(ToyCaps other) => other.maxStrength < maxStrength || other.maxDurationMs < maxDurationMs;
+
+  Map<String, Object?> toJson() => {'maxStrength': maxStrength, 'maxDurationMs': maxDurationMs};
+
+  @override
+  bool operator ==(Object other) => other is ToyCaps && other.maxStrength == maxStrength && other.maxDurationMs == maxDurationMs;
+
+  @override
+  int get hashCode => Object.hash(maxStrength, maxDurationMs);
 }
 
 class ToyStep {
@@ -83,8 +101,11 @@ ClampedRun clampToyRun(List<ToyStep> steps, int? plays, ToyCaps caps) {
 }
 
 class _Run {
-  _Run(this.id, this.toys, this.steps, this.plays);
+  _Run(this.id, this.callId, this.toys, this.steps, this.plays);
   final String id;
+
+  /// The desktop's call: one call makes a run per set of caps among its toys.
+  final String callId;
   final Set<String> toys;
   final List<ToyStep> steps;
   final int? plays;
@@ -134,7 +155,7 @@ class ToysAbility with AbilityHooks implements Ability {
         return {'toys': _views()};
       case 'status':
         final c = caps();
-        return {'on': on(), 'toys': _views(), 'playing': _runs.length, 'maxStrength': c.maxStrength, 'maxDurationMs': c.maxDurationMs};
+        return {'on': on(), 'toys': _views(), 'playing': _playingCalls, 'maxStrength': c.maxStrength, 'maxDurationMs': c.maxDurationMs};
       case 'vibrate':
         return _vibrate(args);
       case 'pattern':
@@ -146,10 +167,18 @@ class ToysAbility with AbilityHooks implements Ability {
     }
   }
 
-  List<Map<String, Object?>> _views() => [
-        for (final t in toys.connected)
-          {'id': t.id, 'name': t.name, 'features': toys.features(t), if (toys.battery(t.id) != null) 'battery': toys.battery(t.id)},
-      ];
+  /// Each connected toy, with `caps`: the stricter of the phone's global caps and the toy's own
+  /// (the desktop lowers them further by its own).
+  List<Map<String, Object?>> _views() {
+    final phone = caps();
+    return [
+      for (final t in toys.connected)
+        {'id': t.id, 'name': t.name, 'features': toys.features(t), if (toys.battery(t.id) != null) 'battery': toys.battery(t.id), 'caps': phone.forToy(t).toJson()},
+    ];
+  }
+
+  /// Calls with something still playing (one call may have a run per set of caps).
+  int get _playingCalls => {for (final r in _runs.values) r.callId}.length;
 
   // ---- checks ----
 
@@ -202,7 +231,7 @@ class ToysAbility with AbilityHooks implements Ability {
     final strength = _strength(args['strength'], 'strength');
     final durationMs = _duration(args['durationMs'], 'durationMs');
     final r = await _play(args['toy'], [ToyStep(strength, durationMs)], 1, _caps(args['caps']));
-    return {'id': r.$1, 'toys': r.$2, 'strength': r.$3.steps.first.strength, 'durationMs': r.$3.durationMs, 'clamped': r.$3.clamped};
+    return {'id': r.id, 'toys': r.toys, 'strength': r.strength, 'durationMs': r.durationMs, 'clamped': r.clamped};
   }
 
   Future<Object?> _pattern(Map<String, Object?> args) async {
@@ -220,29 +249,64 @@ class ToysAbility with AbilityHooks implements Ability {
       _ => invalid('repeat must be true, false or a whole number of plays from 1'),
     };
     final r = await _play(args['toy'], steps, plays, _caps(args['caps']));
-    return {'id': r.$1, 'toys': r.$2, 'steps': [for (final s in r.$3.steps) s.toJson()], 'plays': plays, 'durationMs': r.$3.durationMs, 'clamped': r.$3.clamped};
+    return {'id': r.id, 'toys': r.toys, 'steps': [for (final s in r.steps) s.toJson()], 'plays': plays, 'durationMs': r.durationMs, 'clamped': r.clamped};
   }
 
-  Future<(String, List<Map<String, Object?>>, ClampedRun)> _play(Object? toy, List<ToyStep> steps, int? plays, ToyCaps caps) async {
+  /// Starts a run on the toys [toy] names, each under [caps] lowered by its own caps. Toys with
+  /// different caps get a run each, under one call id; the answer reports the strongest strength,
+  /// the longest duration and the steps of the least capped run, `clamped` if any run was, and each
+  /// toy with the caps it runs under.
+  Future<_Played> _play(Object? toy, List<ToyStep> steps, int? plays, ToyCaps caps) async {
     final targets = _targets(toy);
-    final run = clampToyRun(steps, plays, caps);
+    final groups = <ToyCaps, List<RememberedToy>>{};
+    for (final t in targets) {
+      groups.putIfAbsent(caps.forToy(t), () => []).add(t);
+    }
     for (final t in targets) {
       _release(t.id);
     }
-    final p = _Run('${_now()}-${_seq++}', {for (final t in targets) t.id}, run.steps, plays);
-    _runs[p.id] = p;
+    final callId = '${_now()}-${_seq++}';
+    final started = <({_Run run, ClampedRun clamped})>[];
+    for (final MapEntry(key: c, value: ts) in groups.entries) {
+      final clamped = clampToyRun(steps, plays, c);
+      final id = started.isEmpty ? callId : '$callId.${started.length}';
+      started.add((run: _Run(id, callId, {for (final t in ts) t.id}, clamped.steps, plays), clamped: clamped));
+    }
+    for (final s in started) {
+      _runs[s.run.id] = s.run;
+    }
     _playingChanged();
     // The first step goes out before the call answers, so a toy that cannot take it fails the call.
-    final sent = await Future.wait([for (final id in p.toys) toys.setStrength(id, run.steps.first.strength)]);
+    final sent = await Future.wait([
+      for (final s in started)
+        for (final id in s.run.toys) toys.setStrength(id, s.clamped.steps.first.strength),
+    ]);
     if (!sent.contains(true)) {
-      _cancel(p);
-      await Future.wait([for (final id in p.toys) toys.stop(id)]);
+      for (final s in started) {
+        _cancel(s.run);
+      }
+      await Future.wait([for (final t in targets) toys.stop(t.id)]);
       throw const AbilityError(ErrorCodes.capabilityFailed, 'the toy did not take the command', details: {'reason': 'write-failed'});
     }
-    if (!_runs.containsKey(p.id)) throw const AbilityError(ErrorCodes.capabilityFailed, 'the toys were stopped before the command started', details: {'reason': 'stopped'});
-    p.endTimer = Timer(Duration(milliseconds: run.durationMs), () => unawaited(_finish(p)));
-    p.stepTimer = Timer(Duration(milliseconds: run.steps.first.durationMs), () => _next(p));
-    return (p.id, [for (final t in targets) {'id': t.id, 'name': t.name}], run);
+    if (!started.any((s) => _runs.containsKey(s.run.id))) throw const AbilityError(ErrorCodes.capabilityFailed, 'the toys were stopped before the command started', details: {'reason': 'stopped'});
+    for (final s in started) {
+      if (!_runs.containsKey(s.run.id)) continue;
+      final p = s.run;
+      p.endTimer = Timer(Duration(milliseconds: s.clamped.durationMs), () => unawaited(_finish(p)));
+      p.stepTimer = Timer(Duration(milliseconds: s.clamped.steps.first.durationMs), () => _next(p));
+    }
+    final widest = started.map((s) => s.clamped).reduce((a, b) {
+      final sa = a.steps.first.strength, sb = b.steps.first.strength;
+      return sb > sa || (sb == sa && b.durationMs > a.durationMs) ? b : a;
+    });
+    return _Played(
+      id: callId,
+      toys: [for (final t in targets) {'id': t.id, 'name': t.name, 'caps': caps.forToy(t).toJson()}],
+      steps: widest.steps,
+      strength: started.map((s) => s.clamped.steps.first.strength).reduce((a, b) => a > b ? a : b),
+      durationMs: started.map((s) => s.clamped.durationMs).reduce((a, b) => a > b ? a : b),
+      clamped: started.any((s) => s.clamped.clamped),
+    );
   }
 
   void _next(_Run p) {
@@ -301,6 +365,13 @@ class ToysAbility with AbilityHooks implements Ability {
     return {'stopped': [for (final t in targets) {'id': t.id, 'name': t.name}]};
   }
 
+  /// A toy's own cap was lowered on the Toys screen: what it plays was started under the old one,
+  /// so it stops (the other toys play on). Never throws.
+  Future<void> stopToy(String id) async {
+    _release(id);
+    await toys.stop(id);
+  }
+
   /// Cancels every run and stops every toy. Never throws.
   Future<void> stopAll() async {
     for (final p in [..._runs.values]) {
@@ -343,4 +414,14 @@ class ToysAbility with AbilityHooks implements Ability {
   }
 
   static String _label(String name) => name.isEmpty ? 'Toy' : (name.length > 64 ? name.substring(0, 64) : name);
+}
+
+class _Played {
+  const _Played({required this.id, required this.toys, required this.steps, required this.strength, required this.durationMs, required this.clamped});
+  final String id;
+  final List<Map<String, Object?>> toys;
+  final List<ToyStep> steps;
+  final double strength;
+  final int durationMs;
+  final bool clamped;
 }
