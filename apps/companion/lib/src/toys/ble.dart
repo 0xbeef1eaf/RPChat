@@ -71,22 +71,35 @@ class UniversalBleTransport implements BleTransport {
 
   @override
   Stream<ToyAdvert> scan() {
-    unawaited(stopScan());
+    // Stop the previous scan first, and start this one only after: the plugin queues its commands,
+    // so a stop sent late would land after this start and end the new scan straight away.
+    final previous = _detach();
     final out = StreamController<ToyAdvert>.broadcast();
     _adverts = out;
-    _scan = UniversalBle.scanStream.listen((d) => out.add(ToyAdvert(deviceId: d.deviceId, name: d.name, services: d.services, rssi: d.rssi)));
-    UniversalBle.startScan().catchError((Object e) {
-      out.addError(e);
-    });
+    unawaited(() async {
+      await previous;
+      if (!identical(_adverts, out)) return; // stopped or replaced meanwhile
+      _scan = UniversalBle.scanStream.listen((d) => out.add(ToyAdvert(deviceId: d.deviceId, name: d.name, services: d.services, rssi: d.rssi)));
+      try {
+        await UniversalBle.startScan();
+      } on Object catch (e) {
+        if (!out.isClosed) out.addError(e);
+      }
+    }());
     return out.stream;
   }
 
   @override
-  Future<void> stopScan() async {
-    await _scan?.cancel();
+  Future<void> stopScan() => _detach();
+
+  /// Ends the current scan, if any: only the subscription and stream it had when called.
+  Future<void> _detach() async {
+    final scan = _scan;
+    final adverts = _adverts;
     _scan = null;
-    await _adverts?.close();
     _adverts = null;
+    await scan?.cancel();
+    await adverts?.close();
     try {
       await UniversalBle.stopScan();
     } on Object {
