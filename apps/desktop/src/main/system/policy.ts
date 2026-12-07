@@ -5,7 +5,7 @@
  */
 import * as fs from 'node:fs/promises';
 import type { AppPolicy, AppRestrictions, AppSettings, GuardPolicy, ManagedSettingsPaths, PackSource, PacksPolicy, PolicyFile, PolicyLock, RemotePolicy } from '@rp/shared';
-import { APP_ALLOW_KEYS, APP_REQUIRE_KEYS, DEFAULT_APP_RESTRICTIONS, GUARD_COMPOSITOR_IPC, GUARD_IPC_GUARD, GUARD_MODES, GUARD_SHELLS, POLICY_FILE_PATH, RESTART_COUNTDOWN_MAX_SECONDS, RESTART_COUNTDOWN_MIN_SECONDS, RUNTIME_POLICY_FILE, RpError, SEAL_MARKER_PATH, UNLIMITED, capOf, parseFunctionKey } from '@rp/shared';
+import { APP_ALLOW_KEYS, APP_REQUIRE_KEYS, DEFAULT_APP_RESTRICTIONS, GUARD_COMPOSITOR_IPC, GUARD_IPC_GUARD, GUARD_MODES, GUARD_PLUGIN_SOURCES, GUARD_SHELLS, POLICY_FILE_PATH, RESTART_COUNTDOWN_MAX_SECONDS, RESTART_COUNTDOWN_MIN_SECONDS, RUNTIME_POLICY_FILE, RpError, SEAL_MARKER_PATH, UNLIMITED, capOf, parseFunctionKey } from '@rp/shared';
 import type { GuardShell } from '@rp/shared';
 import { activeRestrictions } from './restrictions.js';
 import type { SealCache } from './seal-cache.js';
@@ -477,6 +477,10 @@ export function parseGuard(raw: unknown, problems: string[]): GuardPolicy | unde
   if (g.ipcGuard !== undefined) {
     if (typeof g.ipcGuard === 'string' && (GUARD_IPC_GUARD as readonly string[]).includes(g.ipcGuard)) out.ipcGuard = g.ipcGuard as GuardPolicy['ipcGuard'];
     else problems.push('guard.ipcGuard must be auto or off');
+  }
+  if (g.noctaliaPluginSources !== undefined) {
+    if (typeof g.noctaliaPluginSources === 'string' && (GUARD_PLUGIN_SOURCES as readonly string[]).includes(g.noctaliaPluginSources)) out.noctaliaPluginSources = g.noctaliaPluginSources as GuardPolicy['noctaliaPluginSources'];
+    else problems.push('guard.noctaliaPluginSources must be allow or deny');
   }
   if (g.shell !== undefined) {
     // One name or a list of them; the daemon guards every row it is given.
