@@ -107,7 +107,7 @@ export function wireMessage(m: ChatMessage, maxBytes = MESSAGE_MAX_BYTES): WireM
   return out;
 }
 
-type Item = { k: 's'; v: WireSession } | { k: 'r'; v: string } | { k: 'm'; v: WireMessage };
+type Item = { k: 's'; v: WireSession } | { k: 'r'; v: string } | { k: 'x'; v: string } | { k: 'm'; v: WireMessage };
 
 export interface SyncInput {
   requestId: string | null;
@@ -116,7 +116,7 @@ export interface SyncInput {
   limit?: number;
   sessions: Session[];
   messagesOf(sessionId: string): Promise<ChatMessage[]>;
-  journal: { changedAt(id: string): number | undefined; removedSince(since: number, sessionId?: string): string[] };
+  journal: { changedAt(id: string): number | undefined; removedSince(since: number, sessionId?: string): string[]; sessionsRemovedSince(since: number): string[] };
   sessionId?: string;
   now: number;
 }
@@ -149,7 +149,10 @@ export async function syncPage(input: SyncInput): Promise<SyncBatchBody> {
 
   const items: Item[] = [];
   for (const s of sessions) if (full || Date.parse(s.updatedAt) >= since) items.push({ k: 's', v: wireSession(s) });
-  if (!full) for (const id of input.journal.removedSince(since, input.sessionId)) items.push({ k: 'r', v: id });
+  if (!full) {
+    for (const id of input.journal.sessionsRemovedSince(since)) if (!input.sessionId || id === input.sessionId) items.push({ k: 'x', v: id });
+    for (const id of input.journal.removedSince(since, input.sessionId)) items.push({ k: 'r', v: id });
+  }
   const messages: ChatMessage[] = [];
   for (const s of sessions) {
     for (const m of await input.messagesOf(s.id)) {
@@ -164,6 +167,7 @@ export async function syncPage(input: SyncInput): Promise<SyncBatchBody> {
   const budget = frameBudget(input.requestId);
   const page: SyncBatchBody = { t: 'sync.batch', requestId: input.requestId, sessions: [], messages: [], cursor: '', more: false };
   const removed: string[] = [];
+  const removedSessions: string[] = [];
   let used = 0;
   let i = offset;
   let count = 0;
@@ -175,12 +179,14 @@ export async function syncPage(input: SyncInput): Promise<SyncBatchBody> {
     used += bytes;
     if (item.k === 's') page.sessions.push(item.v);
     else if (item.k === 'r') removed.push(item.v);
+    else if (item.k === 'x') removedSessions.push(item.v);
     else {
       page.messages.push(item.v);
       count += 1;
     }
   }
   if (removed.length) page.removedMessageIds = removed;
+  if (removedSessions.length) page.removedSessionIds = removedSessions;
   page.more = i < items.length;
   page.cursor = encodeCursor(page.more ? { t: since, u: upto, o: i } : { t: upto });
   return page;

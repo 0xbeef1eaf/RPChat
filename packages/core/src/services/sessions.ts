@@ -214,7 +214,7 @@ export class SessionService {
     await this.storage.state.clear(`session:${sessionId}`);
     this.permissions.clearSession(sessionId);
     await this.storage.sessions.remove(sessionId);
-    if (session.parentId) this.emitter.emit('chat', { type: 'session-removed', sessionId });
+    this.emitter.emit('chat', { type: 'session-removed', sessionId });
     if (this.afterRemove) {
       try {
         await this.afterRemove(session);

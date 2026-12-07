@@ -229,6 +229,13 @@ interface JournalEntry {
   /** ms */
   at: number;
   removed?: true;
+  /** The entry is a removed session (id = sessionId), not a message. */
+  session?: true;
+}
+
+/** Session and message ids live in one map; a session's key cannot collide with a message's. */
+function keyOf(e: { id: string; session?: true }): string {
+  return e.session ? `s:${e.id}` : e.id;
 }
 
 /** How many changes the journal remembers, and for how long. */
@@ -247,7 +254,7 @@ export class ChangeJournal {
   constructor(private readonly file: string) {
     const raw = readJsonFile<{ entries?: JournalEntry[] }>(file);
     this.entries = Array.isArray(raw?.entries) ? raw.entries.filter((e) => e && typeof e.id === 'string' && typeof e.at === 'number') : [];
-    for (const e of this.entries) this.byId.set(e.id, e);
+    for (const e of this.entries) this.byId.set(keyOf(e), e);
   }
 
   changed(id: string, sessionId: string, at: number): void {
@@ -258,26 +265,37 @@ export class ChangeJournal {
     this.put({ id, sessionId, at, removed: true });
   }
 
+  /** A session (or thread) was deleted on the desktop. */
+  sessionRemoved(sessionId: string, at: number): void {
+    this.put({ id: sessionId, sessionId, at, removed: true, session: true });
+  }
+
   /** When the message last changed after creation (ms), or undefined. */
   changedAt(id: string): number | undefined {
-    const e = this.byId.get(id);
+    const e = this.byId.get(keyOf({ id }));
     return e && !e.removed ? e.at : undefined;
   }
 
-  /** Ids removed at or after `since` (ms), optionally in one session. */
+  /** Message ids removed at or after `since` (ms), optionally in one session. */
   removedSince(since: number, sessionId?: string): string[] {
-    return this.entries.filter((e) => e.removed && e.at >= since && (!sessionId || e.sessionId === sessionId)).map((e) => e.id);
+    return this.entries.filter((e) => e.removed && !e.session && e.at >= since && (!sessionId || e.sessionId === sessionId)).map((e) => e.id);
+  }
+
+  /** Session ids removed at or after `since` (ms). */
+  sessionsRemovedSince(since: number): string[] {
+    return this.entries.filter((e) => e.session && e.at >= since).map((e) => e.id);
   }
 
   private put(entry: JournalEntry): void {
-    const old = this.byId.get(entry.id);
+    const key = keyOf(entry);
+    const old = this.byId.get(key);
     if (old) this.entries = this.entries.filter((e) => e !== old);
     this.entries.push(entry);
-    this.byId.set(entry.id, entry);
+    this.byId.set(key, entry);
     const cutoff = entry.at - JOURNAL_MAX_AGE_MS;
     while (this.entries.length > JOURNAL_MAX || (this.entries[0] && this.entries[0].at < cutoff)) {
       const gone = this.entries.shift()!;
-      if (this.byId.get(gone.id) === gone) this.byId.delete(gone.id);
+      if (this.byId.get(keyOf(gone)) === gone) this.byId.delete(keyOf(gone));
     }
     this.scheduleSave();
   }
