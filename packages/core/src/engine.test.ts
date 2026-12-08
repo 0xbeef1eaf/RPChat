@@ -979,5 +979,8 @@ describe('trailingReply', () => {
     };
     expect(trailingReply([m('u1', 'user'), questionMsg, { ...m('reply', 'assistant'), turnId: 't1' }]).map((x) => x.id)).toEqual(['reply']);
     expect(trailingReply([m('u1', 'user'), questionMsg]).map((x) => x.id)).toEqual([]);
+    // So do notifications with buttons kept in the conversation.
+    const card: ChatMessage = { ...m('n1', 'assistant'), notification: { notificationId: 'n1', title: 'Luna', body: 'tea?', actions: [{ id: 'y', label: 'yes' }] } };
+    expect(trailingReply([m('u1', 'user'), card, m('reply', 'assistant')]).map((x) => x.id)).toEqual(['reply']);
   });
 });

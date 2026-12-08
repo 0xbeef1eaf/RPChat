@@ -99,6 +99,7 @@ import { MediaHandler, MediaManager } from './capabilities/media.js';
 import type { MediaRecord } from './capabilities/media.js';
 import { SystemHandler } from './capabilities/system.js';
 import { UiHandler, titleWithThread } from './capabilities/ui.js';
+import { NotificationCards } from './notification-cards.js';
 import { TrayMenuStore } from './capabilities/tray-menu.js';
 import { VIDEO_CACHE_DIRNAME, VIDEO_CACHE_PACK_ID, VideoCompat } from './capabilities/video-compat.js';
 import { REMOTE_MEDIA_DIRNAME, REMOTE_MEDIA_PACK_ID, RemoteMediaCache } from './capabilities/remote-media.js';
@@ -365,7 +366,20 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     logger,
   });
   await trayMenu.load();
+  const notificationCards = new NotificationCards({
+    sessions: {
+      get: (id) => engine.sessions.get(id),
+      list: () => engine.sessions.list(),
+      messages: (id) => engine.sessions.messages(id),
+      addMessage: (m) => engine.sessions.addMessage(m),
+      persistMessage: (m) => engine.sessions.persistMessage(m),
+    },
+    resolveThread: (sessionId, threadId) => engine.threads.resolve(sessionId, threadId),
+    updated: (message) => engine.events.emit('chat', { type: 'message-updated', sessionId: message.sessionId, message }),
+    logger,
+  });
   const ui = new UiHandler({
+    cards: notificationCards,
     prompts: uiPrompts,
     emit: (event) => engine.hostEvents.emit(event),
     trayMenu,
@@ -919,6 +933,14 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       },
     }),
   });
+
+  // Every `notify-action` — a click on the desktop notification, a tap on the phone's, a tap on its
+  // card in the chat — also answers the notification's card in the conversation.
+  const rawEmitHostEvent = engine.hostEvents.emit.bind(engine.hostEvents);
+  engine.hostEvents.emit = (event) => {
+    rawEmitHostEvent(event);
+    if (event.name === 'notify-action') void notificationCards.answered(event).catch((err: unknown) => logger.warn('[ui] could not mark a notification answered', err));
+  };
 
   // Every settings read (ours and core's) goes through the policy; updates cannot touch managed paths.
   const rawGet = engine.settings.get.bind(engine.settings);

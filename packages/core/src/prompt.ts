@@ -352,6 +352,12 @@ export function transcriptToMessages(transcript: ChatMessage[], useTools: boolea
       }
       continue;
     }
+    if (msg.notification) {
+      const n = msg.notification;
+      push('assistant', [{ type: 'text', text: `[sent a notification: ${n.body} (buttons: ${n.actions.map((b) => b.label).join(' / ')})]` }]);
+      if (n.chosen) push('user', [{ type: 'text', text: `[tapped: ${n.chosen.label}]` }]);
+      continue;
+    }
     const text = msg.kind === 'emote' ? `*${msg.content.trim()}*` : msg.content;
     const actions = detailed && !detailed.has(msg.id) ? [] : (msg.actions ?? []);
     if (actions.length === 0) {

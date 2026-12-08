@@ -274,3 +274,34 @@ describe('ui.confirm / choose / ask persisted in conversation', () => {
     expect(updated).toEqual([]);
   });
 });
+
+describe('ui.notify with buttons kept in the conversation', () => {
+  it('adds a card for a notification with actions, on the desktop and on the phone, and none for a plain one', async () => {
+    const cards: unknown[] = [];
+    const phoneNotify = vi.fn(async () => ({ notificationId: 'phone-n1', device: 'Pixel', actions: true }));
+    const ui = new UiHandler({
+      prompts: new PendingPrompts({ fallback: null }),
+      deliver: () => false,
+      characterName: () => 'Luna',
+      logger,
+      notify: () => undefined,
+      actionNotifier: { show: async () => true, dispose: () => undefined },
+      phoneNotify,
+      cards: { add: async (card) => void cards.push(card) },
+    });
+    await ui.invoke('notify', ['Luna', 'just saying hi'], ctx);
+    const desk = (await ui.invoke('notify', ['Luna', 'tea?', { actions: [{ id: 'y', label: 'yes' }, { id: 'n', label: 'no' }] }], ctx)) as { notificationId: string };
+    await ui.invoke('notify', ['Luna', 'walk?', { device: 'phone', threadId: 't1', actions: [{ id: 'go', label: 'go' }] }], ctx);
+    expect(cards).toEqual([
+      { characterRef: 'com.x.p/luna', sessionId: 's', threadId: undefined, origin: 'llm', notification: { notificationId: desk.notificationId, title: 'Luna', body: 'tea?', actions: [{ id: 'y', label: 'yes' }, { id: 'n', label: 'no' }] } },
+      { characterRef: 'com.x.p/luna', sessionId: 's', threadId: 't1', origin: 'llm', notification: { notificationId: 'phone-n1', title: 'Luna', body: 'walk?', actions: [{ id: 'go', label: 'go' }] } },
+    ]);
+  });
+
+  it('keeps no card when the notification was never shown (hushed)', async () => {
+    const cards: unknown[] = [];
+    const ui = new UiHandler({ prompts: new PendingPrompts({ fallback: null }), deliver: () => false, characterName: () => 'Luna', logger, notify: () => undefined, allowNotify: () => false, cards: { add: async (card) => void cards.push(card) } });
+    await ui.invoke('notify', ['Luna', 'tea?', { actions: [{ id: 'y', label: 'yes' }] }], ctx);
+    expect(cards).toEqual([]);
+  });
+});
