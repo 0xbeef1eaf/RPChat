@@ -14,6 +14,7 @@ import { guardMode, parsePolicy } from './policy.js';
 import type { SealCache } from './seal-cache.js';
 import type { RemoteConfigService } from './remote-config.js';
 import { ChainAuthor } from './chain-author.js';
+import { BROWSER_POLICY_DIRS, browserPolicyFilename, classifyInstalledBrowserPolicy } from '../browser/policy.js';
 
 /** How many `guard-attempt` events the app keeps for Settings → System → Audit log. */
 export const GUARD_ATTEMPT_LOG_SIZE = 50;
@@ -132,6 +133,10 @@ export interface SystemIntegrationDeps {
    */
   stageDir?: string;
   userName?: string;
+  /** Override for `process.getuid()` when naming per-user browser policy files (tests). */
+  uid?: number;
+  /** Root under which browser managed-policy directories are checked (default `/`; tests use a temp dir). */
+  browserPolicyRoot?: string;
   run?: ProcessRunner;
   logger: Pick<Console, 'info' | 'warn' | 'debug'>;
   udevRulePath?: string;
@@ -669,6 +674,71 @@ export class SystemIntegration {
       onOutput,
       viaDaemon.preface,
     );
+  }
+
+  /**
+   * Quietly refresh an already-installed browser policy for this user, extension id and port when
+   * its JSON is outdated (for example, written before `ExtensionSettings.override_update_url` was
+   * added). Never installs a policy where none exists, never touches another extension id or port,
+   * and never falls back to pkexec — only asks `rpchatd` when it is reachable.
+   */
+  async refreshInstalledBrowserPolicy(input: { extensionId: string; updateUrl: string; port: number; extraPolicyDirs?: string[] }): Promise<'skipped' | 'current' | 'updated' | 'unavailable'> {
+    if (this.deps.platform !== 'linux') return 'skipped';
+    if (!/^[a-p]{32}$/.test(input.extensionId)) return 'skipped';
+    if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/extension\/update\.xml$/.test(input.updateUrl)) return 'skipped';
+    if (!Number.isInteger(input.port) || input.port < 1 || input.port > 65535) return 'skipped';
+    let extraPolicyDirs: string[] = [];
+    try {
+      extraPolicyDirs = parseExtraPolicyDirs(input.extraPolicyDirs);
+    } catch {
+      extraPolicyDirs = [];
+    }
+    const uid = this.deps.uid ?? process.getuid?.() ?? 0;
+    const file = browserPolicyFilename(this.userName(), uid);
+    const root = this.deps.browserPolicyRoot ?? '/';
+    const dirs = [...new Set([...BROWSER_POLICY_DIRS.map((d) => d.dir), ...extraPolicyDirs])];
+    let foundCurrent = false;
+    let foundOutdated = false;
+    for (const dir of dirs) {
+      const candidate = path.join(root, dir.replace(/^\/+/, ''), file);
+      let text: string;
+      try {
+        text = await fs.readFile(candidate, 'utf8');
+      } catch {
+        continue;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        continue;
+      }
+      const state = classifyInstalledBrowserPolicy(parsed, input.extensionId, input.port, input.updateUrl);
+      if (state === 'outdated') {
+        foundOutdated = true;
+        break;
+      }
+      if (state === 'current') foundCurrent = true;
+    }
+    if (!foundOutdated) return foundCurrent ? 'current' : 'skipped';
+    if (!(await this.deps.daemon.isAvailable())) return 'unavailable';
+    try {
+      const report = await this.deps.daemon.browserPolicyInstall({
+        extensionId: input.extensionId,
+        updateUrl: input.updateUrl,
+        port: input.port,
+        extraPolicyDirs,
+      });
+      const written = report.entries.filter((e) => e.action === 'written').map((e) => e.path);
+      if (written.length > 0) {
+        this.deps.logger.info(`[system:browser-policy] refreshed outdated browser policy (${written.join(', ')})`);
+        return 'updated';
+      }
+      return 'current';
+    } catch (err) {
+      this.deps.logger.debug(`[system:browser-policy] could not refresh outdated browser policy through rpchatd: ${(err as Error).message}`);
+      return 'unavailable';
+    }
   }
 
   /**
