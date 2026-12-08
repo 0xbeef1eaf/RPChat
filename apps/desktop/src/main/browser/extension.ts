@@ -48,6 +48,7 @@ export interface ExtensionServiceDeps {
 
 interface Packed {
   version: string;
+  updateUrl: string;
   id: string;
   crx: Buffer;
   builtAt: number;
@@ -56,9 +57,14 @@ interface Packed {
 export class ExtensionService {
   private key: Promise<string> | undefined;
   private packed: Packed | undefined;
-  private packing: Promise<Packed> | undefined;
+  private packing: { key: string; promise: Promise<Packed> } | undefined;
 
   constructor(private readonly deps: ExtensionServiceDeps) {}
+
+  /** Whether the per-user signing key already exists on disk (never creates one). */
+  hasKey(): boolean {
+    return fs.existsSync(this.deps.keyFile);
+  }
 
   /** Absolute path of the unpacked extension (for "Load unpacked"), or undefined when not bundled. */
   dir(): string | undefined {
@@ -100,26 +106,40 @@ export class ExtensionService {
     return updateUrlFor(this.deps.port());
   }
 
-  /** The signed CRX for the bundled extension, packed once per manifest version. */
+  /** The signed CRX for the bundled extension, packed once per manifest version and update URL. */
   async crx(): Promise<Packed> {
     const version = await this.version();
     if (!version) throw new Error('The browser extension is not bundled with this build (resources/extension)');
-    if (this.packed && this.packed.version === version) return this.packed;
-    if (!this.packing) {
-      this.packing = this.pack(version).finally(() => {
-        this.packing = undefined;
-      });
+    const updateUrl = this.updateUrl();
+    if (this.packed && this.packed.version === version && this.packed.updateUrl === updateUrl) return this.packed;
+    const key = `${version}\0${updateUrl}`;
+    if (!this.packing || this.packing.key !== key) {
+      const entry = {
+        key,
+        promise: this.pack(version, updateUrl).finally(() => {
+          if (this.packing === entry) this.packing = undefined;
+        }),
+      };
+      this.packing = entry;
     }
-    return this.packing;
+    return this.packing.promise;
   }
 
-  private async pack(version: string): Promise<Packed> {
+  private async pack(version: string, updateUrl: string): Promise<Packed> {
     const dir = this.dir();
     if (!dir) throw new Error('The browser extension is not bundled with this build (resources/extension)');
-    const files = await readExtensionDir(dir);
+    const files = (await readExtensionDir(dir)).map((f) => {
+      if (f.path !== 'manifest.json') return f;
+      // Stamp the loopback update_url into the packed CRX's manifest (the unpacked files stay
+      // port-free) so Chromium can also update the extension even if a manual/legacy policy omits
+      // ExtensionSettings.override_update_url.
+      const manifest = JSON.parse(Buffer.from(f.data).toString('utf8')) as Record<string, unknown>;
+      manifest['update_url'] = updateUrl;
+      return { path: f.path, data: new TextEncoder().encode(`${JSON.stringify(manifest, null, 2)}\n`) };
+    });
     const zip = zipExtension(files);
     const { crx, id } = packCrx3(zip, await this.privateKey());
-    this.packed = { version, id, crx, builtAt: Date.now() };
+    this.packed = { version, updateUrl, id, crx, builtAt: Date.now() };
     this.deps.logger.info(`[browser] packed extension ${version} as ${id} (${crx.length} bytes)`);
     return this.packed;
   }

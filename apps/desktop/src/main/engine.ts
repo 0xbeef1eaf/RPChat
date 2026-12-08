@@ -112,7 +112,7 @@ import { ensureExamplePack, ensureMockProvider, isMockLlm, isSmokeRun, mockProvi
 import { LoopbackServer } from './loopback.js';
 import { BrowserBridge } from './browser/bridge.js';
 import { EXTENSION_KEY_FILENAME, EXTENSION_ROUTE_PREFIX, ExtensionService } from './browser/extension.js';
-import { startUrlFor } from './browser/policy.js';
+import { startUrlFor, updateUrlFor } from './browser/policy.js';
 import { PendingPrompts } from './prompts.js';
 import type { WindowManager } from './windows.js';
 
@@ -1045,6 +1045,22 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   // installer, another machine's chain) so the UI follows it without a restart. The daemon's
   // `policy-changed` push above covers its own writes sooner; this is the fallback for the rest.
   policy.start();
+  // If this user already has a browser policy installed for this signing key and port, and it was
+  // written by an older version (e.g. before ExtensionSettings.override_update_url was added),
+  // refresh it quietly through rpchatd so Chromium keeps the extension up to date without needing
+  // a manual re-install. Never creates a key, never installs where none exists, never runs pkexec.
+  if (process.platform === 'linux' && !isSmokeRun() && extension.hasKey()) {
+    void Promise.all([extension.id(), settingsOf()])
+      .then(([extensionId, s]) =>
+        system.refreshInstalledBrowserPolicy({
+          extensionId,
+          updateUrl: updateUrlFor(loopback.requestedPort),
+          port: loopback.requestedPort,
+          extraPolicyDirs: s.browser.extraPolicyDirs,
+        }),
+      )
+      .catch((err: unknown) => logger.debug(`[system:browser-policy] startup refresh skipped: ${(err as Error).message}`));
+  }
   /** An update restart is an authorised quit: let it through and make sure the daemon does not race the updater's relaunch. */
   const beforeRestart = async (): Promise<void> => {
     await opts.beforeUpdateRestart?.().catch((err: unknown) => logger.warn('[updates] saving the session before the restart failed', err));
