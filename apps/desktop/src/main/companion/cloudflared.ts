@@ -417,6 +417,7 @@ export class CloudflaredRunner {
   private timer: unknown;
   private attempt = 0;
   private connections = 0;
+  private readonly waiters = new Set<() => void>();
 
   constructor(private readonly deps: CloudflaredRunnerDeps) {}
 
@@ -438,6 +439,28 @@ export class CloudflaredRunner {
     if (was !== 'off') this.changed();
   }
 
+  /**
+   * Wait until the tunnel registers an edge connection (resolves immediately when already
+   * connected). Resolves with `true` once connected, or `false` if it stops, errors, or times out.
+   */
+  waitConnected(timeoutMs = 15_000): Promise<boolean> {
+    if (this.state === 'connected') return Promise.resolve(true);
+    if (this.state !== 'starting') return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      const done = (ok: boolean): void => {
+        this.waiters.delete(check);
+        (this.deps.timers ?? defaultTimers).clear(timer);
+        resolve(ok);
+      };
+      const check = (): void => {
+        if (this.state === 'connected') done(true);
+        else if (this.state !== 'starting') done(false);
+      };
+      const timer = (this.deps.timers ?? defaultTimers).set(() => done(false), timeoutMs);
+      this.waiters.add(check);
+    });
+  }
+
   get restarts(): number {
     return this.attempt;
   }
@@ -451,6 +474,7 @@ export class CloudflaredRunner {
   }
 
   private changed(): void {
+    for (const w of [...this.waiters]) w();
     this.deps.onChange?.();
   }
 

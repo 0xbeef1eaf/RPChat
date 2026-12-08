@@ -147,6 +147,11 @@ export interface GatewayDeps {
   hosts?: string[];
   /** The connection setting and cloudflared behind it (`tunnel.ts`); without it, Tailscale and the own URL only. */
   tunnel?: GatewayTunnel;
+  /**
+   * Optional HTTP request handler for non-upgrade paths shared through the companion's tunnel
+   * (`WebCallbacks.handleRequest` for `/cb/<token>`). Returns true when it took the response.
+   */
+  onRequest?: (req: http.IncomingMessage, res: http.ServerResponse) => boolean;
   timing?: Partial<GatewayTiming>;
   /** Called when the status Settings shows has changed (a device came or went). */
   onStatusChange?(): void;
@@ -479,12 +484,14 @@ export class CompanionGateway {
   }
 
   private async listen(host: string, port: number): Promise<void> {
-    const server = http.createServer((_req, res) => {
+    const server = http.createServer((req, res) => {
+      if (this.deps.onRequest?.(req, res)) return;
       res.writeHead(404, { 'content-type': 'text/plain' });
       res.end('rpchat companion: connect with the phone app\n');
     });
     server.headersTimeout = 10_000;
     server.requestTimeout = 15_000;
+    server.maxHeadersCount = 100;
     server.on('upgrade', (req, socket, head) => {
       if (!this.handleUpgrade(req, socket, head)) socket.destroy();
     });

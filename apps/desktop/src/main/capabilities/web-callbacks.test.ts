@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ActionContext, HostEvent } from '@rp/shared';
 import { RpError, WEB_CALLBACKS_PER_CHARACTER } from '@rp/shared';
 import { CallbackServer, CallbackStore, QuickTunnel, RateLimiter, WebCallbacks, newCallbackToken, normaliseBaseUrl, parseCallbackOptions, parseQuickTunnelUrl } from './web-callbacks.js';
-import type { CallbackRequest, TunnelProcess } from './web-callbacks.js';
+import type { CallbackRequest, SharedTunnel, SharedTunnelState, TunnelProcess } from './web-callbacks.js';
 import { WebHandler } from './web.js';
 
 const ctx: ActionContext = { packId: 'com.x.p', characterId: 'luna', sessionId: 's', packRoot: '/nowhere', trigger: { kind: 'llm', actionId: 'a', messageId: 'm' } };
@@ -274,10 +274,11 @@ describe('QuickTunnel', () => {
   });
 });
 
-function service(o: { base?: string; cloudflared?: boolean; confirm?: boolean } = {}) {
+function service(o: { base?: string; cloudflared?: boolean; confirm?: boolean; sharedTunnel?: SharedTunnel } = {}) {
   const events: HostEvent[] = [];
   const asked: string[] = [];
   let tunnelStarts = 0;
+  let baseUrl = o.base ?? '';
   const tunnel = {
     url: undefined as string | undefined,
     async start(port: number) {
@@ -292,15 +293,16 @@ function service(o: { base?: string; cloudflared?: boolean; confirm?: boolean } 
   const store = new CallbackStore({ file });
   const svc = new WebCallbacks({
     store,
-    settings: async () => ({ callbackBaseUrl: o.base ?? '', callbackPort: 0 }),
+    settings: async () => ({ callbackBaseUrl: baseUrl, callbackPort: 0 }),
     emit: (e) => events.push(e),
     confirm: async (owner) => (asked.push(owner), o.confirm ?? true),
     cloudflaredAvailable: () => o.cloudflared ?? false,
+    ...(o.sharedTunnel ? { sharedTunnel: o.sharedTunnel } : {}),
     tunnel,
   });
   cleanups.push(() => svc.dispose());
   const web = new WebHandler({ settings: async () => ({ allowlist: [], maxBytes: 1024 }), callbacks: svc });
-  return { svc, web, events, asked, store, tunnel, starts: () => tunnelStarts };
+  return { svc, web, events, asked, store, tunnel, starts: () => tunnelStarts, setBase: (b: string) => (baseUrl = b) };
 }
 
 describe('WebCallbacks through sdk.web', () => {
@@ -368,5 +370,115 @@ describe('WebCallbacks through sdk.web', () => {
   it('rejects bad ids', async () => {
     const { web } = service({ base: 'https://box.example' });
     await expect(web.invoke('callbackUrl', ['no spaces'], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  });
+
+  it('uses the shared companion named Cloudflare tunnel without starting a local server or quick tunnel', async () => {
+    let state: SharedTunnelState | null = { mode: 'companion', kind: 'named', url: 'https://rp-abcdefghijkl.example.com' };
+    const calls: string[] = [];
+    const sharedTunnel: SharedTunnel = {
+      callbackTunnel: async () => state,
+      acquireForCallbacks: async (port) => {
+        calls.push(`acquire:${port}`);
+        return state?.url ? { url: state.url, kind: state.kind } : null;
+      },
+      releaseForCallbacks: async () => {
+        calls.push('release');
+      },
+    };
+    const { svc, web, starts, setBase } = service({ cloudflared: true, sharedTunnel });
+    const url = (await web.invoke('callbackUrl', ['pair'], ctx)) as string;
+    expect(url).toMatch(/^https:\/\/rp-abcdefghijkl\.example\.com\/cb\/[A-Za-z0-9_-]{32}$/);
+    expect(starts()).toBe(0);
+    expect(svc.port).toBeNull();
+    expect(calls).toEqual(['acquire:null']);
+    expect(await svc.status()).toMatchObject({ source: 'cloudflare', baseUrl: 'https://rp-abcdefghijkl.example.com', port: null });
+
+    // An explicit callbackBaseUrl still wins over the shared Cloudflare tunnel.
+    setBase('https://own.example.net');
+    expect(await svc.status()).toMatchObject({ source: 'settings', baseUrl: 'https://own.example.net' });
+    const ownUrl = (await web.invoke('callbackUrl', ['pair'], ctx)) as string;
+    expect(ownUrl).toMatch(/^https:\/\/own\.example\.net\/cb\//);
+    expect(svc.port).not.toBeNull();
+    expect(calls.at(-1)).toBe('release');
+    state = null;
+  });
+
+  it('shares the companion quick tunnel and stops any standalone quick tunnel on refresh()', async () => {
+    let state: SharedTunnelState | null = null;
+    const sharedTunnel: SharedTunnel = {
+      callbackTunnel: async () => state,
+      acquireForCallbacks: async () => (state?.url ? { url: state.url, kind: state.kind } : null),
+      releaseForCallbacks: async () => undefined,
+    };
+    const { svc, web, tunnel, starts } = service({ cloudflared: true, sharedTunnel });
+    // First starts a standalone quick tunnel.
+    await web.invoke('callbackUrl', ['pair'], ctx);
+    expect(starts()).toBe(1);
+    expect(tunnel.url).toBeDefined();
+    expect(svc.port).not.toBeNull();
+
+    // Companion quick tunnel comes up: refresh() drops the standalone quick tunnel and local server.
+    state = { mode: 'companion', kind: 'quick', url: 'https://comp-quick.trycloudflare.com' };
+    await svc.refresh();
+    expect(tunnel.url).toBeUndefined();
+    expect(svc.port).toBeNull();
+    expect(await svc.status()).toMatchObject({ source: 'cloudflared', baseUrl: 'https://comp-quick.trycloudflare.com' });
+    expect(await web.invoke('callbackUrl', ['pair'], ctx)).toMatch(/^https:\/\/comp-quick\.trycloudflare\.com\/cb\//);
+    expect(starts()).toBe(1);
+  });
+
+  it('starts CallbackServer and acquires/releases callback-port mode for a logged-in tunnel when companion is off', async () => {
+    const acquiredPorts: Array<number | null> = [];
+    let releases = 0;
+    const state: SharedTunnelState = { mode: 'callback-port', kind: 'named', url: 'https://rp-abcdefghijkl.example.com' };
+    const sharedTunnel: SharedTunnel = {
+      callbackTunnel: async () => state,
+      acquireForCallbacks: async (port) => {
+        acquiredPorts.push(port);
+        return { url: state.url!, kind: 'named' };
+      },
+      releaseForCallbacks: async () => {
+        releases += 1;
+      },
+    };
+    const { svc, web, starts } = service({ cloudflared: true, sharedTunnel });
+    // Before any callback exists, status reports the configured named tunnel without starting CallbackServer.
+    expect(await svc.status()).toMatchObject({ source: 'cloudflare', baseUrl: 'https://rp-abcdefghijkl.example.com', port: null });
+
+    const url = (await web.invoke('callbackUrl', ['hook'], ctx)) as string;
+    expect(url).toMatch(/^https:\/\/rp-abcdefghijkl\.example\.com\/cb\//);
+    expect(starts()).toBe(0);
+    expect(svc.port).not.toBeNull();
+    expect(acquiredPorts).toEqual([svc.port]);
+
+    // Revoking the last callback stops the local server and releases the shared tunnel.
+    await svc.revoke(LUNA, 'hook');
+    expect(svc.port).toBeNull();
+    expect(releases).toBe(1);
+  });
+
+  it('restore() starts CallbackServer and acquires callback-port when callbacks are stored', async () => {
+    const store = new CallbackStore({ file });
+    await store.put(LUNA, 'persisted', {});
+    const acquired: Array<{ port: number | null; wait?: boolean }> = [];
+    const svc = new WebCallbacks({
+      store,
+      settings: async () => ({ callbackBaseUrl: '', callbackPort: 0 }),
+      emit: () => undefined,
+      confirm: async () => true,
+      cloudflaredAvailable: () => true,
+      sharedTunnel: {
+        callbackTunnel: async () => ({ mode: 'callback-port', kind: 'named', url: 'https://rp-abcdefghijkl.example.com' }),
+        acquireForCallbacks: async (port, opts) => {
+          acquired.push({ port, ...(opts?.wait !== undefined ? { wait: opts.wait } : {}) });
+          return { url: 'https://rp-abcdefghijkl.example.com', kind: 'named' };
+        },
+        releaseForCallbacks: async () => undefined,
+      },
+    });
+    cleanups.push(() => svc.dispose());
+    await svc.restore();
+    expect(svc.port).not.toBeNull();
+    expect(acquired).toEqual([{ port: svc.port, wait: false }]);
   });
 });

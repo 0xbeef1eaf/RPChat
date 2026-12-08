@@ -4,9 +4,11 @@
  *
  * - A separate HTTP server on 127.0.0.1 (`settings.web.callbackPort`) that serves only
  *   `/cb/<token>[/<path>]`. It is not the loopback server (loopback.ts), whose asset and bridge
- *   routes must never be reachable from the internet.
- * - The public base URL is the user's own tunnel (`settings.web.callbackBaseUrl`) or, without one,
- *   a Cloudflare quick tunnel started on demand when `cloudflared` is installed.
+ *   routes must never be reachable from the internet. When the companion's Cloudflare tunnel is
+ *   running, `CompanionGateway` forwards `/cb/<token>` requests straight into this handler.
+ * - The public base URL, in order: the user's own tunnel (`settings.web.callbackBaseUrl`), the
+ *   app's Cloudflare tunnel from Settings → Companion (named tunnel or companion quick tunnel), or
+ *   a standalone Cloudflare quick tunnel started on demand when `cloudflared` is installed.
  *
  * Each token is 192 random bits, tied to (characterRef, id), persisted in userData and revocable. A
  * request to it becomes a `web-callback` host event scoped to that character.
@@ -373,6 +375,26 @@ export class CallbackServer {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 
+  /**
+   * Handle a `/cb/<token>[/<path>]` request arriving on another HTTP server (the companion
+   * gateway, when its Cloudflare tunnel carries callbacks too). Returns true when the path is
+   * under `/cb/` and this server took the response; false otherwise.
+   */
+  handleRequest(req: http.IncomingMessage, res: http.ServerResponse): boolean {
+    let pathname: string;
+    try {
+      pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+    } catch {
+      return false;
+    }
+    if (!pathname.startsWith('/cb/')) return false;
+    void this.handle(req, res).catch((err: unknown) => {
+      this.o.logger?.warn('[web-callbacks] request failed', err);
+      if (!res.headersSent) send(res, 500, 'error\n');
+    });
+    return true;
+  }
+
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const m = /^\/cb\/([^/]+)(\/.*)?$/.exec(url.pathname);
@@ -573,6 +595,27 @@ export class QuickTunnel {
   }
 }
 
+/**
+ * How the app's Cloudflare tunnel (Settings → Companion) can carry `/cb/<token>` right now:
+ * - `companion`: the companion gateway is running behind the tunnel and forwards `/cb/*` here.
+ * - `callback-port`: the companion does not own the named tunnel, so it can forward straight to
+ *   `CallbackServer`'s port.
+ */
+export interface SharedTunnelState {
+  mode: 'companion' | 'callback-port';
+  kind: 'named' | 'quick';
+  /** The public https base URL (no trailing slash), or null while a companion quick tunnel is starting. */
+  url: string | null;
+  error?: string;
+}
+
+/** What `WebCallbacks` needs from `CompanionTunnel` to share the app's Cloudflare tunnel. */
+export interface SharedTunnel {
+  callbackTunnel(): Promise<SharedTunnelState | null>;
+  acquireForCallbacks(port: number | null, opts?: { wait?: boolean }): Promise<{ url: string; kind: 'named' | 'quick' } | null>;
+  releaseForCallbacks(): Promise<void>;
+}
+
 export interface WebCallbacksDeps {
   store: CallbackStore;
   settings(): Promise<{ callbackBaseUrl: string; callbackPort: number }>;
@@ -581,6 +624,8 @@ export interface WebCallbacksDeps {
   /** Ask the user once per character before a first public URL. */
   confirm(owner: string, context: ActionContext): Promise<boolean>;
   cloudflaredAvailable(): boolean;
+  /** The app's Cloudflare tunnel (Settings → Companion), shared with callbacks when configured/running. */
+  sharedTunnel?: SharedTunnel;
   tunnel?: Pick<QuickTunnel, 'start' | 'stop' | 'url'>;
   /** The cloudflared binary at each start (the app's own copy first); `cloudflared` on PATH without it. */
   cloudflaredCommand?: () => string | undefined;
@@ -590,7 +635,7 @@ export interface WebCallbacksDeps {
 }
 
 const NO_TUNNEL_MESSAGE =
-  'No public URL is available. Either set a callback base URL under Settings → Integrations → Web access (your own Tailscale Funnel, ngrok or Cloudflare tunnel forwarding to the callback port shown there), or install cloudflared so the app can start a Cloudflare quick tunnel.';
+  'No public URL is available. Either set a callback base URL under Settings → Integrations → Web access (your own Tailscale Funnel, ngrok or Cloudflare tunnel forwarding to the callback port shown there), set up a Cloudflare tunnel under Settings → Companion, or install cloudflared so the app can start a Cloudflare quick tunnel.';
 
 function idArg(v: unknown): string {
   if (typeof v !== 'string' || !WEB_CALLBACK_ID_PATTERN.test(v)) throw new RpError('INVALID_ARGUMENT', 'id must match [a-zA-Z0-9_.-]{1,64}');
@@ -640,6 +685,14 @@ export class WebCallbacks {
   }
 
   /**
+   * Handle a `/cb/<token>[/<path>]` request arriving on the companion gateway's HTTP server (when
+   * the companion's Cloudflare tunnel carries callbacks too).
+   */
+  handleRequest(req: http.IncomingMessage, res: http.ServerResponse): boolean {
+    return this.server.handleRequest(req, res);
+  }
+
+  /**
    * Keep the server listening for the companion gateway (its endpoint is `<base>/companion`
    * through this tunnel), or let it stop again once no callback needs it.
    */
@@ -653,10 +706,59 @@ export class WebCallbacks {
     return this.server.port;
   }
 
-  /** At app start: listen again when callbacks are stored, so a configured base URL keeps working. */
+  /** At app start: restore listening / shared tunnel when callbacks are stored, so stable URLs keep working. */
   async restore(): Promise<void> {
-    if ((await this.deps.store.all()).length === 0) return;
-    await this.ensureServer().catch((err: unknown) => this.deps.logger?.warn('[web-callbacks] the callback server could not start', err));
+    await this.refresh();
+  }
+
+  /** Reconcile the local server and tunnels with current settings, stored callbacks and the companion tunnel. */
+  async refresh(): Promise<void> {
+    const { callbackBaseUrl } = await this.deps.settings();
+    const hasCallbacks = (await this.deps.store.all()).length > 0;
+
+    if (callbackBaseUrl.trim()) {
+      this.tunnel.stop();
+      await this.deps.sharedTunnel?.releaseForCallbacks();
+      if (hasCallbacks || this.held) {
+        await this.ensureServer().catch((err: unknown) => this.deps.logger?.warn('[web-callbacks] the callback server could not start', err));
+      } else {
+        await this.server.close();
+      }
+      return;
+    }
+
+    const shared = (await this.deps.sharedTunnel?.callbackTunnel()) ?? null;
+    if (shared?.mode === 'companion') {
+      this.tunnel.stop();
+      await this.deps.sharedTunnel?.releaseForCallbacks();
+      this.lastError = undefined;
+      if (!this.held) await this.server.close();
+      return;
+    }
+
+    if (shared?.mode === 'callback-port') {
+      this.tunnel.stop();
+      if (hasCallbacks) {
+        try {
+          const port = await this.ensureServer();
+          await this.deps.sharedTunnel?.acquireForCallbacks(port, { wait: false });
+        } catch (err) {
+          this.deps.logger?.warn('[web-callbacks] the callback server could not start', err);
+        }
+      } else {
+        await this.deps.sharedTunnel?.releaseForCallbacks();
+        if (!this.held) await this.server.close();
+      }
+      return;
+    }
+
+    await this.deps.sharedTunnel?.releaseForCallbacks();
+    if (hasCallbacks || this.held) {
+      await this.ensureServer().catch((err: unknown) => this.deps.logger?.warn('[web-callbacks] the callback server could not start', err));
+    } else {
+      this.tunnel.stop();
+      await this.server.close();
+    }
   }
 
   async invoke(method: string, args: Json[], owner: string, context: ActionContext): Promise<Json | void> {
@@ -674,13 +776,13 @@ export class WebCallbacks {
 
   async callbackUrl(owner: string, id: string, opts: { rotate: boolean; reply?: CallbackReply | null }, context: ActionContext): Promise<string> {
     const { callbackBaseUrl } = await this.deps.settings();
-    if (!callbackBaseUrl.trim() && !this.deps.cloudflaredAvailable()) throw new RpError('CAPABILITY_FAILED', NO_TUNNEL_MESSAGE);
+    const shared = callbackBaseUrl.trim() ? null : ((await this.deps.sharedTunnel?.callbackTunnel()) ?? null);
+    if (!callbackBaseUrl.trim() && !shared && !this.deps.cloudflaredAvailable()) throw new RpError('CAPABILITY_FAILED', NO_TUNNEL_MESSAGE);
     if (!(await this.deps.store.approved(owner))) {
       if (!(await this.deps.confirm(owner, context))) throw new RpError('PERMISSION_DENIED', 'The user did not allow a public callback URL for this character');
       await this.deps.store.setApproved(owner, true);
     }
-    const port = await this.ensureServer();
-    const base = await this.publicBase(port, true);
+    const base = await this.acquirePublicBase();
     if (!base) throw new RpError('CAPABILITY_FAILED', NO_TUNNEL_MESSAGE);
     const stored = await this.deps.store.put(owner, id, opts);
     if (opts.rotate) this.server.limiter.forget(stored.token);
@@ -703,7 +805,7 @@ export class WebCallbacks {
   }
 
   async list(owner: string): Promise<Array<Omit<WebCallbackInfo, 'characterRef'>>> {
-    const base = await this.publicBase(this.server.port, false);
+    const { base } = await this.currentBase();
     return (await this.deps.store.all())
       .filter((e) => e.owner === owner)
       .map((e) => ({
@@ -717,8 +819,7 @@ export class WebCallbacks {
 
   async status(): Promise<WebCallbackStatus> {
     const settings = await this.deps.settings();
-    const base = await this.publicBase(this.server.port, false);
-    const source = settings.callbackBaseUrl.trim() ? 'settings' : this.tunnel.url ? 'cloudflared' : 'none';
+    const { base, source, error } = await this.currentBase();
     const callbacks = (await this.deps.store.all()).map((e) => ({
       characterRef: e.owner,
       id: e.id,
@@ -727,13 +828,14 @@ export class WebCallbacks {
       ...(e.callback.lastCalledAt ? { lastCalledAt: e.callback.lastCalledAt } : {}),
       calls: e.callback.calls,
     }));
+    const err = this.lastError ?? error;
     return {
       port: this.server.port,
       configuredPort: settings.callbackPort,
       source,
       baseUrl: base,
       cloudflaredAvailable: this.deps.cloudflaredAvailable(),
-      ...(this.lastError ? { error: this.lastError } : {}),
+      ...(err ? { error: err } : {}),
       callbacks,
     };
   }
@@ -753,6 +855,7 @@ export class WebCallbacks {
 
   async dispose(): Promise<void> {
     this.tunnel.stop();
+    await this.deps.sharedTunnel?.releaseForCallbacks();
     await this.server.close();
     await this.deps.store.flush();
   }
@@ -783,20 +886,63 @@ export class WebCallbacks {
     }
   }
 
-  /** The public base URL: the user's, else the quick tunnel's (started only when `start`). */
-  private async publicBase(port: number | null, start: boolean): Promise<string | null> {
+  /** Read the current public base URL without starting a server or tunnel. */
+  private async currentBase(): Promise<{ base: string | null; source: WebCallbackStatus['source']; error?: string }> {
     const { callbackBaseUrl } = await this.deps.settings();
     if (callbackBaseUrl.trim()) {
       const parsed = normaliseBaseUrl(callbackBaseUrl);
       if ('error' in parsed) {
-        if (start) throw new RpError('CAPABILITY_FAILED', `${parsed.error} (Settings → Integrations → Web access)`);
         this.lastError = parsed.error;
-        return null;
+        return { base: null, source: 'settings' };
       }
+      return { base: parsed.url, source: 'settings' };
+    }
+    const shared = (await this.deps.sharedTunnel?.callbackTunnel()) ?? null;
+    if (shared) {
+      const source: WebCallbackStatus['source'] = shared.kind === 'named' ? 'cloudflare' : shared.url ? 'cloudflared' : 'none';
+      return { base: shared.url, source, ...(shared.error ? { error: shared.error } : {}) };
+    }
+    if (this.tunnel.url) return { base: this.tunnel.url, source: 'cloudflared' };
+    return { base: null, source: 'none' };
+  }
+
+  /** Make sure a server and public base URL are up for `callbackUrl()`. */
+  private async acquirePublicBase(): Promise<string | null> {
+    const { callbackBaseUrl } = await this.deps.settings();
+    if (callbackBaseUrl.trim()) {
+      const parsed = normaliseBaseUrl(callbackBaseUrl);
+      if ('error' in parsed) throw new RpError('CAPABILITY_FAILED', `${parsed.error} (Settings → Integrations → Web access)`);
+      this.tunnel.stop();
+      await this.deps.sharedTunnel?.releaseForCallbacks();
+      await this.ensureServer();
       return parsed.url;
     }
+    const shared = (await this.deps.sharedTunnel?.callbackTunnel()) ?? null;
+    if (shared) {
+      this.tunnel.stop();
+      try {
+        if (shared.mode === 'companion') {
+          const got = await this.deps.sharedTunnel!.acquireForCallbacks(null, { wait: true });
+          if (got) {
+            this.lastError = undefined;
+            return got.url;
+          }
+        } else {
+          const port = await this.ensureServer();
+          const got = await this.deps.sharedTunnel!.acquireForCallbacks(port, { wait: true });
+          if (got) {
+            this.lastError = undefined;
+            return got.url;
+          }
+        }
+      } catch (err) {
+        this.lastError = (err as Error).message;
+        throw err instanceof RpError ? err : new RpError('CAPABILITY_FAILED', this.lastError);
+      }
+    }
+    const port = await this.ensureServer();
     if (this.tunnel.url) return this.tunnel.url;
-    if (!start || port === null || !this.deps.cloudflaredAvailable()) return null;
+    if (!this.deps.cloudflaredAvailable()) return null;
     try {
       return await this.tunnel.start(port);
     } catch (err) {
@@ -809,6 +955,7 @@ export class WebCallbacks {
   private async stopWhenIdle(): Promise<void> {
     if (this.held || (await this.deps.store.all()).length > 0) return;
     this.tunnel.stop();
+    await this.deps.sharedTunnel?.releaseForCallbacks();
     await this.server.close();
   }
 }

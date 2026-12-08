@@ -48,10 +48,10 @@ interface WebApi {
    * (or to a path below it) arrives as the 'web-callback' event { id, method, path, query, headers, body },
    * for you alone; subscribe with sdk.events.on("web-callback", ..., { filter: { id } }). The caller gets
    * 200 with a short fixed body (or your reply). Bodies over 64 KiB get 413; more than 30 requests a minute get 429.
-   * The first URL for a character asks the user. The URL comes from the user's own tunnel (Settings) or a
-   * Cloudflare quick tunnel; a quick tunnel URL changes each time the app starts, so ask again after a
-   * restart and use it for callbacks that come soon (pairing), not ones months away. Throws CAPABILITY_FAILED
-   * when neither is set up, PERMISSION_DENIED when the user says no.
+   * The first URL for a character asks the user. The URL comes from the user's own tunnel (Settings), the
+   * app's Cloudflare tunnel (Settings → Companion), or a Cloudflare quick tunnel; a quick tunnel URL changes
+   * each time the app starts, so ask again after a restart and use it for callbacks that come soon (pairing),
+   * not ones months away. Throws CAPABILITY_FAILED when none is set up, PERMISSION_DENIED when the user says no.
    * @param id Your name for it, [a-zA-Z0-9_.-]{1,64}. The same id gives the same URL (while the public base stays the same). At most 8 per character.
    * @param opts rotate: true makes a new token (the old URL stops working); reply: what callers get back,
    *   a string (text/plain) or { body, contentType: 'text/plain' | 'application/json' } up to 4096 characters; null clears it.

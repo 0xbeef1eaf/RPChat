@@ -1,9 +1,12 @@
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_COMPANION_SETTINGS, TUNNEL_LABEL_PATTERN, tunnelLabelFrom } from '@rp/shared';
 import type { CloudflaredInfo, CompanionSettings } from '@rp/shared';
 import type { CommandResult } from '../commands.js';
+import type { TunnelProcess } from '../capabilities/web-callbacks.js';
 import { CompanionTunnel, cloudflaredFailure, namedHostname, resolveConnection, type QuickLike } from './tunnel.js';
-import { TOKEN_NAME, TOKEN_OWNER } from './cloudflared.js';
+import { TOKEN_NAME, TOKEN_OWNER, type SpawnWithEnv } from './cloudflared.js';
 
 const silent = { info: () => undefined, warn: () => undefined };
 const ZONE = '0123456789abcdef0123456789abcdef';
@@ -41,6 +44,9 @@ interface RigOptions {
   dns?: Array<{ id: string; type: string; name: string; content: string }>;
   dnsList?: 'ok' | 403;
   logs?: string[];
+  command?: string | undefined;
+  spawn?: SpawnWithEnv;
+  quick?: QuickLike;
 }
 
 function rig(o: RigOptions = {}) {
@@ -80,7 +86,7 @@ function rig(o: RigOptions = {}) {
   let refreshes = 0;
   const t = new CompanionTunnel({
     secrets,
-    installer: { command: () => '/data/bin/cloudflared', info: async () => INFO, ensure: async () => '/data/bin/cloudflared' },
+    installer: { command: () => ('command' in o ? o.command : '/data/bin/cloudflared'), info: async () => INFO, ensure: async () => '/data/bin/cloudflared' },
     settings: async () => store.settings,
     saveSettings: async (patch) => {
       store.settings = { ...store.settings, ...patch };
@@ -91,11 +97,13 @@ function rig(o: RigOptions = {}) {
     fileExists: (f) => files.has(f),
     fetchImpl,
     randomBytes: o.random ?? ((len: number) => crypto.getRandomValues(new Uint8Array(len))),
-    spawn: () => {
-      throw new Error('no processes in this test');
-    },
+    spawn:
+      o.spawn ??
+      (() => {
+        throw new Error('no processes in this test');
+      }),
     timers: { set: () => 0, clear: () => undefined },
-    quick: { start: async () => 'https://a-b.trycloudflare.com', stop: () => undefined, url: undefined } as QuickLike,
+    quick: o.quick ?? ({ start: async () => 'https://a-b.trycloudflare.com', stop: () => undefined, url: undefined } as QuickLike),
     logger: o.logs ? { info: (m: string) => o.logs!.push(`info ${m}`), warn: (m: string) => o.logs!.push(`warn ${m}`) } : silent,
   });
   t.setRefresh(async () => {
@@ -289,5 +297,133 @@ describe('cloudflaredFailure', () => {
   it('keeps the error lines, drops timestamps', () => {
     expect(cloudflaredFailure({ code: 1, stdout: '', stderr: '2026-01-01T00:00:00Z INF hello\n2026-01-01T00:00:00Z ERR error parsing tunnel ID\n' })).toBe('cloudflared: error parsing tunnel ID');
     expect(cloudflaredFailure({ code: 3, stdout: '', stderr: '' })).toBe('cloudflared failed (exit 3)');
+  });
+});
+
+function fakeProc(): TunnelProcess & { emitter: EventEmitter; stderr: PassThrough; killed: string[] } {
+  const emitter = new EventEmitter();
+  const stderr = new PassThrough();
+  const killed: string[] = [];
+  return {
+    emitter,
+    stdout: new PassThrough(),
+    stderr,
+    killed,
+    on: (event: string, listener: (...a: never[]) => void) => emitter.on(event, listener),
+    kill: (signal?: NodeJS.Signals) => {
+      killed.push(signal ?? 'SIGTERM');
+      return true;
+    },
+  } as never;
+}
+
+describe('sharing the Cloudflare tunnel with web callbacks', () => {
+  const files = () => new Set<string>([`/home/u/.cloudflared/${TID}.json`]);
+
+  it('reuses the companion named tunnel (login or token) while the gateway is running', async () => {
+    const procs: Array<{ args: string[]; proc: ReturnType<typeof fakeProc> }> = [];
+    const r = rig({
+      files: files(),
+      settings: { cloudflareTunnelId: TID, cloudflareLabel: 'rp-abcdefghijkl', cloudflareZone: 'example.com' },
+      spawn: (_cmd, args) => {
+        const proc = fakeProc();
+        procs.push({ args, proc });
+        return proc;
+      },
+    });
+    const resolved = await r.t.resolve(r.store.settings);
+    await r.t.apply(resolved, 47841, r.store.settings);
+    expect(procs).toHaveLength(1);
+    expect(procs[0]!.args).toContain('http://127.0.0.1:47841');
+    expect(await r.t.callbackTunnel()).toEqual({ mode: 'companion', kind: 'named', url: 'https://rp-abcdefghijkl.example.com' });
+
+    const acquired = r.t.acquireForCallbacks(null);
+    procs[0]!.proc.stderr.write('2026-12-08T10:00:00Z INF Registered tunnel connection connIndex=0\n');
+    expect(await acquired).toEqual({ url: 'https://rp-abcdefghijkl.example.com', kind: 'named' });
+
+    // Token tunnel also shares with callbacks while companion is running.
+    await r.secrets.set(TOKEN_OWNER, TOKEN_NAME, TOKEN);
+    r.store.settings.cloudflareHostname = 'desk.example.com';
+    const tokenResolved = await r.t.resolve(r.store.settings);
+    await r.t.apply(tokenResolved, 47841, r.store.settings);
+    expect(await r.t.callbackTunnel()).toEqual({ mode: 'companion', kind: 'named', url: 'https://desk.example.com' });
+    // Companion off with a token tunnel: dashboard points at companion port, so callbacks cannot claim it.
+    await r.t.apply(null, null, r.store.settings);
+    expect(await r.t.callbackTunnel()).toBeNull();
+  });
+
+  it('reuses the companion quick tunnel when companion is in quick-tunnel mode', async () => {
+    let resolveStart!: (url: string) => void;
+    const quick: QuickLike = {
+      url: undefined,
+      start: () =>
+        new Promise<string>((resolve) => {
+          resolveStart = (u) => {
+            (quick as { url: string | undefined }).url = u;
+            resolve(u);
+          };
+        }),
+      stop() {
+        (quick as { url: string | undefined }).url = undefined;
+      },
+    };
+    const r = rig({ cert: null, settings: { connection: 'quick-tunnel' }, quick });
+    const resolved = await r.t.resolve(r.store.settings);
+    await r.t.apply(resolved, 47841, r.store.settings);
+    expect(await r.t.callbackTunnel()).toEqual({ mode: 'companion', kind: 'quick', url: null });
+
+    const acquired = r.t.acquireForCallbacks(null);
+    resolveStart('https://shared-quick.trycloudflare.com');
+    expect(await acquired).toEqual({ url: 'https://shared-quick.trycloudflare.com', kind: 'quick' });
+    expect(await r.t.callbackTunnel()).toEqual({ mode: 'companion', kind: 'quick', url: 'https://shared-quick.trycloudflare.com' });
+  });
+
+  it('points a logged-in named tunnel at the callback port when companion is off, and moves it smoothly when companion turns on/off', async () => {
+    const procs: Array<{ args: string[]; proc: ReturnType<typeof fakeProc> }> = [];
+    const r = rig({
+      files: files(),
+      settings: { enabled: false, cloudflareTunnelId: TID, cloudflareLabel: 'rp-abcdefghijkl', cloudflareZone: 'example.com' },
+      spawn: (_cmd, args) => {
+        const proc = fakeProc();
+        procs.push({ args, proc });
+        return proc;
+      },
+    });
+    expect(await r.t.callbackTunnel()).toEqual({ mode: 'callback-port', kind: 'named', url: 'https://rp-abcdefghijkl.example.com' });
+
+    const acquired = r.t.acquireForCallbacks(47831);
+    await new Promise((res) => setImmediate(res));
+    expect(procs).toHaveLength(1);
+    expect(procs[0]!.args).toContain('http://127.0.0.1:47831');
+    procs[0]!.proc.stderr.write('2026-12-08T10:00:00Z INF Registered tunnel connection connIndex=0\n');
+    expect(await acquired).toEqual({ url: 'https://rp-abcdefghijkl.example.com', kind: 'named' });
+
+    // Companion turns on: tunnel moves to companion's port; releasing callbacks leaves companion running.
+    r.store.settings.enabled = true;
+    const resolved = await r.t.resolve(r.store.settings);
+    await r.t.apply(resolved, 47841, r.store.settings);
+    expect(procs).toHaveLength(2);
+    expect(procs[0]!.proc.killed).toEqual(['SIGTERM']);
+    expect(procs[1]!.args).toContain('http://127.0.0.1:47841');
+    await r.t.releaseForCallbacks();
+    expect(procs[1]!.proc.killed).toEqual([]);
+
+    // Companion turns off while callbacks still need it: acquire moves back to 47831; release stops it.
+    r.store.settings.enabled = false;
+    await r.t.apply(null, null, r.store.settings);
+    expect(procs[1]!.proc.killed).toEqual(['SIGTERM']);
+    await r.t.acquireForCallbacks(47831, { wait: false });
+    expect(procs).toHaveLength(3);
+    expect(procs[2]!.args).toContain('http://127.0.0.1:47831');
+    await r.t.releaseForCallbacks();
+    expect(procs[2]!.proc.killed).toEqual(['SIGTERM']);
+  });
+
+  it('returns null when cloudflared is not installed or credentials are missing', async () => {
+    const noBin = rig({ command: undefined, files: files(), settings: { cloudflareTunnelId: TID, cloudflareLabel: 'rp-abcdefghijkl', cloudflareZone: 'example.com' } });
+    expect(await noBin.t.callbackTunnel()).toBeNull();
+
+    const noCreds = rig({ files: new Set(), settings: { cloudflareTunnelId: TID, cloudflareLabel: 'rp-abcdefghijkl', cloudflareZone: 'example.com' } });
+    expect(await noCreds.t.callbackTunnel()).toBeNull();
   });
 });

@@ -1300,3 +1300,44 @@ describe('phone events for other modules', () => {
     audio.dispose();
   });
 });
+
+describe('HTTP callback delegation', () => {
+  it('delegates /cb/* HTTP requests to onRequest while keeping the 404 banner for other paths', async () => {
+    const { CallbackStore, WebCallbacks } = await import('../capabilities/web-callbacks.js');
+    const events: HostEvent[] = [];
+    const r = await rig();
+    const callbacks = new WebCallbacks({
+      store: new CallbackStore({ file: path.join(r.dir, 'callbacks.json') }),
+      settings: async () => ({ callbackBaseUrl: '', callbackPort: 0 }),
+      emit: (e) => events.push(e),
+      confirm: async () => true,
+      cloudflaredAvailable: () => true,
+      sharedTunnel: {
+        callbackTunnel: async () => ({ mode: 'companion', kind: 'named', url: 'https://rp-abcdefghijkl.example.com' }),
+        acquireForCallbacks: async () => ({ url: 'https://rp-abcdefghijkl.example.com', kind: 'named' }),
+        releaseForCallbacks: async () => undefined,
+      },
+    });
+    const gw = new CompanionGateway({ ...r.deps, onRequest: (req, res) => callbacks.handleRequest(req, res) });
+    try {
+      await gw.refresh();
+      const url = await callbacks.callbackUrl('p/velvet', 'hook', { rotate: false }, { packId: 'p', characterId: 'velvet', sessionId: 's', packRoot: '/x', trigger: { kind: 'llm', actionId: 'a', messageId: 'm' } });
+      expect(url).toMatch(/^https:\/\/rp-abcdefghijkl\.example\.com\/cb\/[A-Za-z0-9_-]{32}$/);
+      expect(callbacks.port).toBeNull();
+
+      const cbPath = new URL(url).pathname;
+      const ok = await fetch(`http://127.0.0.1:${gw.listeningPort}${cbPath}/ping?from=test`, { method: 'POST', body: 'hi' });
+      expect(ok.status).toBe(200);
+      expect(await ok.text()).toBe('ok\n');
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ name: 'web-callback', data: { characterRef: 'p/velvet', id: 'hook', method: 'POST', path: '/ping', query: { from: 'test' }, body: 'hi' } });
+
+      const other = await fetch(`http://127.0.0.1:${gw.listeningPort}/`);
+      expect(other.status).toBe(404);
+      expect(await other.text()).toBe('rpchat companion: connect with the phone app\n');
+    } finally {
+      await gw.dispose();
+      await callbacks.dispose();
+    }
+  });
+});
