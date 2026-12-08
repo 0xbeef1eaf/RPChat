@@ -1,4 +1,5 @@
 /** Settings → Companion: what the gateway reports to the app (docs/spec/companion.md). */
+import type { CompanionDeviceGuard } from './companion-policy.js';
 
 /** One paired phone, as Settings lists it. */
 export interface CompanionDeviceInfo {
@@ -15,6 +16,8 @@ export interface CompanionDeviceInfo {
   battery?: { level: number; charging: boolean };
   /** The push service its token is for, when it sent one (it can be woken while offline). */
   push?: 'apns' | 'fcm';
+  /** What the policy's `companion` block engaged on it, from its last `policy.apply` answer. */
+  guard?: CompanionDeviceGuard;
 }
 
 export interface CompanionStatus {

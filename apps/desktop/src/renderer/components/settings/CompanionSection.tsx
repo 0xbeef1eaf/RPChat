@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { COMPANION_CONNECTIONS, DEFAULT_COMPANION_SETTINGS, tunnelLabelFrom, type AppSettings, type CompanionActiveConnection, type CompanionConnection, type CompanionPairing, type CompanionPushInput, type CompanionStatus } from '@rp/shared';
+import { COMPANION_CONNECTIONS, DEFAULT_COMPANION_SETTINGS, tunnelLabelFrom, type AppSettings, type CompanionActiveConnection, type CompanionConnection, type CompanionDeviceGuard, type CompanionPairing, type CompanionPushInput, type CompanionStatus } from '@rp/shared';
 import { api, errorMessage } from '../../api';
 import { formatRelative } from '../../lib/format';
 import { toast } from '../../store/actions';
@@ -419,6 +419,11 @@ export function CompanionSection({ settings, onPatch }: CompanionSectionProps) {
                     {d.online ? 'online' : <span className="muted">offline</span>}
                     {d.battery ? ` · ${Math.round(d.battery.level * 100)}%${d.battery.charging ? ' charging' : ''}` : ''}
                     {d.push ? ` · push (${d.push === 'apns' ? 'APNs' : 'FCM'})` : ''}
+                    {d.guard ? (
+                      <div className={d.guard.problems?.length ? 'callout-danger small' : 'muted small'} title={(d.guard.problems ?? []).join('\n')}>
+                        {companionGuardLine(d.guard)}
+                      </div>
+                    ) : null}
                   </td>
                   <td>
                     <button type="button" className="btn btn-sm btn-danger" onClick={() => void revoke(d.id, d.name)}>
@@ -544,4 +549,18 @@ function PushCard({ status, onStatus }: { status: CompanionStatus | null; onStat
       </div>
     </div>
   );
+}
+
+/** Pure: Settings → Companion's line about what the policy engaged on one phone. */
+export function companionGuardLine(g: CompanionDeviceGuard): string {
+  const owner =
+    g.deviceOwner === 'owner'
+      ? [g.uninstallBlocked ? 'no uninstall' : '', g.forceStopBlocked ? 'no force stop' : '', g.permissionsLocked ? `${g.permissionsLocked} permission${g.permissionsLocked === 1 ? '' : 's'} locked` : '', g.safeBootBlocked ? 'no safe mode' : '', g.factoryResetBlocked ? 'no factory reset' : '', g.debuggingBlocked ? 'no USB debugging' : '']
+          .filter(Boolean)
+          .join(', ') || 'device owner, nothing blocked'
+      : g.deviceOwner === 'none'
+        ? 'not the device owner'
+        : 'no device-owner support';
+  const problems = g.problems?.length ? ` — ${g.problems.length} problem${g.problems.length === 1 ? '' : 's'} (hover)` : '';
+  return `Policy ${g.applied ? 'applied' : 'not applied'} · ${owner}${problems}`;
 }

@@ -4,7 +4,7 @@
  * with no policy at all — these hold the two sides to the same rules.
  */
 import type { AppSettings, PolicyFile } from '@rp/shared';
-import { UNLIMITED } from '@rp/shared';
+import { COMPANION_POLICY_SETTINGS, UNLIMITED } from '@rp/shared';
 import { defaultSettings } from '@rp/core';
 import { describe, expect, it } from 'vitest';
 import { POLICY_SETTINGS, packSourceProblem, policyDraftFrom, policyDraftProblems, policyDraftToFile, policyEffects, policyUrlProblem } from '../../renderer/lib/policy';
@@ -56,6 +56,9 @@ function drafts(): Array<[string, PolicyDraft]> {
     refreshMinutes: 60,
   };
   strict.lock = { enabled: true, digits: 8, period: 60, selfHeal: true, immutable: true, refuseManualStop: true, denyEscapes: true };
+  strict.companion = { ...strict.companion, allowUnpair: false, allowCharacterOverrides: false, deviceOwner: true };
+  for (const spec of COMPANION_POLICY_SETTINGS) strict.companion.pinned[spec.key] = true;
+  strict.companion.owner = { blockUninstall: true, blockForceStop: true, lockPermissions: true, blockSafeBoot: true, blockFactoryReset: true, blockDebugging: true };
 
   const partial = policyDraftFrom(POLICY_TEMPLATE);
   for (const [i, spec] of POLICY_SETTINGS.entries()) partial.forced[spec.path] = i % 2 === 0;
@@ -92,6 +95,23 @@ describe('the policy form', () => {
   it.each(drafts())('builds a file that survives JSON, as it is sent: %s', (_what, draft) => {
     const file = policyDraftToFile(draft);
     expect(parsePolicy(JSON.parse(JSON.stringify(file)))).toEqual(parsePolicy(file));
+  });
+
+  it('writes the phones block only when it holds something, and reads it back the same', () => {
+    expect(policyDraftToFile(policyDraftFrom({ version: 1 })).companion).toBeUndefined();
+    const draft = policyDraftFrom({ version: 1 });
+    draft.companion.pinned.phoneToys = true;
+    draft.companion.values.phoneToys = false;
+    draft.companion.pinned.lockMaxMs = true;
+    draft.companion.values.lockMaxMs = 86_400_000;
+    draft.companion.deviceOwner = true;
+    const file = policyDraftToFile(draft);
+    expect(file.companion).toEqual({ settings: { phoneToys: false, lockMaxMs: 86_400_000 }, deviceOwner: { blockUninstall: true, blockForceStop: true, lockPermissions: true, blockSafeBoot: false, blockFactoryReset: false, blockDebugging: false } });
+    expect(policyDraftFrom(parsePolicy(file)).companion).toEqual(draft.companion);
+    expect(policyEffects(draft).map((e) => e.text)).toContain('phones: 2 phone settings pinned, Android device-owner hardening');
+    draft.companion.values.lockMaxMs = 1000;
+    expect(policyDraftProblems(draft)).toEqual([expect.stringContaining('Lock hard limit')]);
+    expect(() => parsePolicy(policyDraftToFile(draft))).toThrow(/lockMaxMs/);
   });
 
   it('reports every key it switched on as managed, and no others', () => {

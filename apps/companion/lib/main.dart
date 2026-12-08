@@ -17,6 +17,7 @@ import 'src/sensors/phone_sensors.dart';
 import 'src/sensors/sensor_bridge.dart';
 import 'src/sensors/speed_source.dart';
 import 'src/store/secure_secret_store.dart';
+import 'src/device/device_owner.dart';
 import 'src/store/store.dart';
 import 'src/ui/app.dart';
 
@@ -46,6 +47,8 @@ Future<void> main() async {
     phoneCalendar: Platform.isIOS ? const NoPhoneCalendar() : PlatformPhoneCalendar(),
     mediaDir: Directory('${support.path}/media'),
     voiceRecorder: PluginVoiceRecorder(),
+    // Android's device-owner powers for the policy's `deviceOwner` switches (GuardChannel.kt).
+    deviceOwner: Platform.isIOS ? const NoDeviceOwner() : const PlatformDeviceOwner(),
   );
   runApp(CompanionApp(core: core));
   await core.init();

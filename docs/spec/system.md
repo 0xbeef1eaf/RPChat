@@ -635,6 +635,18 @@ field), and present in both shipped templates.
 
 `GuardPolicy` in `@rp/shared/system.ts`; validated identically by `parseGuard` (app) and `validate_guard` (daemon). `mode` `off` (default) \| `audit` \| `enforce`; `protectApp`, `protectAppData`, `wallpaper` booleans (default true); `compositorIpc` `allow` \| `shell-only` (default) \| `deny`; `ipcGuard` `auto` \| `off` (default), `ipcAllowCompositor` boolean (default false) and `ipcAllowSockets` (absolute, `~/…` or `@{HOME}/…`) — the BPF LSM IPC guard, see the *IPC guard* bullet above; `noctaliaPluginSources` `allow` \| `deny` (default) — `allow` drops `~/.local/state/noctalia/plugins/sources/**` from the noctalia rows' protected files (the rest of `plugins/` is written as explicit globs that skip `sources/`, since AppArmor has no glob exception) so noctalia's `git` catalogue refresh works, at the cost that a session process can plant a plugin update auto-update installs; disclosed in `residual`; `shell` `auto` (default) \| `noctalia` \| `quickshell` \| `hyprpaper` \| `swww` \| `none`; `loginHelpers` (non-empty, absolute), `extraDenyPaths`/`extraDenySockets` (absolute, `~/…` or `@{HOME}/…`), `allowBinaries` (absolute) — no whitespace or quotes anywhere (they become AppArmor rules). A `mode` other than `off` without `app.users` is invalid; the listed users are the ones confined. Not a settings key; reported as `SystemIntegrationStatus.guard`.
 
+### Policy `companion` block
+
+`CompanionPolicy` in `@rp/shared/companion-policy.ts`; validated identically by `parseCompanion`
+(app) and `validate_companion` (daemon), unknown keys refused on both sides. `settings` maps a key
+of `COMPANION_POLICY_SETTINGS` to a boolean, or a number inside that key's range (the `ceiling`
+keys are maxima, not pins); `allowUnpair`, `allowCharacterOverrides` booleans (default true);
+`deviceOwner` an object of the six booleans in `COMPANION_DEVICE_OWNER_KEYS` (defaults
+`DEFAULT_COMPANION_DEVICE_OWNER`). The daemon only stores it. The app sends it to every connected
+phone with the `policy` ability (`policy-sync.ts`) and shows each phone's answer as
+`CompanionDeviceInfo.guard`; `allowUnpair: false` also refuses `companion:revoke`. Not a settings
+key, so not in `managed`. See docs/system-integration.md "Companion guard".
+
 ### Policy `dev` block
 
 `DevPolicy` in `@rp/shared/system.ts`, accepted by `parsePolicy` (both keys boolean, unknown keys

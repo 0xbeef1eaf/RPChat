@@ -367,7 +367,13 @@ Built (Android); see "What M2 built: location".
 - **Panic hide** clears everything visible (notifications, wallpaper back to the saved one, overlays
   off) and shows the neutral screen.
 - **Caps on the phone.** Toy, volume and vibration caps are enforced by the phone itself, so a
-  compromised desktop still cannot exceed them.
+  compromised desktop still cannot exceed them. The system policy's `companion` block can only
+  lower them (they are ceilings there, not pins).
+- **The system policy.** The policy file's `companion` block reaches the phone through its
+  always-offered `policy` ability (`policy.apply { policy, managedBy }`): pinned settings, no
+  unpairing, locked per-character switches and, where the app is Android's device owner, no
+  uninstall, force stop or permission revocation. Details in
+  [system-integration.md → Companion guard](../system-integration.md#companion-guard).
 
 ## 7. To-do and calendar (request 37, and 30 extended)
 

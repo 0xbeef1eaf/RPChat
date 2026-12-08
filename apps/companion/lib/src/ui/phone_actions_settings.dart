@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../abilities/vibrate.dart';
 import '../core/companion.dart';
+import 'common.dart';
 
 class PhoneActionsSettings extends StatelessWidget {
   const PhoneActionsSettings({super.key, required this.core});
@@ -34,7 +35,7 @@ class PhoneActionsSettings extends StatelessWidget {
         title: const Text('Vibration patterns'),
         subtitle: Text(caps.hasVibrator ? 'Short patterns on the phone\'s vibrator.' : 'This phone has no vibrator.'),
         value: s.phoneVibrate,
-        onChanged: caps.hasVibrator ? (on) => core.setPhoneAbilities(vibrate: on) : null,
+        onChanged: caps.hasVibrator ? unlessPinned(core, 'phoneVibrate', (on) => core.setPhoneAbilities(vibrate: on)) : null,
       ),
       if (s.phoneVibrate)
         ListTile(
@@ -44,7 +45,7 @@ class PhoneActionsSettings extends StatelessWidget {
           trailing: DropdownButton<int>(
             value: vibrateCapChoices.contains(s.vibrateMaxMs) ? s.vibrateMaxMs : 60000,
             items: [for (final ms in vibrateCapChoices) DropdownMenuItem(value: ms, child: Text('${ms ~/ 1000} s'))],
-            onChanged: (ms) => core.setPhoneAbilities(vibrateMaxMs: ms),
+            onChanged: unlessPinned(core, 'vibrateMaxMs', (ms) => core.setPhoneAbilities(vibrateMaxMs: ms)),
           ),
         ),
       SwitchListTile(
@@ -53,7 +54,7 @@ class PhoneActionsSettings extends StatelessWidget {
         title: const Text('Alarms'),
         subtitle: const Text('One-off alarms, up to a week ahead. They ring from this app.'),
         value: s.phoneAlarms,
-        onChanged: (on) => core.setPhoneAbilities(alarms: on),
+        onChanged: unlessPinned(core, 'phoneAlarms', (on) => core.setPhoneAbilities(alarms: on)),
       ),
       SwitchListTile(
         key: const Key('setting-focus'),
@@ -61,7 +62,7 @@ class PhoneActionsSettings extends StatelessWidget {
         title: const Text('Do Not Disturb'),
         subtitle: const Text('Turns on "priority only" for a while, then turns it back off.'),
         value: s.phoneFocus,
-        onChanged: (on) => core.setPhoneAbilities(focus: on),
+        onChanged: unlessPinned(core, 'phoneFocus', (on) => core.setPhoneAbilities(focus: on)),
       ),
       if (s.phoneFocus && !caps.policyAccess) needs('Allow Do Not Disturb access for Companion.', () => core.phone.openPolicySettings()),
       SwitchListTile(
@@ -70,7 +71,7 @@ class PhoneActionsSettings extends StatelessWidget {
         title: const Text('Wallpaper'),
         subtitle: const Text('Your wallpaper is saved first and put back on restore or Stop.'),
         value: s.phoneWallpaper,
-        onChanged: caps.wallpaper ? (on) => core.setPhoneAbilities(wallpaper: on) : null,
+        onChanged: caps.wallpaper ? unlessPinned(core, 'phoneWallpaper', (on) => core.setPhoneAbilities(wallpaper: on)) : null,
       ),
       if (s.phoneWallpaper)
         SwitchListTile(
@@ -79,7 +80,7 @@ class PhoneActionsSettings extends StatelessWidget {
           title: const Text('Lock screen too'),
           subtitle: const Text('Anyone near the phone sees the lock screen.'),
           value: s.wallpaperLockScreen,
-          onChanged: (on) => core.setPhoneAbilities(wallpaperLockScreen: on),
+          onChanged: unlessPinned(core, 'wallpaperLockScreen', (on) => core.setPhoneAbilities(wallpaperLockScreen: on)),
         ),
       SwitchListTile(
         key: const Key('setting-overlay'),
@@ -87,7 +88,7 @@ class PhoneActionsSettings extends StatelessWidget {
         title: const Text('Overlays'),
         subtitle: const Text('A picture or words over other apps for a few seconds. Never during a call.'),
         value: s.phoneOverlay,
-        onChanged: (on) => core.setPhoneAbilities(overlay: on),
+        onChanged: unlessPinned(core, 'phoneOverlay', (on) => core.setPhoneAbilities(overlay: on)),
       ),
       if (s.phoneOverlay && !caps.canDrawOverlays) needs('Allow "Display over other apps" for Companion.', () => core.phone.openOverlaySettings()),
     ]);

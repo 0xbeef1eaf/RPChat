@@ -54,7 +54,7 @@ import {
 } from '@rp/companion-protocol';
 import type { ByeReason, CalendarChange, EventFrame, Frame, HelloFrame, KeyPair, OutgoingFrame, PresenceFrame, ResultFrame, SyncRequestFrame, Transport, Character, Battery, DrivingSource } from '@rp/companion-protocol';
 import { RpError } from '@rp/shared';
-import type { ChatEvent, ChatMessage, CompanionActiveConnection, CompanionDeviceInfo, CompanionPairing, CompanionPushInput, CompanionPushStatus, CompanionSettings, CompanionStatus, CompanionTunnelStatus, HostEvent, Json, MessageVia, PresenceDevice, Session } from '@rp/shared';
+import type { ChatEvent, ChatMessage, CompanionActiveConnection, CompanionDeviceGuard, CompanionDeviceInfo, CompanionPairing, CompanionPushInput, CompanionPushStatus, CompanionSettings, CompanionStatus, CompanionTunnelStatus, HostEvent, Json, MessageVia, PresenceDevice, Session } from '@rp/shared';
 import { ChangeJournal, DeviceRegistry, DeviceStateStore, type PairedDevice } from './store.js';
 import { COMPANION_KIND } from '../reply-route.js';
 import { decodeCursor, encodeCursor, isVisibleMessage, syncPage, wireMessage, wireSession } from './sync.js';
@@ -351,6 +351,8 @@ export class CompanionGateway {
   /** One outbox per device, shared by its successive connections. */
   private readonly outboxes = new Map<string, Outbox>();
   private readonly presence = new Map<string, DevicePresence>();
+  /** What each phone said the policy's `companion` block engaged (`policy-sync.ts`). */
+  private readonly guards = new Map<string, CompanionDeviceGuard>();
   /** When each device's connection ended (ms), for the routing grace. */
   private readonly droppedAt = new Map<string, number>();
   private readonly calls = new Map<string, PendingCall>();
@@ -619,6 +621,7 @@ export class CompanionGateway {
     this.live.get(id)?.bye('revoked', CLOSE_CODES.revoked);
     this.outboxes.delete(id);
     this.presence.delete(id);
+    this.guards.delete(id);
     this.states.remove(id);
     this.deps.push?.reset(id);
     void this.media.uploads.forget(id);
@@ -674,7 +677,15 @@ export class CompanionGateway {
       online: this.live.has(d.id),
       ...(p?.battery ? { battery: { ...p.battery } } : {}),
       ...(d.push ? { push: d.push.kind } : {}),
+      ...(this.guards.has(d.id) ? { guard: { ...this.guards.get(d.id)! } } : {}),
     };
+  }
+
+  /** A phone answered `policy.apply`: keep what it engaged for Settings → Companion. */
+  setGuard(deviceId: string, guard: CompanionDeviceGuard): void {
+    if (!this.registry.list().some((d) => d.id === deviceId)) return;
+    this.guards.set(deviceId, guard);
+    this.changed();
   }
 
   /** `presence.devices`, seen from one session (its chat open on the phone or not). */

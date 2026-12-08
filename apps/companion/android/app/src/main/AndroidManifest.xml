@@ -116,6 +116,20 @@
         <receiver android:name=".ActivityTransitionReceiver" android:exported="false" />
         <receiver android:name=".AlarmReceiver" android:exported="false" />
 
+        <!-- The policy's device-owner switches (GuardChannel.kt). Inert until the app is made
+             device owner by hand: adb shell dpm set-device-owner app.rpchat.companion/.CompanionAdminReceiver -->
+        <receiver
+            android:name=".CompanionAdminReceiver"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
