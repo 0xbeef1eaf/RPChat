@@ -36,7 +36,7 @@ describe('safe-stop', () => {
     const events: HostEvent[] = [];
     const warnings: string[] = [];
     await createSafeStop({
-      stopToys: async () => Promise.reject(new Error('intiface gone')),
+      stopToys: async () => Promise.reject(new Error('phone offline')),
       closeMedia: async () => undefined,
       hush,
       emit: (e) => events.push(e),

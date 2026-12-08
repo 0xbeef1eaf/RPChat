@@ -41,7 +41,7 @@ all mirroring `@rp/shared` (add them to the structural-identity test where they 
 | `crypto` | pack | `encrypt(path: string): void` (D); `decrypt(path: string): void` (D) — one of the user's own files, in place, under an app-managed AES-256-GCM key (`docs/spec/system.md` "`sdk.crypto` key storage"); paths outside the home directory or that look like a system/session file (`.service`, `.desktop`, `.conf`, ...) are refused before anything is touched |
 | `todo` | pack | `add({ id?, title, notes?, due?, steps?, proof?, locked?, discreetTitle?, snooze? }): { id, created }`; `update(id, patch): TodoItem`; `complete(id): { completed }`; `remove(id): { removed }`; `list({ open? }): TodoItem[]` — a per-character to-do list the host stores (`userData/todo/<pack>-<character>.json`, 200 open items max) and shows under the character, in the tray and on the phone; the user's actions raise `todo-done` / `todo-snoozed` / `todo-declined` / `todo-opened`; see docs/spec/companion.md §7.1 |
 | `phone` | pack | `health({ since, kinds?: ('steps' \| 'workouts')[], device? }): { since, steps?: { total, days: [{ date, steps }] }, workouts?: [{ type, start, end, durationMin, energyKcal?, distanceKm? }] }` (D) — Health Connect on the paired phone, off until the user switches it on in the app; `since` at most 30 days back; see "Phone companion" below |
-| `toys` | pack | `list(): ToyDevice[]`; `vibrate({ strength, durationMs, device? }): ToyPlayback & { strength }` (D); `pattern(steps: Array<{ strength, durationMs }>, { device?, repeat?: boolean \| number }): ToyPlayback & { steps, plays }` (D); `stop(device?): { stopped }`; `status(): { enabled, connected, serverName, maxStrength, maxDurationMs, devices, playing }` — Buttplug v3 client to the bundled engine or an external Intiface server (`settings.toys`), off until enabled; strengths lowered to `maxStrength`, each run cut at `maxDurationMs` (or a paired toy's own lower caps; `ToyDevice.caps` says what applies to each toy); patterns are played by the host; see §4b |
+| `toys` | pack | `list(): ToyDevice[]`; `vibrate({ strength, durationMs, device? }): ToyPlayback & { strength }` (D); `pattern(steps: Array<{ strength, durationMs }>, { device?, repeat?: boolean \| number }): ToyPlayback & { steps, plays }` (D); `stop(device?): { stopped }`; `status(): ToysStatusInfo` — Bluetooth toys paired with the phone companion app (`phone:<id>`); desktop caps (`settings.toys`) are sent with every command and combined with the phone's global and per-toy caps; patterns play on the phone; see §4b and docs/spec/companion.md |
 | `location` | pack | `current({ device?, round? }): { lat, lon, accuracyM, at }` (D; rounded on the phone, `round` 0..5 decimals, default 3 ≈ 100 m); `distanceFrom('home' \| 'here' \| fenceId, { device? }): number` (km to 0.1, worked out on the phone); `geofence.add({ id, center: 'home' \| 'here' \| { lat, lon }, radiusM, on, dwellMs?, expiresAt? }, { device? }): { fence, evicted }`; `geofence.remove(id, { device? }): { removed }`; `geofence.list({ device? }): LocationFence[]` — the companion's `location` ability (docs/spec/companion.md §6.3); `device` defaults to `"phone"`; radii under 150 m refused; ids scoped per character |
 | `phone` | pack | `vibrate(steps: Array<{ strength, durationMs }>, { repeat?, device? }): { durationMs, clamped, amplitude, device }` (D); `stopVibrate({ device? }): { stopped }`; `alarm({ at, label?, device? }): { id, at, device }` (D); `cancelAlarm(id, { device? }): { cancelled }`; `focus({ on, untilMs?, device? }): { on, until? }` (D); `flash({ asset? \| text?, durationMs?, opacity? }, { device? }): { durationMs, clamped, opacity }` (D) — the paired phone (companion app); `device` defaults to `"phone"`; see "Phone companion" below |
 | `phone` (capture) | pack | `capture({ kind?: 'photo' \| 'video', seconds?, facing?: 'front' \| 'back', overlay?, timeoutMs?, device? }): { asset: AssetRef; kind; takenAt; location?: { lat, lon, accuracyM? }; device; verified: true; durationMs? }` (D) — a trusted capture from the companion phone's own camera screen (no gallery), signed by the phone with Ed25519 and checked before it is saved under `companion/` in the character home; waits up to 5 min (`timeoutMs` 10 s..5 min); a cancel is `CAPABILITY_FAILED` `reason: 'cancelled'`, a bad proof `reason: 'unverified'`, an offline phone `reason: 'device-offline'`; see "Phone companion" |
@@ -351,91 +351,12 @@ transitions + wake, mood decay/nudge/prompt words, senses line rendering.
 
 ### 4b. Toys (`sdk.toys`)
 
-`capabilities/buttplug.ts` is a small client for the Buttplug JSON protocol, message version 3,
-the protocol Intiface Central and Intiface Engine serve over a WebSocket (engine 5.x still accepts
-v3 clients). It sends
-`RequestServerInfo` (client name `rpchat`), `RequestDeviceList`, `StartScanning`/`StopScanning`,
-`ScalarCmd`, `StopDeviceCmd`, `StopAllDevices`, and `Ping` every `MaxPingTime / 2` when the server
-sets one. It tracks `DeviceAdded` and `DeviceRemoved`. Every request times out after 5 s.
+`capabilities/toys.ts` (`ToysHandler`) is the registered `toys` module. Desktop Intiface / Buttplug connections have been removed; toys are paired over Bluetooth with the phone companion app (`phone:<id>`, `transport: 'phone'`) and driven through `CompanionGateway.call`.
 
-`capabilities/toy-engine.ts` (`ToyEngine`) is the **built-in connection**: the official Intiface
-Engine release (the headless Buttplug server, BSD-3, github.com/buttplugio/buttplug), pinned in
-`scripts/build-native.mjs` (version and per-platform sha256; the download is refused on a mismatch)
-and shipped as `resources/bin/intiface-engine` (`extraResources`; `RP_INTIFACE_ENGINE` overrides).
-It is spawned on demand with `--websocket-listen-address 127.0.0.1:<free port>` (never all
-interfaces) and only `--use-bluetooth-le --use-serial --use-lovense-dongle-hid
---use-lovense-dongle-serial` (no mDNS, repeater, REST API or device websocket server); `cwd` and
-`engine.pid` live in `userData/toys/`. Ready means the port accepts a TCP connection within 10 s;
-an exit while starting, or a timeout, fails with the engine's last error line. The engine serves
-one client and stops listening while it has one. `stop()` sends SIGTERM, then SIGKILL after 3 s;
-`process.on('exit')` kills it if the app goes down without `dispose`, and the pid file lets the
-next start end an engine a killed app left behind (only if `/proc/<pid>/cmdline` is
-intiface-engine), since that engine would still hold the toy's Bluetooth link. A missing binary is
-`ToyEngineError('missing')` with a sentence saying so. On Linux it talks to BlueZ over the system
-D-Bus; no udev rule, group or `rpchatd` change is needed for Bluetooth (the README lists the
-optional serial/HID access).
-
-`capabilities/toys.ts` (`ToysHandler`) is the `toys` module:
-
-- **Settings** (`settings.toys`): `enabled` (default false), `connection` (`builtin`, the default
-  for new setups, or `external`), `serverUrl` (the external server, default
-  `ws://127.0.0.1:12345`; any `ws://` or `wss://` address, so a server on a phone over a VPN works),
-  `pairedDevices` (built-in only: the toys the user paired, `{ name, maxStrength?, maxDurationMs? }`
-  by Buttplug device name, each with optional caps of its own), `maxStrength` (0..1, default 0.5)
-  and `maxDurationMs` (1 s .. 1 h, default 60 s). Stored values are clamped on load.
-  `migrateToysSettings` gives a block saved before `connection` existed (it has `serverUrl` but
-  no `pairedDevices`) `external` when it was enabled or had a non-default address, else `builtin`;
-  a partial patch keeps the current connection. Paired toys stored as bare names (before per-toy
-  caps) load as `{ name }`, which uses the global caps exactly as before; junk caps are dropped and
-  out-of-range ones held to the global range (`normalizePairedToy`).
-- **Built-in connection.** The handler asks `ToyEngine.ensureRunning()` for the address and
-  connects the same client to it. Only paired toys are usable: `list`, `status().devices`, targets
-  and `toy-connected.devices` leave the others out; `status()` adds `connection`, `engine { state,
-  error? }`, `scanning` and `found` (every toy the engine has, with `paired`). On connect it scans
-  for 10 s when a paired toy is missing; a call that finds no paired toy says so in plain words and
-  scans again. `IpcApi.toys.scan()` (Settings → Toys "Scan for toys") connects and scans for 10 s;
-  pairing and forgetting are settings patches. An engine crash closes the socket, which is a
-  connection loss like any other: the reconnect below starts the engine again on a new port.
-- **Off means off.** Nothing connects while `enabled` is false; every call but `status` throws
-  `CAPABILITY_FAILED` (`details.reason: "disabled"`). The first call after enabling connects.
-- **Caps.** Every strength is lowered to `maxStrength`. One `vibrate` or one `pattern`, all repeats
-  together, stops at `maxDurationMs`; so does each step. The result reports the values used and
-  `clamped`. A looping pattern (`repeat: true`) runs to the cap by design and is not `clamped`.
-- **Per-toy caps.** A paired toy's own `maxStrength` / `maxDurationMs` lower the global caps for
-  that toy (`effectiveToyCaps`: the stricter of the two; a toy cap above the global one changes
-  nothing; 0 % is a real cap). Settings → Toys shows two fields under each paired toy (empty: use
-  the global cap) and what applies. `list`, `status().devices`/`found` and each playback's `devices`
-  carry `caps`, the effective values. A call on toys with different caps starts one playback per set
-  of caps under one call id (`status().playing` counts calls): each toy gets its own clamped steps
-  and stops at its own length, while the result reports the highest strength, the longest duration,
-  the steps of the least capped toy, and `clamped` if any toy was clamped.
-- **Playback** happens in the host, on timers, so it outlives the action. Only `Vibrate` scalar
-  actuators are driven. A new `vibrate`/`pattern` takes the toys it targets away from what was
-  playing on them. The first step is sent before the call returns, so a refusal fails the call.
-  At the end the host sends `StopDeviceCmd` for each toy.
-- **Targets.** `device` is an id (`bp:<DeviceIndex>`) or a case-insensitive part of the name;
-  none means every toy. No match is `NOT_FOUND`. The ids leave room for other transports later.
-- **Global stop.** `stopAll()` cancels every playback and sends `StopAllDevices`. It never
-  connects and never throws. It runs from the tray item "Stop all toys" (always present, even when
-  the policy hides Quit), Settings → Toys, `IpcApi.toys.stopAll`, app quit (`AppServices.stop`,
-  first), engine stop (`dispose`), `characters.resetState`, `sessions.resetState` and a pack
-  uninstall.
-- **Settings changes** apply at once (from `engine.settings.update`): switched off stops,
-  disconnects and stops the engine; another connection (or a new external `serverUrl`) stops and
-  drops the old one, and leaving `builtin` stops the engine; pairing or forgetting a toy, or lower
-  global caps, stop what plays; a lower cap on one toy (its effective cap got stricter) stops only
-  what that toy plays (`StopDeviceCmd`), and the other toys play on. Raising a cap stops nothing. App quit (`dispose`) stops the engine after the toys.
-- **Connection loss** cancels every playback (Intiface stops the toys itself when a client
-  goes) and raises `toy-disconnected { reason, transport: 'desktop' }`. While enabled, the host
-  reconnects in the background after 2 s, doubling to 30 s. A connection raises
-  `toy-connected { server, devices, transport: 'desktop' }`.
-  With no toy known on connect, the host scans for 10 s.
-- `methods`: `vibrate` and `pattern` are `dangerous`; the module is `pack`, like `input` and
-  `webcam`, so the user can switch any function off under Settings → Permissions.
-- **Phone toys.** `capabilities/toys-router.ts` (`ToysRouter`) is the registered `toys` module: it
-  wraps `ToysHandler` and adds the toys paired with the phone companion (`phone:<id>`, `transport:
-  'phone'`), routes `device`, merges `list`/`status`, sends the caps with every phone command and
-  makes `stopAll()` stop the phones too. See docs/spec/companion.md, "Toys on the phone".
+- **Settings** (`settings.toys`): `maxStrength` (0..1, default 0.5) and `maxDurationMs` (1 s .. 1 h, default 60 s). Stored values are clamped on load, and legacy desktop fields (`enabled`, `connection`, `serverUrl`, `pairedDevices`) are dropped. Lowering a global cap immediately stops what connected phones are playing.
+- **Global stop.** `stopAll()` stops every toy on every connected phone. It never throws. It runs from the tray item "Stop all toys" (always present, even when the policy hides Quit), Settings → Toys, `IpcApi.toys.stopAll`, app quit (`AppServices.stop`, first), engine stop (`dispose`), `characters.resetState`, `sessions.resetState`, a pack uninstall, and the phone's Stop button.
+- `methods`: `vibrate` and `pattern` are `dangerous`; the module is `pack`, like `input` and `webcam`, so the user can switch any function off under Settings → Permissions.
+- See `docs/spec/companion.md`, "Toys on the phone" for the phone ability, caps, driving guard, and events.
 
 ### 4a. Voice
 
