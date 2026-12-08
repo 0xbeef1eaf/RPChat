@@ -279,7 +279,7 @@ next).
 
 | Ability | API | Notes |
 |---|---|---|
-| Toys over the phone's Bluetooth | `sdk.toys.*({ device: "phone" })` | **built** ("Toys on the phone" below); the companion talks to the toys itself over BLE (Lovense first, one class per brand), no Intiface on the phone; the desktop's caps go with every call and the phone enforces its own on top; patterns stop when the desktop link drops. **Desktop toys no longer need Intiface either:** the desktop pairs Bluetooth toys itself (built-in engine, Settings → Toys); an external Intiface server remains possible under Advanced. |
+| Toys over the phone's Bluetooth | `sdk.toys.*` | **built** ("Toys on the phone" below); the companion talks to the toys itself over BLE (Lovense first, one class per brand), no Intiface on the phone or desktop; the desktop's caps go with every call and the phone enforces its own on top; patterns stop when the desktop link drops. |
 | Camera with trusted time and place | `sdk.phone.capture({ kind: "photo" \| "video", seconds?, facing?: "front" \| "back", overlay? })` | **Built (M2).** Taken in-app only, never from the gallery; `overlay` is text shown in the viewfinder (§6.2); returns a home asset plus `{ takenAt, location?, device, verified: true }` |
 | Location now (**built**) | `sdk.location.current({ device: "phone", round? })` | `round: 3` (the default) rounds to about 100 m **on the phone**, before anything leaves it; coordinates go to the calling code only, never into the transcript |
 | Distance (**built**) | `sdk.location.distanceFrom("home" \| "here" \| geofenceId)` | km rounded to 0.1, computed on the phone; no coordinates leave it |
@@ -824,39 +824,39 @@ device id or name).
 
 ## Toys on the phone (built)
 
-Toys paired with the phone over Bluetooth, driven by the same `sdk.toys` as the desktop's Intiface
-toys. No Intiface, Buttplug engine or other app runs on the phone.
+Toys paired with the phone over Bluetooth, driven by `sdk.toys`. No Intiface, Buttplug engine or
+desktop Bluetooth toy connection runs on the desktop or phone.
 
-- **API** (`sdk.toys` 1.2.0). `list`, `vibrate`, `pattern`, `stop` and `status` take `device`:
-  left out, every toy in both places; `"desktop"` or a `bp:` id, Intiface only; `"phone"`, a paired
-  phone's id or name, or a `phone:<id>` id, the phone only; any other text, toys whose name contains
-  it, in both places. Every toy carries `transport: 'desktop' | 'phone'` (phone toys also `device`,
-  the phone's name, and `battery?`). `stop("bp:0")` still works; `stop({ device })` is new.
-  Without a device, a part that fails while another plays is reported in `skipped` (`{ transport,
-  device?, reason, message }`), e.g. the phone while driving; when every part fails, the call throws.
-  `status()` merges both: `connected` is true when either can play, plus `desktop` and `phones[]`
-  (each with the caps that really apply there: the stricter of both).
-- **Per-toy caps** (1.2.0, additive). Each toy in `list()`, `status().devices` and a playback's
-  `devices` has `caps: { maxStrength, maxDurationMs }`, what really applies to it. A desktop toy's
-  are the global Settings caps lowered by its own (Settings → Toys, per paired toy). A phone toy's
-  are min(the desktop's caps, the phone's global caps, the toy's own caps on the phone): the phone
+- **API** (`sdk.toys` 2.0.0). `list`, `vibrate`, `pattern`, `stop` and `status` take `device`:
+  left out, every toy on every connected phone; `"phone"`, a paired phone's id or name, or a
+  `phone:<id>` id, that phone (or toy); any other text, toys whose name contains it across connected
+  phones. Every toy carries `transport: 'phone'`, `device` (the phone's name), and `battery?`.
+  `stop("phone:<id>")` and `stop({ device })` both work.
+  Without a device, a phone that fails while another plays is reported in `skipped` (`{ transport,
+  device?, reason, message }`), e.g. while driving; when every phone fails, the call throws.
+  `status()` reports `connected` when at least one phone with toys allowed answered, plus `phones[]`
+  (each with the caps that really apply there: the stricter of desktop and phone).
+- **Per-toy caps**. Each toy in `list()`, `status().devices` and a playback's
+  `devices` has `caps: { maxStrength, maxDurationMs }`, what really applies to it:
+  min(the desktop's caps, the phone's global caps, the toy's own caps on the phone). The phone
   reports min(its global, the toy's) as `caps` on each toy in its `list`/`status`/`vibrate`/`pattern`
   answers and the desktop lowers that by its own. A phone app too old to report them gives no
   `caps` rather than a guess. A `vibrate` above a toy's cap is lowered on that toy and reported as
   `clamped`; a pattern stops on each toy at its own length cap while the others play on. The phone
-  toy caps are edited on the phone only; the desktop shows the effective values through the API.
-- **Desktop** (`apps/desktop/src/main/capabilities/toys-router.ts`): `ToysRouter` is the `toys`
-  module. It wraps `ToysHandler` (Intiface, unchanged) and calls the phone's `toys` ability through
-  `CompanionGateway.call`. The Settings caps go with every phone `vibrate`/`pattern`. `stopAll()`
-  (tray "Stop all toys", Settings, quit, resets, uninstall, the phone's Stop) stops the phones' toys
-  too; tighter global caps in Settings stop what the phones play. The gateway refuses `toys.vibrate` and
-  `toys.pattern` while the phone reports driving; `list`, `status` and `stop` stay allowed
-  (`DRIVING_ALLOWED_METHODS` now includes `list`).
-- **Events.** `toy-connected` / `toy-disconnected` gain `transport`; Intiface's keep their fields.
-  Phone ones carry `device` and `devices` (with `phone:` ids). The phone sends `toy-connected` and
-  `toy-disconnected` events (protocol README); the desktop drops ones older than 2 minutes, and raises
-  one `toy-disconnected` with `reason: 'phone-offline'` when a phone with toys drops off.
-  `CompanionGateway.onConnectionChange` tells it.
+  toy caps are edited on the phone only; the desktop shows the effective values in Settings → Toys
+  and through the API.
+- **Desktop** (`apps/desktop/src/main/capabilities/toys.ts`): `ToysHandler` is the `toys`
+  module. It calls the phone's `toys` ability through `CompanionGateway.call`. The Settings → Toys
+  caps go with every phone `vibrate`/`pattern`. `stopAll()` (tray "Stop all toys", Settings, quit,
+  resets, uninstall, the phone's Stop) stops every connected phone's toys; tighter global caps in
+  Settings stop what the phones play. The gateway refuses `toys.vibrate` and `toys.pattern` while
+  the phone reports driving; `list`, `status` and `stop` stay allowed
+  (`DRIVING_ALLOWED_METHODS` includes `list`).
+- **Events.** `toy-connected` / `toy-disconnected` carry `transport: 'phone'`, `device` and
+  `devices` (with `phone:` ids). The phone sends `toy-connected` and `toy-disconnected` events
+  (protocol README); the desktop drops ones older than 2 minutes, and raises one `toy-disconnected`
+  with `reason: 'phone-offline'` when a phone with toys drops off. `CompanionGateway.onConnectionChange`
+  tells it.
 - **Phone** (`apps/companion/lib/src/toys/`, `abilities/toys.dart`, `ui/toys_screen.dart`):
   - The Toys screen scans, pairs, remembers (encrypted documents), tries and forgets toys, and holds
     the switch **Let the desktop use these toys** (off by default; `hello` offers `toys` only while it
