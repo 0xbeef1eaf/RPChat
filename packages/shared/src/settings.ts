@@ -243,49 +243,16 @@ export function clampVisionMaxImagePx(value: unknown): number {
 }
 
 /**
- * How rpchat reaches the toys: `builtin` runs the bundled Intiface Engine itself (Bluetooth, USB
- * serial and the Lovense dongle, on a loopback-only port); `external` connects to a Buttplug server
- * the user runs (Intiface Central, or an engine on another device) at `serverUrl`.
- */
-export type ToysConnection = 'builtin' | 'external';
-
-/**
- * `sdk.toys`: sex toys over the Buttplug protocol, through the engine rpchat bundles or an Intiface
- * server the user runs. Off until the user switches it on. The caps are enforced by the host on
- * every command a character sends; a character cannot raise them.
+ * `sdk.toys`: sex toys paired with the phone companion over Bluetooth.
+ * The caps here are enforced by the desktop on every command it sends to a phone (the phone
+ * applies the stricter of these, its own global caps, and each toy's own caps); a character
+ * cannot raise them.
  */
 export interface ToysSettings {
-  /** Connect and accept `sdk.toys` commands. Default false. */
-  enabled: boolean;
-  /** Built-in engine (default for new setups) or an external server. Settings saved before this existed migrate to `external` when they had the module on or a non-default address. */
-  connection: ToysConnection;
-  /** WebSocket address of the external Intiface server (`connection: 'external'`). Default `ws://127.0.0.1:12345`; a remote one (another device over a VPN) works too. */
-  serverUrl: string;
-  /**
-   * Built-in connection only: the toys the user paired in Settings → Toys, by their Buttplug device
-   * name. Only these can be driven by characters; anything else the engine finds nearby is listed
-   * in Settings and left alone. (With an external server, Intiface Central decides which toys connect.)
-   * Each entry may carry the toy's own caps; what applies is the stricter of those and the global
-   * ones below. Settings saved before per-toy caps stored bare names; they load as `{ name }`.
-   */
-  pairedDevices: PairedToy[];
   /** Strongest output a command may ask for, 0..1. Stronger requests are lowered to this. Default 0.5. */
   maxStrength: number;
   /** Longest one vibrate or one pattern (all its repeats together) may run, ms. Longer ones stop at this. Default 60 s. */
   maxDurationMs: number;
-}
-
-/**
- * A toy paired in Settings → Toys. `maxStrength` / `maxDurationMs` are its own caps: left out, the
- * global cap applies; set, the stricter of the two does (a toy cap can only lower, never raise).
- */
-export interface PairedToy {
-  /** The Buttplug device name the toy is recognised by. */
-  name: string;
-  /** 0..1. */
-  maxStrength?: number;
-  /** ms, `TOYS_MAX_DURATION_MIN_MS`..`TOYS_MAX_DURATION_MAX_MS`. */
-  maxDurationMs?: number;
 }
 
 /** The caps that apply to one toy, or the global ones. */
@@ -294,61 +261,7 @@ export interface ToyCaps {
   maxDurationMs: number;
 }
 
-export const DEFAULT_TOYS_SERVER_URL = 'ws://127.0.0.1:12345';
-export const DEFAULT_TOYS_SETTINGS: ToysSettings = { enabled: false, connection: 'builtin', serverUrl: DEFAULT_TOYS_SERVER_URL, pairedDevices: [], maxStrength: 0.5, maxDurationMs: 60_000 };
-
-/**
- * Pure: a stored `toys` block (or a patch of one) merged over `base` as it is used now.
- *
- * A block saved before the built-in engine existed has `serverUrl` but neither `connection` nor
- * `pairedDevices`. Anyone who had switched toys on or typed their own address was using Intiface, so
- * they keep it (`external`); an untouched default block becomes `builtin`. Anything else without a
- * valid `connection` (a partial patch such as `{ enabled: true }`) keeps `base.connection`.
- */
-export function migrateToysSettings(stored: StoredToysSettings, base: ToysSettings = DEFAULT_TOYS_SETTINGS): ToysSettings {
-  const merged = { ...base, ...stored } as ToysSettings;
-  if (stored.connection !== 'builtin' && stored.connection !== 'external') {
-    const legacy = stored.pairedDevices === undefined && typeof stored.serverUrl === 'string';
-    if (legacy) {
-      const customUrl = stored.serverUrl!.trim() !== '' && stored.serverUrl !== DEFAULT_TOYS_SERVER_URL;
-      merged.connection = stored.enabled === true || customUrl ? 'external' : 'builtin';
-    } else merged.connection = base.connection === 'external' ? 'external' : 'builtin';
-  }
-  if (typeof merged.serverUrl !== 'string' || merged.serverUrl.trim() === '') merged.serverUrl = base.serverUrl || DEFAULT_TOYS_SERVER_URL;
-  const paired: unknown[] = Array.isArray(merged.pairedDevices) ? merged.pairedDevices : [];
-  const byName = new Map<string, PairedToy>();
-  for (const raw of paired) {
-    const toy = normalizePairedToy(raw);
-    if (toy && !byName.has(toy.name)) byName.set(toy.name, toy);
-  }
-  merged.pairedDevices = [...byName.values()];
-  merged.enabled = merged.enabled === true;
-  return merged;
-}
-
-/** A `toys` block as it may be stored or patched: paired toys may still be bare names (before per-toy caps). */
-export type StoredToysSettings = Partial<Omit<ToysSettings, 'pairedDevices'>> & { pairedDevices?: Array<PairedToy | string> };
-
-/**
- * Pure: one stored paired-toy entry as used now. A bare name (settings saved before per-toy caps)
- * becomes `{ name }`, which behaves exactly as before; a cap that is not a number is dropped (the
- * global one applies) and one out of range is held to range. Anything without a name is dropped.
- */
-export function normalizePairedToy(raw: unknown): PairedToy | undefined {
-  if (typeof raw === 'string') return raw.trim() !== '' ? { name: raw } : undefined;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const r = raw as Record<string, unknown>;
-  if (typeof r['name'] !== 'string' || r['name'].trim() === '') return undefined;
-  const toy: PairedToy = { name: r['name'] };
-  if (typeof r['maxStrength'] === 'number' && Number.isFinite(r['maxStrength'])) toy.maxStrength = clampToyMaxStrength(r['maxStrength']);
-  if (typeof r['maxDurationMs'] === 'number' && Number.isFinite(r['maxDurationMs'])) toy.maxDurationMs = clampToyMaxDuration(r['maxDurationMs']);
-  return toy;
-}
-
-/** The names of the paired toys, in order. */
-export function pairedToyNames(settings: Pick<ToysSettings, 'pairedDevices'>): string[] {
-  return (settings.pairedDevices ?? []).map((t) => (typeof t === 'string' ? t : t.name));
-}
+export const DEFAULT_TOYS_SETTINGS: ToysSettings = { maxStrength: 0.5, maxDurationMs: 60_000 };
 
 /** The global caps as used (held to range). */
 export function globalToyCaps(settings: Pick<ToysSettings, 'maxStrength' | 'maxDurationMs'>): ToyCaps {
@@ -363,65 +276,60 @@ export function stricterToyCaps(a: ToyCaps, b: Partial<ToyCaps> | undefined): To
   };
 }
 
-/**
- * Pure: the caps that apply to the toy called `name`: the global ones, lowered by that toy's own
- * when it is paired with caps. A toy with no entry (or no name) gets the global caps.
- */
-export function effectiveToyCaps(settings: Pick<ToysSettings, 'maxStrength' | 'maxDurationMs' | 'pairedDevices'>, name: string | undefined): ToyCaps {
-  const global = globalToyCaps(settings);
-  if (name === undefined) return global;
-  const entry = (settings.pairedDevices ?? []).map(normalizePairedToy).find((t) => t?.name === name);
-  return entry ? stricterToyCaps(global, { maxStrength: entry.maxStrength, maxDurationMs: entry.maxDurationMs }) : global;
-}
-
 /** One toy as `sdk.toys.list()` and Settings → Toys show it. */
 export interface ToyDeviceView {
-  /** `bp:<device index>` (stable while the connection lasts), or `phone:<id>` for a toy on a paired phone. */
+  /** `phone:<id>` for a toy paired on a phone companion. */
   id: string;
   name: string;
-  /** Lower-case Buttplug actuator types (`vibrate`, `rotate`, …). */
+  /** Lower-case features (`vibrate`, …). */
   features: string[];
-  /** Where the toy is connected: the desktop (Intiface) or a paired phone's Bluetooth (the companion app). */
-  transport?: 'desktop' | 'phone';
-  /** The phone's name, for a phone toy. */
+  /** Where the toy is connected: a paired phone's Bluetooth (the companion app). */
+  transport?: 'phone';
+  /** The phone's name. */
   device?: string;
   /** Battery percent, when the phone knows it. */
   battery?: number;
-  /** The caps that really apply to this toy: the global ones, lowered by the toy's own (and, for a phone toy, the phone's). */
+  /** The caps that really apply to this toy: the desktop's global caps, lowered by the phone's and the toy's own. */
   caps?: ToyCaps;
 }
 
-/** The bundled engine's state (`connection: 'builtin'`), in Settings → Toys. */
-export type ToyEngineState = 'stopped' | 'starting' | 'running' | 'failed' | 'missing';
-
-/** A toy the built-in engine found, paired or not (Settings → Toys only). */
-export interface ToyFoundDevice extends ToyDeviceView {
-  /** The user paired it: characters can drive it. */
-  paired: boolean;
-}
-
-/** `sdk.toys.status()` and the Settings card. */
-export interface ToysStatus {
+/** What `sdk.toys.status()` and Settings → Toys report for one connected phone. */
+export interface ToyPhoneStatus {
+  /** The phone's name (or null when no phone matched). */
+  device: string | null;
+  /** The phone lets the desktop use its toys (its own switch, off by default). */
   enabled: boolean;
+  /** The phone is online and answered. */
   connected: boolean;
-  serverName: string | null;
-  serverUrl: string;
+  devices: ToyDeviceView[];
+  playing: number;
+  /** The caps that really apply on the phone: the stricter of Settings → Toys and the phone's own. */
   maxStrength: number;
   maxDurationMs: number;
-  /** The toys characters can drive (with the built-in connection: the paired ones that are connected). */
-  devices: ToyDeviceView[];
-  /** Vibrates and patterns running now. */
-  playing: number;
-  /** Why the last connection attempt or connection failed, when it did. */
   lastError?: string;
-  /** Which connection is in use. */
-  connection?: ToysConnection;
-  /** Built-in connection: the bundled engine's state, and why it failed when it did. */
-  engine?: { state: ToyEngineState; error?: string };
-  /** Built-in connection: looking for toys right now. */
-  scanning?: boolean;
-  /** Built-in connection: every toy the engine has found, paired or not. */
-  found?: ToyFoundDevice[];
+  reason?: string;
+}
+
+/** `sdk.toys.status()` and the Settings → Toys card. */
+export interface ToysStatus {
+  /** A connected phone allows its toys. */
+  enabled: boolean;
+  /** A connected phone with toys allowed answered. */
+  connected: boolean;
+  /** The desktop's caps from Settings → Toys (or, with a device filter, the stricter of desktop and phone). */
+  maxStrength: number;
+  maxDurationMs: number;
+  /** Every toy on every connected phone, with its effective caps. */
+  devices: ToyDeviceView[];
+  /** Vibrates and patterns running now across connected phones. */
+  playing: number;
+  /** Connected phones with the toys ability. */
+  phones: ToyPhoneStatus[];
+  /** When queried for one phone (`sdk.toys.status({ device })`), that phone's name. */
+  device?: string | null;
+  transport?: 'phone';
+  /** Why a phone call failed, when it did. */
+  lastError?: string;
 }
 
 /** Shortest and longest duration cap the user can set. */
@@ -528,7 +436,7 @@ export interface AppSettings {
   maxInputLockMs: number;
   /** Wallpaper file to restore with `sdk.wallpaper.restore()`; empty = unknown. */
   wallpaperRestoreFile: string;
-  /** `sdk.toys` (Buttplug: the bundled engine or an Intiface server): off by default, with the user's strength and duration caps. */
+  /** `sdk.toys`: global strength and duration caps for phone companion toys. */
   toys: ToysSettings;
   /** The phone companion's gateway: off by default. */
   companion: CompanionSettings;
