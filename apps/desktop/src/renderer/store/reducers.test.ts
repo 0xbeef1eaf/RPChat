@@ -358,3 +358,17 @@ describe('thread events', () => {
     expect(state.sessions.map((s) => s.id)).toEqual(['main']);
   });
 });
+
+describe('streamingMessageId', () => {
+  it('tracks the running turn message rather than a mid-turn question card', async () => {
+    const { streamingMessageId } = await import('../components/chat/MessageList');
+    const turnMsg = msg('m1', '', { role: 'assistant', turnId: 't1' });
+    const questionMsg = msg('m2', 'Drink?', {
+      role: 'assistant',
+      question: { promptId: 'p1', kind: 'choose', question: 'Drink?', options: ['tea', 'coffee'], status: 'pending' },
+    });
+    expect(streamingMessageId([turnMsg, questionMsg], true, 't1')).toBe('m1');
+    expect(streamingMessageId([turnMsg, questionMsg], true)).toBe('m1');
+    expect(streamingMessageId([turnMsg, questionMsg], false, 't1')).toBeUndefined();
+  });
+});

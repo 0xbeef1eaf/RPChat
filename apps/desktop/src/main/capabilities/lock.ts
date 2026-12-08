@@ -22,6 +22,8 @@ export interface LockHandlerDeps {
   capture?: (device: string, characterRef: string, opts: CaptureOptions) => Promise<PhoneCapture>;
   /** Verification codes; crypto-random by default. */
   code?: () => string;
+  /** Clock for checking future unlockAt timestamps (tests). */
+  now?: () => number;
 }
 
 /** 365 days, the most time one call may add, remove or set. */
@@ -66,17 +68,52 @@ function optBool(v: Json | undefined, what: string): boolean | undefined {
   return v;
 }
 
-/** `propose(opts)`'s arguments for the phone: a fixed length, or a range. */
-export function proposeArgs(o: Record<string, Json>): Record<string, unknown> {
+/** An unlock date & time (ISO string or epoch ms), required to be in the future and within LOCK_MAX_MS. */
+export function parseUnlockAt(v: Json | undefined, nowMs: number): number | undefined {
+  if (v === undefined || v === null) return undefined;
+  let ms: number;
+  if (typeof v === 'string') {
+    const trimmed = v.trim();
+    if (!trimmed) throw new RpError('INVALID_ARGUMENT', 'unlockAt must be an ISO date-time string or epoch milliseconds');
+    ms = Date.parse(trimmed);
+  } else if (typeof v === 'number' && Number.isFinite(v)) {
+    ms = Math.round(v);
+  } else {
+    throw new RpError('INVALID_ARGUMENT', 'unlockAt must be an ISO date-time string or epoch milliseconds');
+  }
+  if (!Number.isFinite(ms)) throw new RpError('INVALID_ARGUMENT', 'unlockAt must be a valid ISO date-time string or epoch milliseconds');
+  if (ms <= nowMs) throw new RpError('INVALID_ARGUMENT', 'unlockAt must be in the future');
+  if (ms - nowMs > LOCK_MAX_MS) throw new RpError('INVALID_ARGUMENT', 'unlockAt must be within 365 days');
+  return ms;
+}
+
+/** `propose(opts)`'s arguments for the phone: an initial length, a target unlockAt, a range, or initialMs with bounds. */
+export function proposeArgs(o: Record<string, Json>, nowMs: number = Date.now()): Record<string, unknown> {
+  const initialMs = optMs(o['initialMs'], 'initialMs', 60_000, LOCK_MAX_MS);
   const durationMs = optMs(o['durationMs'], 'durationMs', 60_000, LOCK_MAX_MS);
+  const unlockAt = parseUnlockAt(o['unlockAt'], nowMs);
   const minMs = optMs(o['minMs'], 'minMs', 60_000, LOCK_MAX_MS);
   const maxMs = optMs(o['maxMs'], 'maxMs', 60_000, LOCK_MAX_MS);
+  const explicitCount = Number(initialMs !== undefined) + Number(durationMs !== undefined) + Number(unlockAt !== undefined);
+  if (explicitCount > 1) {
+    throw new RpError('INVALID_ARGUMENT', 'give only one of initialMs, durationMs, or unlockAt');
+  }
   const out: Record<string, unknown> = {};
-  if (durationMs !== undefined) {
+  if (unlockAt !== undefined) {
+    if (minMs !== undefined || maxMs !== undefined) throw new RpError('INVALID_ARGUMENT', 'give unlockAt, or minMs and maxMs, not both');
+    out['unlockAt'] = unlockAt;
+  } else if (durationMs !== undefined) {
     if (minMs !== undefined || maxMs !== undefined) throw new RpError('INVALID_ARGUMENT', 'give durationMs, or minMs and maxMs, not both');
     out['durationMs'] = durationMs;
+  } else if (initialMs !== undefined) {
+    if (minMs !== undefined && maxMs !== undefined && minMs > maxMs) throw new RpError('INVALID_ARGUMENT', 'minMs must not be more than maxMs');
+    if (minMs !== undefined && initialMs < minMs) throw new RpError('INVALID_ARGUMENT', 'initialMs must not be less than minMs');
+    if (maxMs !== undefined && initialMs > maxMs) throw new RpError('INVALID_ARGUMENT', 'initialMs must not be more than maxMs');
+    out['initialMs'] = initialMs;
+    if (minMs !== undefined) out['minMs'] = minMs;
+    if (maxMs !== undefined) out['maxMs'] = maxMs;
   } else {
-    if (minMs === undefined || maxMs === undefined) throw new RpError('INVALID_ARGUMENT', 'give durationMs, or both minMs and maxMs');
+    if (minMs === undefined || maxMs === undefined) throw new RpError('INVALID_ARGUMENT', 'give initialMs, durationMs, unlockAt, or both minMs and maxMs');
     if (minMs > maxMs) throw new RpError('INVALID_ARGUMENT', 'minMs must not be more than maxMs');
     out['minMs'] = minMs;
     out['maxMs'] = maxMs;
@@ -91,6 +128,44 @@ export function proposeArgs(o: Record<string, Json>): Record<string, unknown> {
     const t = message.trim();
     if (t.length > LOCK_MESSAGE_MAX) throw new RpError('INVALID_ARGUMENT', `message must be at most ${LOCK_MESSAGE_MAX} characters`);
     if (t) out['message'] = t;
+  }
+  return out;
+}
+
+/** `setSettings(opts)`'s arguments for the phone: any subset of initialMs/durationMs/unlockAt, minMs, maxMs, hidden, requireKeyholder. */
+export function setSettingsArgs(o: Record<string, Json>, nowMs: number = Date.now()): Record<string, unknown> {
+  const initialMs = optMs(o['initialMs'], 'initialMs', 60_000, LOCK_MAX_MS);
+  const durationMs = optMs(o['durationMs'], 'durationMs', 60_000, LOCK_MAX_MS);
+  const unlockAt = parseUnlockAt(o['unlockAt'], nowMs);
+  const minMs = optMs(o['minMs'], 'minMs', 60_000, LOCK_MAX_MS);
+  const maxMs = optMs(o['maxMs'], 'maxMs', 60_000, LOCK_MAX_MS);
+  const hidden = optBool(o['hidden'], 'hidden');
+  const requireKeyholder = optBool(o['requireKeyholder'], 'requireKeyholder');
+  const explicitCount = Number(initialMs !== undefined) + Number(durationMs !== undefined) + Number(unlockAt !== undefined);
+  if (explicitCount > 1) {
+    throw new RpError('INVALID_ARGUMENT', 'give only one of initialMs, durationMs, or unlockAt');
+  }
+  const out: Record<string, unknown> = {};
+  if (unlockAt !== undefined) {
+    if (minMs !== undefined || maxMs !== undefined) throw new RpError('INVALID_ARGUMENT', 'give unlockAt, or minMs and maxMs, not both');
+    out['unlockAt'] = unlockAt;
+  } else if (durationMs !== undefined) {
+    if (minMs !== undefined || maxMs !== undefined) throw new RpError('INVALID_ARGUMENT', 'give durationMs, or minMs and maxMs, not both');
+    out['initialMs'] = durationMs;
+    out['minMs'] = durationMs;
+    out['maxMs'] = durationMs;
+  } else {
+    if (minMs !== undefined && maxMs !== undefined && minMs > maxMs) throw new RpError('INVALID_ARGUMENT', 'minMs must not be more than maxMs');
+    if (initialMs !== undefined && minMs !== undefined && initialMs < minMs) throw new RpError('INVALID_ARGUMENT', 'initialMs must not be less than minMs');
+    if (initialMs !== undefined && maxMs !== undefined && initialMs > maxMs) throw new RpError('INVALID_ARGUMENT', 'initialMs must not be more than maxMs');
+    if (initialMs !== undefined) out['initialMs'] = initialMs;
+    if (minMs !== undefined) out['minMs'] = minMs;
+    if (maxMs !== undefined) out['maxMs'] = maxMs;
+  }
+  if (hidden !== undefined) out['hidden'] = hidden;
+  if (requireKeyholder !== undefined) out['requireKeyholder'] = requireKeyholder;
+  if (Object.keys(out).length === 0) {
+    throw new RpError('INVALID_ARGUMENT', 'setSettings needs at least one of initialMs, durationMs, unlockAt, minMs, maxMs, hidden, or requireKeyholder');
   }
   return out;
 }
@@ -120,9 +195,26 @@ export class LockHandler implements CapabilityHandler {
         return this.phone(phoneDevice(obj(args[0], 'opts')['device']), method, { characterRef: ref });
       case 'propose': {
         const o = obj(args[0], 'opts');
-        if (args[0] === undefined || args[0] === null) throw new RpError('INVALID_ARGUMENT', 'propose needs { durationMs } or { minMs, maxMs }');
-        const call = proposeArgs(o);
+        if (args[0] === undefined || args[0] === null) throw new RpError('INVALID_ARGUMENT', 'propose needs { initialMs }, { durationMs }, { unlockAt }, or { minMs, maxMs }');
+        const call = proposeArgs(o, this.deps.now?.() ?? Date.now());
         return this.phone(phoneDevice(o['device']), 'propose', { characterRef: ref, ...call });
+      }
+      case 'setInitialTime': {
+        const nowMs = this.deps.now?.() ?? Date.now();
+        const first = args[0];
+        if (typeof first === 'string') {
+          const unlockAt = parseUnlockAt(first, nowMs)!;
+          return this.phone(phoneDevice(obj(args[1], 'opts')['device']), 'setInitialTime', { characterRef: ref, unlockAt });
+        }
+        if (first && typeof first === 'object' && !Array.isArray(first)) {
+          const o = first as Record<string, Json>;
+          const unlockAt = parseUnlockAt(o['unlockAt'], nowMs);
+          if (unlockAt === undefined) throw new RpError('INVALID_ARGUMENT', 'setInitialTime object needs { unlockAt }');
+          const device = phoneDevice(o['device'] ?? obj(args[1], 'opts')['device']);
+          return this.phone(device, 'setInitialTime', { characterRef: ref, unlockAt });
+        }
+        const ms = lockMs(first, 'ms', 60_000, LOCK_MAX_MS);
+        return this.phone(phoneDevice(obj(args[1], 'opts')['device']), 'setInitialTime', { characterRef: ref, ms });
       }
       case 'addTime':
       case 'removeTime': {
@@ -132,6 +224,11 @@ export class LockHandler implements CapabilityHandler {
       case 'setHidden': {
         if (typeof args[0] !== 'boolean') throw new RpError('INVALID_ARGUMENT', 'hidden must be true or false');
         return this.phone(phoneDevice(obj(args[1], 'opts')['device']), 'setHidden', { characterRef: ref, hidden: args[0] });
+      }
+      case 'setSettings': {
+        const o = obj(args[0], 'opts');
+        const call = setSettingsArgs(o, this.deps.now?.() ?? Date.now());
+        return this.phone(phoneDevice(o['device']), 'setSettings', { characterRef: ref, ...call });
       }
       case 'allowHygiene': {
         const o = obj(args[0], 'opts');

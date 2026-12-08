@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart' show LockChangeReason, LockRequestKind;
@@ -19,6 +20,15 @@ String lockDuration(int ms) {
   return '${sec}s';
 }
 
+/// Formats an unlock timestamp in local time, e.g. "Dec 10, 18:00".
+String lockDateTime(int epochMs) {
+  final d = DateTime.fromMillisecondsSinceEpoch(epochMs).toLocal();
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  final hh = d.hour.toString().padLeft(2, '0');
+  final mm = d.minute.toString().padLeft(2, '0');
+  return '${months[d.month - 1]} ${d.day}, $hh:$mm';
+}
+
 const _lengths = <int>[
   30 * 60000, 3600000, 2 * 3600000, 4 * 3600000, 8 * 3600000, 12 * 3600000, //
   86400000, 2 * 86400000, 3 * 86400000, 7 * 86400000, 14 * 86400000, 30 * 86400000,
@@ -32,7 +42,11 @@ const _hardLimits = <int>[
 /// The combination lock: set it up, start or accept a session, see the time, ask the keyholder,
 /// open it when allowed, and the emergency release.
 class LockScreen extends StatefulWidget {
-  const LockScreen({super.key});
+  const LockScreen({super.key, this.characterRef});
+
+  /// When opened from a character's settings page, pre-selects that character and shows their
+  /// lock permission toggle and chosen lock settings.
+  final String? characterRef;
 
   @override
   State<LockScreen> createState() => _LockScreenState();
@@ -75,10 +89,10 @@ class _LockScreenState extends State<LockScreen> {
               const _ConfigureCard()
             else ...[
               if (lock.proposal case final p?) _ProposalCard(proposal: p),
-              if (lock.proposal == null) const _StartCard(),
+              if (lock.proposal == null) _StartCard(characterRef: widget.characterRef),
             ],
             const SizedBox(height: 12),
-            const _LockSettings(),
+            _LockSettings(characterRef: widget.characterRef),
           ]);
         },
       ),
@@ -389,7 +403,18 @@ class _ProposalCard extends StatelessWidget {
     final core = CompanionScope.of(context);
     final t = proposal.terms;
     final hard = core.settings.lockMaxMs;
-    final length = t.hidden ? 'a length kept hidden' : lockDuration(t.durationMs.clamp(LockLimits.minSessionMs, hard));
+    final String length;
+    if (t.unlockAt != null) {
+      length = t.hidden ? 'a time kept hidden' : 'until ${lockDateTime(t.unlockAt!)}';
+    } else if (t.minMs != null && t.maxMs != null && t.maxMs! > t.minMs!) {
+      final lo = lockDuration(t.minMs!.clamp(LockLimits.minSessionMs, hard));
+      final hi = lockDuration(t.maxMs!.clamp(LockLimits.minSessionMs, hard));
+      length = 'between $lo and $hi${t.hidden ? ' (timer hidden)' : ''}';
+    } else if (t.hidden) {
+      length = 'a length kept hidden';
+    } else {
+      length = lockDuration(t.durationMs.clamp(LockLimits.minSessionMs, hard));
+    }
     return Card(
       key: const Key('lock-proposal'),
       child: Padding(
@@ -462,40 +487,119 @@ class _ConfigureCardState extends State<_ConfigureCard> {
 }
 
 /// The wearer's own start: a keyholder (or none), how long, and the options.
+/// When the selected character has configured lock settings (`sdk.lock.setSettings`), those
+/// settings (min/max time, hidden timer, wait for keyholder) pre-fill the card.
 class _StartCard extends StatefulWidget {
-  const _StartCard();
+  const _StartCard({this.characterRef});
+  final String? characterRef;
+
   @override
   State<_StartCard> createState() => _StartCardState();
 }
 
 class _StartCardState extends State<_StartCard> {
   String? _keyholder;
+  String? _appliedPresetFor;
+  LockPreset? _appliedPreset;
   int _min = 3600000;
   int _max = 3600000;
+  int? _presetInitialMs;
+  int? _presetUnlockAt;
   bool _hidden = false;
   bool _requireKeyholder = false;
+  bool _initialized = false;
+
+  void _applyPreset(LockPreset preset, int hard) {
+    final lo = preset.minMs.clamp(LockLimits.minSessionMs, hard);
+    final hi = max(lo, preset.maxMs.clamp(LockLimits.minSessionMs, hard));
+    _min = lo;
+    _max = hi;
+    _presetInitialMs = preset.initialMs?.clamp(LockLimits.minSessionMs, hard);
+    _presetUnlockAt = preset.unlockAt;
+    _hidden = preset.hidden;
+    _requireKeyholder = preset.requireKeyholder;
+  }
 
   @override
   Widget build(BuildContext context) {
     final core = CompanionScope.of(context);
     final hard = core.settings.lockMaxMs;
-    final lengths = [for (final l in _lengths) if (l <= hard) l];
+    final characters = core.chat.characters;
+    if (!_initialized) {
+      _initialized = true;
+      if (widget.characterRef != null && characters.any((c) => c.ref == widget.characterRef)) {
+        _keyholder = widget.characterRef;
+      }
+    }
+    if (_keyholder != null && !characters.any((c) => c.ref == _keyholder)) _keyholder = null;
+    final preset = _keyholder == null ? null : core.lock.characterSettings[_keyholder!];
+    if (_keyholder != _appliedPresetFor || preset != _appliedPreset) {
+      _appliedPresetFor = _keyholder;
+      _appliedPreset = preset;
+      if (preset != null) {
+        _applyPreset(preset, hard);
+      } else {
+        _presetInitialMs = null;
+        _presetUnlockAt = null;
+      }
+    }
+    final lengthSet = <int>{
+      for (final l in _lengths)
+        if (l <= hard) l,
+      if (_min <= hard) _min,
+      if (_max <= hard) _max,
+    };
+    final lengths = lengthSet.toList()..sort();
     if (!lengths.contains(_min)) _min = lengths.first;
     if (!lengths.contains(_max) || _max < _min) _max = _min;
-    final characters = core.chat.characters;
-    if (_keyholder != null && !characters.any((c) => c.ref == _keyholder)) _keyholder = null;
     DropdownButton<int> pick(Key key, int value, ValueChanged<int> set, {int from = 0}) => DropdownButton<int>(
           key: key,
           value: value,
           items: [for (final l in lengths) if (l >= from) DropdownMenuItem(value: l, child: Text(lockDuration(l)))],
-          onChanged: (v) => setState(() => set(v ?? value)),
+          onChanged: (v) => setState(() {
+            _presetInitialMs = null;
+            _presetUnlockAt = null;
+            set(v ?? value);
+          }),
         );
+    final hasPresetUnlock = _presetUnlockAt != null && _presetUnlockAt! > core.lock.now();
     return Card(
       key: const Key('lock-start'),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Text('Start a session', style: Theme.of(context).textTheme.titleLarge),
+          if (preset != null && _keyholder != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                'Using ${_keyholderName(core, _keyholder)}\'s lock settings (your hard limit still applies).',
+                key: const Key('lock-preset-banner'),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+          if (hasPresetUnlock && _keyholder != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                _hidden
+                    ? 'Unlock time: hidden (chosen by ${_keyholderName(core, _keyholder)})'
+                    : 'Unlocks at: ${lockDateTime(_presetUnlockAt!)} (calculated when started)',
+                key: const Key('lock-preset-unlock-at'),
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+            )
+          else if (_presetInitialMs != null && _keyholder != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                _hidden
+                    ? 'Initial time: hidden (chosen by ${_keyholderName(core, _keyholder)})'
+                    : 'Initial time: ${lockDuration(_presetInitialMs!)}',
+                key: const Key('lock-preset-initial'),
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+            ),
           const SizedBox(height: 8),
           Row(children: [
             const Text('Keyholder'),
@@ -509,7 +613,11 @@ class _StartCardState extends State<_StartCard> {
                   const DropdownMenuItem<String?>(value: null, child: Text('None (my own timer)')),
                   for (final c in characters) DropdownMenuItem<String?>(value: c.ref, child: Text(c.name)),
                 ],
-                onChanged: (v) => setState(() => _keyholder = v),
+                onChanged: (v) => setState(() {
+                  _keyholder = v;
+                  _appliedPresetFor = null;
+                  _appliedPreset = null;
+                }),
               ),
             ),
           ]),
@@ -546,8 +654,24 @@ class _StartCardState extends State<_StartCard> {
             icon: const Icon(Icons.casino_outlined),
             label: const Text('Make up a combination'),
             onPressed: () {
-              final length = _min == _max ? _min : _min + (DateTime.now().microsecondsSinceEpoch % (_max - _min + 1));
-              core.lock.begin(LockTerms(keyholder: _keyholder, durationMs: length, hidden: _hidden, requireKeyholder: _requireKeyholder && _keyholder != null));
+              final int length;
+              final int? unlockAt = hasPresetUnlock ? _presetUnlockAt : null;
+              if (unlockAt != null) {
+                length = max(LockLimits.minSessionMs, unlockAt - core.lock.now());
+              } else if (_presetInitialMs != null) {
+                length = _presetInitialMs!;
+              } else {
+                length = _min == _max ? _min : _min + (Random.secure().nextDouble() * (_max - _min)).round();
+              }
+              core.lock.begin(LockTerms(
+                keyholder: _keyholder,
+                durationMs: length,
+                unlockAt: unlockAt,
+                minMs: unlockAt == null && _presetInitialMs == null && _min != _max ? _min : null,
+                maxMs: unlockAt == null && _presetInitialMs == null && _min != _max ? _max : null,
+                hidden: _hidden,
+                requireKeyholder: _requireKeyholder && _keyholder != null,
+              ));
             },
           ),
         ]),
@@ -557,21 +681,32 @@ class _StartCardState extends State<_StartCard> {
 }
 
 class _LockSettings extends StatelessWidget {
-  const _LockSettings();
+  const _LockSettings({this.characterRef});
+  final String? characterRef;
 
   @override
   Widget build(BuildContext context) {
     final core = CompanionScope.of(context);
     final s = core.settings;
     final busy = core.lock.session != null || core.lock.setup != null;
+    final ref = characterRef;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      SwitchListTile(
-        key: const Key('setting-phone-lock'),
-        title: const Text('Let characters hold the lock'),
-        subtitle: const Text('Characters can propose sessions, and their keyholder can add or remove time, freeze it, allow hygiene openings and release you.'),
-        value: s.phoneLock,
-        onChanged: core.setPhoneLock,
-      ),
+      if (ref != null)
+        SwitchListTile(
+          key: const Key('setting-character-lock'),
+          title: Text('Allow ${_keyholderName(core, ref)} to use this lock'),
+          subtitle: const Text('Can suggest using the lock, decide its settings, get notified when locked, and control it.'),
+          value: s.lockAllowedFor(ref),
+          onChanged: (v) => core.setCharacterPermission(ref, 'lock', v),
+        )
+      else
+        SwitchListTile(
+          key: const Key('setting-phone-lock'),
+          title: const Text('Allow characters to use this lock by default'),
+          subtitle: const Text('Characters can suggest using the lock, decide its settings, get notified when locked, and control it. You can also set this per character.'),
+          value: s.phoneLock,
+          onChanged: core.setPhoneLock,
+        ),
       ListTile(
         key: const Key('setting-lock-hard-limit'),
         title: const Text('Hard limit'),

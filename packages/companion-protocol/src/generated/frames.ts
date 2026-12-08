@@ -60,8 +60,8 @@ export type GeofenceId = string;
 export type GeofenceTransition = 'enter' | 'exit' | 'dwell';
 export const GEOFENCE_TRANSITION_VALUES: readonly GeofenceTransition[] = ['enter', 'exit', 'dwell'];
 
-export type CalendarEditKind = 'block' | 'override';
-export const CALENDAR_EDIT_KIND_VALUES: readonly CalendarEditKind[] = ['block', 'override'];
+export type CalendarEditKind = 'block' | 'override' | 'event';
+export const CALENDAR_EDIT_KIND_VALUES: readonly CalendarEditKind[] = ['block', 'override', 'event'];
 
 export type SafeStopSource = 'app' | 'notification' | 'tile';
 export const SAFE_STOP_SOURCE_VALUES: readonly SafeStopSource[] = ['app', 'notification', 'tile'];
@@ -218,7 +218,7 @@ export interface Message {
   clientMessageId?: Id;
 }
 
-/** What the user changed on the phone's Calendar screen. A block edit sets day, start and end (or remove); an override edit sets from, until, situation and note (or remove). The pack applies it and sends the week again. */
+/** What the user changed on the phone's Calendar screen. An event edit sets title, from, until, allDay, description (or remove). Legacy block/override edits keep their fields. */
 export interface CalendarChange {
   /** 0 (Sunday) to 6 (Saturday). */
   day?: number;
@@ -230,7 +230,10 @@ export interface CalendarChange {
   until?: IsoTime;
   situation?: string;
   note?: string;
-  /** True: remove the block or override. */
+  title?: string;
+  allDay?: boolean;
+  description?: string;
+  /** True: remove the event, block or override. */
   remove?: boolean;
 }
 
@@ -900,7 +903,8 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
         type: "string",
         enum: [
           "block",
-          "override"
+          "override",
+          "event"
         ]
       },
       SafeStopSource: {
@@ -1303,7 +1307,7 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
         }
       },
       CalendarChange: {
-        description: "What the user changed on the phone's Calendar screen. A block edit sets day, start and end (or remove); an override edit sets from, until, situation and note (or remove). The pack applies it and sends the week again.",
+        description: "What the user changed on the phone's Calendar screen. An event edit sets title, from, until, allDay, description (or remove). Legacy block/override edits keep their fields.",
         type: "object",
         additionalProperties: false,
         properties: {
@@ -1338,8 +1342,20 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
             type: "string",
             maxLength: 200
           },
+          title: {
+            type: "string",
+            minLength: 1,
+            maxLength: 200
+          },
+          allDay: {
+            type: "boolean"
+          },
+          description: {
+            type: "string",
+            maxLength: 2000
+          },
           remove: {
-            description: "True: remove the block or override.",
+            description: "True: remove the event, block or override.",
             type: "boolean"
           }
         }

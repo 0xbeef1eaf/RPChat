@@ -164,7 +164,7 @@ async function readEngineMarker(dir: string): Promise<string | undefined> {
 
 export class VoiceHandler implements CapabilityHandler {
   readonly moduleId = 'voice';
-  private current: { abort: AbortController; itemId?: string; device?: string; deviceName?: string; phonePlayId?: string } | undefined;
+  private current: { abort: AbortController; itemId?: string; device?: string; deviceName?: string; phonePlayId?: string; characterRef?: string } | undefined;
   private cache: { at: number; models: VoiceModel[] } | undefined;
 
   private readonly phrases: PhraseListener;
@@ -215,7 +215,7 @@ export class VoiceHandler implements CapabilityHandler {
     const wait = opts.wait === true;
     await this.stop();
     const abort = new AbortController();
-    this.current = { abort, ...(device ? { device } : {}) };
+    this.current = { abort, ...(device ? { device } : {}), characterRef: characterRef(context.packId, context.characterId) };
 
     // 1. The user's own command template is the escape hatch and outranks everything.
     const userTpl = this.deps.commands.userTemplate ? await this.deps.commands.userTemplate('tts') : undefined;
@@ -524,8 +524,9 @@ export class VoiceHandler implements CapabilityHandler {
     let ended!: () => void;
     const done = new Promise<void>((resolve) => (ended = resolve));
     let started: PhonePlayResult;
+    const ref = this.current?.characterRef;
     try {
-      started = await phone.play(device, [{ file }], {}, { onEnded: () => ended() }, 'play');
+      started = await phone.play(device, [{ file }], ref ? { characterRef: ref } : {}, { onEnded: () => ended() }, 'play');
     } finally {
       await fs.rm(file, { force: true }).catch(() => undefined);
     }

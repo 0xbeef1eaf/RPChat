@@ -211,13 +211,14 @@ export class PhoneHandler implements CapabilityHandler {
   }
 
   async invoke(method: string, args: Json[], context?: ActionContext): Promise<Json | void> {
+    const ref = context ? { characterRef: characterRef(context.packId, context.characterId) } : {};
     switch (method) {
       case 'health': {
         const opts = optsOf(args[0]);
         const now = (this.deps.now ?? Date.now)();
         const since = healthSince(opts['since'], now);
         const kinds = healthKinds(opts['kinds']);
-        const value = await this.call(phoneDevice(opts['device']), 'health', 'read', { since: new Date(since).toISOString(), kinds }, HEALTH_TIMEOUT_MS);
+        const value = await this.call(phoneDevice(opts['device']), 'health', 'read', { ...ref, since: new Date(since).toISOString(), kinds }, HEALTH_TIMEOUT_MS);
         return cleanHealth(value, since, kinds);
       }
       case 'vibrate': {
@@ -229,11 +230,11 @@ export class PhoneHandler implements CapabilityHandler {
         }
         const device = phoneDevice(opts['device']);
         if (this.hushed(context)) return { durationMs: 0, clamped: false, amplitude: false, hushed: true };
-        return result(await this.call(device, 'vibrate', 'play', { steps, ...(repeat !== undefined && repeat !== null ? { repeat } : {}) }), device);
+        return result(await this.call(device, 'vibrate', 'play', { ...ref, steps, ...(repeat !== undefined && repeat !== null ? { repeat } : {}) }), device);
       }
       case 'stopVibrate': {
         const device = phoneDevice(obj(args[0], 'opts')['device']);
-        return result(await this.call(device, 'vibrate', 'stop', {}), device);
+        return result(await this.call(device, 'vibrate', 'stop', { ...ref }), device);
       }
       case 'alarm': {
         const opts = obj(args[0], 'opts');
@@ -245,13 +246,13 @@ export class PhoneHandler implements CapabilityHandler {
         const text = typeof label === 'string' ? label.trim().slice(0, PHONE_ALARM_LABEL_MAX) : '';
         const device = phoneDevice(opts['device']);
         if (this.hushed(context)) return { id: 0, at, hushed: true };
-        return result(await this.call(device, 'alarm', 'set', { at, label: text }), device);
+        return result(await this.call(device, 'alarm', 'set', { ...ref, at, label: text }), device);
       }
       case 'cancelAlarm': {
         const id = args[0];
         if (typeof id !== 'number' || !Number.isInteger(id)) throw new RpError('INVALID_ARGUMENT', 'id must be the number alarm() returned');
         const device = phoneDevice(obj(args[1], 'opts')['device']);
-        return result(await this.call(device, 'alarm', 'cancel', { id }), device);
+        return result(await this.call(device, 'alarm', 'cancel', { ...ref, id }), device);
       }
       case 'focus': {
         const opts = obj(args[0], 'opts');
@@ -261,7 +262,7 @@ export class PhoneHandler implements CapabilityHandler {
           throw new RpError('INVALID_ARGUMENT', 'untilMs must be a positive number of milliseconds');
         }
         const device = phoneDevice(opts['device']);
-        return result(await this.call(device, 'focus', 'set', { on: opts['on'], ...(typeof untilMs === 'number' ? { untilMs: Math.round(untilMs) } : {}) }), device);
+        return result(await this.call(device, 'focus', 'set', { ...ref, on: opts['on'], ...(typeof untilMs === 'number' ? { untilMs: Math.round(untilMs) } : {}) }), device);
       }
       case 'flash': {
         if (!context) throw new RpError('INVALID_ARGUMENT', 'flash needs a pack context');
@@ -273,7 +274,7 @@ export class PhoneHandler implements CapabilityHandler {
         const words = typeof text === 'string' ? text.trim() : '';
         if (Boolean(asset) === Boolean(words)) throw new RpError('INVALID_ARGUMENT', 'give either asset or text');
         if (words.length > PHONE_FLASH_TEXT_MAX) throw new RpError('INVALID_ARGUMENT', `text must be at most ${PHONE_FLASH_TEXT_MAX} characters`);
-        const call: Record<string, unknown> = {};
+        const call: Record<string, unknown> = { ...ref };
         for (const k of ['durationMs', 'opacity'] as const) {
           const v = content[k];
           if (v === undefined || v === null) continue;

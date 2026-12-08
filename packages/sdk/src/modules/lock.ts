@@ -33,6 +33,8 @@ interface LockSession {
   keyholder: string | null;
   state: LockState;
   startedAt: number;
+  /** The initial duration set on the lock when it started (or updated via setInitialTime), ms. */
+  initialDurationMs: number;
   /** When the time runs out (moves with addTime/removeTime, and while frozen). */
   endsAt: number;
   /** The wearer's hard limit: nothing can keep it locked past this. */
@@ -76,6 +78,21 @@ interface LockCapture {
   verified: true;
 }
 
+interface LockSettings {
+  /** Initial duration set for the lock in ms, if explicitly chosen (otherwise random between minMs and maxMs). */
+  initialMs?: number;
+  /** Target unlock date & time (epoch ms): when the lock starts, its duration is calculated as unlockAt - startedAt. */
+  unlockAt?: number;
+  /** Minimum session length in ms (a fixed length has minMs === maxMs). */
+  minMs: number;
+  /** Maximum session length in ms (the phone still clamps to the wearer's hard limit). */
+  maxMs: number;
+  /** Whether the remaining time is hidden from the wearer. */
+  hidden: boolean;
+  /** Whether the lock waits for a keyholder release() once the timer runs out. */
+  requireKeyholder: boolean;
+}
+
 interface LockStatus {
   /** Whether a combination lock is set up in the phone app. */
   ready: boolean;
@@ -85,6 +102,8 @@ interface LockStatus {
   session: LockSession | LockSessionOther | null;
   /** A proposal waiting for the wearer's answer. */
   proposal?: { id: string; characterRef: string; mine: boolean };
+  /** Settings you configured for the lock (min/max time, hidden, wait for keyholder), if any. */
+  settings?: LockSettings;
   device?: string;
 }
 
@@ -112,19 +131,29 @@ interface LockApi {
    * Propose a session. The wearer sees it in the app and accepts or declines ('lock-proposal');
    * once they have set the lock, 'lock-changed' { change: "started" } follows. The phone shortens
    * it to the wearer's hard limit.
-   * @param opts durationMs: a fixed length; or minMs and maxMs: a random length in between (the
-   *   wearer is not told which). hidden: hide the timer from the wearer. requireKeyholder: when the
-   *   time is up, wait for your release() (the hard limit still ends it). message: up to 300
-   *   characters shown with the proposal.
-   * @example await sdk.lock.propose({ minMs: 2 * 3600_000, maxMs: 6 * 3600_000, hidden: true, message: "Lock up for me." });
+   * @param opts initialMs / durationMs: an initial length; unlockAt: a specific date & time to
+   *   unlock (ISO string or epoch ms — calculates lock time from when it starts); or minMs and
+   *   maxMs: a random length in between. You may also pass initialMs together with minMs/maxMs.
+   *   hidden: hide the timer from the wearer. requireKeyholder: wait for your release().
+   * @example await sdk.lock.propose({ unlockAt: "2026-12-10T18:00:00Z", hidden: true, message: "Until Thursday evening." });
    */
-  propose(opts: { durationMs?: number; minMs?: number; maxMs?: number; hidden?: boolean; requireKeyholder?: boolean; message?: string; device?: LockDevice }): Promise<{ proposalId: string; state: "pending"; device?: string }>;
+  propose(opts: { initialMs?: number; durationMs?: number; unlockAt?: string | number; minMs?: number; maxMs?: number; hidden?: boolean; requireKeyholder?: boolean; message?: string; device?: LockDevice }): Promise<{ proposalId: string; state: "pending"; device?: string }>;
   /**
-   * Add time. It cannot go past the wearer's hard limit: clamped is true when it was cut there.
+   * Set the initial time of the lock: either a duration in ms (1 minute to 365 days), or a specific
+   * unlock date & time (ISO string or { unlockAt: string | number }, which calculates the lock time
+   * based on when the lock starts). Works before the lock starts or during an active session.
+   * After that, use addTime() to extend it or removeTime() to shorten it.
+   * @param time Duration in ms, an ISO unlock date-time string, or { unlockAt: string | number }.
+   * @example await sdk.lock.setInitialTime(2 * 3600_000);
+   * @example await sdk.lock.setInitialTime("2026-12-10T18:00:00Z");
+   */
+  setInitialTime(time: number | string | { unlockAt: string | number }, opts?: { device?: LockDevice }): Promise<{ settings: LockSettings; clamped: boolean; session: LockSession | null; device?: string }>;
+  /**
+   * Extend the lock by ms. It cannot go past the wearer's hard limit: clamped is true when it was cut there.
    * @param ms 1 ms to 365 days.
    */
   addTime(ms: number, opts?: { device?: LockDevice }): Promise<LockSession & { clamped: boolean }>;
-  /** Remove time (the end is never moved before now). */
+  /** Remove time from the lock (the end is never moved before now). */
   removeTime(ms: number, opts?: { device?: LockDevice }): Promise<LockSession>;
   /** Freeze the timer: the end moves forward with every moment it stays frozen. */
   freeze(opts?: { device?: LockDevice }): Promise<LockSession>;
@@ -132,6 +161,13 @@ interface LockApi {
   unfreeze(opts?: { device?: LockDevice }): Promise<LockSession>;
   /** Hide the remaining time from the wearer, or show it again. */
   setHidden(hidden: boolean, opts?: { device?: LockDevice }): Promise<LockSession>;
+  /**
+   * Configure the lock settings you want used: initial time (initialMs / durationMs), a specific
+   * unlock date & time (unlockAt: ISO string or epoch ms), min/max time, whether the timer is
+   * hidden from the wearer, and whether they must wait for a keyholder to release them.
+   * @example await sdk.lock.setSettings({ unlockAt: "2026-12-10T18:00:00Z", hidden: true, requireKeyholder: true });
+   */
+  setSettings(opts: { initialMs?: number; durationMs?: number; unlockAt?: string | number; minMs?: number; maxMs?: number; hidden?: boolean; requireKeyholder?: boolean; device?: LockDevice }): Promise<{ settings: LockSettings; session?: LockSession | null; device?: string }>;
   /** Release now: the session becomes "unlockable" and the wearer may open the lock. */
   release(opts?: { device?: LockDevice }): Promise<LockSession>;
   /**
@@ -161,8 +197,9 @@ interface LockApi {
 
 - **How it works.** The user has a combination lock (a resettable padlock or lockbox) set up in the app. When a session starts, the phone makes up a random combination; the wearer sets it on the lock while the app shows it, and the app then clears their memory of it (a run of random numbers on screen and read aloud). The phone keeps the combination encrypted and shows it again only when the session can be opened (time up, or your \`release()\`), for a hygiene opening, or on an emergency release. Locking again after a hygiene opening sets a new combination.
 - **The wearer is in control.** Their hard limit (\`maxEndsAt\`) always wins over added time and \`requireKeyholder\`, and the emergency release on the phone always works, even offline. You hear it as \`lock-changed\` \`{ change: "ended", reason: "emergency" }\`: stop the scene and look after them. Never pressure them out of it.
-- **Starting.** \`propose(...)\`: the wearer accepts or declines in the app (\`lock-proposal\`), then \`lock-changed\` \`{ change: "started" }\` once the lock is set. A session the wearer starts in the app with you as keyholder also raises \`started\`.
-- **Holding.** \`addTime\`, \`removeTime\`, \`freeze\`/\`unfreeze\`, \`setHidden\` (hides the timer from the wearer, not from you), \`release\`, \`allowHygiene\`. Only the keyholder may: others get \`PERMISSION_DENIED\` \`details.reason: "not-keyholder"\`.
+- **Starting.** \`propose(...)\` suggests using the lock (even when unlocked): the wearer accepts or declines in the app (\`lock-proposal\`), then \`lock-changed\` \`{ change: "started" }\` arrives once the lock is set. Any character allowed to use the lock also receives \`lock-changed\` \`{ change: "started" }\` whenever the lock is started, and can then control it.
+- **Settings & initial time.** \`setInitialTime(ms | iso | { unlockAt })\` or \`setSettings({ initialMs, unlockAt, minMs, maxMs, hidden, requireKeyholder })\` sets the initial duration (or target unlock date & time, calculated from when the lock starts) and lock options. Calling them while unlocked saves them for start; while locked applies them immediately.
+- **Holding.** \`addTime\` (extend), \`removeTime\` (shorten), \`setInitialTime\`, \`freeze\`/\`unfreeze\`, \`setHidden\`, \`setSettings\`, \`release\`, \`allowHygiene\`. Any character allowed to use the lock may control an active session; others get \`PERMISSION_DENIED\`.
 - **Tasks.** \`task(...)\` adds a to-do item (as \`sdk.todo.add\`) and links it: done removes \`rewardMs\`, declined adds \`penaltyMs\`, on the phone. You still get the usual \`todo-done\` / \`todo-declined\` with any proof photo.
 - **Verification.** \`verify()\` asks for a photo of a fresh code next to the lock, from the phone's trusted camera. Check it with \`sdk.vision.look\`; ask once, do not loop on a cancel.
 - **Events, only to the keyholder, no model turn:** \`lock-changed\` \`{ sessionId, change, reason?, deltaMs?, endsAt?, todoId?, device }\`, \`lock-request\` \`{ sessionId, kind: "hygiene" | "release", note?, device }\` (the wearer asks; answer with \`allowHygiene\` or \`release\`, or tell them no), \`lock-proposal\` \`{ proposalId, answer, device }\`. Subscribe with \`sdk.events.on\` or handle them in \`onEvent\`.
@@ -177,11 +214,13 @@ if (s.session.mine && s.session.state === "locked") return sdk.lock.addTime(15 *
   methods: {
     status: { description: 'Read the lock, the lock session and any proposal on the phone.' },
     propose: { description: 'Propose a lock session to the user, with you as keyholder.', dangerous: true },
-    addTime: { description: 'Add time to the lock session you hold.', dangerous: true },
-    removeTime: { description: 'Remove time from the lock session you hold.', dangerous: true },
+    setInitialTime: { description: 'Set the initial duration of the lock (before or after it starts).', dangerous: true },
+    addTime: { description: 'Extend the lock session by adding time.', dangerous: true },
+    removeTime: { description: 'Shorten the lock session by removing time.', dangerous: true },
     freeze: { description: 'Freeze the timer of the lock session you hold.', dangerous: true },
     unfreeze: { description: 'Let the timer of the lock session you hold run again.', dangerous: true },
     setHidden: { description: "Hide or show the lock session's timer to the user.", dangerous: true },
+    setSettings: { description: 'Configure the lock settings (min/max time, hidden timer, wait for keyholder).', dangerous: true },
     release: { description: 'Release the lock session you hold: the user may open the lock.', dangerous: true },
     allowHygiene: { description: 'Allow a short hygiene opening of the lock session you hold.', dangerous: true },
     task: { description: 'Add a to-do task linked to the lock session, with a reward and a penalty in time.', dangerous: true },

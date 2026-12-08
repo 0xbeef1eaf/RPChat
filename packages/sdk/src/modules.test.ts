@@ -50,7 +50,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   todo: { permission: 'pack', methods: ['add', 'update', 'complete', 'remove', 'list'] },
   location: { permission: 'pack', methods: ['current', 'distanceFrom', 'geofence.add', 'geofence.remove', 'geofence.list'] },
   phone: { permission: 'pack', methods: ['health', 'vibrate', 'stopVibrate', 'alarm', 'cancelAlarm', 'focus', 'flash', 'capture'] },
-  lock: { permission: 'pack', methods: ['status', 'propose', 'addTime', 'removeTime', 'freeze', 'unfreeze', 'setHidden', 'release', 'allowHygiene', 'task', 'verify'] },
+  lock: { permission: 'pack', methods: ['status', 'propose', 'setInitialTime', 'addTime', 'removeTime', 'freeze', 'unfreeze', 'setHidden', 'setSettings', 'release', 'allowHygiene', 'task', 'verify'] },
   system: {
     permission: 'pack',
     methods: ['openExternal', 'exec', 'readFile', 'writeFile', 'clipboardWrite', 'clipboardRead', 'vtStatus', 'vtSwitchBack', 'vtPreventSwitching', 'vtAllowSwitching'],
@@ -75,7 +75,7 @@ const OVERRIDES: Record<string, { prompt?: string[]; dangerous?: string[] }> = {
   toys: { dangerous: ['vibrate', 'pattern'] },
   location: { dangerous: ['current'] },
   phone: { dangerous: ['health', 'vibrate', 'alarm', 'focus', 'flash', 'capture'] },
-  lock: { dangerous: ['propose', 'addTime', 'removeTime', 'freeze', 'unfreeze', 'setHidden', 'release', 'allowHygiene', 'task', 'verify'] },
+  lock: { dangerous: ['propose', 'setInitialTime', 'addTime', 'removeTime', 'freeze', 'unfreeze', 'setHidden', 'setSettings', 'release', 'allowHygiene', 'task', 'verify'] },
   system: {
     dangerous: ['openExternal', 'exec', 'readFile', 'writeFile', 'clipboardWrite', 'clipboardRead', 'vtSwitchBack', 'vtPreventSwitching', 'vtAllowSwitching'],
   },

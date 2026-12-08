@@ -18,7 +18,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { ActionContext, CapabilityHandler, HostEvent, Json, ToyCaps, ToyDeviceView, ToyPhoneStatus, ToysSettings, ToysStatus } from '@rp/shared';
-import { RpError, globalToyCaps, stricterToyCaps } from '@rp/shared';
+import { RpError, characterRef, globalToyCaps, stricterToyCaps } from '@rp/shared';
 import type { PhoneEvent } from '../companion/gateway.js';
 
 export const PHONE_TOY_PREFIX = 'phone:';
@@ -221,34 +221,35 @@ export class ToysHandler implements CapabilityHandler {
 
   // ---- the sdk ------------------------------------------------------------------------------
 
-  async invoke(method: string, args: Json[], _context: ActionContext): Promise<Json | void> {
+  async invoke(method: string, args: Json[], context: ActionContext): Promise<Json | void> {
+    const ref = characterRef(context.packId, context.characterId);
     switch (method) {
       case 'status':
         return (await this.sdkStatus(deviceArg(asObject(args[0], 'opts')['device']))) as unknown as Json;
       case 'list':
-        return (await this.list(deviceArg(asObject(args[0], 'opts')['device']))) as unknown as Json;
+        return (await this.list(deviceArg(asObject(args[0], 'opts')['device']), ref)) as unknown as Json;
       case 'vibrate':
-        return this.vibrate(asObject(args[0], 'opts'));
+        return this.vibrate(asObject(args[0], 'opts'), ref);
       case 'pattern':
-        return this.pattern(args[0], asObject(args[1], 'opts'));
+        return this.pattern(args[0], asObject(args[1], 'opts'), ref);
       case 'stop': {
         // stop("phone:<id>") or stop({ device }).
         const a = args[0];
         const device = a !== null && typeof a === 'object' && !Array.isArray(a) ? deviceArg(a['device']) : deviceArg(a);
-        return this.stop(device);
+        return this.stop(device, ref);
       }
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `toys.${method} is not a method`);
     }
   }
 
-  private async list(device: string | undefined): Promise<ToyDeviceView[]> {
+  private async list(device: string | undefined, ref: string): Promise<ToyDeviceView[]> {
     const scope = this.scope(device);
     const nameFilter = !scope.single && scope.phoneToy !== undefined ? scope.phoneToy.toLowerCase() : undefined;
     const { parts } = await this.fanOut<ToyDeviceView[]>(scope, async (d) => {
       const name = this.phoneName(d);
       const caps = await this.caps();
-      const r = rec(await this.phoneCall(d, 'list', {}));
+      const r = rec(await this.phoneCall(d, 'list', { characterRef: ref }));
       const views = (Array.isArray(r['toys']) ? r['toys'] : []).map((t) => phoneToyView(t, name, caps)).filter((t): t is ToyDeviceView => t !== undefined);
       this.remember(this.gateway()?.device(d)?.id ?? d, name, views);
       return scope.phoneToy && scope.single ? views.filter((v) => v.id === PHONE_TOY_PREFIX + scope.phoneToy) : views;
@@ -257,7 +258,7 @@ export class ToysHandler implements CapabilityHandler {
     return nameFilter ? all.filter((d) => d.name.toLowerCase().includes(nameFilter) || d.id.toLowerCase() === nameFilter) : all;
   }
 
-  private async vibrate(opts: Record<string, Json>): Promise<Json> {
+  private async vibrate(opts: Record<string, Json>, ref: string): Promise<Json> {
     const strength = opts['strength'];
     const durationMs = opts['durationMs'];
     if (typeof strength !== 'number' || !Number.isFinite(strength) || strength < 0 || strength > 1) throw new RpError('INVALID_ARGUMENT', 'strength must be a number from 0 to 1');
@@ -265,13 +266,13 @@ export class ToysHandler implements CapabilityHandler {
     const scope = this.scope(deviceArg(opts['device']));
     const caps = await this.caps();
     const { parts, skipped } = await this.fanOut<Record<string, unknown>>(scope, async (d) => ({
-      ...rec(await this.phoneCall(d, 'vibrate', { strength, durationMs, caps, ...(scope.phoneToy ? { toy: scope.phoneToy } : {}) })),
+      ...rec(await this.phoneCall(d, 'vibrate', { characterRef: ref, strength, durationMs, caps, ...(scope.phoneToy ? { toy: scope.phoneToy } : {}) })),
       device: this.phoneName(d),
     }));
     return this.merged(parts, skipped, scope, caps, (p) => ({ strength: Math.max(...p.map((x) => num(x['strength']) ?? 0)) }));
   }
 
-  private async pattern(steps: Json | undefined, opts: Record<string, Json>): Promise<Json> {
+  private async pattern(steps: Json | undefined, opts: Record<string, Json>, ref: string): Promise<Json> {
     if (!Array.isArray(steps) || steps.length === 0 || steps.length > TOY_PATTERN_MAX_STEPS) {
       throw new RpError('INVALID_ARGUMENT', `steps must be an array of 1..${TOY_PATTERN_MAX_STEPS} { strength, durationMs }`);
     }
@@ -289,7 +290,7 @@ export class ToysHandler implements CapabilityHandler {
     const scope = this.scope(deviceArg(opts['device']));
     const caps = await this.caps();
     const { parts, skipped } = await this.fanOut<Record<string, unknown>>(scope, async (d) => ({
-      ...rec(await this.phoneCall(d, 'pattern', { steps, caps, ...(repeat !== undefined && repeat !== null ? { repeat } : {}), ...(scope.phoneToy ? { toy: scope.phoneToy } : {}) })),
+      ...rec(await this.phoneCall(d, 'pattern', { characterRef: ref, steps, caps, ...(repeat !== undefined && repeat !== null ? { repeat } : {}), ...(scope.phoneToy ? { toy: scope.phoneToy } : {}) })),
       device: this.phoneName(d),
     }));
     return this.merged(parts, skipped, scope, caps, (p) => ({ steps: (p[0]!['steps'] ?? []) as Json, plays: (p[0]!['plays'] ?? null) as Json }));
@@ -315,22 +316,23 @@ export class ToysHandler implements CapabilityHandler {
     return out;
   }
 
-  private async stop(device: string | undefined): Promise<Json> {
+  private async stop(device: string | undefined, ref: string): Promise<Json> {
     if (device === undefined) {
-      const { stopped } = await this.stopPhones();
+      const { stopped } = await this.stopPhones(ref);
       return { stopped } as unknown as Json;
     }
     const scope = this.scope(device);
-    const { parts } = await this.fanOut<Named[]>(scope, async (d) => phoneNamed(rec(await this.phoneCall(d, 'stop', scope.phoneToy ? { toy: scope.phoneToy } : {}))['stopped'], this.phoneName(d)));
+    const { parts } = await this.fanOut<Named[]>(scope, async (d) => phoneNamed(rec(await this.phoneCall(d, 'stop', { characterRef: ref, ...(scope.phoneToy ? { toy: scope.phoneToy } : {}) }))['stopped'], this.phoneName(d)));
     return { stopped: parts.flat() } as unknown as Json;
   }
 
   /** Stop every toy on every connected phone. Never throws. */
-  private async stopPhones(): Promise<{ stopped: Named[]; phones: number }> {
+  private async stopPhones(ref?: string): Promise<{ stopped: Named[]; phones: number }> {
     const g = this.gateway();
     if (!g) return { stopped: [], phones: 0 };
     const phones = g.onlineWith('toys');
-    const results = await Promise.allSettled(phones.map(async (p) => phoneNamed(rec(await g.call(p.id, 'toys', 'stop', {}, PHONE_TOYS_STATUS_TIMEOUT_MS))['stopped'], p.name)));
+    const args = ref ? { characterRef: ref } : {};
+    const results = await Promise.allSettled(phones.map(async (p) => phoneNamed(rec(await g.call(p.id, 'toys', 'stop', args, PHONE_TOYS_STATUS_TIMEOUT_MS))['stopped'], p.name)));
     const stopped: Named[] = [];
     let ok = 0;
     results.forEach((r, i) => {
