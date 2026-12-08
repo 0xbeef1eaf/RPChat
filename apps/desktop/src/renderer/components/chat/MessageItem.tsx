@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import type { ChatMessage, ChatQuestion, UiPromptAnswer } from '@rp/shared';
+import type { ChatMessage, ChatNotification, ChatQuestion, UiPromptAnswer } from '@rp/shared';
 import { formatTime } from '../../lib/format';
 import { Avatar } from '../common/Avatar';
 import { Markdown } from '../common/Markdown';
@@ -80,7 +80,7 @@ export const MessageItem = memo(function MessageItem({ message, characterName, a
       <div className="msg-body">
         <div className="msg-meta">
           <span>{isUser ? userName : isSystem ? 'System' : characterName}</span>
-          {message.question ? <span className="badge">question</span> : null}
+          {message.question || message.notification ? <span className="badge">question</span> : null}
           {origin ? <span className="badge">{origin}</span> : null}
           {message.via ? (
             <span className="badge" title={`Sent from the "${message.via.channel}" channel; the reply went back there too`}>
@@ -111,6 +111,8 @@ export const MessageItem = memo(function MessageItem({ message, characterName, a
         ) : null}
         {message.question ? (
           <QuestionBubble question={message.question} onAnswer={onAnswerQuestion} />
+        ) : message.notification ? (
+          <NotificationBubble notification={message.notification} />
         ) : hasText || (streaming && actions.length === 0) ? (
           <div className={streaming ? 'bubble streaming-caret' : 'bubble'}>
             {isUser ? <div className="md" style={{ whiteSpace: 'pre-wrap' }}>{message.content}</div> : <Markdown source={message.content} />}
@@ -134,6 +136,34 @@ export const MessageItem = memo(function MessageItem({ message, characterName, a
     </div>
   );
 });
+
+/**
+ * A notification with buttons kept in the conversation. Until it is answered its buttons are the
+ * message's own (drawn below it like any chat buttons); then the pick is shown here.
+ */
+function NotificationBubble({ notification: n }: { notification: ChatNotification }) {
+  return (
+    <div className={`bubble question-bubble${n.chosen ? '' : ' question-pending'}`}>
+      <Markdown source={n.body} />
+      {n.chosen ? (
+        <>
+          <div className="question-options">
+            {n.actions.map((a) => {
+              const chosen = a.id === n.chosen?.id;
+              return (
+                <span key={a.id} className={chosen ? 'question-option question-option-selected' : 'question-option'}>
+                  {chosen ? '✓ ' : ''}
+                  {a.label}
+                </span>
+              );
+            })}
+          </div>
+          {n.chosen.by === 'phone' ? <div className="question-status">Answered on the phone</div> : null}
+        </>
+      ) : null}
+    </div>
+  );
+}
 
 /** A persisted `sdk.ui.confirm` / `choose` / `ask` question and its answer. */
 function QuestionBubble({ question: q, onAnswer }: { question: ChatQuestion; onAnswer?: (promptId: string, answer: UiPromptAnswer) => void }) {

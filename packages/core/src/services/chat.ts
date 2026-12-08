@@ -953,7 +953,8 @@ export function trailingReply(transcript: ChatMessage[]): ChatMessage[] {
   while (start > 0 && transcript[start - 1]?.role === 'assistant') start--;
   const run = transcript.slice(start);
   const last = [...run].reverse().find((m) => m.turnId !== undefined)?.turnId;
-  if (last === undefined) return run.filter((m) => !m.question);
+  // Questions and notification cards are not words of the reply: the user may already have answered them.
+  if (last === undefined) return run.filter((m) => !m.question && !m.notification);
   return run.filter((m) => m.turnId === last);
 }
 

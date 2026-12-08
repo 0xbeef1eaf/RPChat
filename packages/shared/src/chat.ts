@@ -48,6 +48,13 @@ export interface ChatMessage {
    * persisted in the conversation so it stays shown after the prompt window closes.
    */
   question?: ChatQuestion;
+  /**
+   * A notification with action buttons (`sdk.ui.notify(..., { actions })`), kept in the
+   * conversation so the question it asks stays there after the notification is gone. Its buttons
+   * are in `buttons` until one is picked (anywhere: the chat, the desktop notification or the
+   * phone); a tap on them raises `notify-action`, not `message-button`.
+   */
+  notification?: ChatNotification;
   /** Provider usage for the turn that produced this message. */
   usage?: { inputTokens: number; outputTokens: number };
   error?: SerializedError;
@@ -67,6 +74,24 @@ export interface ChatQuestion {
   status: 'pending' | 'answered' | 'dismissed';
   /** The user's answer when `status === 'answered'` (`boolean` for `confirm`, `string` for `choose` / `text`). */
   answer?: boolean | string;
+}
+
+/** A notification with buttons as the conversation keeps it (`ChatMessage.notification`). */
+export interface ChatNotification {
+  /** The id `sdk.ui.notify` returned, which its `notify-action` events carry. */
+  notificationId: string;
+  title: string;
+  /** The text the notification showed (`content` also has the answer once there is one). */
+  body: string;
+  /** Every button it offered, so the card can still show them once answered. */
+  actions: ChatButton[];
+  /** The button the user picked; until then the message's `buttons` are live. */
+  chosen?: { id: string; label: string; by: 'desktop' | 'phone' };
+}
+
+/** Markdown for `ChatMessage.content` of a notification card: its text, then the answer once picked. */
+export function formatNotificationContent(n: Pick<ChatNotification, 'body' | 'chosen'>): string {
+  return n.chosen ? `${n.body}\n\n> ${n.chosen.label}` : n.body;
 }
 
 /** Human-readable answer text for a settled `ChatQuestion`, or undefined while pending/dismissed. */

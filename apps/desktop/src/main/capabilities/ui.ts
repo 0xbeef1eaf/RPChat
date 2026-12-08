@@ -11,6 +11,7 @@ import type { PendingPrompts } from '../prompts.js';
 import { ACTION_WAIT_MAX_MS, LinuxActionNotifier, parseActions } from './notify-actions.js';
 import type { ActionNotification, ActionNotifier } from './notify-actions.js';
 import { parseTrayItems } from './tray-menu.js';
+import type { NotificationCard } from '../notification-cards.js';
 import type { TrayMenuStore } from './tray-menu.js';
 
 /**
@@ -62,6 +63,11 @@ export interface UiHandlerDeps {
    * shown in the conversation during and after the prompt window.
    */
   transcript?: QuestionTranscript;
+  /**
+   * Keep a notification with buttons in the conversation as a card the user can answer from
+   * (notification-cards.ts), since the notification itself is gone in seconds.
+   */
+  cards?: { add(card: NotificationCard): Promise<unknown> };
 }
 
 /** Where `UiHandler` persists character questions into the conversation transcript. */
@@ -123,6 +129,7 @@ export class UiHandler implements CapabilityHandler {
         if (device) {
           if (!this.deps.phoneNotify) throw new RpError('CAPABILITY_FAILED', 'No phone companion in this app', { reason: 'no-device' });
           const shown = await this.deps.phoneNotify(device, { characterRef: ref, title: shownTitle, body, ...(actions ? { actions } : {}) });
+          if (actions) await this.keepInConversation(context, opts['threadId'], { notificationId: shown.notificationId, title, body, actions });
           return { notificationId: shown.notificationId, actions: shown.actions, device: shown.device };
         }
         if (!actions) {
@@ -137,6 +144,8 @@ export class UiHandler implements CapabilityHandler {
           onAction: (action) =>
             this.deps.emit?.({ name: 'notify-action', data: { characterRef: ref, id: action.id, label: action.label, notificationId, ...(thread ? { threadId: thread.id } : {}) }, at: new Date().toISOString() }),
         });
+        // Also when the notification could not carry its buttons: the card is then the only way to answer.
+        await this.keepInConversation(context, opts['threadId'], { notificationId, title, body, actions });
         return { notificationId, actions: shown };
       }
       case 'tray.setMenu': {
@@ -258,6 +267,20 @@ export class UiHandler implements CapabilityHandler {
   /** A yes/no question the host asks on a character's behalf (e.g. before a first public callback URL). */
   async askConfirm(question: string, context: ActionContext): Promise<boolean> {
     return (await this.ask({ kind: 'confirm', question }, context)) === true;
+  }
+
+  /** A notification with buttons, also kept in the conversation (best effort: the notification is out). */
+  private async keepInConversation(context: ActionContext, threadId: unknown, n: { notificationId: string; title: string; body: string; actions: Array<{ id: string; label: string }> }): Promise<void> {
+    if (!this.deps.cards) return;
+    await this.deps.cards
+      .add({
+        characterRef: characterRef(context.packId, context.characterId),
+        sessionId: context.sessionId,
+        threadId,
+        origin: originOf(context),
+        notification: { notificationId: n.notificationId, title: n.title, body: n.body || n.title, actions: n.actions.map((a) => ({ id: a.id, label: a.label })) },
+      })
+      .catch((err: unknown) => this.deps.logger.warn('[ui] could not keep a notification in the conversation', err));
   }
 
   private ask(partial: Pick<UiPromptRequest, 'kind' | 'question' | 'options' | 'placeholder' | 'defaultValue' | 'multiline' | 'secret'>, context: ActionContext, promptId = randomUUID()): Promise<UiPromptAnswer> {
