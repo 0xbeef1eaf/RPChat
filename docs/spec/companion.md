@@ -122,7 +122,13 @@ A new main-process service next to the browser bridge and the callback server, i
   else. In a tunnel mode the gateway also listens on 127.0.0.1.
 - **cloudflared itself**: the app's own copy in `userData/bin/cloudflared` (Settings → **Install
   cloudflared**: a pinned release, sha256-checked, mode 0755) is preferred over PATH, for the
-  companion and for the web callbacks' quick tunnel.
+  companion and for the web callbacks.
+- **Sharing with web callbacks (`sdk.web.callbackUrl`)**: when `settings.web.callbackBaseUrl` is
+  empty, callback URLs reuse the Cloudflare tunnel here before falling back to a standalone quick
+  tunnel. While the companion gateway runs behind a Cloudflare named or quick tunnel,
+  `CompanionGateway` delegates `/cb/<token>` HTTP requests to `WebCallbacks`; when the companion
+  does not own the tunnel but a logged-in `rpchat-companion` tunnel is configured, `CompanionTunnel`
+  forwards it directly to `CallbackServer`'s port while callbacks exist.
 
 ### 2.2 Phone: `apps/companion`
 

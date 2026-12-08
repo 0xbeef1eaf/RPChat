@@ -356,4 +356,29 @@ describe('CloudflaredRunner', () => {
     expect(r.error).toMatch(/Install cloudflared/);
     expect(timers.pending).toHaveLength(1);
   });
+
+  it('waitConnected resolves immediately when connected, waits while starting, and resolves false on error or timeout', async () => {
+    const procs: Array<ReturnType<typeof fakeProcess>> = [];
+    const timers = fakeTimers();
+    const r = new CloudflaredRunner({ command: () => 'cloudflared', spawn: () => (procs.push(fakeProcess()), procs.at(-1)!), timers, logger: silent });
+    expect(await r.waitConnected(50)).toBe(false);
+
+    r.start(tokenRunPlan(TOKEN));
+    const waiting = r.waitConnected(1000);
+    procs[0]!.stderr.write('2026-11-20T10:00:00Z INF Registered tunnel connection connIndex=0\n');
+    expect(await waiting).toBe(true);
+    expect(await r.waitConnected(1000)).toBe(true);
+
+    // Timeout while still starting.
+    r.start(loginRunPlan({ tunnelId: 'id', credentialsFile: '/c.json', port: 1 }));
+    const timedOut = r.waitConnected(500);
+    timers.fire();
+    expect(await timedOut).toBe(false);
+
+    // Error while starting.
+    const errored = r.waitConnected(500);
+    procs[1]!.emitter.emit('exit', 1, null);
+    expect(await errored).toBe(false);
+    r.stop();
+  });
 });
