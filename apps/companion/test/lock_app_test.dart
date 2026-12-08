@@ -102,9 +102,19 @@ void main() {
       expect((started['data'] as Map)['characterRef'], ref);
       expect((started['data'] as Map)['change'], 'started');
 
-      // Now Luna can control the active lock.
+      // Now Luna can set the initial time, extend it, and remove time from the active lock.
+      final initRes = await call('setInitialTime', {'ms': 7200000});
+      expect(initRes.ok, isTrue);
+      final afterInitEndsAt = h.core.lock.session!.endsAt;
+      expect(h.core.lock.session!.initialDurationMs, 7200000);
+
       final added = await call('addTime', {'ms': 600000});
       expect(added.ok, isTrue);
+      expect(h.core.lock.session!.endsAt, afterInitEndsAt + 600000);
+
+      final removed = await call('removeTime', {'ms': 300000});
+      expect(removed.ok, isTrue);
+      expect(h.core.lock.session!.endsAt, afterInitEndsAt + 300000);
     });
   });
 

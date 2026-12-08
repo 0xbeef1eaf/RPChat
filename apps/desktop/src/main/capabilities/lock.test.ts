@@ -6,6 +6,8 @@ import { LockHandler, VERIFY_ALPHABET, VERIFY_CODE_LENGTH, verifyCode, verifyOve
 const ctx = { packId: 'p', characterId: 'velvet', sessionId: 's', packRoot: '/x', trigger: { kind: 'sandbox', runId: 'r' } } as unknown as ActionContext;
 const SESSION = { id: 'ls-1', mine: true, state: 'locked', endsAt: 1, maxEndsAt: 2 };
 
+const NOW_MS = Date.parse('2026-12-08T12:00:00.000Z');
+
 function handler(answer: unknown = SESSION) {
   const calls: Array<{ device: string; ability: string; method: string; args: Record<string, unknown> }> = [];
   const todos: Array<{ ref: string; item: Record<string, Json> }> = [];
@@ -27,6 +29,7 @@ function handler(answer: unknown = SESSION) {
       return { asset: { source: 'home', path: 'companion/x.jpg' }, kind: 'photo', takenAt: '2026-12-07T10:00:00.000Z', device: 'Pixel 9', verified: true };
     },
     code: () => 'ABCDE',
+    now: () => NOW_MS,
   });
   return { h, calls, todos, removed, captures };
 }
@@ -85,18 +88,44 @@ describe('sdk.lock', () => {
     ]);
   });
 
-  it('setSettings configures min/max time, hidden, and requireKeyholder', async () => {
-    const { h, calls } = handler({ settings: { minMs: 3_600_000, maxMs: 7_200_000, hidden: true, requireKeyholder: true }, session: null });
-    const res = await h.invoke('setSettings', [{ minMs: 3_600_000, maxMs: 7_200_000, hidden: true, requireKeyholder: true }], ctx);
-    expect(res).toMatchObject({ settings: { minMs: 3_600_000, maxMs: 7_200_000, hidden: true, requireKeyholder: true }, device: 'phone' });
+  it('setSettings configures initialMs, unlockAt, min/max time, hidden, and requireKeyholder', async () => {
+    const { h, calls } = handler({ settings: { initialMs: 5_400_000, minMs: 3_600_000, maxMs: 7_200_000, hidden: true, requireKeyholder: true }, session: null });
+    const res = await h.invoke('setSettings', [{ initialMs: 5_400_000, minMs: 3_600_000, maxMs: 7_200_000, hidden: true, requireKeyholder: true }], ctx);
+    expect(res).toMatchObject({ settings: { initialMs: 5_400_000, minMs: 3_600_000, maxMs: 7_200_000, hidden: true, requireKeyholder: true }, device: 'phone' });
     await h.invoke('setSettings', [{ durationMs: 1_800_000, device: 'Pixel 9' }], ctx);
+    const unlockIso = '2026-12-10T18:00:00.000Z';
+    await h.invoke('setSettings', [{ unlockAt: unlockIso, hidden: true }], ctx);
     expect(calls).toEqual([
-      { device: 'phone', ability: 'lock', method: 'setSettings', args: { characterRef: 'p/velvet', minMs: 3_600_000, maxMs: 7_200_000, hidden: true, requireKeyholder: true } },
-      { device: 'Pixel 9', ability: 'lock', method: 'setSettings', args: { characterRef: 'p/velvet', minMs: 1_800_000, maxMs: 1_800_000 } },
+      { device: 'phone', ability: 'lock', method: 'setSettings', args: { characterRef: 'p/velvet', initialMs: 5_400_000, minMs: 3_600_000, maxMs: 7_200_000, hidden: true, requireKeyholder: true } },
+      { device: 'Pixel 9', ability: 'lock', method: 'setSettings', args: { characterRef: 'p/velvet', initialMs: 1_800_000, minMs: 1_800_000, maxMs: 1_800_000 } },
+      { device: 'phone', ability: 'lock', method: 'setSettings', args: { characterRef: 'p/velvet', unlockAt: Date.parse(unlockIso), hidden: true } },
     ]);
     await expect(h.invoke('setSettings', [{}], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await expect(h.invoke('setSettings', [{ minMs: 7_200_000, maxMs: 3_600_000 }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await expect(h.invoke('setSettings', [{ durationMs: 3_600_000, minMs: 60_000 }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(h.invoke('setSettings', [{ initialMs: 1_800_000, minMs: 3_600_000 }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(h.invoke('setSettings', [{ unlockAt: '2026-12-08T11:00:00.000Z' }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  });
+
+  it('setInitialTime and propose accept a duration or a specific unlockAt date & time', async () => {
+    const { h, calls } = handler({ settings: { minMs: 3_600_000, maxMs: 3_600_000, hidden: false, requireKeyholder: false }, clamped: false, session: null });
+    const unlockIso = '2026-12-09T18:00:00.000Z';
+    const unlockMs = Date.parse(unlockIso);
+    await h.invoke('setInitialTime', [7_200_000], ctx);
+    await h.invoke('setInitialTime', [unlockIso], ctx);
+    await h.invoke('setInitialTime', [{ unlockAt: unlockMs, device: 'Pixel 9' }], ctx);
+    await h.invoke('propose', [{ unlockAt: unlockIso, message: 'Until tomorrow evening' }], ctx);
+    await h.invoke('propose', [{ initialMs: 5_400_000, minMs: 3_600_000, maxMs: 7_200_000 }], ctx);
+    expect(calls).toEqual([
+      { device: 'phone', ability: 'lock', method: 'setInitialTime', args: { characterRef: 'p/velvet', ms: 7_200_000 } },
+      { device: 'phone', ability: 'lock', method: 'setInitialTime', args: { characterRef: 'p/velvet', unlockAt: unlockMs } },
+      { device: 'Pixel 9', ability: 'lock', method: 'setInitialTime', args: { characterRef: 'p/velvet', unlockAt: unlockMs } },
+      { device: 'phone', ability: 'lock', method: 'propose', args: { characterRef: 'p/velvet', unlockAt: unlockMs, message: 'Until tomorrow evening' } },
+      { device: 'phone', ability: 'lock', method: 'propose', args: { characterRef: 'p/velvet', initialMs: 5_400_000, minMs: 3_600_000, maxMs: 7_200_000 } },
+    ]);
+    await expect(h.invoke('setInitialTime', [1_000], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(h.invoke('setInitialTime', ['2026-12-08T10:00:00.000Z'], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(h.invoke('setInitialTime', [{}], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
 
   it('allows a hygiene opening', async () => {
