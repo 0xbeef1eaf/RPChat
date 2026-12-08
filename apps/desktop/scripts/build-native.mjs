@@ -6,17 +6,12 @@
  *  - native/overlay-wlr → resources/bin/rp-overlay-wlr (wlr-layer-shell overlay helper; needs
  *    the GTK/WebKit development libraries),
  *  - native/rpchatd   → resources/bin/rpchatd (input lock / injection daemon; no system
- *    libraries) plus native/rpchatd/dist/* and install.sh → resources/system/,
- *  - the official Intiface Engine release (the headless Buttplug server behind the built-in toy
- *    connection), downloaded at a pinned version and checked against its sha256 →
- *    resources/bin/intiface-engine (every platform that has a pinned asset).
+ *    libraries) plus native/rpchatd/dist/* and install.sh → resources/system/.
  * Each part skips with a notice when its toolchain is missing (exit 1 only with
  * RP_REQUIRE_NATIVE=1).
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -177,80 +172,6 @@ function buildQwenTts() {
   console.log(`[build-native] copied to ${target}`);
 }
 
-/**
- * Intiface Engine: the headless Buttplug server (BSD-3, github.com/buttplugio/buttplug, which
- * absorbed the archived intiface/intiface-engine repo). The app runs it for the built-in toy
- * connection (src/main/capabilities/toy-engine.ts, which pins the same version).
- *
- * Downloaded rather than built: upstream publishes release zips per platform, the sha256 below is
- * the digest GitHub lists for each asset, and a cargo build of the whole Buttplug workspace would
- * add minutes and a second Rust cache to every CI run for the same bytes. Bumping it means changing
- * the version here and in toy-engine.ts and all four hashes (`gh release view intiface-engine-<v>
- * -R buttplugio/buttplug --json assets`), and checking the CLI flags in `engineArgs` still exist.
- */
-const TOY_ENGINE_VERSION = '5.0.4';
-const TOY_ENGINE_ASSETS = {
-  'linux-x64': { file: 'linux-x64', sha256: 'ea2b40eca8369e01edcaa00076315bde0d7352108d38c226b77f1818395d2e66' },
-  'linux-arm64': { file: 'linux-arm64', sha256: '01536003a3075ddb896552b70d2024f19992099b9ea1aef93459f9084aacb7e2' },
-  'darwin-arm64': { file: 'macos-arm64', sha256: '430fbea694cbbde60e567c2f8e01c297db040259f02e541a5bf3d2abdbdf3d0d' },
-  'win32-x64': { file: 'win-x64', sha256: '29ea7051b23f7a05124e65581df48c8600070c83adc0348f0738b9ba75b58782' },
-};
-
-async function fetchToyEngine() {
-  const what = 'intiface-engine';
-  const asset = TOY_ENGINE_ASSETS[`${process.platform}-${process.arch}`];
-  if (!asset) return skip(what, `no pinned Intiface Engine build for ${process.platform}-${process.arch} (the built-in toy connection reports it is missing; an external server still works)`);
-  const exe = process.platform === 'win32' ? 'intiface-engine.exe' : 'intiface-engine';
-  const target = resolve(appDir, 'resources/bin', exe);
-  const stamp = resolve(appDir, 'resources/bin/.intiface-engine.sha256');
-  if (existsSync(target) && existsSync(stamp) && readFileSync(stamp, 'utf8').trim() === asset.sha256) {
-    console.log(`[build-native] ${what} ${TOY_ENGINE_VERSION} already in place`);
-    return;
-  }
-  const name = `intiface-engine-v${TOY_ENGINE_VERSION}-${asset.file}.zip`;
-  const url = `https://github.com/buttplugio/buttplug/releases/download/intiface-engine-${TOY_ENGINE_VERSION}/${name}`;
-  const work = mkdtempSync(join(tmpdir(), 'rp-intiface-'));
-  try {
-    console.log(`[build-native] downloading ${url}`);
-    let res;
-    for (let attempt = 1; ; attempt++) {
-      try {
-        res = await fetch(url);
-        if (res.ok) break;
-        throw new Error(`HTTP ${res.status}`);
-      } catch (err) {
-        if (attempt >= 3) return skip(what, `download failed: ${err.message}`);
-        await new Promise((r) => setTimeout(r, 2000 * attempt));
-      }
-    }
-    const zip = Buffer.from(await res.arrayBuffer());
-    const digest = createHash('sha256').update(zip).digest('hex');
-    if (digest !== asset.sha256) {
-      // Never a skip: a wrong hash is a tampered or replaced asset, not a missing toolchain.
-      console.error(`[build-native] ${name}: sha256 ${digest} does not match the pinned ${asset.sha256}; refusing it`);
-      process.exit(1);
-    }
-    const zipFile = join(work, name);
-    writeFileSync(zipFile, zip);
-    const out = join(work, 'x');
-    mkdirSync(out);
-    // unzip on Linux/macOS; Windows 10+ ships bsdtar, which reads zips.
-    const extract = process.platform === 'win32' ? ['tar', ['-xf', zipFile, '-C', out]] : ['unzip', ['-q', zipFile, '-d', out]];
-    if (!has(extract[0], process.platform === 'win32' ? ['--version'] : ['-v'])) return skip(what, `${extract[0]} is not on PATH (needed to unpack ${name})`);
-    execFileSync(extract[0], extract[1], { stdio: 'inherit' });
-    const found = [exe, join('bin', exe)].map((f) => join(out, f)).find((f) => existsSync(f));
-    if (!found) return skip(what, `${name} does not contain ${exe}`);
-    mkdirSync(dirname(target), { recursive: true });
-    copyFileSync(found, target);
-    chmodSync(target, 0o755);
-    writeFileSync(stamp, `${asset.sha256}\n`);
-    console.log(`[build-native] ${what} ${TOY_ENGINE_VERSION} (sha256 ok) copied to ${target}`);
-  } finally {
-    rmSync(work, { recursive: true, force: true });
-  }
-}
-
-await fetchToyEngine();
 if (process.platform !== 'linux') {
   skip('rp-media-gpui, rp-overlay-wlr, rpchatd and qwen_tts', `only built on Linux (this is ${process.platform})`);
 } else {
