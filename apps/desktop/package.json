@@ -33,7 +33,7 @@
     "quickjs-emscripten": "^0.32.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
-    "sherpa-onnx-node": "^1.13.8",
+    "sherpa-onnx-node": "^2.0.3",
     "ws": "^8.23.1"
   },
   "devDependencies": {
