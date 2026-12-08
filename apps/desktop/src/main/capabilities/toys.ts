@@ -1,93 +1,68 @@
 /**
- * `sdk.toys`: the user's sex toys over the Buttplug protocol v3 (see `buttplug.ts`), through the
- * engine rpchat runs itself (`toy-engine.ts`, the default) or an Intiface server the user runs.
- * Safety lives here, not in the sandbox:
+ * `sdk.toys`: toys paired with the phone companion over Bluetooth (`phone:<id>` ids), driven with
+ * the phone's `toys` ability through `CompanionGateway.call` (docs/spec/companion.md).
  *
- * - Off until the user enables it (`settings.toys.enabled`); nothing connects before that.
- * - Every strength is lowered to `settings.toys.maxStrength` and every vibrate/pattern run is cut
- *   at `settings.toys.maxDurationMs`, or at the toy's own caps (a paired toy's `maxStrength` /
- *   `maxDurationMs`) where those are stricter; the result says what really runs.
- * - Patterns are played by the host, so they outlive the action, and every one of them is
- *   cancelled by `stopAll()` — the tray item, the Settings button, app quit, engine stop, a
- *   character or session reset and a pack uninstall — and by the connection dropping.
- * - With the built-in engine, only the toys the user paired in Settings → Toys
- *   (`settings.toys.pairedDevices`) can be driven; anything else nearby that the engine connects
- *   to is shown in Settings and otherwise ignored (the global stop still stops it).
+ * `device` picks where a call goes: left out, every toy on every connected phone; `"phone"`, a
+ * paired phone's id or name, or a `phone:` id, that phone (or toy); any other text, the toys whose
+ * name contains it across connected phones.
+ *
+ * Safety:
+ * - The desktop's caps (Settings → Toys `maxStrength` / `maxDurationMs`) go with every phone call,
+ *   and the phone applies them under its own, possibly stricter, global and per-toy caps. Patterns
+ *   run on the phone, which stops its toys the moment the desktop link drops.
+ * - `stopAll()` (tray, Settings, quit, resets, uninstall, the phone's Stop) stops every connected
+ *   phone's toys.
+ * - While a phone reports driving, the gateway refuses `toys.vibrate` / `toys.pattern` with
+ *   `details.reason: 'driving'` before sending (`drivingRefuses`), and the phone refuses them too.
+ *   `list`, `status` and `stop` stay allowed.
  */
 import { randomUUID } from 'node:crypto';
-import type { ActionContext, CapabilityHandler, HostEvent, Json, ToyCaps, ToyDeviceView, ToyEngineState, ToysSettings, ToysStatus } from '@rp/shared';
-import { RpError, effectiveToyCaps, globalToyCaps, pairedToyNames } from '@rp/shared';
-import { ButtplugClient } from './buttplug.js';
-import type { ButtplugDevice, ToySocket } from './buttplug.js';
-import { ToyEngineError } from './toy-engine.js';
+import type { ActionContext, CapabilityHandler, HostEvent, Json, ToyCaps, ToyDeviceView, ToyPhoneStatus, ToysSettings, ToysStatus } from '@rp/shared';
+import { RpError, characterRef, globalToyCaps, stricterToyCaps } from '@rp/shared';
+import type { PhoneEvent } from '../companion/gateway.js';
 
-/** Shortest step a pattern may have, ms: below this a BLE toy cannot keep up anyway. */
-export const TOY_STEP_MIN_MS = 50;
+export const PHONE_TOY_PREFIX = 'phone:';
+/** Maximum number of steps allowed in one `pattern` call. */
 export const TOY_PATTERN_MAX_STEPS = 100;
-/** After connecting with no toy known, scan this long for one. */
-export const TOY_SCAN_MS = 10_000;
-/** Reconnect backoff after an unexpected drop, while the module is on. */
-export const TOY_RECONNECT_MIN_MS = 2000;
-export const TOY_RECONNECT_MAX_MS = 30_000;
+/** How long a phone has to answer a toys call. */
+export const PHONE_TOYS_TIMEOUT_MS = 10_000;
+/** `status()` never waits long for a phone: it must stay cheap and never fail. */
+export const PHONE_TOYS_STATUS_TIMEOUT_MS = 4000;
+/**
+ * A toy event the phone queued while offline describes a past the desktop already reported (it
+ * raised `toy-disconnected` when the phone dropped): older than this, it is dropped.
+ */
+export const PHONE_TOY_EVENT_MAX_AGE_MS = 120_000;
 
-/** The built-in engine as the handler uses it (`ToyEngine`, or a fake in tests). */
-export interface ToyEngineControl {
-  ensureRunning(): Promise<string>;
-  stop(): Promise<void>;
-  info(): { state: ToyEngineState; error?: string };
+/** The part of `CompanionGateway` the phone toys need. */
+export interface PhoneToysGateway {
+  call(device: string, ability: string, method: string, args: Record<string, unknown>, timeoutMs?: number): Promise<unknown>;
+  onlineWith(ability: string): Array<{ id: string; name: string }>;
+  device(device: string): { id: string; name: string; online: boolean; abilities: string[] } | undefined;
+  onPhoneEvent(listener: (event: PhoneEvent) => void): () => void;
+  onConnectionChange(listener: (device: { id: string; name: string }, online: boolean) => void): () => void;
 }
-
-/** `transport` on `toy-connected` / `toy-disconnected`: these toys hang off this computer. */
-export const TOY_TRANSPORT_DESKTOP = 'desktop';
-/** The connection key for the built-in engine (its port changes on every start). */
-const BUILTIN = 'builtin';
 
 export interface ToysHandlerDeps {
   settings(): Promise<ToysSettings>;
-  /** The bundled engine (`connection: 'builtin'`); without it the built-in connection reports it is missing. */
-  engine?: ToyEngineControl;
-  /** Transport factory; the real WebSocket by default. */
-  openSocket?: (url: string) => ToySocket;
-  /** Raise `toy-connected` / `toy-disconnected`. */
+  /** The companion gateway, once there is one. */
+  gateway(): PhoneToysGateway | undefined;
   emit?: (event: HostEvent) => void;
   logger?: { info(msg: string): void; warn(msg: string, err?: unknown): void };
-  /** Request/handshake timeout, ms (tests shorten it). */
-  timeoutMs?: number;
+  now?: () => number;
 }
 
-interface Step {
-  strength: number;
-  durationMs: number;
-}
+type Caps = ToyCaps;
+type Named = { id: string; name: string; transport: 'phone'; device?: string; caps?: Caps };
 
-interface Playback {
-  id: string;
-  /** The sdk call it belongs to: one call makes one playback per set of caps among its toys. */
-  callId: string;
-  devices: Set<number>;
-  steps: Step[];
-  /** null = loop until stopped or the duration cap. */
-  plays: number | null;
-  step: number;
-  play: number;
-  stepTimer?: ReturnType<typeof setTimeout>;
-  endTimer?: ReturnType<typeof setTimeout>;
+/** Where a call goes. `phones` are device ids or names for `gateway.call`; `phoneToy` is passed on as the toy filter. */
+interface Scope {
+  phones: string[];
+  /** The phone's `toy` argument: a bare phone toy id or part of a name. */
+  phoneToy?: string;
+  /** Whether the caller named one phone or one toy id (an error there is the answer, not a skipped part). */
+  single: boolean;
 }
-
-/** Which connection a settings block asks for: `BUILTIN` or the external server's address. */
-function targetOf(s: ToysSettings): string {
-  return s.connection === 'builtin' ? BUILTIN : s.serverUrl;
-}
-
-export function toyId(index: number): string {
-  return `bp:${index}`;
-}
-
-function view(device: ButtplugDevice, s?: ToysSettings): ToyDeviceView {
-  return { id: toyId(device.index), name: device.displayName ?? device.name, features: device.features, ...(s ? { caps: effectiveToyCaps(s, device.name) } : {}) };
-}
-
-const capsKey = (c: ToyCaps): string => `${c.maxStrength}/${c.maxDurationMs}`;
 
 function failed(message: string, details?: Record<string, Json>): RpError {
   return new RpError('CAPABILITY_FAILED', message, details);
@@ -99,525 +74,405 @@ function asObject(value: Json | undefined, what: string): Record<string, Json> {
   return value;
 }
 
-function strengthArg(value: Json | undefined, what: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) throw new RpError('INVALID_ARGUMENT', `${what} must be a number from 0 to 1`);
-  return value;
-}
-
-function durationArg(value: Json | undefined, what: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) throw new RpError('INVALID_ARGUMENT', `${what} must be a positive number of milliseconds`);
-  return Math.max(TOY_STEP_MIN_MS, Math.round(value));
-}
-
 function deviceArg(value: Json | undefined): string | undefined {
   if (value === undefined || value === null) return undefined;
-  if (typeof value !== 'string' || value.trim().length === 0) throw new RpError('INVALID_ARGUMENT', 'device must be a toy id or part of its name');
+  if (typeof value !== 'string' || value.trim().length === 0 || value.length > 128) throw new RpError('INVALID_ARGUMENT', 'device must be "phone", a toy id or part of its name');
   return value.trim();
 }
 
-/** Pure: the user's caps applied to a run. `requestedMs` is Infinity for a loop. */
-export function clampRun(steps: Step[], plays: number | null, caps: ToyCaps): { steps: Step[]; durationMs: number; clamped: boolean } {
-  let clamped = false;
-  const out = steps.map((s) => {
-    const strength = Math.min(s.strength, caps.maxStrength);
-    const durationMs = Math.min(s.durationMs, caps.maxDurationMs);
-    if (strength < s.strength || durationMs < s.durationMs) clamped = true;
-    return { strength, durationMs };
-  });
-  const cycle = out.reduce((sum, s) => sum + s.durationMs, 0);
-  const requested = plays === null ? Infinity : cycle * plays;
-  const durationMs = Math.min(requested, caps.maxDurationMs);
-  if (plays !== null && durationMs < requested) clamped = true;
-  return { steps: out, durationMs, clamped };
+const rec = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+const str = (v: unknown, max = 64): string | undefined => (typeof v === 'string' && v.length > 0 ? v.slice(0, max) : undefined);
+const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+const reasonOf = (err: unknown): string | undefined => (err instanceof RpError ? str(rec(err.details)['reason']) : undefined);
+
+/** A `caps` object from the phone, or undefined when it is not one. */
+function capsOf(raw: unknown): Caps | undefined {
+  const c = rec(raw);
+  const strength = num(c['maxStrength']);
+  const duration = num(c['maxDurationMs']);
+  if (strength === undefined || duration === undefined) return undefined;
+  return { maxStrength: Math.max(0, Math.min(1, strength)), maxDurationMs: Math.max(0, Math.round(duration)) };
+}
+
+/**
+ * A phone toy as the phone describes it, as `list()` shows it. `desktopCaps` (Settings → Toys)
+ * lowers the toy's caps as the phone reported them (`caps`: the stricter of the phone's own and
+ * the toy's), since the phone applies all three.
+ */
+export function phoneToyView(raw: unknown, device: string, desktopCaps?: Caps): ToyDeviceView | undefined {
+  const t = rec(raw);
+  const id = str(t['id'], 32);
+  const name = str(t['name']);
+  if (!id || !/^[a-z0-9-]+$/.test(id) || !name) return undefined;
+  const features = Array.isArray(t['features']) ? t['features'].filter((f): f is string => typeof f === 'string').slice(0, 6) : [];
+  const battery = num(t['battery']);
+  const phoneCaps = capsOf(t['caps']);
+  // Only a phone that reports a toy's caps (app versions with per-toy caps) gets them: an older
+  // one may have stricter caps of its own that the desktop does not know.
+  const caps = phoneCaps && desktopCaps ? stricterToyCaps(desktopCaps, phoneCaps) : phoneCaps;
+  return { id: PHONE_TOY_PREFIX + id, name, features, transport: 'phone', device, ...(battery !== undefined ? { battery: Math.max(0, Math.min(100, Math.round(battery))) } : {}), ...(caps ? { caps } : {}) };
+}
+
+function phoneNamed(raw: unknown, device: string, desktopCaps?: Caps): Named[] {
+  return (Array.isArray(raw) ? raw : [])
+    .map((t) => phoneToyView(t, device, desktopCaps))
+    .filter((t): t is ToyDeviceView => t !== undefined)
+    .map((t) => ({ id: t.id, name: t.name, transport: 'phone' as const, device, ...(t.caps ? { caps: t.caps } : {}) }));
+}
+
+/** The error to throw when every part of a call failed: a real failure beats "no such toy". */
+function pickError(errors: unknown[]): unknown {
+  return errors.find((e) => !(e instanceof RpError && e.code === 'NOT_FOUND')) ?? errors[0];
 }
 
 export class ToysHandler implements CapabilityHandler {
   readonly moduleId = 'toys';
-  private client: ButtplugClient | undefined;
-  /** `BUILTIN`, or the external server's address. */
-  private clientTarget = '';
-  private scanning = false;
-  private connecting: Promise<ButtplugClient> | undefined;
-  private readonly playbacks = new Map<string, Playback>();
-  private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-  private reconnectDelay = TOY_RECONNECT_MIN_MS;
-  private scanTimer: ReturnType<typeof setTimeout> | undefined;
-  private lastError: string | undefined;
-  private lastCaps: ToyCaps | undefined;
-  /** Each paired toy's effective caps at the last `applySettings`, by device name. */
-  private lastToyCaps = new Map<string, ToyCaps>();
-  private disposed = false;
+  /** The phone toys each phone last reported, by device id, for `toy-disconnected` when it drops. */
+  private readonly phoneToys = new Map<string, { name: string; toys: Map<string, ToyDeviceView> }>();
+  private unsubscribe: Array<() => void> = [];
+  private attached: PhoneToysGateway | undefined;
+  private lastCaps: Caps | undefined;
 
   constructor(private readonly deps: ToysHandlerDeps) {}
 
-  async invoke(method: string, args: Json[], _context: ActionContext): Promise<Json | void> {
+  private get now(): number {
+    return this.deps.now?.() ?? Date.now();
+  }
+
+  /** Hear the phones' toy events and their connection changes. Called once the gateway exists. */
+  attach(gateway: PhoneToysGateway): void {
+    if (this.attached === gateway) return;
+    this.detach();
+    this.attached = gateway;
+    this.unsubscribe = [gateway.onPhoneEvent((e) => this.onPhoneEvent(e)), gateway.onConnectionChange((d, online) => this.onConnection(d, online))];
+  }
+
+  private detach(): void {
+    for (const u of this.unsubscribe) u();
+    this.unsubscribe = [];
+    this.attached = undefined;
+  }
+
+  private gateway(): PhoneToysGateway | undefined {
+    const g = this.deps.gateway();
+    if (g) this.attach(g);
+    return g;
+  }
+
+  private async caps(): Promise<Caps> {
+    return globalToyCaps(await this.deps.settings());
+  }
+
+  // ---- routing ------------------------------------------------------------------------------
+
+  private scope(device: string | undefined): Scope {
+    const g = this.gateway();
+    const online = (): string[] => (g ? g.onlineWith('toys').map((d) => d.id) : []);
+    if (device === undefined) return { phones: online(), single: false };
+    const lower = device.toLowerCase();
+    if (lower === 'phone') return { phones: ['phone'], single: true };
+    if (lower.startsWith(PHONE_TOY_PREFIX)) {
+      const id = device.slice(PHONE_TOY_PREFIX.length);
+      const owner = [...this.phoneToys.entries()].find(([, p]) => p.toys.has(device))?.[0];
+      return { phones: owner ? [owner] : g ? online() : ['phone'], phoneToy: id, single: true };
+    }
+    // A paired phone named by its id or name: every toy on that phone.
+    const phone = g?.device(device);
+    if (phone && (phone.id === device || phone.name === device)) return { phones: [phone.id], single: true };
+    // Part of a toy's name: look across connected phones.
+    return { phones: online(), phoneToy: device, single: false };
+  }
+
+  private phoneCall(device: string, method: string, args: Record<string, unknown>, timeoutMs = PHONE_TOYS_TIMEOUT_MS): Promise<unknown> {
+    const g = this.gateway();
+    if (!g) throw failed('The phone companion is not ready yet', { reason: 'device-offline', lastSeen: null });
+    return g.call(device, 'toys', method, args, timeoutMs);
+  }
+
+  private phoneName(device: string): string {
+    return this.gateway()?.device(device)?.name ?? device;
+  }
+
+  /**
+   * Run one call on every phone the scope names. Resolves with the parts that worked; when none
+   * did, throws the most telling error. A phone that failed while another worked is reported in
+   * `skipped`.
+   */
+  private async fanOut<T>(scope: Scope, phonePart: (device: string) => Promise<T>): Promise<{ parts: T[]; skipped: Array<Record<string, Json>> }> {
+    const jobs = scope.phones.map((d) => ({ where: { transport: 'phone', device: this.phoneName(d) } as Record<string, Json>, run: () => phonePart(d) }));
+    if (jobs.length === 0) {
+      throw failed('No toys are available. Pair a toy in the phone companion (Toys) and turn on "Let the desktop use these toys".', { reason: 'disabled' });
+    }
+    const settled = await Promise.allSettled(jobs.map((j) => j.run()));
+    const parts: T[] = [];
+    const errors: unknown[] = [];
+    const skipped: Array<Record<string, Json>> = [];
+    settled.forEach((r, i) => {
+      if (r.status === 'fulfilled') parts.push(r.value);
+      else {
+        errors.push(r.reason);
+        const reason = reasonOf(r.reason) ?? (r.reason instanceof RpError ? r.reason.code.toLowerCase() : 'failed');
+        skipped.push({ ...jobs[i]!.where, reason, message: r.reason instanceof Error ? r.reason.message : String(r.reason) });
+      }
+    });
+    if (parts.length === 0) throw pickError(errors);
+    return { parts, skipped };
+  }
+
+  // ---- the sdk ------------------------------------------------------------------------------
+
+  async invoke(method: string, args: Json[], context: ActionContext): Promise<Json | void> {
+    const ref = characterRef(context.packId, context.characterId);
     switch (method) {
       case 'status':
-        return (await this.status()) as unknown as Json;
-      case 'list': {
-        const client = await this.ensureConnected();
-        const s = await this.deps.settings();
-        return this.usable(client, s).map((d) => view(d, s)) as unknown as Json;
-      }
-      case 'vibrate': {
-        const opts = asObject(args[0], 'opts');
-        const strength = strengthArg(opts['strength'], 'strength');
-        const durationMs = durationArg(opts['durationMs'], 'durationMs');
-        const result = await this.play(deviceArg(opts['device']), [{ strength, durationMs }], 1);
-        return { id: result.id, devices: result.devices, strength: result.strength, durationMs: result.durationMs, clamped: result.clamped } as unknown as Json;
-      }
-      case 'pattern': {
-        const raw = args[0];
-        if (!Array.isArray(raw) || raw.length === 0 || raw.length > TOY_PATTERN_MAX_STEPS) throw new RpError('INVALID_ARGUMENT', `steps must be an array of 1..${TOY_PATTERN_MAX_STEPS} { strength, durationMs }`);
-        const steps = raw.map((s, i) => {
-          const step = asObject(s, `steps[${i}]`);
-          return { strength: strengthArg(step['strength'], `steps[${i}].strength`), durationMs: durationArg(step['durationMs'], `steps[${i}].durationMs`) };
-        });
-        const opts = asObject(args[1], 'opts');
-        const repeat = opts['repeat'];
-        let plays: number | null = 1;
-        if (repeat === true) plays = null;
-        else if (repeat === undefined || repeat === null || repeat === false) plays = 1;
-        else if (typeof repeat === 'number' && Number.isInteger(repeat) && repeat >= 1 && repeat <= 10_000) plays = repeat;
-        else throw new RpError('INVALID_ARGUMENT', 'repeat must be true, false or a whole number of plays from 1');
-        const result = await this.play(deviceArg(opts['device']), steps, plays);
-        return { id: result.id, devices: result.devices, steps: result.steps, plays, durationMs: result.durationMs, clamped: result.clamped } as unknown as Json;
-      }
+        return (await this.sdkStatus(deviceArg(asObject(args[0], 'opts')['device']))) as unknown as Json;
+      case 'list':
+        return (await this.list(deviceArg(asObject(args[0], 'opts')['device']), ref)) as unknown as Json;
+      case 'vibrate':
+        return this.vibrate(asObject(args[0], 'opts'), ref);
+      case 'pattern':
+        return this.pattern(args[0], asObject(args[1], 'opts'), ref);
       case 'stop': {
-        const device = deviceArg(args[0]);
-        if (device === undefined) {
-          const client = this.client?.connected ? this.client : undefined;
-          const all = client ? this.usable(client, await this.deps.settings()).map((d) => ({ id: toyId(d.index), name: view(d).name })) : [];
-          await this.stopAll();
-          return { stopped: all } as unknown as Json;
-        }
-        const client = await this.ensureConnected();
-        const targets = this.resolve(client, await this.deps.settings(), device, false);
-        for (const d of targets) this.release(d.index);
-        await Promise.all(targets.map((d) => client.stopDevice(d.index).catch((err: unknown) => this.deps.logger?.warn(`[toys] stop ${d.name} failed`, err))));
-        return { stopped: targets.map((d) => ({ id: toyId(d.index), name: view(d).name })) } as unknown as Json;
+        // stop("phone:<id>") or stop({ device }).
+        const a = args[0];
+        const device = a !== null && typeof a === 'object' && !Array.isArray(a) ? deviceArg(a['device']) : deviceArg(a);
+        return this.stop(device, ref);
       }
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `toys.${method} is not a method`);
     }
   }
 
-  async status(): Promise<ToysStatus> {
-    const s = await this.deps.settings();
-    const client = this.client?.connected ? this.client : undefined;
-    const builtin = s.connection === 'builtin';
-    const paired = new Set(pairedToyNames(s));
-    const global = globalToyCaps(s);
+  private async list(device: string | undefined, ref: string): Promise<ToyDeviceView[]> {
+    const scope = this.scope(device);
+    const nameFilter = !scope.single && scope.phoneToy !== undefined ? scope.phoneToy.toLowerCase() : undefined;
+    const { parts } = await this.fanOut<ToyDeviceView[]>(scope, async (d) => {
+      const name = this.phoneName(d);
+      const caps = await this.caps();
+      const r = rec(await this.phoneCall(d, 'list', { characterRef: ref }));
+      const views = (Array.isArray(r['toys']) ? r['toys'] : []).map((t) => phoneToyView(t, name, caps)).filter((t): t is ToyDeviceView => t !== undefined);
+      this.remember(this.gateway()?.device(d)?.id ?? d, name, views);
+      return scope.phoneToy && scope.single ? views.filter((v) => v.id === PHONE_TOY_PREFIX + scope.phoneToy) : views;
+    });
+    const all = parts.flat();
+    return nameFilter ? all.filter((d) => d.name.toLowerCase().includes(nameFilter) || d.id.toLowerCase() === nameFilter) : all;
+  }
+
+  private async vibrate(opts: Record<string, Json>, ref: string): Promise<Json> {
+    const strength = opts['strength'];
+    const durationMs = opts['durationMs'];
+    if (typeof strength !== 'number' || !Number.isFinite(strength) || strength < 0 || strength > 1) throw new RpError('INVALID_ARGUMENT', 'strength must be a number from 0 to 1');
+    if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs <= 0) throw new RpError('INVALID_ARGUMENT', 'durationMs must be a positive number of milliseconds');
+    const scope = this.scope(deviceArg(opts['device']));
+    const caps = await this.caps();
+    const { parts, skipped } = await this.fanOut<Record<string, unknown>>(scope, async (d) => ({
+      ...rec(await this.phoneCall(d, 'vibrate', { characterRef: ref, strength, durationMs, caps, ...(scope.phoneToy ? { toy: scope.phoneToy } : {}) })),
+      device: this.phoneName(d),
+    }));
+    return this.merged(parts, skipped, scope, caps, (p) => ({ strength: Math.max(...p.map((x) => num(x['strength']) ?? 0)) }));
+  }
+
+  private async pattern(steps: Json | undefined, opts: Record<string, Json>, ref: string): Promise<Json> {
+    if (!Array.isArray(steps) || steps.length === 0 || steps.length > TOY_PATTERN_MAX_STEPS) {
+      throw new RpError('INVALID_ARGUMENT', `steps must be an array of 1..${TOY_PATTERN_MAX_STEPS} { strength, durationMs }`);
+    }
+    for (let i = 0; i < steps.length; i++) {
+      const step = asObject(steps[i], `steps[${i}]`);
+      const s = step['strength'];
+      const d = step['durationMs'];
+      if (typeof s !== 'number' || !Number.isFinite(s) || s < 0 || s > 1) throw new RpError('INVALID_ARGUMENT', `steps[${i}].strength must be a number from 0 to 1`);
+      if (typeof d !== 'number' || !Number.isFinite(d) || d <= 0) throw new RpError('INVALID_ARGUMENT', `steps[${i}].durationMs must be a positive number of milliseconds`);
+    }
+    const repeat = opts['repeat'];
+    if (repeat !== undefined && repeat !== null && repeat !== false && repeat !== true && !(typeof repeat === 'number' && Number.isInteger(repeat) && repeat >= 1 && repeat <= 10_000)) {
+      throw new RpError('INVALID_ARGUMENT', 'repeat must be true, false or a whole number of plays from 1');
+    }
+    const scope = this.scope(deviceArg(opts['device']));
+    const caps = await this.caps();
+    const { parts, skipped } = await this.fanOut<Record<string, unknown>>(scope, async (d) => ({
+      ...rec(await this.phoneCall(d, 'pattern', { characterRef: ref, steps, caps, ...(repeat !== undefined && repeat !== null ? { repeat } : {}), ...(scope.phoneToy ? { toy: scope.phoneToy } : {}) })),
+      device: this.phoneName(d),
+    }));
+    return this.merged(parts, skipped, scope, caps, (p) => ({ steps: (p[0]!['steps'] ?? []) as Json, plays: (p[0]!['plays'] ?? null) as Json }));
+  }
+
+  /** One playback result out of each phone's: every toy, the longest duration, clamped if any part was. */
+  private merged(parts: Array<Record<string, unknown>>, skipped: Array<Record<string, Json>>, scope: Scope, caps: Caps, extra: (parts: Array<Record<string, unknown>>) => Record<string, Json>): Json {
+    const devices: Named[] = [];
+    for (const p of parts) {
+      if (Array.isArray(p['toys'])) {
+        const device = str(p['device']) ?? '';
+        devices.push(...phoneNamed(p['toys'].map((t) => ({ ...rec(t), features: [] })), device, caps));
+      }
+    }
+    const out: Record<string, Json> = {
+      id: parts.length === 1 ? (str(parts[0]!['id'], 128) ?? randomUUID()) : randomUUID(),
+      devices: devices.map((d) => ({ id: d.id, name: d.name, transport: d.transport, ...(d.device ? { device: d.device } : {}), ...(d.caps ? { caps: d.caps } : {}) })) as unknown as Json,
+      ...extra(parts),
+      durationMs: Math.max(...parts.map((p) => num(p['durationMs']) ?? 0)),
+      clamped: parts.some((p) => p['clamped'] === true),
+    };
+    if (!scope.single && skipped.length > 0) out['skipped'] = skipped;
+    return out;
+  }
+
+  private async stop(device: string | undefined, ref: string): Promise<Json> {
+    if (device === undefined) {
+      const { stopped } = await this.stopPhones(ref);
+      return { stopped } as unknown as Json;
+    }
+    const scope = this.scope(device);
+    const { parts } = await this.fanOut<Named[]>(scope, async (d) => phoneNamed(rec(await this.phoneCall(d, 'stop', { characterRef: ref, ...(scope.phoneToy ? { toy: scope.phoneToy } : {}) }))['stopped'], this.phoneName(d)));
+    return { stopped: parts.flat() } as unknown as Json;
+  }
+
+  /** Stop every toy on every connected phone. Never throws. */
+  private async stopPhones(ref?: string): Promise<{ stopped: Named[]; phones: number }> {
+    const g = this.gateway();
+    if (!g) return { stopped: [], phones: 0 };
+    const phones = g.onlineWith('toys');
+    const args = ref ? { characterRef: ref } : {};
+    const results = await Promise.allSettled(phones.map(async (p) => phoneNamed(rec(await g.call(p.id, 'toys', 'stop', args, PHONE_TOYS_STATUS_TIMEOUT_MS))['stopped'], p.name)));
+    const stopped: Named[] = [];
+    let ok = 0;
+    results.forEach((r, i) => {
+      if (r.status === 'fulfilled') {
+        ok++;
+        stopped.push(...r.value);
+      } else {
+        this.deps.logger?.warn(`[toys] stopping the toys on ${phones[i]!.name} failed`, r.reason);
+      }
+    });
+    return { stopped, phones: ok };
+  }
+
+  /**
+   * `sdk.toys.status({ device? })` and Settings → Toys: never throws. Without `device`, queries
+   * every connected phone that offers `toys`; with `device`, queries that phone.
+   */
+  async sdkStatus(device?: string): Promise<ToysStatus> {
+    const desktopCaps = await this.caps();
+    const g = this.gateway();
+    const phoneStatus = async (id: string): Promise<ToyPhoneStatus> => {
+      const d = g?.device(id);
+      if (!d) return { device: null, enabled: false, connected: false, devices: [], playing: 0, maxStrength: desktopCaps.maxStrength, maxDurationMs: desktopCaps.maxDurationMs };
+      const base: ToyPhoneStatus = { device: d.name, enabled: d.abilities.includes('toys'), connected: false, devices: [], playing: 0, maxStrength: desktopCaps.maxStrength, maxDurationMs: desktopCaps.maxDurationMs };
+      if (!d.online || !base.enabled) return base;
+      try {
+        const r = rec(await g!.call(d.id, 'toys', 'status', {}, PHONE_TOYS_STATUS_TIMEOUT_MS));
+        const devices = (Array.isArray(r['toys']) ? r['toys'] : []).map((t) => phoneToyView(t, d.name, desktopCaps)).filter((t): t is ToyDeviceView => t !== undefined);
+        this.remember(d.id, d.name, devices);
+        return {
+          ...base,
+          connected: true,
+          devices,
+          playing: num(r['playing']) ?? 0,
+          // What really applies: the stricter of the desktop's caps and the phone's own.
+          maxStrength: Math.min(desktopCaps.maxStrength, num(r['maxStrength']) ?? 1),
+          maxDurationMs: Math.min(desktopCaps.maxDurationMs, num(r['maxDurationMs']) ?? Infinity),
+        };
+      } catch (err) {
+        const reason = reasonOf(err);
+        return { ...base, lastError: err instanceof Error ? err.message : String(err), ...(reason ? { reason } : {}) };
+      }
+    };
+    if (device !== undefined) {
+      const lower = device.toLowerCase();
+      const owner = lower.startsWith(PHONE_TOY_PREFIX) ? [...this.phoneToys.entries()].find(([, p]) => p.toys.has(device))?.[0] : undefined;
+      const id = lower === 'phone' ? 'phone' : lower.startsWith(PHONE_TOY_PREFIX) ? (owner ?? 'phone') : device;
+      const p = await phoneStatus(id);
+      return {
+        enabled: p.enabled,
+        connected: p.connected,
+        maxStrength: p.maxStrength,
+        maxDurationMs: p.maxDurationMs,
+        devices: p.devices,
+        playing: p.playing,
+        phones: p.device ? [p] : [],
+        transport: 'phone',
+        device: p.device,
+        ...(p.lastError ? { lastError: p.lastError } : {}),
+      };
+    }
+    const phones = await Promise.all((g?.onlineWith('toys') ?? []).map((p) => phoneStatus(p.id)));
     return {
-      enabled: s.enabled,
-      connected: client !== undefined,
-      serverName: client?.serverName ?? null,
-      serverUrl: builtin ? (client ? this.clientUrl : '') : s.serverUrl,
-      maxStrength: global.maxStrength,
-      maxDurationMs: global.maxDurationMs,
-      devices: client ? this.usable(client, s).map((d) => view(d, s)) : [],
-      playing: this.playing,
-      ...(this.lastError ? { lastError: this.lastError } : {}),
-      connection: builtin ? 'builtin' : 'external',
-      ...(builtin
-        ? {
-            engine: this.deps.engine?.info() ?? { state: 'missing' as const, error: 'This build of RPChat does not include the toy engine.' },
-            scanning: this.scanning,
-            found: client ? [...client.devices.values()].map((d) => ({ ...view(d, s), paired: paired.has(d.name) })) : [],
-          }
-        : {}),
+      enabled: phones.some((p) => p.enabled),
+      connected: phones.some((p) => p.connected),
+      maxStrength: desktopCaps.maxStrength,
+      maxDurationMs: desktopCaps.maxDurationMs,
+      devices: phones.flatMap((p) => p.devices),
+      playing: phones.reduce((n, p) => n + p.playing, 0),
+      phones,
     };
   }
 
-  /**
-   * The global stop: cancel every running vibrate and pattern and tell the server to stop every
-   * device. Never throws and never connects; resolves once the server answered (or gave up).
-   */
-  async stopAll(): Promise<{ cancelled: number; sent: boolean }> {
-    const cancelled = this.playing;
-    for (const p of [...this.playbacks.values()]) this.cancel(p);
-    let sent = false;
-    const client = this.client?.connected ? this.client : undefined;
-    if (client) {
-      try {
-        await client.stopAll();
-        sent = true;
-      } catch (err) {
-        this.deps.logger?.warn('[toys] StopAllDevices failed', err);
-      }
-    }
-    if (cancelled > 0 || sent) this.deps.logger?.info(`[toys] stop all: ${cancelled} running pattern(s) cancelled${sent ? ', StopAllDevices sent' : ''}`);
-    return { cancelled, sent };
-  }
+  // ---- what the host calls -------------------------------------------------------------------
 
-  /** Connect now (Settings → Toys "Connect"). Throws like the sdk calls do. */
-  async connect(): Promise<ToysStatus> {
-    await this.ensureConnected();
-    return this.status();
+  /** Settings → Toys: connected phones, their toys and the caps that apply. */
+  status(): Promise<ToysStatus> {
+    return this.sdkStatus();
   }
 
   /**
-   * Settings → Toys "Scan": connect (starting the built-in engine) and look for toys for
-   * `TOY_SCAN_MS`. Found toys show up in `status().found`; pairing one is a settings change.
+   * The global stop (tray, Settings, quit, resets, uninstall, the phone's Stop): every toy on
+   * every connected phone. Never throws.
    */
-  async scan(): Promise<ToysStatus> {
-    const client = await this.ensureConnected();
-    this.scanFor(client);
-    return this.status();
+  async stopAll(): Promise<{ stopped: number; phones: number }> {
+    const { stopped, phones } = await this.stopPhones();
+    return { stopped: stopped.length, phones };
   }
 
-  /**
-   * Settings changed: switched off → stop and disconnect; another server → stop and drop the old
-   * connection (the next call connects to the new one); tighter global caps → stop what is
-   * playing; a tighter cap on one toy → stop what plays on that toy.
-   */
+  /** Settings changed: tighter global caps stop what the phones play (they got the old caps). */
   async applySettings(): Promise<void> {
-    const s = await this.deps.settings();
-    const caps = globalToyCaps(s);
+    const caps = await this.caps();
     const before = this.lastCaps;
     this.lastCaps = caps;
-    const toyCapsBefore = this.lastToyCaps;
-    this.lastToyCaps = new Map(pairedToyNames(s).map((n) => [n, effectiveToyCaps(s, n)]));
-    const pairedBefore = this.lastPaired;
-    this.lastPaired = pairedToyNames(s).join('\n');
-    if (!s.enabled) {
-      this.cancelReconnect();
-      if (this.client || this.playbacks.size > 0) {
-        await this.stopAll();
-        this.disconnect('switched off in Settings');
-      }
-      await this.deps.engine?.stop();
-      return;
-    }
-    if (this.client && this.clientTarget !== targetOf(s)) {
-      await this.stopAll();
-      this.disconnect(s.connection === 'builtin' || this.clientTarget === BUILTIN ? 'connection changed' : 'server address changed');
-    }
-    if (s.connection !== 'builtin') await this.deps.engine?.stop();
-    if (this.clientTarget !== targetOf(s)) return;
-    // A toy taken off the paired list must not keep running what a character started.
-    if (pairedBefore !== undefined && pairedBefore !== this.lastPaired && this.playbacks.size > 0) {
-      await this.stopAll();
-      return;
-    }
-    if (before && (caps.maxStrength < before.maxStrength || caps.maxDurationMs < before.maxDurationMs) && this.playbacks.size > 0) {
-      await this.stopAll();
-      return;
-    }
-    // One toy's own cap lowered: what it plays was started under the old one, so it stops.
-    const client = this.client?.connected ? this.client : undefined;
-    if (!client || this.playbacks.size === 0) return;
-    const tighter = (name: string): boolean => {
-      const old = toyCapsBefore.get(name) ?? before;
-      const now = this.lastToyCaps.get(name) ?? caps;
-      return old !== undefined && (now.maxStrength < old.maxStrength || now.maxDurationMs < old.maxDurationMs);
-    };
-    const playing = new Set([...this.playbacks.values()].flatMap((p) => [...p.devices]));
-    const hit = [...playing].map((i) => client.devices.get(i)).filter((d): d is ButtplugDevice => d !== undefined && tighter(d.name));
-    for (const d of hit) this.release(d.index);
-    if (hit.length > 0) this.deps.logger?.info(`[toys] cap lowered for ${hit.map((d) => d.name).join(', ')}: stopped what was playing`);
-    await Promise.all(hit.map((d) => client.stopDevice(d.index).catch((err: unknown) => this.deps.logger?.warn(`[toys] stop ${d.name} failed`, err))));
+    if (before && (caps.maxStrength < before.maxStrength || caps.maxDurationMs < before.maxDurationMs)) await this.stopPhones();
   }
-
-  /** Calls with something still playing (one call may have a playback per set of caps). */
-  private get playing(): number {
-    return new Set([...this.playbacks.values()].map((p) => p.callId)).size;
-  }
-
-  private lastPaired: string | undefined;
 
   async dispose(): Promise<void> {
-    if (this.disposed) return;
-    await this.stopAll();
-    this.disposed = true;
-    this.cancelReconnect();
-    this.disconnect('app stopping');
-    await this.deps.engine?.stop();
+    await this.stopPhones();
+    this.detach();
   }
 
-  // ---- playback ----------------------------------------------------------------------------
+  // ---- phone events --------------------------------------------------------------------------
 
-  /**
-   * Start a run on the toys `device` names. Each toy runs under its own effective caps, so toys
-   * with different caps get a playback each (under one call id); the result reports the strongest
-   * strength, the longest duration and the steps that really run anywhere, `clamped` when a cap
-   * changed any part, and each toy with its caps.
-   */
-  private async play(device: string | undefined, steps: Step[], plays: number | null): Promise<{ id: string; devices: Array<{ id: string; name: string; caps: ToyCaps }>; steps: Step[]; strength: number; durationMs: number; clamped: boolean }> {
-    const client = await this.ensureConnected();
-    const s = await this.deps.settings();
-    const targets = this.resolve(client, s, device, true);
-    const groups = new Map<string, { caps: ToyCaps; devices: ButtplugDevice[] }>();
-    for (const d of targets) {
-      const caps = effectiveToyCaps(s, d.name);
-      const g = groups.get(capsKey(caps)) ?? { caps, devices: [] };
-      g.devices.push(d);
-      groups.set(capsKey(caps), g);
+  private remember(deviceId: string, name: string, toys: ToyDeviceView[]): void {
+    this.phoneToys.set(deviceId, { name, toys: new Map(toys.map((t) => [t.id, t])) });
+  }
+
+  private onPhoneEvent(e: PhoneEvent): void {
+    if (e.name !== 'toy-connected' && e.name !== 'toy-disconnected') return;
+    if (this.now - e.at > PHONE_TOY_EVENT_MAX_AGE_MS) return;
+    const at = new Date(e.at).toISOString();
+    const known = this.phoneToys.get(e.device.id) ?? { name: e.device.name, toys: new Map<string, ToyDeviceView>() };
+    known.name = e.device.name;
+    this.phoneToys.set(e.device.id, known);
+    if (e.name === 'toy-connected') {
+      // Events say `label` (a Dart event class cannot have a `name` field); call results say `name`.
+      const view = phoneToyView({ ...e.data, name: e.data['label'] }, e.device.name);
+      if (!view) return;
+      known.toys.set(view.id, view);
+      this.deps.logger?.info(`[toys] ${view.name} connected on ${e.device.name}`);
+      this.deps.emit?.({ name: 'toy-connected', data: { server: e.device.name, devices: [view] as unknown as Json, transport: 'phone', device: e.device.name }, at });
+      return;
     }
-    for (const d of targets) this.release(d.index);
-    const callId = randomUUID();
-    const started = [...groups.values()].map((g) => {
-      const run = clampRun(steps, plays, g.caps);
-      const p: Playback = { id: randomUUID(), callId, devices: new Set(g.devices.map((d) => d.index)), steps: run.steps, plays, step: 0, play: 0 };
-      this.playbacks.set(p.id, p);
-      return { p, run };
-    });
-    // The first step is sent before the call returns, so a server that refuses it fails the call.
-    try {
-      await Promise.all(started.map(({ p, run }) => this.send(client, p, run.steps[0]!.strength)));
-    } catch (err) {
-      for (const { p } of started) this.cancel(p);
-      await Promise.all(targets.map((d) => client.stopDevice(d.index).catch(() => undefined)));
-      throw failed(`The toy server refused the command: ${err instanceof Error ? err.message : String(err)}`);
-    }
-    if (!started.some(({ p }) => this.playbacks.has(p.id))) throw failed('The toys were stopped before the command started');
-    for (const { p, run } of started) {
-      if (!this.playbacks.has(p.id)) continue;
-      p.endTimer = setTimeout(() => void this.finish(p), run.durationMs);
-      p.stepTimer = setTimeout(() => this.next(p), run.steps[0]!.durationMs);
-    }
-    // The least capped part stands for the call: what runs at most, anywhere.
-    const widest = started.reduce((a, b) => (b.run.steps[0]!.strength > a.run.steps[0]!.strength || (b.run.steps[0]!.strength === a.run.steps[0]!.strength && b.run.durationMs > a.run.durationMs) ? b : a));
-    return {
-      id: callId,
-      devices: targets.map((d) => ({ id: toyId(d.index), name: view(d).name, caps: effectiveToyCaps(s, d.name) })),
-      steps: widest.run.steps,
-      strength: Math.max(...started.map(({ run }) => run.steps[0]!.strength)),
-      durationMs: Math.max(...started.map(({ run }) => run.durationMs)),
-      clamped: started.some(({ run }) => run.clamped),
-    };
+    const id = PHONE_TOY_PREFIX + String(e.data['id'] ?? '');
+    const name = str(e.data['label']) ?? known.toys.get(id)?.name ?? id;
+    known.toys.delete(id);
+    const reason = str(e.data['reason']) ?? 'lost';
+    this.deps.logger?.info(`[toys] ${name} went away on ${e.device.name} (${reason})`);
+    this.deps.emit?.({ name: 'toy-disconnected', data: { reason, transport: 'phone', device: e.device.name, devices: [{ id, name, transport: 'phone', device: e.device.name }] }, at });
   }
 
-  private next(p: Playback): void {
-    if (!this.playbacks.has(p.id)) return;
-    p.step++;
-    if (p.step >= p.steps.length) {
-      p.step = 0;
-      p.play++;
-      if (p.plays !== null && p.play >= p.plays) {
-        void this.finish(p);
-        return;
-      }
-    }
-    const step = p.steps[p.step]!;
-    const client = this.client;
-    if (client?.connected) this.send(client, p, step.strength).catch((err: unknown) => this.deps.logger?.warn('[toys] pattern step failed', err));
-    p.stepTimer = setTimeout(() => this.next(p), step.durationMs);
-  }
-
-  private send(client: ButtplugClient, p: Playback, strength: number): Promise<unknown> {
-    return Promise.all(
-      [...p.devices].map((index) => {
-        const device = client.devices.get(index);
-        if (!device) return Promise.resolve();
-        const scalars = device.scalars.filter((a) => a.actuatorType === 'Vibrate').map((a) => ({ index: a.index, scalar: strength, actuatorType: a.actuatorType }));
-        return scalars.length > 0 ? client.scalar(index, scalars) : Promise.resolve();
-      }),
-    );
-  }
-
-  private async finish(p: Playback): Promise<void> {
-    if (!this.playbacks.has(p.id)) return;
-    this.cancel(p);
-    const client = this.client;
-    if (client?.connected) await Promise.all([...p.devices].map((i) => client.stopDevice(i).catch((err: unknown) => this.deps.logger?.warn('[toys] stop after a run failed', err))));
-  }
-
-  private cancel(p: Playback): void {
-    if (p.stepTimer) clearTimeout(p.stepTimer);
-    if (p.endTimer) clearTimeout(p.endTimer);
-    this.playbacks.delete(p.id);
-  }
-
-  /** Take a device out of whatever is playing on it; a playback with no device left ends. */
-  private release(index: number): void {
-    for (const p of [...this.playbacks.values()]) {
-      if (!p.devices.delete(index)) continue;
-      if (p.devices.size === 0) this.cancel(p);
-    }
-  }
-
-  /** The toys characters may drive: every connected one, or with the built-in engine the paired ones. */
-  private usable(client: ButtplugClient, s: ToysSettings): ButtplugDevice[] {
-    const all = [...client.devices.values()];
-    if (s.connection !== 'builtin') return all;
-    const paired = new Set(pairedToyNames(s));
-    return all.filter((d) => paired.has(d.name));
-  }
-
-  private resolve(client: ButtplugClient, s: ToysSettings, device: string | undefined, vibrate: boolean): ButtplugDevice[] {
-    const all = this.usable(client, s);
-    if (all.length === 0) {
-      if (s.connection !== 'builtin') throw failed('No toy is connected to the Intiface server: switch one on and pair it in Intiface Central', { devices: [] });
-      // Perhaps it was switched on since: look for it, so the next try can find it.
-      this.scanFor(client);
-      throw failed(
-        s.pairedDevices.length === 0
-          ? 'No toy is paired yet. The user can pair one in Settings → Toys.'
-          : `No paired toy is connected. RPChat is looking for ${pairedToyNames(s).join(', ')}: the user should switch it on nearby.`,
-        { devices: [] },
-      );
-    }
-    let matched: ButtplugDevice[];
-    if (device === undefined) matched = all;
-    else {
-      const exact = all.filter((d) => toyId(d.index) === device);
-      const needle = device.toLowerCase();
-      matched = exact.length > 0 ? exact : all.filter((d) => d.name.toLowerCase().includes(needle) || (d.displayName ?? '').toLowerCase().includes(needle));
-      if (matched.length === 0) throw new RpError('NOT_FOUND', `No toy matches "${device}"`, { devices: all.map((d) => view(d).name) });
-    }
-    if (!vibrate) return matched;
-    const vibrators = matched.filter((d) => d.scalars.some((a) => a.actuatorType === 'Vibrate'));
-    if (vibrators.length === 0) throw failed(`${device === undefined ? 'No connected toy' : `"${device}"`} can vibrate`, { devices: matched.map((d) => ({ name: view(d).name, features: d.features })) as unknown as Json });
-    return vibrators;
-  }
-
-  // ---- connection ----------------------------------------------------------------------------
-
-  private async ensureConnected(): Promise<ButtplugClient> {
-    if (this.disposed) throw failed('The app is stopping');
-    const s = await this.deps.settings();
-    if (!s.enabled) throw failed('Toys are switched off. The user can turn them on in Settings → Toys.', { reason: 'disabled' });
-    const target = targetOf(s);
-    if (this.client?.connected && this.clientTarget === target) return this.client;
-    if (this.client && this.clientTarget !== target) {
-      await this.stopAll();
-      this.disconnect(target === BUILTIN || this.clientTarget === BUILTIN ? 'connection changed' : 'server address changed');
-    }
-    this.connecting ??= this.openTarget(s).finally(() => {
-      this.connecting = undefined;
-    });
-    return this.connecting;
-  }
-
-  private async openTarget(s: ToysSettings): Promise<ButtplugClient> {
-    if (s.connection !== 'builtin') return this.open(s.serverUrl, s.serverUrl, s);
-    const engine = this.deps.engine;
-    if (!engine) {
-      this.lastError = 'This build of RPChat does not include the toy engine.';
-      throw failed(`${this.lastError} The user can connect to an Intiface server instead (Settings → Toys → Advanced).`, { reason: 'engine-missing' });
-    }
-    let url: string;
-    try {
-      url = await engine.ensureRunning();
-    } catch (err) {
-      this.lastError = err instanceof Error ? err.message : String(err);
-      const reason = err instanceof ToyEngineError && err.reason === 'missing' ? 'engine-missing' : 'engine-failed';
-      throw failed(this.lastError, { reason });
-    }
-    return this.open(url, BUILTIN, s);
-  }
-
-  private clientUrl = '';
-
-  private async open(url: string, target: string, s: ToysSettings): Promise<ButtplugClient> {
-    const builtin = target === BUILTIN;
-    let client: ButtplugClient | undefined;
-    try {
-      client = await ButtplugClient.connect(url, {
-        ...(this.deps.openSocket ? { open: this.deps.openSocket } : {}),
-        ...(this.deps.timeoutMs !== undefined ? { timeoutMs: this.deps.timeoutMs } : {}),
-        events: {
-          onClose: (reason) => this.onClientClose(client, reason),
-          onDeviceRemoved: (index) => {
-            this.release(index);
-          },
-        },
-      });
-    } catch (err) {
-      this.lastError = err instanceof Error ? err.message : String(err);
-      if (builtin) throw failed(`Could not connect to RPChat's toy engine: ${this.lastError}`, { reason: 'engine-failed' });
-      throw failed(`Could not reach the Intiface server at ${url}: ${this.lastError}. Start Intiface Central and its server, or check the address in Settings → Toys.`, { reason: 'unreachable', url });
-    }
-    if (this.disposed) {
-      client.close('app stopping');
-      throw failed('The app is stopping');
-    }
-    this.client = client;
-    this.clientUrl = url;
-    this.clientTarget = target;
-    this.lastError = undefined;
-    this.reconnectDelay = TOY_RECONNECT_MIN_MS;
-    this.cancelReconnect();
-    const devices = this.usable(client, s).map((d) => view(d, s));
-    this.deps.logger?.info(`[toys] connected to ${client.serverName ?? 'Buttplug server'} at ${url}${builtin ? ' (built-in engine)' : ''} (${devices.length} toy(s))`);
-    this.deps.emit?.({ name: 'toy-connected', data: { server: client.serverName, devices, transport: TOY_TRANSPORT_DESKTOP } as unknown as Json, at: new Date().toISOString() });
-    // Look for toys when none is known yet, or (built-in) when a paired one is not connected.
-    const names = new Set([...client.devices.values()].map((d) => d.name));
-    if (client.devices.size === 0 || (builtin && pairedToyNames(s).some((n) => !names.has(n)))) this.scanFor(client);
-    return client;
-  }
-
-  /** Look for toys for `TOY_SCAN_MS`. Errors (no Bluetooth adapter, say) are only logged. */
-  private scanFor(client: ButtplugClient): void {
-    if (this.scanning) return;
-    this.scanning = true;
-    client.startScanning().then(
-      () => {
-        if (this.scanTimer) clearTimeout(this.scanTimer);
-        this.scanTimer = setTimeout(() => {
-          this.scanTimer = undefined;
-          this.scanning = false;
-          if (client.connected) client.stopScanning().catch(() => undefined);
-        }, TOY_SCAN_MS);
-      },
-      (err: unknown) => {
-        this.scanning = false;
-        this.deps.logger?.warn('[toys] StartScanning failed', err);
-      },
-    );
-  }
-
-  private onClientClose(client: ButtplugClient | undefined, reason: string): void {
-    // A failed connect closes a client that never became ours.
-    if (!client || client !== this.client) return;
-    this.client = undefined;
-    if (this.scanTimer) clearTimeout(this.scanTimer);
-    this.scanTimer = undefined;
-    this.scanning = false;
-    // Nothing can reach the toys now; Intiface stops them itself when a client goes away.
-    const cancelled = this.playbacks.size;
-    for (const p of [...this.playbacks.values()]) this.cancel(p);
-    this.lastError = reason;
-    this.deps.logger?.info(`[toys] disconnected (${reason})${cancelled > 0 ? `; ${cancelled} running pattern(s) cancelled` : ''}`);
-    this.deps.emit?.({ name: 'toy-disconnected', data: { reason, transport: TOY_TRANSPORT_DESKTOP }, at: new Date().toISOString() });
-    if (!this.intentional && !this.disposed) this.scheduleReconnect();
-  }
-
-  private intentional = false;
-
-  private disconnect(reason: string): void {
-    const client = this.client;
-    if (!client) return;
-    this.intentional = true;
-    try {
-      client.close(reason);
-    } finally {
-      this.intentional = false;
-    }
-  }
-
-  private scheduleReconnect(): void {
-    if (this.reconnectTimer) return;
-    const delay = this.reconnectDelay;
-    this.reconnectDelay = Math.min(TOY_RECONNECT_MAX_MS, this.reconnectDelay * 2);
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = undefined;
-      void (async () => {
-        if (this.disposed || this.client?.connected) return;
-        const s = await this.deps.settings();
-        if (!s.enabled) return;
-        try {
-          await this.ensureConnected();
-        } catch {
-          this.scheduleReconnect();
-        }
-      })();
-    }, delay);
-  }
-
-  private cancelReconnect(): void {
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    this.reconnectTimer = undefined;
+  /** A phone dropped off: its toys stopped there (the phone's dead-man stop); say so once. */
+  private onConnection(device: { id: string; name: string }, online: boolean): void {
+    if (online) return;
+    const known = this.phoneToys.get(device.id);
+    this.phoneToys.delete(device.id);
+    if (!known || known.toys.size === 0) return;
+    const devices = [...known.toys.values()].map((t) => ({ id: t.id, name: t.name, transport: 'phone', device: device.name }));
+    this.deps.logger?.info(`[toys] ${device.name} went offline; its ${devices.length} toy(s) stopped there`);
+    this.deps.emit?.({ name: 'toy-disconnected', data: { reason: 'phone-offline', transport: 'phone', device: device.name, devices }, at: new Date(this.now).toISOString() });
   }
 }
