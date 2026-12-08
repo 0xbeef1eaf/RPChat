@@ -15,13 +15,13 @@ export class HelpHandler implements CapabilityHandler {
 
   constructor(
     private readonly registry: CapabilityRegistry,
-    private readonly permissions: { allowedFunctions(packId: string): Promise<AllowedModule[]> },
+    private readonly permissions: { allowedFunctions(packId: string, characterId?: string): Promise<AllowedModule[]> },
     /** The character's `promptFunctions`, when it has one; `undefined` means "everything allowed". */
     private readonly promptFunctionsFor: (packId: string, characterId: string) => readonly string[] | undefined = () => undefined,
   ) {}
 
   async invoke(method: string, args: Json[], context: ActionContext): Promise<Json | void> {
-    const listed = promptSelection(await this.permissions.allowedFunctions(context.packId), this.promptFunctionsFor(context.packId, context.characterId));
+    const listed = promptSelection(await this.permissions.allowedFunctions(context.packId, context.characterId), this.promptFunctionsFor(context.packId, context.characterId));
     const allowed = listed.map((m) => m.id);
     switch (method) {
       case 'modules':

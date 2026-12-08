@@ -76,6 +76,17 @@ interface LockCapture {
   verified: true;
 }
 
+interface LockSettings {
+  /** Minimum session length in ms (a fixed length has minMs === maxMs). */
+  minMs: number;
+  /** Maximum session length in ms (the phone still clamps to the wearer's hard limit). */
+  maxMs: number;
+  /** Whether the remaining time is hidden from the wearer. */
+  hidden: boolean;
+  /** Whether the lock waits for a keyholder release() once the timer runs out. */
+  requireKeyholder: boolean;
+}
+
 interface LockStatus {
   /** Whether a combination lock is set up in the phone app. */
   ready: boolean;
@@ -85,6 +96,8 @@ interface LockStatus {
   session: LockSession | LockSessionOther | null;
   /** A proposal waiting for the wearer's answer. */
   proposal?: { id: string; characterRef: string; mine: boolean };
+  /** Settings you configured for the lock (min/max time, hidden, wait for keyholder), if any. */
+  settings?: LockSettings;
   device?: string;
 }
 
@@ -132,6 +145,14 @@ interface LockApi {
   unfreeze(opts?: { device?: LockDevice }): Promise<LockSession>;
   /** Hide the remaining time from the wearer, or show it again. */
   setHidden(hidden: boolean, opts?: { device?: LockDevice }): Promise<LockSession>;
+  /**
+   * Configure the lock settings you want used: min/max time (or a fixed durationMs), whether the
+   * timer is hidden from the wearer, and whether they must wait for a keyholder to release them.
+   * Works both before the lock is started (pre-filling the lock setup) and during an active session
+   * (updating hidden/requireKeyholder immediately and saving min/max for the next session).
+   * @example await sdk.lock.setSettings({ minMs: 2 * 3600_000, maxMs: 6 * 3600_000, hidden: true, requireKeyholder: true });
+   */
+  setSettings(opts: { durationMs?: number; minMs?: number; maxMs?: number; hidden?: boolean; requireKeyholder?: boolean; device?: LockDevice }): Promise<{ settings: LockSettings; session?: LockSession | null; device?: string }>;
   /** Release now: the session becomes "unlockable" and the wearer may open the lock. */
   release(opts?: { device?: LockDevice }): Promise<LockSession>;
   /**
@@ -161,8 +182,9 @@ interface LockApi {
 
 - **How it works.** The user has a combination lock (a resettable padlock or lockbox) set up in the app. When a session starts, the phone makes up a random combination; the wearer sets it on the lock while the app shows it, and the app then clears their memory of it (a run of random numbers on screen and read aloud). The phone keeps the combination encrypted and shows it again only when the session can be opened (time up, or your \`release()\`), for a hygiene opening, or on an emergency release. Locking again after a hygiene opening sets a new combination.
 - **The wearer is in control.** Their hard limit (\`maxEndsAt\`) always wins over added time and \`requireKeyholder\`, and the emergency release on the phone always works, even offline. You hear it as \`lock-changed\` \`{ change: "ended", reason: "emergency" }\`: stop the scene and look after them. Never pressure them out of it.
-- **Starting.** \`propose(...)\`: the wearer accepts or declines in the app (\`lock-proposal\`), then \`lock-changed\` \`{ change: "started" }\` once the lock is set. A session the wearer starts in the app with you as keyholder also raises \`started\`.
-- **Holding.** \`addTime\`, \`removeTime\`, \`freeze\`/\`unfreeze\`, \`setHidden\` (hides the timer from the wearer, not from you), \`release\`, \`allowHygiene\`. Only the keyholder may: others get \`PERMISSION_DENIED\` \`details.reason: "not-keyholder"\`.
+- **Starting.** \`propose(...)\` suggests using the lock (even when unlocked): the wearer accepts or declines in the app (\`lock-proposal\`), then \`lock-changed\` \`{ change: "started" }\` arrives once the lock is set. Any character allowed to use the lock also receives \`lock-changed\` \`{ change: "started" }\` whenever the lock is started, and can then control it.
+- **Settings.** \`setSettings({ minMs, maxMs, durationMs, hidden, requireKeyholder })\` lets you decide the lock's min/max time, whether the timer is hidden from the wearer, and whether they need to wait for the keyholder. Calling it while unlocked saves your settings for when the lock is started; calling it while locked also updates \`hidden\` and \`requireKeyholder\` on the active session.
+- **Holding.** \`addTime\`, \`removeTime\`, \`freeze\`/\`unfreeze\`, \`setHidden\`, \`setSettings\`, \`release\`, \`allowHygiene\`. Any character allowed to use the lock may control an active session; others get \`PERMISSION_DENIED\`.
 - **Tasks.** \`task(...)\` adds a to-do item (as \`sdk.todo.add\`) and links it: done removes \`rewardMs\`, declined adds \`penaltyMs\`, on the phone. You still get the usual \`todo-done\` / \`todo-declined\` with any proof photo.
 - **Verification.** \`verify()\` asks for a photo of a fresh code next to the lock, from the phone's trusted camera. Check it with \`sdk.vision.look\`; ask once, do not loop on a cancel.
 - **Events, only to the keyholder, no model turn:** \`lock-changed\` \`{ sessionId, change, reason?, deltaMs?, endsAt?, todoId?, device }\`, \`lock-request\` \`{ sessionId, kind: "hygiene" | "release", note?, device }\` (the wearer asks; answer with \`allowHygiene\` or \`release\`, or tell them no), \`lock-proposal\` \`{ proposalId, answer, device }\`. Subscribe with \`sdk.events.on\` or handle them in \`onEvent\`.
@@ -182,6 +204,7 @@ if (s.session.mine && s.session.state === "locked") return sdk.lock.addTime(15 *
     freeze: { description: 'Freeze the timer of the lock session you hold.', dangerous: true },
     unfreeze: { description: 'Let the timer of the lock session you hold run again.', dangerous: true },
     setHidden: { description: "Hide or show the lock session's timer to the user.", dangerous: true },
+    setSettings: { description: 'Configure the lock settings (min/max time, hidden timer, wait for keyholder).', dangerous: true },
     release: { description: 'Release the lock session you hold: the user may open the lock.', dangerous: true },
     allowHygiene: { description: 'Allow a short hygiene opening of the lock session you hold.', dangerous: true },
     task: { description: 'Add a to-do task linked to the lock session, with a reward and a penalty in time.', dangerous: true },

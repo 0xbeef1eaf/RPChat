@@ -39,7 +39,7 @@
       "type": "string", "pattern": "^[A-Za-z0-9_./-]{1,50}:[A-Za-z0-9_.-]{1,48}$"
     },
     "GeofenceTransition": { "type": "string", "enum": ["enter", "exit", "dwell"] },
-    "CalendarEditKind": { "type": "string", "enum": ["block", "override"] },
+    "CalendarEditKind": { "type": "string", "enum": ["block", "override", "event"] },
     "SafeStopSource": { "type": "string", "enum": ["app", "notification", "tile"] },
     "AudioEndReason": {
       "description": "Why phone audio stopped: it ran out, the desktop stopped it, its durationMs ran out, it failed, or the headphones went away.",
@@ -195,7 +195,7 @@
       }
     },
     "CalendarChange": {
-      "description": "What the user changed on the phone's Calendar screen. A block edit sets day, start and end (or remove); an override edit sets from, until, situation and note (or remove). The pack applies it and sends the week again.",
+      "description": "What the user changed on the phone's Calendar screen. An event edit sets title, from, until, allDay, description (or remove). Legacy block/override edits keep their fields.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -206,7 +206,10 @@
         "until": { "$ref": "#/$defs/IsoTime" },
         "situation": { "type": "string", "minLength": 1, "maxLength": 64 },
         "note": { "type": "string", "maxLength": 200 },
-        "remove": { "description": "True: remove the block or override.", "type": "boolean" }
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "allDay": { "type": "boolean" },
+        "description": { "type": "string", "maxLength": 2000 },
+        "remove": { "description": "True: remove the event, block or override.", "type": "boolean" }
       }
     },
     "ErrorInfo": {

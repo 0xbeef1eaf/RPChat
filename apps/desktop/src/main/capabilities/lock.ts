@@ -95,6 +95,31 @@ export function proposeArgs(o: Record<string, Json>): Record<string, unknown> {
   return out;
 }
 
+/** `setSettings(opts)`'s arguments for the phone: any subset of duration/range, hidden, requireKeyholder. */
+export function setSettingsArgs(o: Record<string, Json>): Record<string, unknown> {
+  const durationMs = optMs(o['durationMs'], 'durationMs', 60_000, LOCK_MAX_MS);
+  const minMs = optMs(o['minMs'], 'minMs', 60_000, LOCK_MAX_MS);
+  const maxMs = optMs(o['maxMs'], 'maxMs', 60_000, LOCK_MAX_MS);
+  const hidden = optBool(o['hidden'], 'hidden');
+  const requireKeyholder = optBool(o['requireKeyholder'], 'requireKeyholder');
+  const out: Record<string, unknown> = {};
+  if (durationMs !== undefined) {
+    if (minMs !== undefined || maxMs !== undefined) throw new RpError('INVALID_ARGUMENT', 'give durationMs, or minMs and maxMs, not both');
+    out['minMs'] = durationMs;
+    out['maxMs'] = durationMs;
+  } else {
+    if (minMs !== undefined && maxMs !== undefined && minMs > maxMs) throw new RpError('INVALID_ARGUMENT', 'minMs must not be more than maxMs');
+    if (minMs !== undefined) out['minMs'] = minMs;
+    if (maxMs !== undefined) out['maxMs'] = maxMs;
+  }
+  if (hidden !== undefined) out['hidden'] = hidden;
+  if (requireKeyholder !== undefined) out['requireKeyholder'] = requireKeyholder;
+  if (Object.keys(out).length === 0) {
+    throw new RpError('INVALID_ARGUMENT', 'setSettings needs at least one of durationMs, minMs, maxMs, hidden, or requireKeyholder');
+  }
+  return out;
+}
+
 function withDevice(v: unknown, device: string): Json {
   return (v && typeof v === 'object' && !Array.isArray(v) ? { ...(v as Record<string, Json>), device } : { value: (v ?? null) as Json, device }) as Json;
 }
@@ -132,6 +157,11 @@ export class LockHandler implements CapabilityHandler {
       case 'setHidden': {
         if (typeof args[0] !== 'boolean') throw new RpError('INVALID_ARGUMENT', 'hidden must be true or false');
         return this.phone(phoneDevice(obj(args[1], 'opts')['device']), 'setHidden', { characterRef: ref, hidden: args[0] });
+      }
+      case 'setSettings': {
+        const o = obj(args[0], 'opts');
+        const call = setSettingsArgs(o);
+        return this.phone(phoneDevice(o['device']), 'setSettings', { characterRef: ref, ...call });
       }
       case 'allowHygiene': {
         const o = obj(args[0], 'opts');

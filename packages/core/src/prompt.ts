@@ -20,7 +20,7 @@ import type {
   Session,
 } from '@rp/shared';
 import { listedLibraryFunctions } from '@rp/pack';
-import { ACTION_FENCE_TAG, RUN_ACTION_TOOL_NAME, SELF_WAKE_PREFIX } from '@rp/shared';
+import { ACTION_FENCE_TAG, RUN_ACTION_TOOL_NAME, SELF_WAKE_PREFIX, formatQuestionAnswer } from '@rp/shared';
 import { errorForModel, resultPayload } from './action-loop.js';
 import { tagsOf } from './assets.js';
 import { memoryLine } from './services/memory.js';
@@ -337,6 +337,18 @@ export function transcriptToMessages(transcript: ChatMessage[], useTools: boolea
       if (msg.content.trim().length > 0) {
         const wake = msg.content.startsWith(SELF_WAKE_PREFIX) ? msg.content.slice(SELF_WAKE_PREFIX.length) : undefined;
         push('user', [{ type: 'text', text: wake !== undefined ? `[system] Message from your past self: ${wake}` : `[system] ${msg.content}` }]);
+      }
+      continue;
+    }
+    if (msg.question) {
+      const q = msg.question;
+      const opts = q.kind === 'choose' && q.options?.length ? ` (options: ${q.options.join(', ')})` : '';
+      push('assistant', [{ type: 'text', text: `[asked: ${q.question}${opts}]` }]);
+      if (q.status === 'answered') {
+        const answer = formatQuestionAnswer(q) ?? '';
+        push('user', [{ type: 'text', text: `[answered: ${answer.length > 0 ? answer : '(empty)'}]` }]);
+      } else if (q.status === 'dismissed') {
+        push('user', [{ type: 'text', text: '[dismissed the question]' }]);
       }
       continue;
     }

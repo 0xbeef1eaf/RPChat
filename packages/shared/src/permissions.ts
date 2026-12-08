@@ -44,6 +44,22 @@ export function functionAllowed(allow: Record<string, boolean> | undefined, modu
   return allow[module] !== false;
 }
 
+/**
+ * Whether `module.method` is allowed for a specific character: global `functionAllow` must allow it,
+ * and if `characterAllow[characterRef]` exists it must allow it too.
+ */
+export function characterFunctionAllowed(
+  permissions: { functionAllow?: Record<string, boolean>; characterAllow?: Record<string, Record<string, boolean>> } | undefined,
+  characterRef: string | undefined,
+  module: string,
+  method: string,
+): boolean {
+  if (isAlwaysAvailableModule(module)) return true;
+  if (!functionAllowed(permissions?.functionAllow, module, method)) return false;
+  if (!characterRef) return true;
+  return functionAllowed(permissions?.characterAllow?.[characterRef], module, method);
+}
+
 /** Whether a module is switched off wholesale (its own entry says so and no function re-enables it). */
 export function moduleAllowState(allow: Record<string, boolean> | undefined, module: string, methods: readonly string[]): 'all' | 'none' | 'some' {
   if (isAlwaysAvailableModule(module) || methods.length === 0) return 'all';

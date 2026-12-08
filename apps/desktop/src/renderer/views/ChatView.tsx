@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { CHAT_ZOOM_MAX, CHAT_ZOOM_MIN, CHAT_ZOOM_STEP } from '@rp/shared';
+import type { UiPromptAnswer } from '@rp/shared';
 import { ConfirmDialog } from '../components/common/Modal';
 import { EmptyState } from '../components/common/EmptyState';
 import { CharacterStatus } from '../components/chat/CharacterStatus';
@@ -9,9 +10,11 @@ import { MessageList } from '../components/chat/MessageList';
 import { ModelTrafficDrawer } from '../components/chat/ModelTrafficDrawer';
 import { SessionPanel } from '../components/chat/SessionPanel';
 import { TodoPanel, useTodoList } from '../components/chat/TodoPanel';
+import { CalendarPanel, useCharacterCalendar } from '../components/chat/CalendarPanel';
+import { CharacterSettingsPanel } from '../components/chat/CharacterSettingsPanel';
 import { Avatar } from '../components/common/Avatar';
 import { ZoomControl } from '../components/chat/ZoomControl';
-import { abortTurn, tapButton, clearHistory, closeAllMedia, deleteMessage, deleteSession, navigate, openMemories, resetSessionState, retryTurn, saveSession, sendMessage, setChatZoom, setDraft, unqueueMessage } from '../store/actions';
+import { abortTurn, tapButton, clearHistory, closeAllMedia, deleteMessage, deleteSession, navigate, openMemories, resetSessionState, respondUiPrompt, retryTurn, saveSession, sendMessage, setChatZoom, setDraft, unqueueMessage } from '../store/actions';
 import { runtimeFor } from '../store/state';
 import { appStore, useAppState } from '../store/store';
 
@@ -26,6 +29,8 @@ export function ChatView() {
   const [eventsOpen, setEventsOpen] = useState(false);
   const [trafficOpen, setTrafficOpen] = useState(false);
   const [todoOpen, setTodoOpen] = useState(false);
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const [charSettingsOpen, setCharSettingsOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -66,6 +71,9 @@ export function ChatView() {
   const onRetry = useCallback(() => {
     if (session) void retryTurn(session.id);
   }, [session]);
+  const onAnswerQuestion = useCallback((promptId: string, answer: UiPromptAnswer) => {
+    void respondUiPrompt(promptId, answer);
+  }, []);
 
   if (!session) {
     const hasCharacters = characters.length > 0;
@@ -136,7 +144,19 @@ export function ChatView() {
             {runtime.exchanges.length > 0 ? <span className="badge badge-accent">{runtime.exchanges.length}</span> : null}
           </button>
         ) : null}
+        {character ? <CalendarButton characterRef={session.characterRef} open={calendarOpen} onToggle={() => setCalendarOpen((v) => !v)} /> : null}
         {character ? <TodoButton characterRef={session.characterRef} open={todoOpen} onToggle={() => setTodoOpen((v) => !v)} /> : null}
+        {character ? (
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setCharSettingsOpen((v) => !v)}
+            aria-expanded={charSettingsOpen}
+            title={`Permissions for ${characterName}`}
+          >
+            Permissions
+          </button>
+        ) : null}
         <button
           type="button"
           className="btn btn-sm"
@@ -165,7 +185,9 @@ export function ChatView() {
           Session settings
         </button>
       </header>
+      {calendarOpen && character ? <CalendarPanel characterRef={session.characterRef} characterName={characterName} onClose={() => setCalendarOpen(false)} /> : null}
       {todoOpen && character ? <TodoPanel characterRef={session.characterRef} characterName={characterName} onClose={() => setTodoOpen(false)} /> : null}
+      {charSettingsOpen && character ? <CharacterSettingsPanel characterRef={session.characterRef} characterName={characterName} onClose={() => setCharSettingsOpen(false)} /> : null}
       {eventsOpen ? <EventsDrawer sessionId={session.id} onClose={() => setEventsOpen(false)} /> : null}
       {showTraffic && trafficOpen ? <ModelTrafficDrawer sessionId={session.id} onClose={() => setTrafficOpen(false)} /> : null}
       {panelOpen ? (
@@ -184,11 +206,13 @@ export function ChatView() {
         avatarUrl={character?.avatarUrl}
         userName={settings?.userDisplayName || 'You'}
         turnRunning={running}
+        activeTurnId={runtime.turnId}
         error={runtime.error}
         markers={runtime.eventMarkers}
         onDeleteMessage={restrictions.allowDeleteHistory ? (messageId) => void deleteMessage(session.id, messageId) : undefined}
         onRetry={onRetry}
         onButton={(messageId, buttonId) => void tapButton(session.id, messageId, buttonId)}
+        onAnswerQuestion={onAnswerQuestion}
       />
       <div className="status-line" aria-live="polite">
         {running ? <span className="spinner" /> : null}
@@ -281,6 +305,18 @@ function TodoButton({ characterRef, open, onToggle }: { characterRef: string; op
   return (
     <button type="button" className="btn btn-sm" onClick={onToggle} aria-expanded={open} title="The character's to-do list for you (sdk.todo)">
       To-do
+      {count > 0 ? <span className="badge badge-accent">{count}</span> : null}
+    </button>
+  );
+}
+
+/** "Calendar" in the chat header, with the event count. */
+function CalendarButton({ characterRef, open, onToggle }: { characterRef: string; open: boolean; onToggle: () => void }) {
+  const { events } = useCharacterCalendar(characterRef);
+  const count = events?.length ?? 0;
+  return (
+    <button type="button" className="btn btn-sm" onClick={onToggle} aria-expanded={open} title="This character's calendar">
+      Calendar
       {count > 0 ? <span className="badge badge-accent">{count}</span> : null}
     </button>
   );

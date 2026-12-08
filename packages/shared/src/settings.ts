@@ -620,6 +620,8 @@ export interface AppSettings {
    */
   permissions: {
     functionAllow: Record<string, boolean>;
+    /** Optional per-character overrides (`characterRef` -> `module` or `module.method` -> boolean). */
+    characterAllow?: Record<string, Record<string, boolean>>;
   };
   /** In-place application updates (docs: README "Updating"). */
   updates: {

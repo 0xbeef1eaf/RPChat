@@ -9,7 +9,11 @@ import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
 
 import '../chat/chat_model.dart';
 import '../media/media.dart';
+import 'calendar_screen.dart';
+import 'character_settings_screen.dart';
 import 'common.dart';
+import 'lock_screen.dart';
+import 'todo_screen.dart';
 
 /// The longest message: `send.text` allows 32000 characters, and the whole frame must fit in
 /// 65519 bytes of UTF-8, so the byte size is checked too.
@@ -167,7 +171,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
   Widget build(BuildContext context) {
     final chat = _core.chat;
     return ListenableBuilder(
-      listenable: Listenable.merge([chat, _core]),
+      listenable: Listenable.merge([chat, _core, _core.todo, _core.lock]),
       builder: (context, _) {
         final session = chat.session(widget.sessionId);
         final ref = session?.characterRef;
@@ -175,6 +179,8 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
         // In a thread, its title follows the character's name.
         final thread = session?.thread;
         final name = thread == null ? character : '$character · ${thread.icon == null ? '' : '${thread.icon} '}${thread.title}';
+        final openTodos = ref == null ? 0 : _core.todo.itemsOf(ref).length;
+        final pendingProposal = ref != null && _core.lock.proposal?.characterRef == ref ? _core.lock.proposal : null;
         final items = <Widget>[
           for (final m in chat.messages(widget.sessionId))
             if (m.role != MessageRole.system || m.content.isNotEmpty) MessageBubble(message: m, characterRef: ref),
@@ -189,9 +195,59 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
               const SizedBox(width: 10),
               Expanded(child: Text(name, overflow: TextOverflow.ellipsis)),
             ]),
+            actions: [
+              if (ref != null) ...[
+                IconButton(
+                  key: const Key('chat-calendar'),
+                  tooltip: 'Calendar',
+                  icon: const Icon(Icons.calendar_month_outlined),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(builder: (_) => CalendarScreen(characterRef: ref)),
+                  ),
+                ),
+                IconButton(
+                  key: const Key('chat-todo'),
+                  tooltip: 'To-do',
+                  icon: Badge(
+                    isLabelVisible: openTodos > 0,
+                    label: Text('$openTodos'),
+                    child: const Icon(Icons.checklist_outlined),
+                  ),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(builder: (_) => TodoScreen(characterRef: ref)),
+                  ),
+                ),
+                IconButton(
+                  key: const Key('chat-settings'),
+                  tooltip: 'Character settings',
+                  icon: const Icon(Icons.tune_outlined),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(builder: (_) => CharacterSettingsScreen(characterRef: ref)),
+                  ),
+                ),
+              ],
+            ],
           ),
           body: Column(children: [
             const ReconnectBanner(),
+            if (pendingProposal != null && ref != null)
+              MaterialBanner(
+                key: const Key('chat-lock-proposal-banner'),
+                leading: const Icon(Icons.lock_clock_outlined),
+                content: Text(
+                  pendingProposal.message != null
+                      ? '$character suggested using the lock: "${pendingProposal.message}"'
+                      : '$character suggested using the lock.',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(builder: (_) => LockScreen(characterRef: ref)),
+                    ),
+                    child: const Text('Review'),
+                  ),
+                ],
+              ),
             Expanded(
               child: ListView.builder(
                 reverse: true,

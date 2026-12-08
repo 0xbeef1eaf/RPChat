@@ -4,8 +4,8 @@
  */
 import { randomUUID } from 'node:crypto';
 import { BrowserWindow, Notification, dialog } from 'electron';
-import type { ActionContext, CapabilityHandler, HostEvent, Json, UiPromptAnswer, UiPromptRequest } from '@rp/shared';
-import { RpError, characterRef } from '@rp/shared';
+import type { ActionContext, CapabilityHandler, ChatMessage, ChatQuestion, HostEvent, Json, UiPromptAnswer, UiPromptRequest } from '@rp/shared';
+import { RpError, characterRef, formatQuestionContent } from '@rp/shared';
 import type { Logger } from '@rp/core';
 import type { PendingPrompts } from '../prompts.js';
 import { ACTION_WAIT_MAX_MS, LinuxActionNotifier, parseActions } from './notify-actions.js';
@@ -57,6 +57,17 @@ export interface UiHandlerDeps {
    * session (undefined: that session; null: the main conversation). Null back for the main one.
    */
   threadOf?: (sessionId: string, threadId: unknown) => Promise<ThreadLabel | null>;
+  /**
+   * Record character questions (`confirm`/`choose`/`ask`) in the session transcript so they stay
+   * shown in the conversation during and after the prompt window.
+   */
+  transcript?: QuestionTranscript;
+}
+
+/** Where `UiHandler` persists character questions into the conversation transcript. */
+export interface QuestionTranscript {
+  add(sessionId: string, question: ChatQuestion, origin: NonNullable<ChatMessage['origin']>): Promise<ChatMessage | undefined>;
+  update(message: ChatMessage): Promise<void>;
 }
 
 /** What a notification needs to know about a chat thread (`sdk.chat.threads`). */
@@ -136,8 +147,9 @@ export class UiHandler implements CapabilityHandler {
       }
       case 'confirm': {
         const question = clip(args[0], 1000, 'question');
-        const answer = await this.ask({ kind: 'confirm', question }, context);
-        return answer === true;
+        return this.askInConversation({ kind: 'confirm', question }, context, (raw) =>
+          typeof raw === 'boolean' ? { value: raw, status: 'answered', answer: raw } : { value: false, status: 'dismissed' },
+        );
       }
       case 'choose': {
         const question = clip(args[0], 1000, 'question');
@@ -146,13 +158,14 @@ export class UiHandler implements CapabilityHandler {
           throw new RpError('INVALID_ARGUMENT', `options must be an array of ${CHOOSE_MIN_OPTIONS} to ${CHOOSE_MAX_OPTIONS} strings`);
         }
         const labels = options.map((o) => clip(o, 120, 'option'));
-        const answer = await this.ask({ kind: 'choose', question, options: labels }, context);
-        return typeof answer === 'string' && labels.includes(answer) ? answer : null;
+        return this.askInConversation({ kind: 'choose', question, options: labels }, context, (raw) =>
+          typeof raw === 'string' && labels.includes(raw) ? { value: raw, status: 'answered', answer: raw } : { value: null, status: 'dismissed' },
+        );
       }
       case 'ask': {
         const question = clip(args[0], 1000, 'question');
         const o = (args[1] && typeof args[1] === 'object' && !Array.isArray(args[1]) ? args[1] : {}) as Record<string, unknown>;
-        const answer = await this.ask(
+        return this.askInConversation(
           {
             kind: 'text',
             question,
@@ -161,8 +174,12 @@ export class UiHandler implements CapabilityHandler {
             ...(o['multiline'] === true ? { multiline: true } : {}),
           },
           context,
+          (raw) => {
+            if (typeof raw !== 'string') return { value: null, status: 'dismissed' };
+            const text = raw.trim().slice(0, 4000);
+            return { value: text, status: 'answered', answer: text };
+          },
         );
-        return typeof answer === 'string' ? answer.trim().slice(0, 4000) : null;
       }
       case 'pickFile': {
         const o = (args[0] && typeof args[0] === 'object' && !Array.isArray(args[0]) ? args[0] : {}) as Record<string, unknown>;
@@ -243,14 +260,63 @@ export class UiHandler implements CapabilityHandler {
     return (await this.ask({ kind: 'confirm', question }, context)) === true;
   }
 
-  private ask(partial: Pick<UiPromptRequest, 'kind' | 'question' | 'options' | 'placeholder' | 'defaultValue' | 'multiline' | 'secret'>, context: ActionContext): Promise<UiPromptAnswer> {
+  private ask(partial: Pick<UiPromptRequest, 'kind' | 'question' | 'options' | 'placeholder' | 'defaultValue' | 'multiline' | 'secret'>, context: ActionContext, promptId = randomUUID()): Promise<UiPromptAnswer> {
     const request: UiPromptRequest = {
-      promptId: randomUUID(),
+      promptId,
       sessionId: context.sessionId,
       characterName: this.deps.characterName(context),
       ...partial,
     };
     return this.deps.prompts.ask(request.promptId, () => this.deps.deliver(request));
+  }
+
+  /**
+   * Ask a character question (`confirm` / `choose` / `ask`) and keep it in the session's
+   * conversation: appended as pending before the prompt opens, then updated with the user's
+   * answer (or dismissal) once settled.
+   */
+  private async askInConversation<T extends Json>(
+    partial: Pick<UiPromptRequest, 'kind' | 'question' | 'options' | 'placeholder' | 'defaultValue' | 'multiline'>,
+    context: ActionContext,
+    settle: (raw: UiPromptAnswer) => { value: T; status: 'answered'; answer: boolean | string } | { value: T; status: 'dismissed' },
+  ): Promise<T> {
+    const promptId = randomUUID();
+    const initial: ChatQuestion = {
+      promptId,
+      kind: partial.kind,
+      question: partial.question,
+      ...(partial.options ? { options: partial.options } : {}),
+      status: 'pending',
+    };
+    const recorded = this.deps.transcript
+      ? await this.deps.transcript.add(context.sessionId, initial, originOf(context)).catch((err: unknown) => {
+          this.deps.logger.warn('[ui] could not record question in conversation', err);
+          return undefined;
+        })
+      : undefined;
+    const raw = await this.ask(partial, context, promptId);
+    const outcome = settle(raw);
+    if (recorded && this.deps.transcript) {
+      const next: ChatQuestion = outcome.status === 'answered' ? { ...initial, status: 'answered', answer: outcome.answer } : { ...initial, status: 'dismissed' };
+      const updated: ChatMessage = { ...recorded, content: formatQuestionContent(next), question: next };
+      await this.deps.transcript.update(updated).catch((err: unknown) => {
+        this.deps.logger.warn('[ui] could not update question in conversation', err);
+      });
+    }
+    return outcome.value;
+  }
+}
+
+function originOf(context: ActionContext): NonNullable<ChatMessage['origin']> {
+  switch (context.trigger.kind) {
+    case 'llm':
+      return 'llm';
+    case 'timer':
+      return 'timer';
+    case 'event':
+      return 'event';
+    default:
+      return 'behaviour';
   }
 }
 

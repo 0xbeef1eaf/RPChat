@@ -68,9 +68,47 @@ void main() {
       expect(session['mine'], isTrue);
       expect(session.containsKey('code'), isFalse);
     });
+
+    test('per-character lock permission works while unlocked, character suggests & configures lock, gets started event when locked and controls it', () async {
+      h = await Harness.create();
+      await h.core.init();
+      await h.online();
+      // Enable lock specifically for p/luna (global phoneLock stays false) while unlocked.
+      final hello = h.desktop.next<HelloFrame>();
+      await h.core.setCharacterPermission(ref, 'lock', true);
+      expect((await hello).abilities, contains('lock'));
+      await h.online();
+
+      // Another character without permission is refused.
+      final denied = h.desktop.next<ResultFrame>();
+      await h.desktop.sendLive(CallFrame(seq: 0, id: 'c-other', ability: 'lock', method: 'status', args: const {'characterRef': 'p/other'}));
+      expect((await denied).error?.code, 'PERMISSION_DENIED');
+
+      // Luna configures lock settings (min/max time, hidden, wait for keyholder) while unlocked.
+      final setRes = await call('setSettings', {'minMs': 7200000, 'maxMs': 14400000, 'hidden': true, 'requireKeyholder': true});
+      expect(setRes.ok, isTrue);
+      expect(h.core.lock.characterSettings[ref]!.minMs, 7200000);
+      expect(h.core.lock.characterSettings[ref]!.maxMs, 14400000);
+      expect(h.core.lock.characterSettings[ref]!.hidden, isTrue);
+      expect(h.core.lock.characterSettings[ref]!.requireKeyholder, isTrue);
+
+      // User configures lock and starts it themselves (without picking a keyholder): Luna still gets started event and can control it.
+      await h.core.lock.configure(const LockConfig(name: 'Box', digits: 4));
+      await h.core.lock.begin(const LockTerms(durationMs: 3600000));
+      final ev = h.desktop.next<EventFrame>();
+      await h.core.lock.confirmSet();
+      final started = (await ev).toJson();
+      expect(started['name'], 'lock-changed');
+      expect((started['data'] as Map)['characterRef'], ref);
+      expect((started['data'] as Map)['change'], 'started');
+
+      // Now Luna can control the active lock.
+      final added = await call('addTime', {'ms': 600000});
+      expect(added.ok, isTrue);
+    });
   });
 
-  testWidgets('the Lock tab: set up, start, clear memory, emergency release shows the code', (tester) async {
+  testWidgets('Lock from Settings: set up, start, clear memory, emergency release shows the code', (tester) async {
     late Harness h;
     await tester.runAsync(() async {
       h = await Harness.create();
@@ -81,7 +119,12 @@ void main() {
     addTearDown(() => tester.runAsync(h.dispose));
     await tester.pumpWidget(CompanionApp(core: h.core));
     await tester.pump();
-    await tester.tap(find.byKey(const Key('tab-lock')));
+    // Bottom Lock tab is gone; Lock is reachable from Character Settings and global Settings.
+    expect(find.byKey(const Key('tab-lock')), findsNothing);
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.byKey(const Key('setting-combination-lock')), 200, scrollable: find.byType(Scrollable).first);
+    await tester.tap(find.byKey(const Key('setting-combination-lock')));
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('lock-configure')), findsOneWidget);

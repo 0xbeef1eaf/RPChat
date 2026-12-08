@@ -368,4 +368,26 @@ describe('errorForModel', () => {
     expect(rendered).toContain('<action_result>');
     expect(rendered).toContain(JSON.stringify(live.error));
   });
+
+  it('replays persisted questions and their answers as assistant/user turns', () => {
+    const transcript: ChatMessage[] = [
+      msg(1, 'assistant', 'Drink?\n\n> tea', {
+        question: { promptId: 'q1', kind: 'choose', question: 'Drink?', options: ['tea', 'coffee'], status: 'answered', answer: 'tea' },
+      }),
+      msg(2, 'assistant', 'Ready?\n\n> No', {
+        question: { promptId: 'q2', kind: 'confirm', question: 'Ready?', status: 'answered', answer: false },
+      }),
+      msg(3, 'assistant', 'Name?\n\n> *Dismissed*', {
+        question: { promptId: 'q3', kind: 'text', question: 'Name?', status: 'dismissed' },
+      }),
+    ];
+    expect(transcriptToMessages(transcript, true)).toEqual([
+      { role: 'assistant', content: [{ type: 'text', text: '[asked: Drink? (options: tea, coffee)]' }] },
+      { role: 'user', content: [{ type: 'text', text: '[answered: tea]' }] },
+      { role: 'assistant', content: [{ type: 'text', text: '[asked: Ready?]' }] },
+      { role: 'user', content: [{ type: 'text', text: '[answered: No]' }] },
+      { role: 'assistant', content: [{ type: 'text', text: '[asked: Name?]' }] },
+      { role: 'user', content: [{ type: 'text', text: '[dismissed the question]' }] },
+    ]);
+  });
 });

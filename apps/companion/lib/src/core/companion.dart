@@ -252,6 +252,7 @@ class Companion extends ChangeNotifier {
       lock: lock,
     )),
     guard: drivingGuard,
+    allowCharacter: (ref, ability, _) => settings.abilityAllowedFor(ref, ability),
   );
   bool _healthReady = false;
   bool _healthAvailable = false;
@@ -320,9 +321,11 @@ class Companion extends ChangeNotifier {
     lock
       ..sendEvent = sendEvent
       ..hardLimitMs = (() => settings.lockMaxMs)
-      ..onUnlockable = _lockUnlockable;
+      ..onUnlockable = _lockUnlockable
+      ..canControl = settings.lockAllowedFor
+      ..allowedCharacters = (() => settings.lockAllowedCharacters(chat.characters.map((c) => c.ref)));
     await _safe(lock.load, null);
-    location.enabled = () => settings.location;
+    location.enabled = () => settings.anyAllowedFor('location');
     location.onCrossing = _onCrossing;
     await _safe(location.load, null);
     _pairing = await _pairings.load();
@@ -343,7 +346,7 @@ class Companion extends ChangeNotifier {
     await refreshPhoneCaps();
     await calls.start();
     // Remembered toys connect only while the desktop may use them (else other apps can have them).
-    await _safe(() => toys.setWanted(settings.phoneToys), null);
+    await _safe(() => toys.setWanted(settings.anyAllowedFor('toys')), null);
     await notifier.init(_onTap);
     _subs.add(device.events.listen(_onDeviceEvent, onError: (_) {}));
     _reminders = Timer.periodic(todoReminderCheck, (_) => unawaited(checkTodoReminders()));
@@ -810,9 +813,14 @@ class Companion extends ChangeNotifier {
   }
 
   Future<void> setTodoReminders(bool on) => settings.update(todoReminders: on);
-  /// A change made on the Calendar screen: sent to the pack (queued while offline) and shown as
-  /// pending until the pack sends the week again.
+  /// A change made on the Calendar screen: sent to the pack (queued while offline).
+  /// Date/time event edits are applied locally immediately; legacy week edits are shown as pending.
   Future<void> editCalendar(CalendarEditEventData edit) async {
+    if (edit.kind == CalendarEditKind.event) {
+      await calendar.applyEventEdit(edit.characterRef, chat.character(edit.characterRef)?.name ?? edit.characterRef, edit);
+      await sendEvent(edit);
+      return;
+    }
     await sendEvent(edit);
     await calendar.addPending(edit.characterRef, edit);
   }
@@ -823,7 +831,7 @@ class Companion extends ChangeNotifier {
     if (mode != PhoneCalendarMode.off && !await _safe(phoneCalendar.calendar.permitted, false)) {
       if (!await _safe(phoneCalendar.calendar.requestPermission, false)) return false;
     }
-    await calendar.setMode(ref, mode);
+    await calendar.setMode(ref, mode, name: chat.character(ref)?.name);
     await phoneCalendar.reconcile(ref, calendar.of(ref));
     return true;
   }
@@ -1165,7 +1173,56 @@ class Companion extends ChangeNotifier {
   Future<void> _checkHealth() async {
     final h = health;
     _healthAvailable = h != null && await _safe(h.available, false);
-    _healthReady = _healthAvailable && settings.health && await _safe(h!.permitted, false);
+    _healthReady = _healthAvailable && settings.anyAllowedFor('health') && await _safe(h!.permitted, false);
+  }
+
+  /// Sets one ability permission for a single character, without affecting other characters.
+  /// Works whether or not the lock is currently locked.
+  Future<bool> setCharacterPermission(String characterRef, String ability, bool allowed) async {
+    if (ability == 'health' && allowed) {
+      final h = health;
+      final ok = h != null && await _safe(h.available, false) && await _safe(h.requestPermission, false);
+      if (!ok) return false;
+    }
+    await settings.setCharacterPermission(characterRef, ability, allowed);
+    switch (ability) {
+      case 'health':
+        await _checkHealth();
+      case 'location':
+        if (settings.anyAllowedFor('location')) {
+          await _safe(location.restore, null);
+        } else {
+          await _safe(location.clearFences, null);
+        }
+      case 'toys':
+        final anyToys = settings.anyAllowedFor('toys');
+        if (!anyToys) await _safe(() async => calls.find<ToysAbility>()?.stopAll(), null);
+        await _safe(() => toys.setWanted(anyToys), null);
+      case 'focus':
+        if (!settings.anyAllowedFor('focus')) await _safe(() async => calls.find<FocusAbility>()?.onSafeStop(), null);
+      case 'overlay':
+        if (!settings.anyAllowedFor('overlay')) await _safe(() async => calls.find<OverlayAbility>()?.onSafeStop(), null);
+      case 'vibrate':
+        if (!settings.anyAllowedFor('vibrate')) await _safe(() async => calls.find<VibrateAbility>()?.onSafeStop(), null);
+      case 'audio':
+        if (!settings.anyAllowedFor('audio')) await _safe(() async => calls.find<AudioAbility>()?.onSafeStop(), null);
+      case 'capture':
+        if (!settings.anyAllowedFor('capture')) await _safe(() async => calls.find<CaptureAbility>()?.onSafeStop(), null);
+      default:
+        break;
+    }
+    notifyListeners();
+    await _offerAbilitiesAgain();
+    return true;
+  }
+
+  /// Resets all per-character overrides for [characterRef] back to global defaults.
+  Future<void> clearCharacterPermissions(String characterRef) async {
+    await settings.clearCharacterPermissions(characterRef);
+    await _checkHealth();
+    await _safe(() => toys.setWanted(settings.anyAllowedFor('toys')), null);
+    notifyListeners();
+    await _offerAbilitiesAgain();
   }
 
   /// Switches health data on (asking Health Connect for access) or off. False when access was not

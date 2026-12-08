@@ -331,6 +331,22 @@ class CalEvent {
     if (allDay) return end != null ? DateTime.parse('${end}T00:00:00') : startsAt.add(const Duration(days: 1));
     return end != null ? DateTime.parse(end!).toLocal() : startsAt.add(const Duration(minutes: 30));
   }
+
+  /// Whether this event falls on [localDay] (local date).
+  bool occursOn(DateTime localDay) {
+    final dayStart = DateTime(localDay.year, localDay.month, localDay.day);
+    final dayEnd = dayStart.add(const Duration(days: 1));
+    final s = startsAt;
+    if (allDay) {
+      final e = endsAt;
+      return s.isBefore(dayEnd) && e.isAfter(dayStart);
+    }
+    final e = end != null ? DateTime.parse(end!).toLocal() : s;
+    if (!e.isAfter(s)) {
+      return !s.isBefore(dayStart) && s.isBefore(dayEnd);
+    }
+    return s.isBefore(dayEnd) && e.isAfter(dayStart);
+  }
 }
 
 /// Whether events also go to the phone's own calendar.
@@ -524,7 +540,7 @@ class CalendarModel extends ChangeNotifier {
     final cal = _calendars.putIfAbsent(ref, () => CharacterCalendar(ref: ref, name: name ?? ref));
     if (name != null) cal.name = name;
     for (final e in events) {
-      cal.events.removeWhere((x) => x.id == e.id);
+      cal.events.removeWhere((x) => x.id == e.id || (x.id.startsWith('local-') && x.title == e.title && x.start == e.start));
       cal.events.add(e);
     }
     _sortEvents(cal.events);
@@ -558,9 +574,8 @@ class CalendarModel extends ChangeNotifier {
     return gone;
   }
 
-  Future<void> setMode(String ref, PhoneCalendarMode mode) async {
-    final cal = _calendars[ref];
-    if (cal == null) return;
+  Future<void> setMode(String ref, PhoneCalendarMode mode, {String? name}) async {
+    final cal = _calendars.putIfAbsent(ref, () => CharacterCalendar(ref: ref, name: name ?? ref));
     cal.mode = mode;
     await _save();
   }
@@ -571,6 +586,83 @@ class CalendarModel extends ChangeNotifier {
     if (cal == null) return;
     cal.pending.add(PendingEdit(kind: edit.kind, id: edit.id, change: edit.change, localId: 'pending-${++_localIds}-${cal.pending.length}'));
     await _save();
+  }
+
+  /// Optimistically applies a date/time event edit (`kind == CalendarEditKind.event`) locally
+  /// while the desktop stores it and syncs the authoritative event back.
+  Future<void> applyEventEdit(String ref, String name, CalendarEditEventData edit) async {
+    final cal = _calendars.putIfAbsent(ref, () => CharacterCalendar(ref: ref, name: name));
+    final c = edit.change;
+    if (c.remove == true) {
+      if (edit.id != null) cal.events.removeWhere((e) => e.id == edit.id);
+      await _save();
+      return;
+    }
+    if (edit.id != null) {
+      final i = cal.events.indexWhere((e) => e.id == edit.id);
+      if (i >= 0) {
+        final prev = cal.events[i];
+        cal.events[i] = CalEvent(
+          id: prev.id,
+          title: c.title ?? prev.title,
+          discreetTitle: prev.discreetTitle,
+          start: c.from ?? prev.start,
+          end: c.until ?? prev.end,
+          allDay: c.allDay ?? prev.allDay,
+          description: c.description ?? c.note ?? prev.description,
+          answers: prev.answers,
+          device: prev.device,
+        );
+        _sortEvents(cal.events);
+        await _save();
+        return;
+      }
+    }
+    if (c.from == null) return;
+    cal.events.add(CalEvent(
+      id: edit.id ?? 'local-${++_localIds}',
+      title: c.title ?? 'Event',
+      start: c.from!,
+      end: c.until,
+      allDay: c.allDay == true,
+      description: c.description ?? c.note,
+    ));
+    _sortEvents(cal.events);
+    await _save();
+  }
+
+  /// All events falling on [localDay], optionally scoped to one character.
+  List<({String ref, String name, CalEvent event})> eventsOn(DateTime localDay, {String? characterRef}) {
+    final out = <({String ref, String name, CalEvent event})>[];
+    final list = characterRef != null
+        ? [if (_calendars[characterRef] != null) _calendars[characterRef]!]
+        : calendars;
+    for (final cal in list) {
+      for (final ev in cal.events) {
+        if (ev.occursOn(localDay)) out.add((ref: cal.ref, name: cal.name, event: ev));
+      }
+    }
+    out.sort((a, b) => a.event.startsAt.compareTo(b.event.startsAt));
+    return out;
+  }
+
+  /// Local dates in [year]/[month] that have at least one event.
+  Set<DateTime> eventDaysInMonth(int year, int month, {String? characterRef}) {
+    final days = <DateTime>{};
+    final total = DateTime(year, month + 1, 0).day;
+    final list = characterRef != null
+        ? [if (_calendars[characterRef] != null) _calendars[characterRef]!]
+        : calendars;
+    for (var d = 1; d <= total; d++) {
+      final day = DateTime(year, month, d);
+      for (final cal in list) {
+        if (cal.events.any((e) => e.occursOn(day))) {
+          days.add(day);
+          break;
+        }
+      }
+    }
+    return days;
   }
 }
 
@@ -627,6 +719,59 @@ CalendarEditEventData overrideAddEdit(String ref, {required DateTime from, requi
 
 CalendarEditEventData overrideRemoveEdit(String ref, String id) =>
     CalendarEditEventData(characterRef: ref, kind: CalendarEditKind.override, id: id, change: const CalendarChange(remove: true));
+
+CalendarEditEventData eventAddEdit(
+  String ref, {
+  required String title,
+  required String start,
+  String? end,
+  bool allDay = false,
+  String? description,
+}) {
+  final t = title.trim();
+  if (t.isEmpty) throw ArgumentError('title is required');
+  final d = description?.trim();
+  return CalendarEditEventData(
+    characterRef: ref,
+    kind: CalendarEditKind.event,
+    change: CalendarChange(
+      title: t.length > 200 ? t.substring(0, 200) : t,
+      from: start,
+      until: end,
+      allDay: allDay,
+      description: d == null || d.isEmpty ? null : (d.length > 2000 ? d.substring(0, 2000) : d),
+    ),
+  );
+}
+
+CalendarEditEventData eventUpdateEdit(
+  String ref,
+  String id, {
+  required String title,
+  required String start,
+  String? end,
+  bool allDay = false,
+  String? description,
+}) {
+  final t = title.trim();
+  if (t.isEmpty) throw ArgumentError('title is required');
+  final d = description?.trim();
+  return CalendarEditEventData(
+    characterRef: ref,
+    kind: CalendarEditKind.event,
+    id: id,
+    change: CalendarChange(
+      title: t.length > 200 ? t.substring(0, 200) : t,
+      from: start,
+      until: end,
+      allDay: allDay,
+      description: d == null || d.isEmpty ? null : (d.length > 2000 ? d.substring(0, 2000) : d),
+    ),
+  );
+}
+
+CalendarEditEventData eventRemoveEdit(String ref, String id) =>
+    CalendarEditEventData(characterRef: ref, kind: CalendarEditKind.event, id: id, change: const CalendarChange(remove: true));
 
 CalendarAnswerEventData answerEvent(String ref, CalEvent e, CalAnswer a) => CalendarAnswerEventData(characterRef: ref, eventId: e.id, answerId: a.id);
 

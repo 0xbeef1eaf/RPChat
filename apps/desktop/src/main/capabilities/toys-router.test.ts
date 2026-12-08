@@ -143,7 +143,7 @@ describe('ToysRouter: routing', () => {
     const { router, gateway, desktop } = setup({ settings: { maxStrength: 0.4, maxDurationMs: 5000 } });
     const r = (await router.invoke('vibrate', [{ strength: 0.9, durationMs: 20_000, device: 'phone:a1b2c3' }], ctx)) as Record<string, unknown>;
     expect(desktop.calls).toEqual([]);
-    expect(gateway!.calls).toEqual([{ device: 'dev-1', method: 'vibrate', args: { strength: 0.9, durationMs: 20_000, caps: { maxStrength: 0.4, maxDurationMs: 5000 }, toy: 'a1b2c3' } }]);
+    expect(gateway!.calls).toEqual([{ device: 'dev-1', method: 'vibrate', args: { characterRef: 'p/c', strength: 0.9, durationMs: 20_000, caps: { maxStrength: 0.4, maxDurationMs: 5000 }, toy: 'a1b2c3' } }]);
     expect(r).toMatchObject({ id: 'p1', strength: 0.4, durationMs: 5000, clamped: true, devices: [{ id: 'phone:a1b2c3', transport: 'phone' }] });
   });
 

@@ -1,4 +1,4 @@
-// The Calendar screen, against a real core with fakes and an unreachable desktop.
+// The normal month Calendar screen, against a real core with fakes and an unreachable desktop.
 import 'package:companion/src/ui/app.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,32 +7,28 @@ import 'support/fakes.dart';
 
 const ref = 'p/luna';
 
+String _ymd(DateTime d) => '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
 Future<Harness> _harness(WidgetTester tester) async {
   late Harness h;
   await tester.runAsync(() async {
     h = await Harness.create();
     h.desktop.up = false;
     await h.core.init();
-    final soon = DateTime.now().add(const Duration(days: 1)).toUtc();
+    final now = DateTime.now();
+    final todayAtTen = DateTime(now.year, now.month, now.day, 10, 0).toUtc();
+    final todayAtEleven = DateTime(now.year, now.month, now.day, 11, 0).toUtc();
     await h.core.calendar.sync({
       'characterRef': ref,
       'name': 'Luna',
-      'week': {
-        'blocks': [
-          for (var d = 0; d < 7; d++) {'id': '$d-09:00', 'day': d, 'start': '09:00', 'end': '17:00', 'situation': 'work-away', 'label': 'Office', 'color': '#5b8def'},
-        ],
-        'overrides': [],
-        'situations': [
-          {'id': 'work-away', 'label': 'Office'},
-          {'id': 'home-not-alone', 'label': 'Not alone'},
-        ],
-      },
       'events': [
         {
           'id': 'e1',
-          'title': 'Takeover Tuesday',
-          'start': soon.toIso8601String(),
+          'title': 'Check-in call',
+          'start': todayAtTen.toIso8601String(),
+          'end': todayAtEleven.toIso8601String(),
           'allDay': false,
+          'description': 'Bring notes',
           'answers': [
             {'id': 'done', 'label': 'Done'},
           ],
@@ -52,7 +48,7 @@ Future<void> _settle(WidgetTester tester) async {
 }
 
 void main() {
-  testWidgets('shows the week, the plans, answers an event and adds a one-off change', (tester) async {
+  testWidgets('month calendar shows events on a date, answers an event, and creates, edits, and deletes dated timed events', (tester) async {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 2.5;
     addTearDown(tester.view.reset);
@@ -62,11 +58,15 @@ void main() {
     await tester.tap(find.byKey(const Key('open-calendar')));
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const ValueKey('block-1-09:00')), findsOneWidget);
-    expect(find.byKey(const Key('calendar-now')), findsOneWidget);
+    final today = DateTime.now();
+    final todayKey = _ymd(today);
+    expect(find.byKey(const Key('calendar-month-label')), findsOneWidget);
+    expect(find.byKey(Key('calendar-day-$todayKey')), findsOneWidget);
+    expect(find.byKey(Key('calendar-dot-$todayKey')), findsOneWidget);
+    expect(find.byKey(const ValueKey('event-e1')), findsOneWidget);
+    expect(find.text('Check-in call'), findsOneWidget);
 
-    await tester.ensureVisible(find.byKey(const ValueKey('event-e1')));
-    await tester.pumpAndSettle();
+    // Tap the event to view it and answer it.
     await tester.tap(find.byKey(const ValueKey('event-e1')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('answer-done')));
@@ -74,36 +74,39 @@ void main() {
     expect(find.textContaining('"Done" queued'), findsOneWidget);
     expect(h.core.queuedCount, 1);
 
-    await tester.scrollUntilVisible(find.byKey(const Key('override-add')), -200, scrollable: find.byType(Scrollable).first);
-    await tester.tap(find.byKey(const Key('override-add')));
+    // Add a new dated & timed event on the selected date.
+    await tester.tap(find.byKey(const Key('calendar-add-event')));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const Key('override-note')), "Someone's home tonight");
-    await tester.tap(find.byKey(const Key('override-send')));
+    await tester.enterText(find.byKey(const Key('event-title')), 'Evening walk');
+    await tester.enterText(find.byKey(const Key('event-description')), 'Park loop');
+    await tester.tap(find.byKey(const Key('event-save')));
     await _settle(tester);
-    expect(h.core.queuedCount, 2);
-    expect(h.core.calendar.of(ref)!.pending.single.change.note, "Someone's home tonight");
-    expect(find.textContaining('waiting for Luna'), findsOneWidget);
-  });
 
-  testWidgets('pressing and dragging a block sends a calendar-edit', (tester) async {
-    tester.view.physicalSize = const Size(1080, 2400);
-    tester.view.devicePixelRatio = 2.5;
-    addTearDown(tester.view.reset);
-    final h = await _harness(tester);
-    await tester.pumpWidget(CompanionApp(core: h.core));
-    await tester.pump();
-    await tester.tap(find.byKey(const Key('open-calendar')));
+    expect(h.core.queuedCount, 2);
+    final events = h.core.calendar.of(ref)!.events;
+    expect(events.any((e) => e.title == 'Evening walk' && !e.allDay && e.description == 'Park loop'), isTrue);
+    expect(find.text('Evening walk'), findsOneWidget);
+
+    // Edit the newly created event.
+    final created = events.firstWhere((e) => e.title == 'Evening walk');
+    await tester.tap(find.byKey(ValueKey('event-${created.id}')));
     await tester.pumpAndSettle();
-    final block = find.byKey(const ValueKey('block-3-09:00'));
-    final gesture = await tester.startGesture(tester.getCenter(block));
-    await tester.pump(const Duration(milliseconds: 600));
-    await gesture.moveBy(const Offset(0, 22)); // one hour down
-    await tester.pump();
-    await gesture.up();
+    await tester.tap(find.byKey(const Key('event-edit')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('event-title')), 'Evening run');
+    await tester.tap(find.byKey(const Key('event-save')));
     await _settle(tester);
-    final p = h.core.calendar.of(ref)!.pending.single;
-    expect(p.id, '3-09:00');
-    expect(p.change.toJson(), {'day': 3, 'start': '10:00', 'end': '18:00'});
-    expect(h.core.calendar.of(ref)!.shownWeek!.blocks.firstWhere((b) => b.id == '3-09:00').start, 600);
+
+    expect(h.core.queuedCount, 3);
+    expect(h.core.calendar.of(ref)!.events.any((e) => e.title == 'Evening run'), isTrue);
+
+    // Delete the event.
+    await tester.tap(find.byKey(ValueKey('event-${created.id}')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('event-delete')));
+    await _settle(tester);
+
+    expect(h.core.queuedCount, 4);
+    expect(h.core.calendar.of(ref)!.events.any((e) => e.id == created.id), isFalse);
   });
 }

@@ -52,7 +52,7 @@ import {
   verifyPairingProof,
   validateEventData,
 } from '@rp/companion-protocol';
-import type { ByeReason, EventFrame, Frame, HelloFrame, KeyPair, OutgoingFrame, PresenceFrame, ResultFrame, SyncRequestFrame, Transport, Character, Battery, DrivingSource } from '@rp/companion-protocol';
+import type { ByeReason, CalendarChange, EventFrame, Frame, HelloFrame, KeyPair, OutgoingFrame, PresenceFrame, ResultFrame, SyncRequestFrame, Transport, Character, Battery, DrivingSource } from '@rp/companion-protocol';
 import { RpError } from '@rp/shared';
 import type { ChatEvent, ChatMessage, CompanionActiveConnection, CompanionDeviceInfo, CompanionPairing, CompanionPushInput, CompanionPushStatus, CompanionSettings, CompanionStatus, CompanionTunnelStatus, HostEvent, Json, MessageVia, PresenceDevice, Session } from '@rp/shared';
 import { ChangeJournal, DeviceRegistry, DeviceStateStore, type PairedDevice } from './store.js';
@@ -163,6 +163,8 @@ export interface GatewayDeps {
   };
   /** The label of an answer on one of a character's own events, or undefined when there is no such event or answer. */
   calendarAnswer?(characterRef: string, eventId: string, answerId: string): Promise<{ label: string; title: string } | undefined>;
+  /** The user created, edited or deleted an event on the phone (`calendar-edit` with `kind: "event"`). */
+  calendarEventEdit?(edit: { characterRef: string; id?: string; change: CalendarChange; device: string }): Promise<void>;
   /** A character's home folder, where phone media is saved (under `companion/`). */
   homeDir?(characterRef: string): string;
   /** The user's `sttFile` command over a voice message; absent when there is none. */
@@ -1308,6 +1310,11 @@ export class CompanionGateway {
         if (!this.deps.characters().some((c) => c.ref === ref)) {
           this.deps.logger.info(`[companion] a calendar edit from ${device.name} for an unknown character`);
           return;
+        }
+        if (event.data.kind === 'event' && this.deps.calendarEventEdit) {
+          await this.deps
+            .calendarEventEdit({ characterRef: ref, ...(event.data.id !== undefined ? { id: event.data.id } : {}), change: event.data.change, device: device.name })
+            .catch((err: unknown) => this.deps.logger.info(`[companion] a calendar event edit from ${device.name} was not applied: ${(err as Error).message}`));
         }
         const change = event.data.change as unknown as Record<string, Json>;
         this.deps.emit({
