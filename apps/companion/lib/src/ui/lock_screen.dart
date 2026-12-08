@@ -697,7 +697,7 @@ class _LockSettings extends StatelessWidget {
           title: Text('Allow ${_keyholderName(core, ref)} to use this lock'),
           subtitle: const Text('Can suggest using the lock, decide its settings, get notified when locked, and control it.'),
           value: s.lockAllowedFor(ref),
-          onChanged: (v) => core.setCharacterPermission(ref, 'lock', v),
+          onChanged: s.characterPermissionLocked('lock') ? null : (v) => core.setCharacterPermission(ref, 'lock', v),
         )
       else
         SwitchListTile(
@@ -705,7 +705,7 @@ class _LockSettings extends StatelessWidget {
           title: const Text('Allow characters to use this lock by default'),
           subtitle: const Text('Characters can suggest using the lock, decide its settings, get notified when locked, and control it. You can also set this per character.'),
           value: s.phoneLock,
-          onChanged: core.setPhoneLock,
+          onChanged: unlessPinned(core, 'phoneLock', core.setPhoneLock),
         ),
       ListTile(
         key: const Key('setting-lock-hard-limit'),
@@ -715,7 +715,7 @@ class _LockSettings extends StatelessWidget {
           value: _hardLimits.contains(s.lockMaxMs) ? s.lockMaxMs : null,
           hint: Text(lockDuration(s.lockMaxMs)),
           items: [for (final l in _hardLimits) DropdownMenuItem(value: l, child: Text(lockDuration(l)))],
-          onChanged: (v) => s.update(lockMaxMs: v),
+          onChanged: unlessPinned(core, 'lockMaxMs', (v) => s.update(lockMaxMs: v)),
         ),
       ),
       ListTile(
@@ -725,7 +725,7 @@ class _LockSettings extends StatelessWidget {
         trailing: DropdownButton<int>(
           value: s.memoryClearMs,
           items: [for (final l in const [10000, 20000, 30000, 45000, 60000]) DropdownMenuItem(value: l, child: Text(lockDuration(l)))],
-          onChanged: (v) => s.update(memoryClearMs: v),
+          onChanged: unlessPinned(core, 'memoryClearMs', (v) => s.update(memoryClearMs: v)),
         ),
       ),
       if (core.lock.config case final c?)

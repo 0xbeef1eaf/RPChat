@@ -329,7 +329,11 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
       pair: () => services.companion.pair(),
       cancelPairing: async () => services.companion.cancelPairing(),
       revoke: async (_e, deviceId) => {
-        services.companion.revoke(requireString(deviceId, 'deviceId'));
+        const id = requireString(deviceId, 'deviceId');
+        // Revoking a phone releases everything the policy holds on it, so it goes with unpairing.
+        const { policy, managedBy } = await services.policy.current();
+        if (policy?.companion?.allowUnpair === false) throw new RpError('PERMISSION_DENIED', `Revoking a phone is disabled by the system policy${managedBy ? ` (managed by ${managedBy})` : ''}`);
+        services.companion.revoke(id);
         return services.companion.status();
       },
       setPush: (_e, input: CompanionPushInput) => {

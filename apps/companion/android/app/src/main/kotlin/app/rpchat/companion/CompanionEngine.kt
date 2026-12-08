@@ -20,6 +20,7 @@ object CompanionEngine {
         CalendarChannel.attach(app, engine.dartExecutor.binaryMessenger)
         PhoneChannel.attach(app, engine.dartExecutor.binaryMessenger)
         SpeechChannel.attach(app, engine.dartExecutor.binaryMessenger)
+        GuardChannel.attach(app, engine.dartExecutor.binaryMessenger)
         engine.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
         FlutterEngineCache.getInstance().put(ID, engine)
         return engine

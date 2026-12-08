@@ -7,8 +7,8 @@
  * its own switch (`forced`) next to the value that would be written (`values`). The `app`,
  * `inputLock`, `vtLock` and `guard` blocks have meaningful defaults of their own and are always written.
  */
-import type { AppRestrictions, DevRules, GuardCompositorIpc, GuardIpcGuard, GuardMode, GuardShell, PackSource, PolicyFile } from '@rp/shared';
-import { DEFAULT_APP_RESTRICTIONS, DEFAULT_DEV_RULES, RESTART_COUNTDOWN_MAX_SECONDS, RESTART_COUNTDOWN_MIN_SECONDS, UNLIMITED } from '@rp/shared';
+import type { AppRestrictions, CompanionDeviceOwnerPolicy, CompanionPolicy, CompanionPolicySettingKey, DevRules, GuardCompositorIpc, GuardIpcGuard, GuardMode, GuardShell, PackSource, PolicyFile } from '@rp/shared';
+import { COMPANION_POLICY_SETTINGS, DEFAULT_APP_RESTRICTIONS, DEFAULT_COMPANION_DEVICE_OWNER, DEFAULT_DEV_RULES, companionPolicyActive, RESTART_COUNTDOWN_MAX_SECONDS, RESTART_COUNTDOWN_MIN_SECONDS, UNLIMITED } from '@rp/shared';
 
 export type PolicyValue = number | boolean | string | string[] | Record<string, boolean>;
 export type PolicyEmergencyKey = NonNullable<NonNullable<PolicyFile['inputLock']>['emergencyKey']>;
@@ -209,6 +209,51 @@ export interface PolicyDraft {
   remote: PolicyRemoteDraft;
   packs: PolicyPacksDraft;
   lock: PolicyLockDraft;
+  companion: PolicyCompanionDraft;
+}
+
+/** The `companion` block as the form edits it: a switch and a value per phone setting, like `forced`/`values`. */
+export interface PolicyCompanionDraft {
+  pinned: Partial<Record<CompanionPolicySettingKey, boolean>>;
+  values: Partial<Record<CompanionPolicySettingKey, boolean | number>>;
+  allowUnpair: boolean;
+  allowCharacterOverrides: boolean;
+  /** Off leaves the `deviceOwner` block out: the phones let go of whatever they blocked. */
+  deviceOwner: boolean;
+  owner: Required<CompanionDeviceOwnerPolicy>;
+}
+
+/** Pure: the form's `companion` part from a policy (or none). */
+export function companionDraftFrom(policy: CompanionPolicy | undefined): PolicyCompanionDraft {
+  const pinned: PolicyCompanionDraft['pinned'] = {};
+  const values: PolicyCompanionDraft['values'] = {};
+  for (const spec of COMPANION_POLICY_SETTINGS) {
+    const v = policy?.settings?.[spec.key];
+    pinned[spec.key] = v !== undefined;
+    values[spec.key] = v ?? spec.fallback;
+  }
+  return {
+    pinned,
+    values,
+    allowUnpair: policy?.allowUnpair !== false,
+    allowCharacterOverrides: policy?.allowCharacterOverrides !== false,
+    deviceOwner: policy?.deviceOwner !== undefined,
+    owner: { ...DEFAULT_COMPANION_DEVICE_OWNER, ...(policy?.deviceOwner ?? {}) },
+  };
+}
+
+/** Pure: the `companion` block the form would write, or undefined when it holds nothing. */
+export function companionDraftToPolicy(draft: PolicyCompanionDraft): CompanionPolicy | undefined {
+  const out: CompanionPolicy = {};
+  const settings: NonNullable<CompanionPolicy['settings']> = {};
+  for (const spec of COMPANION_POLICY_SETTINGS) {
+    if (draft.pinned[spec.key]) settings[spec.key] = draft.values[spec.key] ?? spec.fallback;
+  }
+  if (Object.keys(settings).length > 0) out.settings = settings;
+  if (!draft.allowUnpair) out.allowUnpair = false;
+  if (!draft.allowCharacterOverrides) out.allowCharacterOverrides = false;
+  if (draft.deviceOwner) out.deviceOwner = { ...draft.owner };
+  return companionPolicyActive(out) ? out : undefined;
 }
 
 /** What the form starts from when the policy has no `remote`/`packs`/`lock` block. */
@@ -313,6 +358,7 @@ export function policyDraftFrom(policy: PolicyFile): PolicyDraft {
       refuseManualStop: policy.lock?.refuseManualStop !== false,
       denyEscapes: policy.lock?.denyEscapes !== false,
     },
+    companion: companionDraftFrom(policy.companion),
   };
 }
 
@@ -386,6 +432,8 @@ export function policyDraftToFile(draft: PolicyDraft): PolicyFile {
       denyEscapes: draft.lock.denyEscapes,
     };
   }
+  const companion = companionDraftToPolicy(draft.companion);
+  if (companion) out.companion = companion;
   return out;
 }
 
@@ -447,6 +495,11 @@ export function policyDraftProblems(draft: PolicyDraft): string[] {
       } else if (spec.max !== undefined && value > spec.max) problems.push(`${spec.label} must be at most ${spec.max}.`);
     }
     if (spec.kind === 'choice' && !(spec.choices ?? []).includes(String(value))) problems.push(`${spec.label} must be one of ${(spec.choices ?? []).join(', ')}.`);
+  }
+  for (const spec of COMPANION_POLICY_SETTINGS) {
+    if (!draft.companion.pinned[spec.key] || spec.kind !== 'number') continue;
+    const value = draft.companion.values[spec.key];
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < spec.min || value > spec.max) problems.push(`Phones: ${spec.label} must be a number from ${spec.min} to ${spec.max}.`);
   }
   if (draft.inputLock.maxDurationMs < 1000 && draft.inputLock.maxDurationMs !== UNLIMITED) problems.push('The daemon’s input-lock limit must be at least 1 s, or -1 for unlimited.');
   if (draft.inputLock.emergencyHoldMs < 500) problems.push('The emergency-unlock hold must be at least 0.5 s.');
@@ -539,5 +592,15 @@ export function policyEffects(draft: PolicyDraft): Array<{ text: string; strict:
   if (draft.remote.enabled && draft.remote.url.trim()) out.push({ text: `policy fetched from ${hostOf(draft.remote.url)} every ${draft.remote.intervalMinutes} min`, strict: true });
   if (draft.packs.sources.length > 0) out.push({ text: `${draft.packs.sources.length} pack${draft.packs.sources.length === 1 ? '' : 's'} installed by policy${draft.packs.removeUnlisted ? ', others removed' : ''}`, strict: draft.packs.removeUnlisted });
   if (draft.lock.enabled) out.push({ text: 'locked behind a code once sealed', strict: true });
+  const phone = companionDraftToPolicy(draft.companion);
+  if (phone) {
+    const parts = [
+      Object.keys(phone.settings ?? {}).length > 0 ? `${Object.keys(phone.settings ?? {}).length} phone setting${Object.keys(phone.settings ?? {}).length === 1 ? '' : 's'} pinned` : '',
+      phone.allowUnpair === false ? 'no unpairing' : '',
+      phone.allowCharacterOverrides === false ? 'per-character permissions locked' : '',
+      phone.deviceOwner ? 'Android device-owner hardening' : '',
+    ].filter(Boolean);
+    out.push({ text: `phones: ${parts.join(', ')}`, strict: true });
+  }
   return out;
 }

@@ -309,6 +309,25 @@ The foreground service type is `remoteMessaging`: the service relays your messag
 desktop and the phone, which is what Android 14 defines that type for. `dataSync` would be the
 wrong type (this is not a bounded transfer) and Android 15 limits it to 6 hours a day.
 
+## Managed by the desktop's policy
+
+When the desktop's system policy has a `companion` block, Settings starts with a card saying so.
+The settings it pins are greyed out (the safety caps for toys, vibration, volume and the lock's
+hard limit included), and it may take Unpair and the per-character switches away.
+Stop always works. Revoking the phone on the desktop lets go of all of it.
+
+On Android the policy can also block uninstalling, force-stopping and clearing the app, and fix
+its permissions as granted — but only once the app is the phone's **device owner**, which is done
+once from a computer while the phone has no accounts (on a phone you already use, remove the
+accounts for a minute and add them back after — step by step in the doc linked below):
+
+```sh
+adb shell dpm set-device-owner app.rpchat.companion/.CompanionAdminReceiver
+```
+
+The full description, and what it cannot do, is in
+[docs/system-integration.md → Companion guard](../../docs/system-integration.md#companion-guard).
+
 ## Privacy on the phone
 
 - The phone's key is created once and kept in the Android Keystore or the iOS Keychain
