@@ -1089,11 +1089,10 @@ The pinnable keys and their ranges are `COMPANION_POLICY_SETTINGS` in `@rp/share
 deliberately not among them. The daemon refuses an unknown key or an out-of-range value, as it
 does everywhere else in the file.
 
-**The safety caps are ceilings, not pins.** `audioVolumeCap`, `vibrateMaxMs`, `toysMaxStrength`,
-`toysMaxMs` and `lockMaxMs` only ever *lower* the phone's own cap; a higher value changes nothing,
-and the user may still choose lower. The phone enforces those caps itself so that a desktop cannot
-exceed them — and the desktop app is what relays this block — so a policy cannot be the way
-around them either.
+**The safety caps are pinned like everything else.** `audioVolumeCap`, `vibrateMaxMs`,
+`toysMaxStrength`, `toysMaxMs` and `lockMaxMs` are set to exactly the policy's value, higher or
+lower than the user's own, and the user cannot change them on the phone. The desktop's policy is
+trusted: it is the root-owned file on the machine the phone is paired with.
 
 **How it gets there.** The phone has a `policy` ability that is always offered. The desktop calls
 `policy.apply { policy, managedBy }` on every phone that connects and on every connected phone
@@ -1130,11 +1129,54 @@ The app is made device owner **once, by hand**, from a computer with `adb` and U
 adb shell dpm set-device-owner app.rpchat.companion/.CompanionAdminReceiver
 ```
 
-Android accepts that only on a phone **with no accounts** on it (remove them first, or do it
-straight after a factory reset, before signing in; accounts can be added again afterwards). A phone
+Android accepts that only on a phone **with no accounts** on it — straight after a factory reset,
+before signing in, or on a phone you already use by removing the accounts for a minute (below);
+accounts can be added again afterwards and the app stays device owner. A phone
 that is not the device owner keeps the in-app half and reports "not the device owner" in Settings →
 Companion; the phone's Settings shows the command to run. iOS has nothing comparable and reports
 "no device-owner support".
+
+#### On a phone you already use
+
+No reset is needed. Android's rule is only that no account exists *at the moment* the device owner
+is set, so:
+
+1. **Turn on USB debugging** (Settings → About phone → tap *Build number* seven times, then
+   Settings → System → Developer options → *USB debugging*; Xiaomi also needs *USB debugging
+   (Security settings)*). Connect the phone and accept the computer's key.
+2. **Make sure the companion app is installed and opened once.**
+3. **See which accounts Android counts:**
+
+   ```sh
+   adb shell dumpsys account | grep -E '^ *Account \{'
+   ```
+
+   Every line is one that has to go: Google, Samsung, Xiaomi, Microsoft/Outlook, WhatsApp
+   Business, Signal, Telegram, a mail app's own, … Apps that keep their login inside themselves
+   (most messengers, banking apps) are not listed and are not touched.
+4. **Remove them** in Settings → Passwords & accounts (Accounts on Samsung). Removing a Google
+   account takes its synced copies off the phone — contacts, calendar, Gmail, Keep — and puts them
+   back when you sign in again; photos, files, apps and their data stay. Google Wallet cards need
+   to be added again. Also remove any **other user, guest or work profile** (Settings → System →
+   Multiple users; a company's work profile counts too) — Android refuses with more than one user.
+5. **Set the device owner:**
+
+   ```sh
+   adb shell dpm set-device-owner app.rpchat.companion/.CompanionAdminReceiver
+   ```
+
+   `Success: Device owner set to package …` means it worked. "there are already some accounts on
+   the device" means step 3 still lists one; "there are already several users" means step 4's
+   users; "already has a device owner" means a company management app holds it already, and it
+   cannot be done without that company releasing the phone.
+6. **Add the accounts back.** Nothing about the device owner depends on them, and it survives
+   reboots and app updates (an update must be signed with the same key, which the release builds
+   are).
+7. Open the companion app: Settings shows *This app is the device owner*, and the next connection
+   to the desktop engages the policy's switches. With `blockDebugging` off you can now turn USB
+   debugging off again yourself.
+
+There is no way around step 4 without root: it is Android's own check, done inside `dpm`.
 
 When the policy no longer has a `deviceOwner` block the phone lets go of every switch, and its
 Settings offers **Release device owner**, which clears the app as device owner (only `adb` makes it
@@ -1145,7 +1187,7 @@ one again). Revoking or unpairing lets go of the switches too, but leaves the ap
 - **The phone trusts the paired desktop app to relay the policy.** The block reaches the phone
   through the companion connection, not signed by the daemon or the seal; a desktop app that is
   not the one this policy governs (a different machine paired instead, a modified build) can send
-  a different block or none. The ceilings above are why that cannot raise the safety caps.
+  a different block or none — including one that raises the safety caps.
 - **Special access is not a runtime permission.** Overlays ("display over other apps"), Do Not
   Disturb access and notification listener access are granted in their own system screens and
   cannot be fixed by `lockPermissions`; the user can still take them away. So can Health Connect,

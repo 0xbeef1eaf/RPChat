@@ -312,13 +312,14 @@ wrong type (this is not a bounded transfer) and Android 15 limits it to 6 hours 
 ## Managed by the desktop's policy
 
 When the desktop's system policy has a `companion` block, Settings starts with a card saying so.
-The settings it pins are greyed out, safety caps (toys, vibration, volume, the lock's hard limit)
-can be lowered but not raised past it, and it may take Unpair and the per-character switches away.
+The settings it pins are greyed out (the safety caps for toys, vibration, volume and the lock's
+hard limit included), and it may take Unpair and the per-character switches away.
 Stop always works. Revoking the phone on the desktop lets go of all of it.
 
 On Android the policy can also block uninstalling, force-stopping and clearing the app, and fix
 its permissions as granted — but only once the app is the phone's **device owner**, which is done
-once from a computer, on a phone with no accounts:
+once from a computer while the phone has no accounts (on a phone you already use, remove the
+accounts for a minute and add them back after — step by step in the doc linked below):
 
 ```sh
 adb shell dpm set-device-owner app.rpchat.companion/.CompanionAdminReceiver
