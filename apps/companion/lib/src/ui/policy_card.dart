@@ -36,7 +36,7 @@ class _PolicyCardState extends State<PolicyCard> {
     final theme = Theme.of(context);
     final pinned = core.settings.heldCount;
     final held = <String>[
-      if (pinned > 0) '$pinned setting${pinned == 1 ? '' : 's'} set or capped',
+      if (pinned > 0) '$pinned setting${pinned == 1 ? '' : 's'} pinned',
       if (!p.allowUnpair) 'unpairing disabled',
       if (!p.allowCharacterOverrides) 'per-character permissions locked',
     ];
@@ -68,7 +68,9 @@ class _PolicyCardState extends State<PolicyCard> {
           else if (o.owner)
             Text(engaged.isEmpty ? 'This app is the device owner. Nothing is blocked right now.' : 'This app is the device owner: ${engaged.join(', ')}.')
           else if (owner != null) ...[
-            const Text('The policy asks to block uninstalling and force-stopping this app, but it is not the device owner. On a phone with no accounts, from a computer:'),
+            const Text('The policy asks to block uninstalling and force-stopping this app, but it is not the device owner. '
+                'Android only allows that while the phone has no accounts: remove them in Settings → Passwords & accounts '
+                '(your apps, photos and files stay), run this from a computer with USB debugging on, then add the accounts back:'),
             const SizedBox(height: 6),
             SelectableText(provisionCommand, style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace')),
             Align(

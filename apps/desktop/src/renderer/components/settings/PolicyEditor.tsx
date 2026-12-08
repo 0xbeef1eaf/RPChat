@@ -617,7 +617,6 @@ export function CreatePolicyDialog({
                         <span>{spec.label}</span>
                         <span className="policy-row-hint">
                           <code>{spec.key}</code>
-                          {'ceiling' in spec ? ' — a ceiling: phones lower their own cap to it, never raise it' : ''}
                         </span>
                       </span>
                       {spec.kind === 'boolean' ? (

@@ -96,20 +96,14 @@ class Settings extends ChangeNotifier {
   /// The policy locks the per-character permission switches.
   bool overridesLocked = false;
 
-  /// Safety caps: a policy may lower them, never raise them, and the user may go lower still. The
-  /// phone keeps these its own so a desktop cannot exceed them, whatever it relays.
-  static const ceilingKeys = {'audioVolumeCap', 'vibrateMaxMs', 'toysMaxStrength', 'toysMaxMs', 'lockMaxMs'};
-
   /// Whether the policy pins [key] (a field name of this class) to one value the user cannot change.
-  bool isPinned(String key) => _pins.containsKey(key) && !ceilingKeys.contains(key);
-
-  /// The policy's ceiling on a safety cap, or null.
-  num? ceiling(String key) => ceilingKeys.contains(key) ? _pins[key] as num? : null;
+  /// The safety caps too: the desktop's policy is trusted to set them either way.
+  bool isPinned(String key) => _pins.containsKey(key);
 
   /// Whether anything here is held by the policy.
   bool get managed => _pins.isNotEmpty || overridesLocked;
 
-  /// How many settings the policy holds (pins and ceilings).
+  /// How many settings the policy pins.
   int get heldCount => _pins.length;
 
   /// Whether the switch for [characterRef]'s [ability] can be changed by the user.
@@ -185,8 +179,7 @@ class Settings extends ChangeNotifier {
     for (final k in _pins.keys) {
       if (!pins.containsKey(k) && own.containsKey(k)) _fields[k]!.set(own.remove(k)!);
     }
-    // A ceiling only ever lowers the user's own value, which stays lowered when it is lifted.
-    for (final k in pins.keys.where((k) => !ceilingKeys.contains(k))) {
+    for (final k in pins.keys) {
       if (!own.containsKey(k)) own[k] = _pins.containsKey(k) ? before[k]! : _fields[k]!.get();
     }
     _own = own;
@@ -199,13 +192,7 @@ class Settings extends ChangeNotifier {
 
   void _enforcePins() {
     for (final e in _pins.entries) {
-      final f = _fields[e.key]!;
-      if (ceilingKeys.contains(e.key)) {
-        final cap = e.value as num;
-        if ((f.get() as num) > cap) f.set(cap);
-      } else {
-        f.set(e.value);
-      }
+      _fields[e.key]!.set(e.value);
     }
   }
 

@@ -17,9 +17,7 @@
 
 /**
  * The phone setting keys a policy may pin, with the type and range each accepts and the phone's own
- * default. `ceiling` marks the phone's safety caps: for those the value is a maximum — the phone
- * lowers its own cap to it, never raises it, and the user may still go lower — so a desktop cannot
- * push a phone past what its user allowed, whatever it relays.
+ * default. Every key is an exact pin, the safety caps included: the desktop's policy is trusted.
  */
 export const COMPANION_POLICY_SETTINGS = [
   { key: 'serviceEnabled', kind: 'boolean', label: 'Stay connected in the background', fallback: true },
@@ -32,22 +30,22 @@ export const COMPANION_POLICY_SETTINGS = [
   { key: 'health', kind: 'boolean', label: 'Health data', fallback: false },
   { key: 'phoneAudio', kind: 'boolean', label: 'Audio and voice', fallback: true },
   { key: 'audioSpeaker', kind: 'boolean', label: 'Audio through the speaker', fallback: false },
-  { key: 'audioVolumeCap', kind: 'number', label: 'Audio volume cap (0.1–1)', min: 0.1, max: 1, ceiling: true, fallback: 0.8 },
+  { key: 'audioVolumeCap', kind: 'number', label: 'Audio volume cap (0.1–1)', min: 0.1, max: 1, fallback: 0.8 },
   { key: 'cameraCaptures', kind: 'boolean', label: 'Photo and video requests', fallback: true },
   { key: 'phoneAlarms', kind: 'boolean', label: 'Alarms', fallback: false },
   { key: 'phoneFocus', kind: 'boolean', label: 'Do Not Disturb', fallback: false },
   { key: 'phoneOverlay', kind: 'boolean', label: 'Screen overlays', fallback: false },
   { key: 'phoneVibrate', kind: 'boolean', label: 'Vibration patterns', fallback: false },
-  { key: 'vibrateMaxMs', kind: 'number', label: 'Longest vibration, ms', min: 1000, max: 3_600_000, ceiling: true, fallback: 60_000 },
+  { key: 'vibrateMaxMs', kind: 'number', label: 'Longest vibration, ms', min: 1000, max: 3_600_000, fallback: 60_000 },
   { key: 'phoneWallpaper', kind: 'boolean', label: 'Wallpaper', fallback: false },
   { key: 'wallpaperLockScreen', kind: 'boolean', label: 'Lock screen wallpaper', fallback: false },
   { key: 'phoneToys', kind: 'boolean', label: 'Bluetooth toys', fallback: false },
-  { key: 'toysMaxStrength', kind: 'number', label: 'Strongest toy output (0.05–1)', min: 0.05, max: 1, ceiling: true, fallback: 1 },
-  { key: 'toysMaxMs', kind: 'number', label: 'Longest toy run, ms', min: 1000, max: 3_600_000, ceiling: true, fallback: 600_000 },
+  { key: 'toysMaxStrength', kind: 'number', label: 'Strongest toy output (0.05–1)', min: 0.05, max: 1, fallback: 1 },
+  { key: 'toysMaxMs', kind: 'number', label: 'Longest toy run, ms', min: 1000, max: 3_600_000, fallback: 600_000 },
   { key: 'phoneLock', kind: 'boolean', label: 'Combination lock', fallback: false },
-  { key: 'lockMaxMs', kind: 'number', label: 'Lock hard limit, ms', min: 3_600_000, max: 90 * 86_400_000, ceiling: true, fallback: 7 * 86_400_000 },
+  { key: 'lockMaxMs', kind: 'number', label: 'Lock hard limit, ms', min: 3_600_000, max: 90 * 86_400_000, fallback: 7 * 86_400_000 },
   { key: 'memoryClearMs', kind: 'number', label: '"Clear memory" length, ms', min: 10_000, max: 60_000, fallback: 20_000 },
-] as const satisfies ReadonlyArray<{ key: string; kind: 'boolean' | 'number'; label: string; min?: number; max?: number; ceiling?: boolean; fallback: boolean | number }>;
+] as const satisfies ReadonlyArray<{ key: string; kind: 'boolean' | 'number'; label: string; min?: number; max?: number; fallback: boolean | number }>;
 
 export type CompanionPolicySettingKey = (typeof COMPANION_POLICY_SETTINGS)[number]['key'];
 

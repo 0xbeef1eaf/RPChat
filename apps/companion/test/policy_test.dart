@@ -32,18 +32,19 @@ void main() {
       expect(s.memoryClearMs, 30000);
     });
 
-    test('a safety cap is a ceiling: lowered by the policy, never raised, and the user may go lower', () async {
+    test('a safety cap is pinned like any other setting: raised or lowered, and the user cannot change it', () async {
       await s.update(toysMaxStrength: 0.4, lockMaxMs: 2 * 86400000);
       final changed = await s.applyPins({'toysMaxStrength': 1.0, 'lockMaxMs': 86400000}, lockOverrides: false);
-      expect(changed, {'lockMaxMs'});
-      expect(s.toysMaxStrength, 0.4, reason: 'a higher cap from the desktop does not raise the phone\'s own');
+      expect(changed, {'toysMaxStrength', 'lockMaxMs'});
+      expect(s.toysMaxStrength, 1.0);
       expect(s.lockMaxMs, 86400000);
-      expect(s.isPinned('lockMaxMs'), isFalse);
-      expect(s.ceiling('lockMaxMs'), 86400000);
-      await s.update(lockMaxMs: 7 * 86400000);
+      expect(s.isPinned('lockMaxMs'), isTrue);
+      await s.update(toysMaxStrength: 0.1, lockMaxMs: 3600000);
+      expect(s.toysMaxStrength, 1.0);
       expect(s.lockMaxMs, 86400000);
-      await s.update(lockMaxMs: 3600000);
-      expect(s.lockMaxMs, 3600000);
+      await s.applyPins(const {}, lockOverrides: false);
+      expect(s.toysMaxStrength, 0.4);
+      expect(s.lockMaxMs, 2 * 86400000);
     });
 
     test('a pinned ability overrules every character, and locked overrides freeze the switches', () async {
