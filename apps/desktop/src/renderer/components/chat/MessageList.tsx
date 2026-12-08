@@ -100,7 +100,7 @@ export function streamingMessageId(messages: ChatMessage[] | undefined, turnRunn
     const match = [...messages].reverse().find((m) => m.role === 'assistant' && m.turnId === activeTurnId);
     if (match) return match.id;
   }
-  return [...messages].reverse().find((m) => m.role === 'assistant' && !m.question)?.id;
+  return [...messages].reverse().find((m) => m.role === 'assistant' && !m.question && !m.notification)?.id;
 }
 
 export function MessageList({
@@ -134,7 +134,7 @@ export function MessageList({
   const lastId = lastMsg?.id ?? messages?.at(-1)?.id;
   const lastLen = lastMsg?.content.length ?? 0;
   const lastActions = lastMsg?.actions?.length ?? 0;
-  const lastQuestionStatus = lastMsg?.question?.status;
+  const lastQuestionStatus = lastMsg?.question?.status ?? (lastMsg?.notification ? (lastMsg.notification.chosen ? 'answered' : 'pending') : undefined);
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && pinned) el.scrollTop = el.scrollHeight;
@@ -150,7 +150,7 @@ export function MessageList({
   const retryable = onRetry && !turnRunning && canRetry(messages);
   const lastVisible = rows.at(-1);
   const retryMessageId =
-    retryable && lastVisible?.kind === 'message' && lastVisible.message.role === 'assistant' && !lastVisible.message.question
+    retryable && lastVisible?.kind === 'message' && lastVisible.message.role === 'assistant' && !lastVisible.message.question && !lastVisible.message.notification
       ? lastVisible.message.id
       : undefined;
 
