@@ -305,16 +305,12 @@ export interface IpcApi {
     /** Download the pinned cloudflared into userData/bin (sha256 checked). */
     installCloudflared(): Promise<CompanionStatus>;
   };
-  /** Settings → Toys (`sdk.toys`: the built-in engine or an Intiface server). */
+  /** Settings → Toys (`sdk.toys`: toys paired with the phone companion over Bluetooth). */
   toys: {
-    /** Connection, caps and toys; never connects. */
+    /** Connected phones, their toys and the caps that apply; never throws. */
     status(): Promise<ToysStatus>;
-    /** Connect now (the module must be on), starting the built-in engine if that is the connection; throws with the reason when it cannot. */
-    connect(): Promise<ToysStatus>;
-    /** Connect and look for toys for a few seconds; found ones appear in `status().found` (built-in connection). */
-    scan(): Promise<ToysStatus>;
-    /** The global stop: cancel every running pattern and send StopAllDevices. Never refused by the policy. */
-    stopAll(): Promise<{ cancelled: number; sent: boolean }>;
+    /** The global stop: stop every toy on every connected phone. Never refused by the policy. */
+    stopAll(): Promise<{ stopped: number; phones: number }>;
   };
   /** A character's to-do list (`sdk.todo`), under the character in the chat view. */
   todo: {

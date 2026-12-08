@@ -78,16 +78,6 @@ jobs:
           ldd "$bin"
           "$bin" --help > /dev/null
           echo "qwen_tts starts and carries no unshippable library dependency"
-      # The built-in toy connection's engine: downloaded at a pinned version, sha256-checked by
-      # build-native.mjs. It must run on the runner and take the flags toy-engine.ts passes.
-      - name: The bundled toy engine must actually start
-        run: |
-          bin=apps/desktop/resources/bin/intiface-engine
-          test -x "$bin"
-          ldd "$bin"
-          "$bin" --version
-          "$bin" --help | grep -q -- '--websocket-listen-address'
-          echo "intiface-engine starts and still takes --websocket-listen-address"
       - run: pnpm typecheck
       - run: pnpm test
       - name: Helper unit tests
