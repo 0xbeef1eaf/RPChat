@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { PolicyFile, SystemIntegrationStatus } from '@rp/shared';
-import { GUARD_SHELLS, UNLIMITED, functionKey, isAlwaysAvailableModule, parseFunctionKey } from '@rp/shared';
+import { COMPANION_POLICY_SETTINGS, GUARD_SHELLS, UNLIMITED, functionKey, isAlwaysAvailableModule, parseFunctionKey } from '@rp/shared';
 import { api, errorMessage } from '../../api';
 import { prettyJson } from '../../lib/format';
 import { CodeEditor } from '../common/CodeEditor';
@@ -29,13 +29,14 @@ import { StringListEditor } from '../common/StringListEditor';
 import { Toggle } from '../common/Toggle';
 import { CodeDialog } from './SealSection';
 
-type TabId = 'app' | 'guard' | 'lock' | 'settings' | 'remote' | 'review';
+type TabId = 'app' | 'guard' | 'phones' | 'lock' | 'settings' | 'remote' | 'review';
 
 const TABS: ReadonlyArray<{ id: TabId; label: string }> = [
   { id: 'app', label: 'The app' },
   { id: 'settings', label: 'Forced settings' },
   { id: 'remote', label: 'Remote & packs' },
   { id: 'guard', label: 'Session guard' },
+  { id: 'phones', label: 'Phones' },
   { id: 'lock', label: 'Input lock' },
   { id: 'review', label: 'Review' },
 ];
@@ -580,6 +581,79 @@ export function CreatePolicyDialog({
                 <GuardPaths id="policy-allow-binaries" label="Binaries that run unconfined" hint="Executables that leave the confinement entirely. Each one is a hole in the guard." values={draft.guard.allowBinaries} allowHome={false} disabled={busy} placeholder="/usr/bin/systemctl" onChange={(allowBinaries) => setDraft({ ...draft, guard: { ...draft.guard, allowBinaries } })} />
               </div>
             </details>
+          </div>
+        ) : null}
+
+        {draft && tab === 'phones' ? (
+          <div className="stack" style={{ gap: 14 }}>
+            <p className="field-hint" style={{ margin: 0 }}>
+              What the policy holds on the paired companion phones. Each phone gets it on every connection and keeps the last one it got, so it holds while this computer is out of reach.
+              The phone’s Stop button is never taken away.
+            </p>
+            <div className="stack" style={{ gap: 2 }}>
+              <SwitchRow label="Phones may unpair" hint="Off takes Unpair and pairing with another desktop away on the phone, and Revoke away in Settings → Companion here." checked={draft.companion.allowUnpair} disabled={busy} onChange={(allowUnpair) => setDraft({ ...draft, companion: { ...draft.companion, allowUnpair } })} />
+              <SwitchRow label="Per-character permissions" hint="Off locks the per-character switches on the phone: every character follows the phone’s own switch for each ability." checked={draft.companion.allowCharacterOverrides} disabled={busy} onChange={(allowCharacterOverrides) => setDraft({ ...draft, companion: { ...draft.companion, allowCharacterOverrides } })} />
+            </div>
+            <div className="field">
+              <span className="field-label">Pinned phone settings</span>
+              <span className="field-hint">A pinned setting is shown as managed on the phone and cannot be changed there; a pinned ability also overrules every character’s own switch for it. Unpinned ones stay the user’s.</span>
+              <div className="stack" style={{ gap: 2, marginTop: 4 }}>
+                {COMPANION_POLICY_SETTINGS.map((spec) => {
+                  const pinned = draft.companion.pinned[spec.key] === true;
+                  const value = draft.companion.values[spec.key] ?? spec.fallback;
+                  const set = (patch: { pinned?: boolean; value?: boolean | number }): void =>
+                    setDraft({
+                      ...draft,
+                      companion: {
+                        ...draft.companion,
+                        pinned: patch.pinned === undefined ? draft.companion.pinned : { ...draft.companion.pinned, [spec.key]: patch.pinned },
+                        values: patch.value === undefined ? draft.companion.values : { ...draft.companion.values, [spec.key]: patch.value },
+                      },
+                    });
+                  return (
+                    <div key={spec.key} className="policy-row">
+                      <Toggle checked={pinned} onChange={(v) => set({ pinned: v })} disabled={busy} aria-label={`Pin ${spec.label}`} />
+                      <span className="policy-row-label grow">
+                        <span>{spec.label}</span>
+                        <span className="policy-row-hint">
+                          <code>{spec.key}</code>
+                        </span>
+                      </span>
+                      {spec.kind === 'boolean' ? (
+                        <Segmented label={spec.label} value={value === true ? 'on' : 'off'} options={['on', 'off'] as const} disabled={busy || !pinned} onChange={(v) => set({ value: v === 'on' })} />
+                      ) : (
+                        <input type="number" step="any" min={spec.min} max={spec.max} style={{ width: 120 }} aria-label={spec.label} value={Number(value)} disabled={busy || !pinned} onChange={(e) => set({ value: Number(e.target.value) })} />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="field">
+              <SwitchRow
+                label="Android device-owner hardening"
+                hint="Uses Android’s device-owner powers where the companion app has them. A phone becomes device owner once, by hand, with no accounts on it: adb shell dpm set-device-owner app.rpchat.companion/.CompanionAdminReceiver. Phones that are not report it in Settings → Companion, and keep the in-app half only."
+                checked={draft.companion.deviceOwner}
+                disabled={busy}
+                onChange={(deviceOwner) => setDraft({ ...draft, companion: { ...draft.companion, deviceOwner } })}
+              />
+              {draft.companion.deviceOwner ? (
+                <div className="stack" style={{ gap: 2, marginLeft: 24 }}>
+                  {(
+                    [
+                      ['blockUninstall', 'Block uninstalling the app', 'The app cannot be uninstalled from the phone, nor with adb.'],
+                      ['blockForceStop', 'Block force stop and clearing its data', 'Android 11 and later. Force stop and Clear storage are greyed out in the app’s system settings.'],
+                      ['lockPermissions', 'Lock its permissions', 'Every runtime permission the app holds (location, camera, notifications, …) is fixed as granted. Special access such as overlays and Do Not Disturb cannot be fixed this way.'],
+                      ['blockSafeBoot', 'Block safe mode', 'Safe mode would start the phone without the app.'],
+                      ['blockFactoryReset', 'Block factory reset', 'From the system settings. A phone that cannot be reset has one way back to the user: this policy. Recovery-mode resets stay possible.'],
+                      ['blockDebugging', 'Block USB debugging', 'adb could otherwise reach the phone. Turning this on also ends the way the app was provisioned.'],
+                    ] as const
+                  ).map(([key, label, hint]) => (
+                    <SwitchRow key={key} label={label} hint={hint} checked={draft.companion.owner[key]} disabled={busy} onChange={(v) => setDraft({ ...draft, companion: { ...draft.companion, owner: { ...draft.companion.owner, [key]: v } } })} />
+                  ))}
+                </div>
+              ) : null}
+            </div>
           </div>
         ) : null}
 

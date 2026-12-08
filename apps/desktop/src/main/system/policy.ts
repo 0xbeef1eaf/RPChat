@@ -4,8 +4,8 @@
  * tells its subscribers when the effective policy changed under a running app.
  */
 import * as fs from 'node:fs/promises';
-import type { AppPolicy, AppRestrictions, AppSettings, GuardPolicy, ManagedSettingsPaths, PackSource, PacksPolicy, PolicyFile, PolicyLock, RemotePolicy } from '@rp/shared';
-import { APP_ALLOW_KEYS, APP_REQUIRE_KEYS, DEFAULT_APP_RESTRICTIONS, GUARD_COMPOSITOR_IPC, GUARD_IPC_GUARD, GUARD_MODES, GUARD_PLUGIN_SOURCES, GUARD_SHELLS, POLICY_FILE_PATH, RESTART_COUNTDOWN_MAX_SECONDS, RESTART_COUNTDOWN_MIN_SECONDS, RUNTIME_POLICY_FILE, RpError, SEAL_MARKER_PATH, UNLIMITED, capOf, parseFunctionKey } from '@rp/shared';
+import type { AppPolicy, AppRestrictions, AppSettings, CompanionPolicy, GuardPolicy, ManagedSettingsPaths, PackSource, PacksPolicy, PolicyFile, PolicyLock, RemotePolicy } from '@rp/shared';
+import { APP_ALLOW_KEYS, APP_REQUIRE_KEYS, COMPANION_DEVICE_OWNER_KEYS, COMPANION_POLICY_SETTINGS, DEFAULT_APP_RESTRICTIONS, GUARD_COMPOSITOR_IPC, GUARD_IPC_GUARD, GUARD_MODES, GUARD_PLUGIN_SOURCES, GUARD_SHELLS, POLICY_FILE_PATH, RESTART_COUNTDOWN_MAX_SECONDS, RESTART_COUNTDOWN_MIN_SECONDS, RUNTIME_POLICY_FILE, RpError, SEAL_MARKER_PATH, UNLIMITED, capOf, parseFunctionKey } from '@rp/shared';
 import type { GuardShell } from '@rp/shared';
 import { activeRestrictions } from './restrictions.js';
 import type { SealCache } from './seal-cache.js';
@@ -293,6 +293,10 @@ export function parsePolicy(json: unknown): PolicyFile {
     const lock = parseLock(raw.lock, problems);
     if (lock) out.lock = lock;
   }
+  if (raw.companion !== undefined) {
+    const companion = parseCompanion(raw.companion, problems);
+    if (companion) out.companion = companion;
+  }
   if (raw.guard !== undefined) {
     const guard = parseGuard(raw.guard, problems);
     if (guard) out.guard = guard;
@@ -502,6 +506,64 @@ export function parseGuard(raw: unknown, problems: string[]): GuardPolicy | unde
   if (allowSockets) out.ipcAllowSockets = allowSockets;
   const allow = guardPathList(g.allowBinaries, 'guard.allowBinaries', false, problems);
   if (allow) out.allowBinaries = allow;
+  return out;
+}
+
+/**
+ * The `companion` block, mirroring `validate_companion` in the daemon: `settings` keys from
+ * `COMPANION_POLICY_SETTINGS` only, each with its type and range, plain booleans elsewhere.
+ * Unknown keys are refused here (unlike the rest of this parser) because the daemon refuses them
+ * too, and a policy the app accepted but the daemon would not write is a policy lost.
+ */
+export function parseCompanion(raw: unknown, problems: string[]): CompanionPolicy | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    problems.push('companion must be an object');
+    return undefined;
+  }
+  const c = raw as Record<string, unknown>;
+  const out: CompanionPolicy = {};
+  for (const k of Object.keys(c)) {
+    if (!['settings', 'allowUnpair', 'allowCharacterOverrides', 'deviceOwner'].includes(k)) problems.push(`companion.${k} is not a companion policy key`);
+  }
+  if (c.settings !== undefined) {
+    if (!c.settings || typeof c.settings !== 'object' || Array.isArray(c.settings)) problems.push('companion.settings must be an object');
+    else {
+      const settings: NonNullable<CompanionPolicy['settings']> = {};
+      const given = c.settings as Record<string, unknown>;
+      for (const k of Object.keys(given)) {
+        const spec = COMPANION_POLICY_SETTINGS.find((x) => x.key === k);
+        const v = given[k];
+        if (!spec) problems.push(`companion.settings.${k} is not a phone setting a policy can pin`);
+        else if (spec.kind === 'boolean') {
+          if (typeof v === 'boolean') settings[spec.key] = v;
+          else problems.push(`companion.settings.${k} must be a boolean`);
+        } else if (isNumber(v) && v >= spec.min && v <= spec.max) settings[spec.key] = v;
+        else problems.push(`companion.settings.${k} must be a number from ${spec.min} to ${spec.max}`);
+      }
+      out.settings = settings;
+    }
+  }
+  for (const k of ['allowUnpair', 'allowCharacterOverrides'] as const) {
+    if (c[k] === undefined) continue;
+    if (typeof c[k] === 'boolean') out[k] = c[k] as boolean;
+    else problems.push(`companion.${k} must be a boolean`);
+  }
+  if (c.deviceOwner !== undefined) {
+    if (!c.deviceOwner || typeof c.deviceOwner !== 'object' || Array.isArray(c.deviceOwner)) problems.push('companion.deviceOwner must be an object');
+    else {
+      const d = c.deviceOwner as Record<string, unknown>;
+      const owner: NonNullable<CompanionPolicy['deviceOwner']> = {};
+      for (const k of Object.keys(d)) {
+        if (!(COMPANION_DEVICE_OWNER_KEYS as readonly string[]).includes(k)) problems.push(`companion.deviceOwner.${k} is not a device-owner switch`);
+      }
+      for (const k of COMPANION_DEVICE_OWNER_KEYS) {
+        if (d[k] === undefined) continue;
+        if (typeof d[k] === 'boolean') owner[k] = d[k] as boolean;
+        else problems.push(`companion.deviceOwner.${k} must be a boolean`);
+      }
+      out.deviceOwner = owner;
+    }
+  }
   return out;
 }
 

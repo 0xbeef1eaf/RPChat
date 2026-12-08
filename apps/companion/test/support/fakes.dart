@@ -6,7 +6,9 @@ import 'package:companion/src/toys/ble.dart';
 import 'package:companion/src/audio/audio_platform.dart';
 import 'package:companion/src/chat/blob_cache.dart';
 import 'package:companion/src/core/companion.dart';
+import 'package:companion/src/core/companion_policy.dart';
 import 'package:companion/src/device/device_bridge.dart';
+import 'package:companion/src/device/device_owner.dart';
 import 'package:companion/src/location/location_service.dart';
 import 'package:companion/src/health/health_source.dart';
 import 'package:companion/src/device/phone_actions.dart';
@@ -192,6 +194,7 @@ class Harness {
     AudioPlatform? audio,
     VoiceRecorder? voiceRecorder,
     BleTransport? ble,
+    DeviceOwner? deviceOwner,
   }) async {
     final d = desktop ?? await FakeDesktop.create();
     final s = secrets ?? MemorySecretStore();
@@ -229,6 +232,7 @@ class Harness {
       mediaDir: Directory('${tmp.path}/media'),
       voiceRecorder: voiceRecorder,
       ble: ble,
+      deviceOwner: deviceOwner ?? const NoDeviceOwner(),
     );
     return Harness._(d, s, docStore, n, dev, core, tmp, phone);
   }
@@ -356,4 +360,45 @@ class FakeHealthSource implements HealthSource {
 
   @override
   Future<List<Workout>> workouts(DateTime from, DateTime to) async => workoutList;
+}
+
+
+/// Android's device-owner side, faked: [owner] says whether the app is provisioned.
+class FakeDeviceOwner implements DeviceOwner {
+  FakeDeviceOwner({this.owner = true});
+  bool owner;
+  final List<DeviceOwnerRules> applied = [];
+  int releases = 0;
+  DeviceOwnerRules _now = DeviceOwnerRules.none;
+
+  DeviceOwnerState _state() => owner
+      ? DeviceOwnerState(
+          supported: true,
+          owner: true,
+          uninstallBlocked: _now.blockUninstall,
+          forceStopBlocked: _now.blockForceStop,
+          permissionsLocked: _now.lockPermissions ? 3 : 0,
+          safeBootBlocked: _now.blockSafeBoot,
+          factoryResetBlocked: _now.blockFactoryReset,
+          debuggingBlocked: _now.blockDebugging,
+        )
+      : const DeviceOwnerState(supported: true, owner: false);
+
+  @override
+  Future<DeviceOwnerState> status() async => _state();
+
+  @override
+  Future<DeviceOwnerState> apply(DeviceOwnerRules rules) async {
+    applied.add(rules);
+    if (owner) _now = rules;
+    return _state();
+  }
+
+  @override
+  Future<DeviceOwnerState> release() async {
+    releases++;
+    _now = DeviceOwnerRules.none;
+    owner = false;
+    return _state();
+  }
 }

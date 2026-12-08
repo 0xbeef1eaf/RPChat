@@ -85,6 +85,117 @@ class Settings extends ChangeNotifier {
   /// When absent for a character+ability pair, the global switch above acts as the default.
   Map<String, Map<String, bool>> characterPermissions = {};
 
+  // ---- The policy's pins (`companion.settings`, see companion_policy.dart) ----
+
+  /// Setting key -> the value the desktop's policy pins it to. Pinned keys ignore [update].
+  Map<String, Object> _pins = const {};
+
+  /// The user's own values of the pinned keys, put back when the policy lets go of them.
+  Map<String, Object> _own = {};
+
+  /// The policy locks the per-character permission switches.
+  bool overridesLocked = false;
+
+  /// Whether the policy pins [key] (a field name of this class) to one value the user cannot change.
+  /// The safety caps too: the desktop's policy is trusted to set them either way.
+  bool isPinned(String key) => _pins.containsKey(key);
+
+  /// Whether anything here is held by the policy.
+  bool get managed => _pins.isNotEmpty || overridesLocked;
+
+  /// How many settings the policy pins.
+  int get heldCount => _pins.length;
+
+  /// Whether the switch for [characterRef]'s [ability] can be changed by the user.
+  bool characterPermissionLocked(String ability) => overridesLocked || isPinned(abilitySetting[ability] ?? '');
+
+  /// Which setting decides each ability (mirrors `COMPANION_ABILITY_SETTING` on the desktop).
+  static const abilitySetting = <String, String>{
+    'notifications': 'desktopNotifications',
+    'calendar': 'calendar',
+    'audio': 'phoneAudio',
+    'capture': 'cameraCaptures',
+    'location': 'location',
+    'health': 'health',
+    'vibrate': 'phoneVibrate',
+    'alarm': 'phoneAlarms',
+    'focus': 'phoneFocus',
+    'wallpaper': 'phoneWallpaper',
+    'overlay': 'phoneOverlay',
+    'toys': 'phoneToys',
+    'lock': 'phoneLock',
+  };
+
+  /// The keys a policy may pin, with how to read and write each (mirrors `COMPANION_POLICY_SETTINGS`).
+  late final Map<String, ({Object Function() get, void Function(Object v) set})> _fields = {
+    'serviceEnabled': (get: () => serviceEnabled, set: (v) => serviceEnabled = v as bool),
+    'privateKeyboard': (get: () => privateKeyboard, set: (v) => privateKeyboard = v as bool),
+    'desktopNotifications': (get: () => desktopNotifications, set: (v) => desktopNotifications = v as bool),
+    'todoReminders': (get: () => todoReminders, set: (v) => todoReminders = v as bool),
+    'calendar': (get: () => calendar, set: (v) => calendar = v as bool),
+    'location': (get: () => location, set: (v) => location = v as bool),
+    'drivingDetection': (get: () => drivingDetection, set: (v) => drivingDetection = v as bool),
+    'health': (get: () => health, set: (v) => health = v as bool),
+    'phoneAudio': (get: () => phoneAudio, set: (v) => phoneAudio = v as bool),
+    'audioSpeaker': (get: () => audioSpeaker, set: (v) => audioSpeaker = v as bool),
+    'audioVolumeCap': (get: () => audioVolumeCap, set: (v) => audioVolumeCap = (v as num).toDouble().clamp(0.1, 1.0)),
+    'cameraCaptures': (get: () => cameraCaptures, set: (v) => cameraCaptures = v as bool),
+    'phoneAlarms': (get: () => phoneAlarms, set: (v) => phoneAlarms = v as bool),
+    'phoneFocus': (get: () => phoneFocus, set: (v) => phoneFocus = v as bool),
+    'phoneOverlay': (get: () => phoneOverlay, set: (v) => phoneOverlay = v as bool),
+    'phoneVibrate': (get: () => phoneVibrate, set: (v) => phoneVibrate = v as bool),
+    'vibrateMaxMs': (get: () => vibrateMaxMs, set: (v) => vibrateMaxMs = (v as num).round().clamp(1000, 3600000)),
+    'phoneWallpaper': (get: () => phoneWallpaper, set: (v) => phoneWallpaper = v as bool),
+    'wallpaperLockScreen': (get: () => wallpaperLockScreen, set: (v) => wallpaperLockScreen = v as bool),
+    'phoneToys': (get: () => phoneToys, set: (v) => phoneToys = v as bool),
+    'toysMaxStrength': (get: () => toysMaxStrength, set: (v) => toysMaxStrength = (v as num).toDouble().clamp(0.05, 1.0)),
+    'toysMaxMs': (get: () => toysMaxMs, set: (v) => toysMaxMs = (v as num).round().clamp(1000, 3600000)),
+    'phoneLock': (get: () => phoneLock, set: (v) => phoneLock = v as bool),
+    'lockMaxMs': (get: () => lockMaxMs, set: (v) => lockMaxMs = (v as num).round().clamp(3600000, 90 * 86400000)),
+    'memoryClearMs': (get: () => memoryClearMs, set: (v) => memoryClearMs = (v as num).round().clamp(10000, 60000)),
+  };
+
+  /// Pure: [raw] (the policy's `settings` object) as pins, keeping only keys this phone knows with
+  /// a value of the right type.
+  Map<String, Object> pinsFrom(Object? raw) {
+    if (raw is! Map) return const {};
+    final out = <String, Object>{};
+    for (final e in raw.entries) {
+      final f = _fields[e.key];
+      if (f == null) continue;
+      final current = f.get();
+      final v = e.value;
+      if (current is bool && v is bool) out[e.key as String] = v;
+      if (current is num && v is num && v.isFinite) out[e.key as String] = v;
+    }
+    return out;
+  }
+
+  /// Takes the policy's pins: a newly pinned key's own value is kept aside, a key no longer pinned
+  /// gets it back. Returns the keys whose effective value changed.
+  Future<Set<String>> applyPins(Map<String, Object> pins, {required bool lockOverrides}) async {
+    final before = {for (final k in _fields.keys) k: _fields[k]!.get()};
+    final own = Map<String, Object>.from(_own);
+    for (final k in _pins.keys) {
+      if (!pins.containsKey(k) && own.containsKey(k)) _fields[k]!.set(own.remove(k)!);
+    }
+    for (final k in pins.keys) {
+      if (!own.containsKey(k)) own[k] = _pins.containsKey(k) ? before[k]! : _fields[k]!.get();
+    }
+    _own = own;
+    _pins = Map.unmodifiable(pins);
+    overridesLocked = lockOverrides;
+    _enforcePins();
+    await update();
+    return {for (final k in _fields.keys) if (_fields[k]!.get() != before[k]) k};
+  }
+
+  void _enforcePins() {
+    for (final e in _pins.entries) {
+      _fields[e.key]!.set(e.value);
+    }
+  }
+
   /// The global default for an ability when a character has no explicit override.
   bool globalAbilityDefault(String ability) => switch (ability) {
         'notifications' => desktopNotifications,
@@ -105,6 +216,8 @@ class Settings extends ChangeNotifier {
 
   /// Whether [characterRef] may use [ability].
   bool abilityAllowedFor(String characterRef, String ability) {
+    // A pinned switch, or locked overrides, leave every character with the phone's own switch.
+    if (characterPermissionLocked(ability)) return globalAbilityDefault(ability);
     final override = characterPermissions[characterRef]?[ability];
     return override ?? globalAbilityDefault(ability);
   }
@@ -112,6 +225,7 @@ class Settings extends ChangeNotifier {
   /// Whether at least one character (globally or via per-character override) may use [ability].
   bool anyAllowedFor(String ability) {
     if (globalAbilityDefault(ability)) return true;
+    if (characterPermissionLocked(ability)) return false;
     return characterPermissions.values.any((m) => m[ability] == true);
   }
 
@@ -128,6 +242,7 @@ class Settings extends ChangeNotifier {
   }
 
   Future<void> setCharacterPermission(String characterRef, String ability, bool? allowed) async {
+    if (characterPermissionLocked(ability)) return;
     final next = <String, Map<String, bool>>{
       for (final e in characterPermissions.entries) e.key: Map<String, bool>.from(e.value),
     };
@@ -142,7 +257,7 @@ class Settings extends ChangeNotifier {
   }
 
   Future<void> clearCharacterPermissions(String characterRef) async {
-    if (!characterPermissions.containsKey(characterRef)) return;
+    if (overridesLocked || !characterPermissions.containsKey(characterRef)) return;
     final next = <String, Map<String, bool>>{
       for (final e in characterPermissions.entries)
         if (e.key != characterRef) e.key: Map<String, bool>.from(e.value),
@@ -180,6 +295,13 @@ class Settings extends ChangeNotifier {
       phoneLock = j['phoneLock'] as bool? ?? false;
       lockMaxMs = ((j['lockMaxMs'] as num?)?.toInt() ?? 7 * 86400000).clamp(3600000, 90 * 86400000);
       memoryClearMs = ((j['memoryClearMs'] as num?)?.toInt() ?? 20000).clamp(10000, 60000);
+      final rawOwn = j['ownBeforePolicy'];
+      _own = {};
+      if (rawOwn is Map) {
+        for (final e in rawOwn.entries) {
+          if (e.key is String && _fields.containsKey(e.key) && (e.value is bool || e.value is num)) _own[e.key as String] = e.value as Object;
+        }
+      }
       final rawPerms = j['characterPermissions'];
       characterPermissions = {};
       if (rawPerms is Map) {
@@ -194,6 +316,7 @@ class Settings extends ChangeNotifier {
         }
       }
     }
+    _enforcePins();
     notifyListeners();
   }
 
@@ -251,6 +374,8 @@ class Settings extends ChangeNotifier {
     this.phoneLock = phoneLock ?? this.phoneLock;
     this.lockMaxMs = (lockMaxMs ?? this.lockMaxMs).clamp(3600000, 90 * 86400000);
     this.memoryClearMs = (memoryClearMs ?? this.memoryClearMs).clamp(10000, 60000);
+    // What the policy pins wins over any change asked for here.
+    _enforcePins();
     await _store.write('settings', {
       'serviceEnabled': this.serviceEnabled,
       'appLock': this.appLock,
@@ -279,6 +404,7 @@ class Settings extends ChangeNotifier {
       'lockMaxMs': this.lockMaxMs,
       'memoryClearMs': this.memoryClearMs,
       'characterPermissions': characterPermissions,
+      'ownBeforePolicy': _own,
     });
     notifyListeners();
   }

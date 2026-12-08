@@ -28,6 +28,7 @@ import { WebcamHandler } from './capabilities/webcam.js';
 import { ToysHandler } from './capabilities/toys.js';
 import { TodoHandler, TodoStore } from './capabilities/todo.js';
 import { TodoPhoneSync } from './companion/todo-sync.js';
+import { CompanionPolicySync } from './companion/policy-sync.js';
 import { MessagingHandler, fetchTelegramChats } from './capabilities/messaging.js';
 import { TelegramTopics, threadFromLabel, threadFromTopic } from './capabilities/telegram-topics.js';
 import type { MessagingThread } from './capabilities/telegram-topics.js';
@@ -1229,6 +1230,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       logger,
     }),
     onDeviceReady: (deviceId) => {
+      void policySync.deviceReady(deviceId);
       void todoSync.deviceReady(deviceId);
       const device = companion?.device(deviceId);
       if (device?.online && device.abilities.includes(CALENDAR_ABILITY)) void calendarSync?.syncDevice(device);
@@ -1291,6 +1293,16 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   });
   companionTunnel.setRefresh(() => refreshCompanion());
   const todoSync = new TodoPhoneSync({ lists: () => todo.all(), list: (ref) => todo.list(ref), gateway: companion, logger });
+  // The policy's `companion` block on the phones: on every connection, and when the policy changes.
+  const policySync = new CompanionPolicySync({
+    current: async () => {
+      const state = await policy.current();
+      return { companion: state.policy?.companion ?? null, ...(state.managedBy ? { managedBy: state.managedBy } : {}) };
+    },
+    gateway: companion,
+    logger,
+  });
+  policy.onChange(() => void policySync.policyChanged());
   todo.onChange((ref) => void todoSync.listChanged(ref));
   // The tray counts of the lists saved before this start (the packs are loaded by now).
   void todo

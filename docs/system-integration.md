@@ -314,6 +314,9 @@ Points worth knowing:
   own terminals and scripts cannot edit the wallpaper config, run a wallpaper client or kill
   rpchat — and, on a kernel whose AppArmor has the `unix` mediation class, cannot reach the
   compositor/shell IPC either — see [Session guard](#session-guard).
+- `companion: { … }` carries the policy to the paired companion phones: pinned phone settings,
+  no unpairing, locked per-character permissions and, on Android, device-owner hardening — see
+  [Companion guard](#companion-guard).
 - `dev: { "allow": false }` takes the app's development switches away, so nobody can start the
   app in a mode that ignores the rest of this file. Details below.
 
@@ -446,6 +449,8 @@ fill in), in five tabs:
   machine is meant to have (`packs`), each with an optional checksum and version.
 - **Session guard** — `guard.mode`, the protection switches, `compositorIpc`, the shell picker
   (`auto` and `none` are exclusive; named shells stack), and the path lists under *Extra rules*.
+- **Phones** — the `companion` block: unpairing, per-character permissions, a pin per phone
+  setting, and the Android device-owner switches.
 - **Input lock** — the daemon's own `inputLock` limits, and below them the `lock` switches that
   decide how hard the policy holds once you lock it behind a code.
 - **Review** — the exact JSON that will be written, a *Copy* button, and *Load a policy from
@@ -1047,6 +1052,157 @@ at all, boot with `apparmor=0` (or a kernel without the LSM) and fix it from the
 > `grep -c pam_apparmor /etc/pam.d/system-login` (Arch) or `common-session` (Debian/Ubuntu); the
 > answer must be `1`. `install.sh --guard` collapses extra lines into its own marked one and
 > says so.
+
+## Companion guard
+
+The session guard keeps the listed users from undoing the policy on this computer; the
+`companion` block does the same on the paired [companion phones](spec/companion.md). It has two
+halves, mirroring the guard's: what the phone app itself refuses, and what Android refuses on the
+app's behalf.
+
+```json
+{
+  "version": 1,
+  "managedBy": "family PC",
+  "companion": {
+    "settings": { "serviceEnabled": true, "phoneToys": true, "toysMaxStrength": 0.6, "lockMaxMs": 259200000 },
+    "allowUnpair": false,
+    "allowCharacterOverrides": false,
+    "deviceOwner": { "blockFactoryReset": false }
+  }
+}
+```
+
+| Key | Default | What it does on the phone |
+|---|---|---|
+| `settings` | `{}` | Each key pins that phone setting for every paired phone; the switch is greyed out with "Set by the desktop's system policy". A pinned ability switch (`phoneToys`, `location`, `phoneLock`, …) also overrules every character's own switch for it. Keys left out stay the user's, and a key the policy lets go of goes back to the user's own value. |
+| `allowUnpair` | `true` | `false` takes *Unpair* and pairing with another desktop away on the phone, and *Revoke* away in Settings → Companion here (refused on the IPC boundary). |
+| `allowCharacterOverrides` | `true` | `false` locks the per-character permission switches: every character follows the phone's own switch. |
+| `deviceOwner` | absent | Present: harden the app with Android's device-owner powers (below). Absent: a phone lets go of whatever it blocked. |
+
+The pinnable keys and their ranges are `COMPANION_POLICY_SETTINGS` in `@rp/shared`
+(`companion-policy.ts`): `serviceEnabled`, `privateKeyboard`, `desktopNotifications`,
+`todoReminders`, `calendar`, `location`, `drivingDetection`, `health`, `phoneAudio`,
+`audioSpeaker`, `audioVolumeCap`, `cameraCaptures`, `phoneAlarms`, `phoneFocus`, `phoneOverlay`,
+`phoneVibrate`, `vibrateMaxMs`, `phoneWallpaper`, `wallpaperLockScreen`, `phoneToys`,
+`toysMaxStrength`, `toysMaxMs`, `phoneLock`, `lockMaxMs`, `memoryClearMs`. The app lock is
+deliberately not among them. The daemon refuses an unknown key or an out-of-range value, as it
+does everywhere else in the file.
+
+**The safety caps are pinned like everything else.** `audioVolumeCap`, `vibrateMaxMs`,
+`toysMaxStrength`, `toysMaxMs` and `lockMaxMs` are set to exactly the policy's value, higher or
+lower than the user's own, and the user cannot change them on the phone. The desktop's policy is
+trusted: it is the root-owned file on the machine the phone is paired with.
+
+**How it gets there.** The phone has a `policy` ability that is always offered. The desktop calls
+`policy.apply { policy, managedBy }` on every phone that connects and on every connected phone
+when the effective policy changes (`apps/desktop/src/main/companion/policy-sync.ts`); `policy:
+null` is how a phone learns the block is gone. The phone keeps the last block it received in its
+encrypted store and applies it at start, so it holds while the desktop is out of reach. It answers
+with what it engaged, which Settings → Companion shows per phone ("Policy applied · no uninstall,
+no force stop, 4 permissions locked", or the problems). A phone app too old to have the ability
+does not offer it, and is left alone.
+
+**Revoking the phone from the desktop releases it**: the phone unpairs, drops the block, puts the
+pinned settings back and lets go of everything the device owner blocked. That is why *Revoke*
+follows `allowUnpair`. The phone's **Stop** button is never taken away.
+
+### Device owner (Android)
+
+The in-app half stops a user changing the settings; it does not stop them uninstalling the app,
+force-stopping it, clearing its data or revoking its permissions in Android's settings. Android
+lets exactly one app on a phone refuse those: the **device owner**. With a `deviceOwner` block the
+app uses those powers, where it has them (`GuardChannel.kt`):
+
+| Switch | Default | Android API |
+|---|---|---|
+| `blockUninstall` | `true` | `setUninstallBlocked` — also refuses `adb uninstall` |
+| `blockForceStop` | `true` | `setUserControlDisabledPackages` (Android 11+) — *Force stop* and *Clear storage* are greyed out |
+| `lockPermissions` | `true` | `setPermissionGrantState(GRANTED)` for every runtime permission the app holds |
+| `blockSafeBoot` | `false` | `DISALLOW_SAFE_BOOT` |
+| `blockFactoryReset` | `false` | `DISALLOW_FACTORY_RESET` (the Settings reset; recovery mode still works) |
+| `blockDebugging` | `false` | `DISALLOW_DEBUGGING_FEATURES` |
+
+The app is made device owner **once, by hand**, from a computer with `adb` and USB debugging on:
+
+```sh
+adb shell dpm set-device-owner app.rpchat.companion/.CompanionAdminReceiver
+```
+
+Android accepts that only on a phone **with no accounts** on it — straight after a factory reset,
+before signing in, or on a phone you already use by removing the accounts for a minute (below);
+accounts can be added again afterwards and the app stays device owner. A phone
+that is not the device owner keeps the in-app half and reports "not the device owner" in Settings →
+Companion; the phone's Settings shows the command to run. iOS has nothing comparable and reports
+"no device-owner support".
+
+#### On a phone you already use
+
+No reset is needed. Android's rule is only that no account exists *at the moment* the device owner
+is set, so:
+
+1. **Turn on USB debugging** (Settings → About phone → tap *Build number* seven times, then
+   Settings → System → Developer options → *USB debugging*; Xiaomi also needs *USB debugging
+   (Security settings)*). Connect the phone and accept the computer's key.
+2. **Make sure the companion app is installed and opened once.**
+3. **See which accounts Android counts:**
+
+   ```sh
+   adb shell dumpsys account | grep -E '^ *Account \{'
+   ```
+
+   Every line is one that has to go: Google, Samsung, Xiaomi, Microsoft/Outlook, WhatsApp
+   Business, Signal, Telegram, a mail app's own, … Apps that keep their login inside themselves
+   (most messengers, banking apps) are not listed and are not touched.
+4. **Remove them** in Settings → Passwords & accounts (Accounts on Samsung). Removing a Google
+   account takes its synced copies off the phone — contacts, calendar, Gmail, Keep — and puts them
+   back when you sign in again; photos, files, apps and their data stay. Google Wallet cards need
+   to be added again. Also remove any **other user, guest or work profile** (Settings → System →
+   Multiple users; a company's work profile counts too) — Android refuses with more than one user.
+5. **Set the device owner:**
+
+   ```sh
+   adb shell dpm set-device-owner app.rpchat.companion/.CompanionAdminReceiver
+   ```
+
+   `Success: Device owner set to package …` means it worked. "there are already some accounts on
+   the device" means step 3 still lists one; "there are already several users" means step 4's
+   users; "already has a device owner" means a company management app holds it already, and it
+   cannot be done without that company releasing the phone.
+6. **Add the accounts back.** Nothing about the device owner depends on them, and it survives
+   reboots and app updates (an update must be signed with the same key, which the release builds
+   are).
+7. Open the companion app: Settings shows *This app is the device owner*, and the next connection
+   to the desktop engages the policy's switches. With `blockDebugging` off you can now turn USB
+   debugging off again yourself.
+
+There is no way around step 4 without root: it is Android's own check, done inside `dpm`.
+
+When the policy no longer has a `deviceOwner` block the phone lets go of every switch, and its
+Settings offers **Release device owner**, which clears the app as device owner (only `adb` makes it
+one again). Revoking or unpairing lets go of the switches too, but leaves the app device owner.
+
+### What it cannot do
+
+- **The phone trusts the paired desktop app to relay the policy.** The block reaches the phone
+  through the companion connection, not signed by the daemon or the seal; a desktop app that is
+  not the one this policy governs (a different machine paired instead, a modified build) can send
+  a different block or none — including one that raises the safety caps.
+- **Special access is not a runtime permission.** Overlays ("display over other apps"), Do Not
+  Disturb access and notification listener access are granted in their own system screens and
+  cannot be fixed by `lockPermissions`; the user can still take them away. So can Health Connect,
+  which keeps its own grants.
+- **Without device owner the app can be uninstalled or have its data cleared**, which takes the
+  stored block with it. A reinstalled app is unpaired and has to be paired again, which the desktop
+  sees.
+- **A phone the desktop forgets is released.** The desktop forgets a phone it has not seen for
+  the companion's expiry period (30 days by default); when that phone comes back it is told it is
+  unknown, which unpairs it like a revoke. A phone kept away from the desktop that long gets out
+  from under the policy.
+- **A factory reset from recovery mode** removes everything, `blockFactoryReset` or not. That is
+  Android's own floor, and the reason `blockFactoryReset` is off by default.
+- **Pinning `location`, `health` or `drivingDetection` on does not grant the permission** behind
+  it; the phone shows the switch on and asks the user as usual.
 
 ## Uninstalling
 

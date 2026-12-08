@@ -31,6 +31,7 @@ import 'location.dart';
 import 'lock.dart';
 import 'notifications.dart';
 import 'overlay.dart';
+import 'policy.dart';
 import 'todo.dart';
 import 'toys.dart';
 import 'vibrate.dart';
@@ -63,6 +64,7 @@ class AbilityContext {
     this.toys,
     this.onToysPlaying,
     this.lock,
+    this.applyPolicy,
   });
 
   final Notifier notifier;
@@ -117,6 +119,9 @@ class AbilityContext {
 
   /// The combination lock and its session. Null: no `lock` ability.
   final LockModel? lock;
+
+  /// `policy.apply`: the desktop's system policy for this phone. Null: no `policy` ability.
+  final Future<Map<String, Object?>> Function(Map<String, Object?> args)? applyPolicy;
 }
 
 List<Ability> buildAbilities(AbilityContext ctx) => [
@@ -129,6 +134,7 @@ List<Ability> buildAbilities(AbilityContext ctx) => [
       LocationAbility(service: ctx.location),
       if (ctx.lock case final lock?) LockAbility(model: lock, on: () => ctx.settings.anyLockAllowed, allowed: (ref) => ctx.settings.lockAllowedFor(ref)),
       NotificationsAbility(notifier: ctx.notifier, on: () => ctx.settings.anyAllowedFor('notifications'), avatarFor: ctx.avatarFor),
+      if (ctx.applyPolicy case final apply?) PolicyAbility(apply: apply),
       OverlayAbility(phone: ctx.phone, caps: ctx.phoneCaps, on: () => ctx.settings.anyAllowedFor('overlay'), drivingGuard: ctx.drivingGuard, fetchBlob: ctx.fetchBlob),
       TodoAbility(model: ctx.todo),
       if (ctx.toys case final toys?)
