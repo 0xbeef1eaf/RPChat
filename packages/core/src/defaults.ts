@@ -90,7 +90,13 @@ export function mergeSettings(stored: Partial<AppSettings> | undefined, base: Ap
     // exactly what a module-level entry is now, so an older settings file keeps its decisions.
     const legacy = (stored.permissions as { moduleAllow?: Record<string, boolean> }).moduleAllow;
     const functionAllow = stored.permissions.functionAllow ?? base.permissions.functionAllow;
-    merged.permissions = { ...base.permissions, ...stored.permissions, functionAllow: mergeLegacyModuleAllow(functionAllow, legacy) };
+    const characterAllow = stored.permissions.characterAllow ?? base.permissions.characterAllow;
+    merged.permissions = {
+      ...base.permissions,
+      ...stored.permissions,
+      functionAllow: mergeLegacyModuleAllow(functionAllow, legacy),
+      ...(characterAllow !== undefined ? { characterAllow } : {}),
+    };
     delete (merged.permissions as { moduleAllow?: unknown }).moduleAllow;
   }
   return merged;

@@ -6,19 +6,32 @@ import '../calendar/calendar_model.dart';
 import '../core/companion.dart';
 import 'common.dart';
 
-/// Grid days left to right, Monday first (the data's day 0 is Sunday).
-const _gridDays = [1, 2, 3, 4, 5, 6, 0];
-const _dayShort = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const _hourHeight = 22.0;
-const _gutter = 30.0;
+const _weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const _months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-Color _colorOf(int? argb, ColorScheme scheme) => argb == null ? scheme.secondaryContainer : Color(argb);
+String _ymd(DateTime d) => '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
-Color _onColor(Color c) => c.computeLuminance() > 0.5 ? Colors.black : Colors.white;
+String _formatTime(BuildContext context, CalEvent e) {
+  if (e.allDay) return 'All day';
+  final l = MaterialLocalizations.of(context);
+  final s = e.startsAt;
+  final startText = l.formatTimeOfDay(TimeOfDay.fromDateTime(s), alwaysUse24HourFormat: true);
+  if (e.end == null) return startText;
+  final end = e.endsAt;
+  final sameDay = s.year == end.year && s.month == end.month && s.day == end.day;
+  final endText = l.formatTimeOfDay(TimeOfDay.fromDateTime(end), alwaysUse24HourFormat: true);
+  return sameDay ? '$startText – $endText' : '$startText – ${l.formatShortMonthDay(end)} $endText';
+}
 
-/// The characters' calendars: the week grid, one-off changes and their own events.
+/// Normal month calendar for a single character (when opened from a conversation with [characterRef])
+/// or as an overview across all characters (when opened from the Chats bar).
 class CalendarScreen extends StatefulWidget {
-  const CalendarScreen({super.key, this.initialRef});
+  const CalendarScreen({super.key, this.characterRef, this.initialRef});
+
+  /// Scopes the calendar to one character (opened from inside their conversation).
+  final String? characterRef;
+
+  /// Initial character filter when opened in global overview mode.
   final String? initialRef;
 
   @override
@@ -26,13 +39,20 @@ class CalendarScreen extends StatefulWidget {
 }
 
 class _CalendarScreenState extends State<CalendarScreen> {
-  String? _ref;
+  late DateTime _month;
+  late DateTime _selected;
+  String? _filterRef;
   bool? _permitted;
+
+  String? get _scopedRef => widget.characterRef ?? _filterRef;
 
   @override
   void initState() {
     super.initState();
-    _ref = widget.initialRef;
+    final now = DateTime.now();
+    _selected = DateTime(now.year, now.month, now.day);
+    _month = DateTime(now.year, now.month, 1);
+    _filterRef = widget.initialRef;
   }
 
   @override
@@ -52,472 +72,184 @@ class _CalendarScreenState extends State<CalendarScreen> {
     if (mounted) setState(() => _permitted = ok);
   }
 
+  void _shiftMonth(int delta) {
+    setState(() {
+      _month = DateTime(_month.year, _month.month + delta, 1);
+    });
+  }
+
+  void _goToday() {
+    final now = DateTime.now();
+    setState(() {
+      _selected = DateTime(now.year, now.month, now.day);
+      _month = DateTime(now.year, now.month, 1);
+    });
+  }
+
+  void _selectDay(DateTime day) {
+    setState(() {
+      _selected = DateTime(day.year, day.month, day.day);
+      _month = DateTime(day.year, day.month, 1);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final core = CompanionScope.of(context);
-    return Scaffold(
-      appBar: companionAppBar(context, title: const Text('Calendar')),
-      body: ListenableBuilder(
-        listenable: core.calendar,
-        builder: (context, _) {
-          final all = core.calendar.calendars;
-          if (all.isEmpty) {
-            return const Center(
-              child: Padding(
-                padding: EdgeInsets.all(24),
-                child: Text('No calendars yet. A character shows up here once it sets one up.', textAlign: TextAlign.center),
-              ),
-            );
-          }
-          final cal = all.firstWhere((c) => c.ref == _ref, orElse: () => all.first);
-          return ListView(
+    return ListenableBuilder(
+      listenable: Listenable.merge([core.calendar, core.chat]),
+      builder: (context, _) {
+        final fixedRef = widget.characterRef;
+        final fixedName = fixedRef == null ? null : (core.chat.character(fixedRef)?.name ?? core.calendar.of(fixedRef)?.name ?? fixedRef);
+        final allChars = <({String ref, String name})>[];
+        final seen = <String>{};
+        for (final c in core.chat.characters) {
+          if (seen.add(c.ref)) allChars.add((ref: c.ref, name: c.name));
+        }
+        for (final cal in core.calendar.calendars) {
+          if (seen.add(cal.ref)) allChars.add((ref: cal.ref, name: cal.name));
+        }
+        allChars.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+
+        if (fixedRef == null && _filterRef != null && !seen.contains(_filterRef)) {
+          _filterRef = null;
+        }
+        final activeRef = _scopedRef;
+        final eventDays = core.calendar.eventDaysInMonth(_month.year, _month.month, characterRef: activeRef);
+        final dayEvents = core.calendar.eventsOn(_selected, characterRef: activeRef);
+        final activeCal = activeRef == null ? null : core.calendar.of(activeRef);
+        final canAdd = activeRef != null || allChars.isNotEmpty;
+
+        return Scaffold(
+          appBar: companionAppBar(
+            context,
+            title: Text(fixedName != null ? '$fixedName · Calendar' : 'Calendar'),
+          ),
+          floatingActionButton: canAdd
+              ? FloatingActionButton(
+                  key: const Key('calendar-add-event'),
+                  tooltip: 'Add event',
+                  onPressed: () => _openEventDialog(
+                    context,
+                    core,
+                    initialDate: _selected,
+                    targetRef: activeRef,
+                    characters: allChars,
+                  ),
+                  child: const Icon(Icons.add),
+                )
+              : null,
+          body: ListView(
             key: const Key('calendar-list'),
-            padding: const EdgeInsets.only(bottom: 32),
+            padding: const EdgeInsets.only(bottom: 88),
             children: [
-              if (all.length > 1)
+              if (fixedRef == null && allChars.length > 1)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                  child: DropdownButton<String>(
+                  child: DropdownButton<String?>(
                     key: const Key('calendar-character'),
-                    value: cal.ref,
+                    value: _filterRef,
                     isExpanded: true,
-                    items: [for (final c in all) DropdownMenuItem(value: c.ref, child: Text(c.name))],
-                    onChanged: (r) => setState(() => _ref = r),
+                    items: [
+                      const DropdownMenuItem<String?>(value: null, child: Text('All characters')),
+                      for (final c in allChars) DropdownMenuItem<String?>(value: c.ref, child: Text(c.name)),
+                    ],
+                    onChanged: (r) => setState(() => _filterRef = r),
                   ),
                 ),
-              _NowCard(cal: cal),
-              if (cal.shownWeek != null) _WeekGrid(cal: cal, week: cal.shownWeek!),
-              _Changes(cal: cal),
-              _Events(cal: cal),
-              _PhoneCalendarTile(cal: cal, permitted: _permitted, onPermission: (ok) => setState(() => _permitted = ok)),
-            ],
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _NowCard extends StatelessWidget {
-  const _NowCard({required this.cal});
-  final CharacterCalendar cal;
-
-  @override
-  Widget build(BuildContext context) {
-    final now = cal.shownWeek?.situationAt(DateTime.now());
-    final scheme = Theme.of(context).colorScheme;
-    final color = _colorOf(now?.color, scheme);
-    return Card(
-      margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-      color: now == null ? null : color,
-      child: ListTile(
-        key: const Key('calendar-now'),
-        title: Text(now == null ? 'Nothing planned right now' : now.label, style: TextStyle(color: now == null ? null : _onColor(color))),
-        subtitle: Text(
-          now?.override != null ? 'One-off change${now!.override!.note == null ? '' : ': ${now.override!.note}'}' : 'Now, for ${cal.name}',
-          style: TextStyle(color: now == null ? null : _onColor(color)),
-        ),
-      ),
-    );
-  }
-}
-
-class _Section extends StatelessWidget {
-  const _Section(this.title, {this.trailing});
-  final String title;
-  final Widget? trailing;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 16, 8, 4),
-        child: Row(children: [
-          Expanded(child: Text(title, style: Theme.of(context).textTheme.titleMedium)),
-          ?trailing,
-        ]),
-      );
-}
-
-/// The regular week as coloured blocks. Press and hold a block to move it, or its bottom edge to
-/// change its length; tap it for details.
-class _WeekGrid extends StatefulWidget {
-  const _WeekGrid({required this.cal, required this.week});
-  final CharacterCalendar cal;
-  final CalWeek week;
-
-  @override
-  State<_WeekGrid> createState() => _WeekGridState();
-}
-
-class _WeekGridState extends State<_WeekGrid> {
-  WeekBlock? _drag;
-  bool _resize = false;
-  Offset _delta = Offset.zero;
-
-  (int day, int start, int end) _dragged(WeekBlock b, double colWidth) {
-    final minutes = (_delta.dy / _hourHeight * 60).round();
-    if (_resize) return (b.day, b.start, b.end + minutes);
-    final col = _gridDays.indexOf(b.day) + (_delta.dx / colWidth).round();
-    return (_gridDays[col.clamp(0, 6)], b.start + minutes, b.end + minutes);
-  }
-
-  Future<void> _finish(WeekBlock b, double colWidth) async {
-    final (day, start, _) = _dragged(b, colWidth);
-    final edit = _resize ? blockEdit(widget.cal.ref, b, end: b.end + (_delta.dy / _hourHeight * 60).round()) : blockEdit(widget.cal.ref, b, day: day, start: start);
-    setState(() {
-      _drag = null;
-      _delta = Offset.zero;
-    });
-    if (edit == null) return;
-    final core = CompanionScope.of(context);
-    final messenger = ScaffoldMessenger.of(context);
-    await core.editCalendar(edit);
-    messenger.showSnackBar(SnackBar(content: Text('Sent to ${widget.cal.name}. It shows as changed once they take it.')));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final now = DateTime.now();
-    final today = now.weekday % 7;
-    final weekStart = weekStartOf(now);
-    return Column(children: [
-      const _Section('The week'),
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        child: LayoutBuilder(builder: (context, box) {
-          final colWidth = (box.maxWidth - _gutter) / 7;
-          return Column(children: [
-            Row(children: [
-              const SizedBox(width: _gutter),
-              for (final d in _gridDays)
-                Container(
-                  width: colWidth,
-                  alignment: Alignment.center,
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  decoration: d == today ? BoxDecoration(color: scheme.primaryContainer, borderRadius: BorderRadius.circular(6)) : null,
-                  child: Text(_dayShort[d], style: TextStyle(fontWeight: d == today ? FontWeight.bold : FontWeight.normal)),
-                ),
-            ]),
-            SizedBox(
-              height: _hourHeight * 24,
-              child: Stack(children: [
-                for (var h = 0; h <= 24; h += 3)
-                  Positioned(
-                    top: h * _hourHeight - (h == 24 ? 12 : 0),
-                    left: 0,
-                    width: _gutter,
-                    child: Text(h.toString().padLeft(2, '0'), style: Theme.of(context).textTheme.labelSmall),
-                  ),
-                Positioned(
-                  left: _gutter + _gridDays.indexOf(today) * colWidth,
-                  top: 0,
-                  width: colWidth,
-                  height: _hourHeight * 24,
-                  child: ColoredBox(color: scheme.primaryContainer.withValues(alpha: 0.35)),
-                ),
-                for (final b in widget.week.blocks) _block(b, colWidth, scheme, today),
-                for (final o in widget.week.overridesIn(weekStart)) ..._override(o, weekStart, colWidth, scheme),
-                Positioned(
-                  left: _gutter + _gridDays.indexOf(today) * colWidth,
-                  width: colWidth,
-                  top: (now.hour * 60 + now.minute) / 60 * _hourHeight,
-                  child: Container(height: 2, color: scheme.error),
-                ),
-              ]),
-            ),
-          ]);
-        }),
-      ),
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-        child: Text('Press and hold a block to move it, or its bottom edge to change its length.', style: Theme.of(context).textTheme.bodySmall),
-      ),
-    ]);
-  }
-
-  Widget _block(WeekBlock b, double colWidth, ColorScheme scheme, int today) {
-    final dragging = identical(_drag, b);
-    final (day, start, end) = dragging ? _dragged(b, colWidth) : (b.day, b.start, b.end);
-    final s = start.clamp(0, minutesPerDay - 15);
-    final e = end.clamp(s + 15, minutesPerDay);
-    final color = _colorOf(b.color ?? widget.week.colorOf(b.situation), scheme);
-    final pending = widget.cal.pending.any((p) => p.id == b.id);
-    void startDrag(bool resize) => setState(() {
-          _drag = b;
-          _resize = resize;
-          _delta = Offset.zero;
-        });
-    void move(LongPressMoveUpdateDetails d) => setState(() => _delta = d.offsetFromOrigin);
-    return Positioned(
-      key: ValueKey('block-${b.id}'),
-      left: _gutter + _gridDays.indexOf(day) * colWidth + 1,
-      width: colWidth - 2,
-      top: s / 60 * _hourHeight,
-      height: (e - s) / 60 * _hourHeight,
-      child: Opacity(
-        opacity: dragging ? 0.75 : 1,
-        child: GestureDetector(
-          onTap: () => _showBlock(b),
-          onLongPressStart: (_) => startDrag(false),
-          onLongPressMoveUpdate: move,
-          onLongPressEnd: (_) => _finish(b, colWidth),
-          child: Container(
-            decoration: BoxDecoration(
-              color: color,
-              borderRadius: BorderRadius.circular(4),
-              border: pending || b.day == today ? Border.all(color: pending ? scheme.tertiary : scheme.primary, width: 2) : null,
-            ),
-            padding: const EdgeInsets.all(2),
-            child: Stack(children: [
-              Text(b.label, maxLines: 2, overflow: TextOverflow.clip, style: TextStyle(fontSize: 9, color: _onColor(color))),
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                height: 10,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onLongPressStart: (_) => startDrag(true),
-                  onLongPressMoveUpdate: move,
-                  onLongPressEnd: (_) => _finish(b, colWidth),
-                ),
+              _MonthGrid(
+                month: _month,
+                selected: _selected,
+                eventDays: eventDays,
+                onPrev: () => _shiftMonth(-1),
+                onNext: () => _shiftMonth(1),
+                onToday: _goToday,
+                onSelect: _selectDay,
               ),
-            ]),
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// An override, cut into one box per day it touches this week.
-  List<Widget> _override(WeekOverride o, DateTime weekStart, double colWidth, ColorScheme scheme) {
-    final out = <Widget>[];
-    final color = _colorOf(o.color ?? widget.week.colorOf(o.situation), scheme);
-    for (var i = 0; i < 7; i++) {
-      final dayStart = DateTime(weekStart.year, weekStart.month, weekStart.day + i);
-      final dayEnd = DateTime(weekStart.year, weekStart.month, weekStart.day + i + 1);
-      final from = o.from.toLocal().isAfter(dayStart) ? o.from.toLocal() : dayStart;
-      final until = o.until.toLocal().isBefore(dayEnd) ? o.until.toLocal() : dayEnd;
-      if (!until.isAfter(from)) continue;
-      final top = from.difference(dayStart).inMinutes / 60 * _hourHeight;
-      final height = until.difference(from).inMinutes / 60 * _hourHeight;
-      out.add(Positioned(
-        key: ValueKey('override-${o.id}-$i'),
-        left: _gutter + _gridDays.indexOf(dayStart.weekday % 7) * colWidth + colWidth * 0.35,
-        width: colWidth * 0.65 - 1,
-        top: top,
-        height: height,
-        child: IgnorePointer(
-          child: Container(
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.85),
-              borderRadius: BorderRadius.circular(4),
-              border: Border.all(color: o.pending ? scheme.tertiary : scheme.onSurface, width: o.pending ? 2 : 1),
-            ),
-          ),
-        ),
-      ));
-    }
-    return out;
-  }
-
-  Future<void> _showBlock(WeekBlock b) async {
-    final core = CompanionScope.of(context);
-    final messenger = ScaffoldMessenger.of(context);
-    final remove = await showModalBottomSheet<bool>(
-      context: context,
-      builder: (c) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(title: Text(b.label), subtitle: Text('${_dayShort[b.day]} ${formatHhmm(b.start)}–${formatHhmm(b.end)}')),
-          ListTile(
-            key: const Key('block-remove'),
-            leading: const Icon(Icons.delete_outline),
-            title: const Text('Remove this block'),
-            onTap: () => Navigator.pop(c, true),
-          ),
-        ]),
-      ),
-    );
-    if (remove != true) return;
-    await core.editCalendar(blockRemoveEdit(widget.cal.ref, b));
-    messenger.showSnackBar(SnackBar(content: Text('Sent to ${widget.cal.name}.')));
-  }
-}
-
-String _when(BuildContext context, DateTime from, DateTime until, {bool allDay = false}) {
-  final l = MaterialLocalizations.of(context);
-  final day = l.formatMediumDate(from);
-  if (allDay) {
-    final last = until.subtract(const Duration(days: 1));
-    return last.isAfter(from) ? '$day – ${l.formatMediumDate(last)}' : day;
-  }
-  final t1 = l.formatTimeOfDay(TimeOfDay.fromDateTime(from), alwaysUse24HourFormat: true);
-  final t2 = l.formatTimeOfDay(TimeOfDay.fromDateTime(until), alwaysUse24HourFormat: true);
-  final sameDay = from.year == until.year && from.month == until.month && from.day == until.day;
-  return sameDay ? '$day, $t1–$t2' : '$day, $t1 – ${l.formatMediumDate(until)}, $t2';
-}
-
-/// One-off changes: the ones still to come, with remove, and "Add a one-off change".
-class _Changes extends StatelessWidget {
-  const _Changes({required this.cal});
-  final CharacterCalendar cal;
-
-  @override
-  Widget build(BuildContext context) {
-    final core = CompanionScope.of(context);
-    final week = cal.shownWeek ?? const CalWeek();
-    final now = DateTime.now();
-    final list = [for (final o in week.overrides) if (o.until.isAfter(now)) o]..sort((a, b) => a.from.compareTo(b.from));
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      _Section('One-off changes',
-          trailing: TextButton.icon(
-            key: const Key('override-add'),
-            onPressed: () => _addOverride(context, core, cal),
-            icon: const Icon(Icons.add),
-            label: const Text('Add'),
-          )),
-      if (list.isEmpty) const ListTile(dense: true, title: Text('None coming up.')),
-      for (final o in list)
-        ListTile(
-          key: ValueKey('override-row-${o.id}'),
-          leading: CircleAvatar(radius: 8, backgroundColor: _colorOf(o.color ?? week.colorOf(o.situation), Theme.of(context).colorScheme)),
-          title: Text(o.note ?? o.label ?? week.labelOf(o.situation)),
-          subtitle: Text('${_when(context, o.from.toLocal(), o.until.toLocal())}${o.pending ? ' · waiting for ${cal.name}' : ''}'),
-          trailing: o.pending && o.id.startsWith('pending-')
-              ? null
-              : IconButton(
-                  tooltip: 'Remove',
-                  icon: const Icon(Icons.close),
-                  onPressed: () => core.editCalendar(overrideRemoveEdit(cal.ref, o.id)),
+              const Divider(height: 1),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                child: Row(children: [
+                  Expanded(
+                    child: Text(
+                      MaterialLocalizations.of(context).formatFullDate(_selected),
+                      key: const Key('calendar-selected-date'),
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                  ),
+                  Text(
+                    dayEvents.isEmpty ? 'No events' : '${dayEvents.length} event${dayEvents.length == 1 ? '' : 's'}',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ]),
+              ),
+              if (dayEvents.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 8, 16, 16),
+                  child: Text('No events on this day. Tap + to add one.'),
+                )
+              else
+                for (final item in dayEvents)
+                  ListTile(
+                    key: ValueKey('event-${item.event.id}'),
+                    leading: Icon(item.event.answers.isEmpty ? Icons.event_outlined : Icons.touch_app_outlined),
+                    title: Text(item.event.title),
+                    subtitle: Text([
+                      _formatTime(context, item.event),
+                      if (activeRef == null) item.name,
+                      if (item.event.description != null) item.event.description!,
+                    ].join(' · '), maxLines: 2, overflow: TextOverflow.ellipsis),
+                    trailing: item.event.device ? const Icon(Icons.phone_android, size: 18) : null,
+                    onTap: () => _showEventSheet(context, core, item.ref, item.name, item.event, allChars),
+                  ),
+              if (activeRef != null)
+                _PhoneCalendarTile(
+                  ref: activeRef,
+                  name: fixedName ?? activeCal?.name ?? core.chat.character(activeRef)?.name ?? activeRef,
+                  cal: activeCal,
+                  permitted: _permitted,
+                  onPermission: (ok) => setState(() => _permitted = ok),
                 ),
-        ),
-    ]);
-  }
-}
-
-Future<void> _addOverride(BuildContext context, Companion core, CharacterCalendar cal) async {
-  final week = cal.shownWeek ?? const CalWeek();
-  final situations = week.situations;
-  final now = DateTime.now();
-  var from = const TimeOfDay(hour: 18, minute: 0);
-  var until = const TimeOfDay(hour: 23, minute: 0);
-  // Tonight by default; once tonight's evening is over, tomorrow's (a change already past is not shown).
-  var date = DateTime(now.year, now.month, now.day);
-  if (!DateTime(date.year, date.month, date.day, until.hour, until.minute).isAfter(now)) date = DateTime(now.year, now.month, now.day + 1);
-  String? situation = situations.isEmpty ? null : situations.first.id;
-  final note = TextEditingController();
-  final situationText = TextEditingController();
-  final l = MaterialLocalizations.of(context);
-  final messenger = ScaffoldMessenger.of(context);
-
-  final ok = await showDialog<bool>(
-    context: context,
-    builder: (c) => StatefulBuilder(
-      builder: (c, setState) => AlertDialog(
-        title: const Text('A one-off change'),
-        content: SingleChildScrollView(
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            if (situations.isNotEmpty)
-              DropdownButton<String>(
-                key: const Key('override-situation'),
-                value: situation,
-                isExpanded: true,
-                items: [for (final s in situations) DropdownMenuItem(value: s.id, child: Text(s.label))],
-                onChanged: (v) => setState(() => situation = v),
-              )
-            else
-              TextField(controller: situationText, enableIMEPersonalizedLearning: !core.settings.privateKeyboard, decoration: const InputDecoration(labelText: 'Situation')),
-            TextField(
-              key: const Key('override-note'),
-              controller: note,
-              enableIMEPersonalizedLearning: !core.settings.privateKeyboard,
-              maxLength: 200,
-              decoration: const InputDecoration(labelText: 'Note', hintText: "Someone's home tonight"),
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Day'),
-              trailing: Text(l.formatMediumDate(date)),
-              onTap: () async {
-                final d = await showDatePicker(context: c, initialDate: date, firstDate: date.subtract(const Duration(days: 1)), lastDate: date.add(const Duration(days: 365)));
-                if (d != null) setState(() => date = d);
-              },
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('From'),
-              trailing: Text(l.formatTimeOfDay(from, alwaysUse24HourFormat: true)),
-              onTap: () async {
-                final t = await showTimePicker(context: c, initialTime: from);
-                if (t != null) setState(() => from = t);
-              },
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Until'),
-              subtitle: until.hour * 60 + until.minute <= from.hour * 60 + from.minute ? const Text('The next day') : null,
-              trailing: Text(l.formatTimeOfDay(until, alwaysUse24HourFormat: true)),
-              onTap: () async {
-                final t = await showTimePicker(context: c, initialTime: until);
-                if (t != null) setState(() => until = t);
-              },
-            ),
-          ]),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
-          FilledButton(key: const Key('override-send'), onPressed: () => Navigator.pop(c, true), child: const Text('Send')),
-        ],
-      ),
-    ),
-  );
-  if (ok != true) return;
-  final s = situation ?? situationText.text.trim();
-  if (s.isEmpty) return;
-  final start = DateTime(date.year, date.month, date.day, from.hour, from.minute);
-  var end = DateTime(date.year, date.month, date.day, until.hour, until.minute);
-  if (!end.isAfter(start)) end = end.add(const Duration(days: 1));
-  await core.editCalendar(overrideAddEdit(cal.ref, from: start, until: end, situation: s.length > 64 ? s.substring(0, 64) : s, note: note.text));
-  messenger.showSnackBar(SnackBar(content: Text('Sent to ${cal.name}.')));
-}
-
-/// The character's own events: tap one to see it and answer it.
-class _Events extends StatelessWidget {
-  const _Events({required this.cal});
-  final CharacterCalendar cal;
-
-  @override
-  Widget build(BuildContext context) {
-    final now = DateTime.now();
-    final upcoming = [for (final e in cal.events) if (e.endsAt.isAfter(now)) e];
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      const _Section('Plans'),
-      if (upcoming.isEmpty) const ListTile(dense: true, title: Text('Nothing planned.')),
-      for (final e in upcoming)
-        ListTile(
-          key: ValueKey('event-${e.id}'),
-          leading: Icon(e.answers.isEmpty ? Icons.event_outlined : Icons.touch_app_outlined),
-          title: Text(e.title),
-          subtitle: Text(_when(context, e.startsAt, e.endsAt, allDay: e.allDay)),
-          trailing: e.device ? const Icon(Icons.phone_android, size: 18) : null,
-          onTap: () => _showEvent(context, e),
-        ),
-    ]);
+            ],
+          ),
+        );
+      },
+    );
   }
 
-  Future<void> _showEvent(BuildContext context, CalEvent e) async {
-    final core = CompanionScope.of(context);
+  Future<void> _showEventSheet(
+    BuildContext context,
+    Companion core,
+    String ref,
+    String characterName,
+    CalEvent e,
+    List<({String ref, String name})> characters,
+  ) async {
     final messenger = ScaffoldMessenger.of(context);
-    final answer = await showModalBottomSheet<CalAnswer>(
+    final action = await showModalBottomSheet<Object>(
       context: context,
       isScrollControlled: true,
       builder: (c) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(e.title, style: Theme.of(c).textTheme.titleLarge),
+            Row(children: [
+              Expanded(child: Text(e.title, style: Theme.of(c).textTheme.titleLarge)),
+              IconButton(
+                key: const Key('event-edit'),
+                tooltip: 'Edit',
+                icon: const Icon(Icons.edit_outlined),
+                onPressed: () => Navigator.pop(c, 'edit'),
+              ),
+              IconButton(
+                key: const Key('event-delete'),
+                tooltip: 'Delete',
+                icon: const Icon(Icons.delete_outline),
+                onPressed: () => Navigator.pop(c, 'delete'),
+              ),
+            ]),
             const SizedBox(height: 4),
-            Text(_when(c, e.startsAt, e.endsAt, allDay: e.allDay)),
+            Text('${MaterialLocalizations.of(c).formatMediumDate(e.startsAt)} · ${_formatTime(c, e)}'),
             if (e.discreetTitle != null) Text('In the phone calendar: ${e.discreetTitle}', style: Theme.of(c).textTheme.bodySmall),
             if (e.description != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(e.description!)),
             if (e.answers.isNotEmpty)
@@ -532,38 +264,311 @@ class _Events extends StatelessWidget {
         ),
       ),
     );
-    if (answer == null) return;
-    await core.sendEvent(answerEvent(cal.ref, e, answer));
-    messenger.showSnackBar(SnackBar(content: Text(core.online ? '"${answer.label}" sent.' : '"${answer.label}" queued. It goes out when the desktop is reachable.')));
+    if (!context.mounted || action == null) return;
+    if (action is CalAnswer) {
+      await core.sendEvent(answerEvent(ref, e, action));
+      messenger.showSnackBar(SnackBar(content: Text(core.online ? '"${action.label}" sent.' : '"${action.label}" queued. It goes out when the desktop is reachable.')));
+    } else if (action == 'edit') {
+      await _openEventDialog(context, core, initialDate: e.startsAt, targetRef: ref, characters: characters, existing: e);
+    } else if (action == 'delete') {
+      await core.editCalendar(eventRemoveEdit(ref, e.id));
+      messenger.showSnackBar(SnackBar(content: Text('Removed "${e.title}".')));
+    }
+  }
+
+  Future<void> _openEventDialog(
+    BuildContext context,
+    Companion core, {
+    required DateTime initialDate,
+    String? targetRef,
+    required List<({String ref, String name})> characters,
+    CalEvent? existing,
+  }) async {
+    var chosenRef = targetRef ?? (characters.isNotEmpty ? characters.first.ref : null);
+    if (chosenRef == null) return;
+    final titleCtrl = TextEditingController(text: existing?.title ?? '');
+    final descCtrl = TextEditingController(text: existing?.description ?? '');
+    var date = DateTime(initialDate.year, initialDate.month, initialDate.day);
+    var allDay = existing?.allDay ?? false;
+    var startTime = existing != null && !existing.allDay ? TimeOfDay.fromDateTime(existing.startsAt) : const TimeOfDay(hour: 9, minute: 0);
+    var endTime = existing != null && !existing.allDay && existing.end != null
+        ? TimeOfDay.fromDateTime(existing.endsAt)
+        : TimeOfDay(hour: (startTime.hour + 1) % 24, minute: startTime.minute);
+    var hasEnd = existing == null || existing.end != null;
+    final l = MaterialLocalizations.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, setDialogState) => AlertDialog(
+          title: Text(existing == null ? 'New event' : 'Edit event'),
+          content: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              if (targetRef == null && characters.length > 1)
+                DropdownButton<String>(
+                  key: const Key('event-character'),
+                  value: chosenRef,
+                  isExpanded: true,
+                  items: [for (final ch in characters) DropdownMenuItem(value: ch.ref, child: Text(ch.name))],
+                  onChanged: (v) => setDialogState(() => chosenRef = v ?? chosenRef),
+                ),
+              TextField(
+                key: const Key('event-title'),
+                controller: titleCtrl,
+                enableIMEPersonalizedLearning: !core.settings.privateKeyboard,
+                maxLength: 200,
+                decoration: const InputDecoration(labelText: 'Title', hintText: 'Dinner, check-in, appointment…'),
+              ),
+              ListTile(
+                key: const Key('event-date'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Date'),
+                trailing: Text(l.formatMediumDate(date)),
+                onTap: () async {
+                  final picked = await showDatePicker(
+                    context: c,
+                    initialDate: date,
+                    firstDate: DateTime(date.year - 1, 1, 1),
+                    lastDate: DateTime(date.year + 5, 12, 31),
+                  );
+                  if (picked != null) setDialogState(() => date = picked);
+                },
+              ),
+              SwitchListTile(
+                key: const Key('event-all-day'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('All day'),
+                value: allDay,
+                onChanged: (v) => setDialogState(() => allDay = v),
+              ),
+              if (!allDay) ...[
+                ListTile(
+                  key: const Key('event-start-time'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Start time'),
+                  trailing: Text(l.formatTimeOfDay(startTime, alwaysUse24HourFormat: true)),
+                  onTap: () async {
+                    final picked = await showTimePicker(context: c, initialTime: startTime);
+                    if (picked != null) {
+                      setDialogState(() {
+                        startTime = picked;
+                        if (endTime.hour * 60 + endTime.minute <= startTime.hour * 60 + startTime.minute) {
+                          endTime = TimeOfDay(hour: (startTime.hour + 1).clamp(0, 23), minute: startTime.minute);
+                        }
+                      });
+                    }
+                  },
+                ),
+                ListTile(
+                  key: const Key('event-end-time'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('End time'),
+                  trailing: Text(hasEnd ? l.formatTimeOfDay(endTime, alwaysUse24HourFormat: true) : 'None'),
+                  onTap: () async {
+                    final picked = await showTimePicker(context: c, initialTime: endTime);
+                    if (picked != null) {
+                      setDialogState(() {
+                        hasEnd = true;
+                        endTime = picked;
+                      });
+                    }
+                  },
+                ),
+              ],
+              TextField(
+                key: const Key('event-description'),
+                controller: descCtrl,
+                enableIMEPersonalizedLearning: !core.settings.privateKeyboard,
+                maxLines: 3,
+                maxLength: 500,
+                decoration: const InputDecoration(labelText: 'Notes (optional)'),
+              ),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+            FilledButton(
+              key: const Key('event-save'),
+              onPressed: () {
+                if (titleCtrl.text.trim().isEmpty) return;
+                Navigator.pop(c, true);
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return;
+    final title = titleCtrl.text.trim();
+    if (title.isEmpty) return;
+    final ref = chosenRef!;
+
+    String startStr;
+    String? endStr;
+    if (allDay) {
+      startStr = _ymd(date);
+    } else {
+      final startDt = DateTime(date.year, date.month, date.day, startTime.hour, startTime.minute);
+      startStr = startDt.toUtc().toIso8601String();
+      if (hasEnd) {
+        var endDt = DateTime(date.year, date.month, date.day, endTime.hour, endTime.minute);
+        if (!endDt.isAfter(startDt)) endDt = endDt.add(const Duration(days: 1));
+        endStr = endDt.toUtc().toIso8601String();
+      }
+    }
+
+    final edit = existing == null
+        ? eventAddEdit(ref, title: title, start: startStr, end: endStr, allDay: allDay, description: descCtrl.text)
+        : eventUpdateEdit(ref, existing.id, title: title, start: startStr, end: endStr, allDay: allDay, description: descCtrl.text);
+    await core.editCalendar(edit);
+    if (mounted) {
+      _selectDay(date);
+      messenger.showSnackBar(SnackBar(content: Text(existing == null ? 'Added "$title".' : 'Saved "$title".')));
+    }
+  }
+}
+
+class _MonthGrid extends StatelessWidget {
+  const _MonthGrid({
+    required this.month,
+    required this.selected,
+    required this.eventDays,
+    required this.onPrev,
+    required this.onNext,
+    required this.onToday,
+    required this.onSelect,
+  });
+
+  final DateTime month;
+  final DateTime selected;
+  final Set<DateTime> eventDays;
+  final VoidCallback onPrev;
+  final VoidCallback onNext;
+  final VoidCallback onToday;
+  final ValueChanged<DateTime> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final first = DateTime(month.year, month.month, 1);
+    final offset = first.weekday - 1; // Monday = 0
+    final daysInMonth = DateTime(month.year, month.month + 1, 0).day;
+    final totalCells = ((offset + daysInMonth + 6) ~/ 7) * 7;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+      child: Column(children: [
+        Row(children: [
+          IconButton(key: const Key('calendar-prev-month'), tooltip: 'Previous month', icon: const Icon(Icons.chevron_left), onPressed: onPrev),
+          Expanded(
+            child: Text(
+              '${_months[month.month - 1]} ${month.year}',
+              key: const Key('calendar-month-label'),
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+          ),
+          TextButton(key: const Key('calendar-today'), onPressed: onToday, child: const Text('Today')),
+          IconButton(key: const Key('calendar-next-month'), tooltip: 'Next month', icon: const Icon(Icons.chevron_right), onPressed: onNext),
+        ]),
+        const SizedBox(height: 4),
+        Row(children: [
+          for (final w in _weekdays)
+            Expanded(
+              child: Text(w, textAlign: TextAlign.center, style: Theme.of(context).textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant)),
+            ),
+        ]),
+        const SizedBox(height: 4),
+        GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 7, mainAxisExtent: 44),
+          itemCount: totalCells,
+          itemBuilder: (context, index) {
+            final day = DateTime(month.year, month.month, 1 + index - offset);
+            final inMonth = day.month == month.month;
+            final isToday = day == today;
+            final isSelected = day == selected;
+            final hasEvents = inMonth && eventDays.contains(day);
+            return InkWell(
+              key: Key('calendar-day-${_ymd(day)}'),
+              borderRadius: BorderRadius.circular(8),
+              onTap: () => onSelect(day),
+              child: Container(
+                margin: const EdgeInsets.all(2),
+                decoration: BoxDecoration(
+                  color: isSelected ? scheme.primaryContainer : null,
+                  border: isToday ? Border.all(color: scheme.primary, width: 1.5) : null,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  Text(
+                    '${day.day}',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: isToday || isSelected ? FontWeight.w600 : FontWeight.normal,
+                      color: isSelected
+                          ? scheme.onPrimaryContainer
+                          : inMonth
+                              ? scheme.onSurface
+                              : scheme.onSurfaceVariant.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  if (hasEvents)
+                    Container(
+                      key: Key('calendar-dot-${_ymd(day)}'),
+                      width: 5,
+                      height: 5,
+                      margin: const EdgeInsets.only(top: 2),
+                      decoration: BoxDecoration(color: scheme.primary, shape: BoxShape.circle),
+                    ),
+                ]),
+              ),
+            );
+          },
+        ),
+      ]),
+    );
   }
 }
 
 class _PhoneCalendarTile extends StatelessWidget {
-  const _PhoneCalendarTile({required this.cal, required this.permitted, required this.onPermission});
-  final CharacterCalendar cal;
+  const _PhoneCalendarTile({required this.ref, required this.name, required this.cal, required this.permitted, required this.onPermission});
+  final String ref;
+  final String name;
+  final CharacterCalendar? cal;
   final bool? permitted;
   final void Function(bool ok) onPermission;
 
   @override
   Widget build(BuildContext context) {
     final core = CompanionScope.of(context);
-    final marked = cal.events.any((e) => e.device);
-    final waiting = permitted == false && (cal.mode == PhoneCalendarMode.all || (cal.mode == PhoneCalendarMode.marked && marked));
+    final mode = cal?.mode ?? PhoneCalendarMode.marked;
+    final marked = cal?.events.any((e) => e.device) ?? false;
+    final waiting = permitted == false && (mode == PhoneCalendarMode.all || (mode == PhoneCalendarMode.marked && marked));
     Future<void> choose(PhoneCalendarMode m) async {
       final messenger = ScaffoldMessenger.of(context);
-      final ok = await core.setPhoneCalendarMode(cal.ref, m);
+      final ok = await core.setPhoneCalendarMode(ref, m);
       if (m != PhoneCalendarMode.off) onPermission(ok);
       if (!ok) messenger.showSnackBar(const SnackBar(content: Text('Calendar access was not allowed.')));
     }
 
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      const _Section("In the phone's calendar"),
+      const Divider(height: 1),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+        child: Text("In the phone's calendar", style: Theme.of(context).textTheme.titleSmall),
+      ),
       ListTile(
-        title: Text('A separate calendar named ${cal.name}'),
+        title: Text('A separate calendar named $name'),
         subtitle: const Text('Discreet titles are used there when the character set them.'),
         trailing: DropdownButton<PhoneCalendarMode>(
           key: const Key('phone-calendar-mode'),
-          value: cal.mode,
+          value: mode,
           items: const [
             DropdownMenuItem(value: PhoneCalendarMode.off, child: Text('Off')),
             DropdownMenuItem(value: PhoneCalendarMode.marked, child: Text('Chosen events')),
@@ -576,8 +581,8 @@ class _PhoneCalendarTile extends StatelessWidget {
         ListTile(
           key: const Key('phone-calendar-allow'),
           leading: const Icon(Icons.info_outline),
-          title: Text('${cal.name} wants to add events to your calendar.'),
-          trailing: TextButton(onPressed: () => choose(cal.mode), child: const Text('Allow')),
+          title: Text('$name wants to add events to your calendar.'),
+          trailing: TextButton(onPressed: () => choose(mode), child: const Text('Allow')),
         ),
     ]);
   }

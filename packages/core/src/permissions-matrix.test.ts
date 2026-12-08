@@ -263,4 +263,57 @@ describe('permission matrix (app-wide policy only)', () => {
     const installed = JSON.parse(await fs.readFile(path.join(engine.packs.getLoaded(LUNA_ID).root, 'pack.json'), 'utf8')) as Record<string, unknown>;
     expect(installed.capabilities).toEqual(['media', 'teleport']);
   });
+
+  it('per-character permissions restrict one character without affecting another, while global deny still applies to all', async () => {
+    const handler = new RecordingHandler('desktop', null);
+    t = await createTestEngine({ hostHandlers: [handler], respond: () => ({ text: 'ok' }) });
+    const { engine, packsDir } = t;
+    await installLunaWith(engine, packsDir);
+    await engine.packs.install(MINIMAL_DIR);
+    await engine.settings.update({
+      permissions: {
+        functionAllow: {},
+        characterAllow: { [LUNA_REF]: { desktop: false } },
+      },
+    });
+
+    const lunaSession = await engine.sessions.create({ characterRef: LUNA_REF });
+    const echoSession = await engine.sessions.create({ characterRef: ECHO_REF });
+    const lunaCall = await engine.dispatcher.invoke({
+      callId: 'c1',
+      module: 'desktop',
+      method: 'getVolume',
+      args: [],
+      context: contextFor(engine, LUNA_ID, 'luna', lunaSession.id),
+    });
+    const echoCall = await engine.dispatcher.invoke({
+      callId: 'c2',
+      module: 'desktop',
+      method: 'getVolume',
+      args: [],
+      context: contextFor(engine, MINIMAL_ID, 'echo', echoSession.id),
+    });
+    expect(lunaCall.ok).toBe(false);
+    expect(lunaCall.error?.code).toBe('PERMISSION_DENIED');
+    expect(echoCall.ok).toBe(true);
+    expect((await engine.behaviours.surfaceFor(LUNA_ID, 'luna')).modules.some((m) => m.id === 'desktop')).toBe(false);
+    expect((await engine.behaviours.surfaceFor(MINIMAL_ID, 'echo')).modules.some((m) => m.id === 'desktop')).toBe(true);
+
+    // Global deny overrides even if a character has no deny (or an explicit allow).
+    await engine.settings.update({
+      permissions: {
+        functionAllow: { desktop: false },
+        characterAllow: { [ECHO_REF]: { desktop: true } },
+      },
+    });
+    const echoDenied = await engine.dispatcher.invoke({
+      callId: 'c3',
+      module: 'desktop',
+      method: 'getVolume',
+      args: [],
+      context: contextFor(engine, MINIMAL_ID, 'echo', echoSession.id),
+    });
+    expect(echoDenied.ok).toBe(false);
+    expect(echoDenied.error?.code).toBe('PERMISSION_DENIED');
+  });
 });

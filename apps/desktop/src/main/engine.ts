@@ -10,9 +10,9 @@ import { MEDIA_SOURCES_MODULE_ID, createStandardRegistry } from '@rp/sdk';
 import { QuickJsRunner } from '@rp/sandbox';
 import { createProvider } from '@rp/llm';
 import { resolveAssetPath } from '@rp/pack';
-import type { AppSettings, DevRules, LoadedPack, PermissionDecision, PermissionRequest, Session, Storage, TelegramChat, UiPromptAnswer, UiPromptRequest } from '@rp/shared';
+import type { AppSettings, DevRules, Json, LoadedPack, PermissionDecision, PermissionRequest, Session, Storage, TelegramChat, UiPromptAnswer, UiPromptRequest } from '@rp/shared';
 import { SYSTEM_INSTALL_DIR, clampVisionMaxImagePx } from '@rp/shared';
-import { IPC_EVENT_CHANNELS, RpError, assetUrl, parseCharacterRef } from '@rp/shared';
+import { IPC_EVENT_CHANNELS, RpError, assetUrl, formatQuestionContent, parseCharacterRef } from '@rp/shared';
 import { defaultSettings, mergeSettings } from '@rp/core';
 import { hasExecutable, spawnCapture } from './commands.js';
 import { AvatarHandler } from './capabilities/avatar.js';
@@ -379,6 +379,24 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       return companion.notify(device, n);
     },
     deliver: (request: UiPromptRequest) => windows.openPromptWindow({ kind: 'ui', prompt: request }) || windows.sendToMain(IPC_EVENT_CHANNELS.uiPrompt, request),
+    transcript: {
+      add: async (sessionId, question, origin) => {
+        if (!sessionId || !(await engine.sessions.get(sessionId))) return undefined;
+        return engine.sessions.addMessage({
+          sessionId,
+          role: 'assistant',
+          content: formatQuestionContent(question),
+          origin,
+          question,
+        });
+      },
+      update: async (message) => {
+        const current = await engine.sessions.messages(message.sessionId);
+        if (!current.some((m) => m.id === message.id)) return;
+        await engine.sessions.persistMessage(message);
+        engine.events.emit('chat', { type: 'message-updated', sessionId: message.sessionId, message });
+      },
+    },
     characterName: (context): string => {
       try {
         return engine.packs.getCharacter(`${context.packId}/${context.characterId}`).character.definition.name;
@@ -418,12 +436,12 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   });
   const wallpaper = new WallpaperHandler({
     phone: {
-      set: (device, packId, asset, screen) => {
+      set: (device, packId, asset, screen, ref) => {
         const p = phoneCalls();
         const shared = p.shareAsset(device, packId, asset);
-        return p.call(shared.device, 'wallpaper', 'set', { blob: shared.blob, screen }, PHONE_BLOB_CALL_TIMEOUT_MS);
+        return p.call(shared.device, 'wallpaper', 'set', { blob: shared.blob, screen, ...(ref ? { characterRef: ref } : {}) }, PHONE_BLOB_CALL_TIMEOUT_MS);
       },
-      restore: (device) => phoneCalls().call(device, 'wallpaper', 'restore', {}),
+      restore: (device, ref) => phoneCalls().call(device, 'wallpaper', 'restore', ref ? { characterRef: ref } : {}),
     },
     commands,
     packs,
@@ -718,7 +736,13 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   // A character's own calendar: files in userData/calendars, served read-only for subscribing.
   // Every change also goes to the phone's Calendar screen (companion/calendar-sync.ts).
   let calendarSync: CalendarSync | undefined;
-  const ownCalendars = new OwnCalendarStore({ dir: path.join(opts.userData, 'calendars'), onChange: (owner, change) => void calendarSync?.onChange(owner, change) });
+  const ownCalendars = new OwnCalendarStore({
+    dir: path.join(opts.userData, 'calendars'),
+    onChange: (owner, change) => {
+      void calendarSync?.onChange(owner, change);
+      windows.sendToMain(IPC_EVENT_CHANNELS.calendarChanged, `${owner.packId}/${owner.characterId}`);
+    },
+  });
   loopback.route(OWN_CALENDAR_ROUTE, async (req, res, url) => {
     const token = tokenFromCalendarPath(url.pathname);
     const ics = token && (req.method === 'GET' || req.method === 'HEAD') ? await ownCalendars.icsForToken(token) : undefined;
@@ -1205,6 +1229,36 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       const ev = await ownCalendars.event(packId, rest.join('/'), eventId);
       const answer = ev && !ev.hidden ? ev.answers?.find((a) => a.id === answerId) : undefined;
       return ev && answer ? { label: answer.label, title: ev.title } : undefined;
+    },
+    calendarEventEdit: async (edit) => {
+      const { packId, characterId } = parseCharacterRef(edit.characterRef);
+      const owner = { packId, characterId, characterName: characterOf(packId, characterId).name };
+      const c = edit.change;
+      if (c.remove) {
+        if (edit.id) await ownCalendars.delete(owner, edit.id);
+        return;
+      }
+      if (edit.id) {
+        const patch: Record<string, Json> = {};
+        if (c.title !== undefined) patch['title'] = c.title;
+        if (c.from !== undefined) patch['start'] = c.from;
+        if (c.until !== undefined) patch['end'] = c.until;
+        if (c.allDay !== undefined) patch['allDay'] = c.allDay;
+        if (c.description !== undefined) patch['description'] = c.description;
+        else if (c.note !== undefined) patch['description'] = c.note;
+        await ownCalendars.update(owner, edit.id, patch);
+        return;
+      }
+      const title = c.title ?? 'Event';
+      if (!c.from) throw new RpError('INVALID_ARGUMENT', 'calendar event edit needs from (start date/time)');
+      const input: Record<string, Json> = {
+        title,
+        start: c.from,
+        ...(c.until ? { end: c.until } : {}),
+        ...(c.allDay !== undefined ? { allDay: c.allDay } : {}),
+        ...(c.description !== undefined ? { description: c.description } : c.note !== undefined ? { description: c.note } : {}),
+      };
+      await ownCalendars.create(owner, input);
     },
     logger,
   });

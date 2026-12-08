@@ -130,6 +130,24 @@
     {
       "t": "event",
       "seq": 14,
+      "id": "ev-7b",
+      "name": "calendar-edit",
+      "data": {
+        "characterRef": "velvet/velvet",
+        "kind": "event",
+        "change": {
+          "title": "Dinner",
+          "from": "2026-12-10T19:00:00.000Z",
+          "until": "2026-12-10T21:00:00.000Z",
+          "allDay": false,
+          "description": "Italian place"
+        }
+      },
+      "at": 1765044075000
+    },
+    {
+      "t": "event",
+      "seq": 14,
       "id": "ev-8",
       "name": "calendar-answer",
       "data": {
@@ -350,7 +368,7 @@
         "name": "calendar-edit",
         "data": {
           "characterRef": "velvet/velvet",
-          "kind": "event",
+          "kind": "unknown",
           "change": {}
         },
         "at": 1

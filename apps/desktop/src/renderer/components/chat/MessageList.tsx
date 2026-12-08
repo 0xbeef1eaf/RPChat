@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { SELF_WAKE_PREFIX } from '@rp/shared';
-import type { ChatMessage, SerializedError } from '@rp/shared';
+import type { ChatMessage, SerializedError, UiPromptAnswer } from '@rp/shared';
 import { formatTime } from '../../lib/format';
 import type { EventMarker } from '../../store/state';
 import { MessageItem } from './MessageItem';
@@ -11,6 +11,8 @@ interface MessageListProps {
   avatarUrl?: string;
   userName: string;
   turnRunning: boolean;
+  /** Running turn id so the streaming caret tracks the reply rather than a mid-turn question. */
+  activeTurnId?: string | null;
   error: SerializedError | null;
   /** `event-fired` markers, rendered inline at their time. */
   markers?: EventMarker[];
@@ -19,6 +21,8 @@ interface MessageListProps {
   onRetry?: () => void;
   /** A tap on a button under a message. */
   onButton?: (messageId: string, buttonId: string) => void;
+  /** Answer a pending `sdk.ui` question inline from the conversation. */
+  onAnswerQuestion?: (promptId: string, answer: UiPromptAnswer) => void;
 }
 
 type Row = { kind: 'message'; at: string; message: ChatMessage } | { kind: 'marker'; at: string; marker: EventMarker };
@@ -89,7 +93,30 @@ export function canRetry(messages: ChatMessage[] | undefined): boolean {
   return Boolean(messages?.some((m) => m.role !== 'assistant'));
 }
 
-export function MessageList({ messages, characterName, avatarUrl, userName, turnRunning, error, markers = [], onDeleteMessage, onRetry, onButton }: MessageListProps) {
+/** Which assistant message is actively streaming during a turn (never a persisted question card). */
+export function streamingMessageId(messages: ChatMessage[] | undefined, turnRunning: boolean, activeTurnId?: string | null): string | undefined {
+  if (!turnRunning || !messages || messages.length === 0) return undefined;
+  if (activeTurnId) {
+    const match = [...messages].reverse().find((m) => m.role === 'assistant' && m.turnId === activeTurnId);
+    if (match) return match.id;
+  }
+  return [...messages].reverse().find((m) => m.role === 'assistant' && !m.question)?.id;
+}
+
+export function MessageList({
+  messages,
+  characterName,
+  avatarUrl,
+  userName,
+  turnRunning,
+  activeTurnId,
+  error,
+  markers = [],
+  onDeleteMessage,
+  onRetry,
+  onButton,
+  onAnswerQuestion,
+}: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(true);
 
@@ -100,26 +127,32 @@ export function MessageList({ messages, characterName, avatarUrl, userName, turn
     setPinned(distance < 48);
   };
 
-  const lastId = messages?.at(-1)?.id;
-  const lastLen = messages?.at(-1)?.content.length ?? 0;
-  const lastActions = messages?.at(-1)?.actions?.length ?? 0;
+  const streamingId = streamingMessageId(messages, turnRunning, activeTurnId);
+  const rows = useMemo(() => (messages ? groupMarkers(mergeRows(messages, markers)) : []), [messages, markers]);
+  const lastRow = rows.at(-1);
+  const lastMsg = lastRow?.kind === 'message' ? lastRow.message : undefined;
+  const lastId = lastMsg?.id ?? messages?.at(-1)?.id;
+  const lastLen = lastMsg?.content.length ?? 0;
+  const lastActions = lastMsg?.actions?.length ?? 0;
+  const lastQuestionStatus = lastMsg?.question?.status;
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && pinned) el.scrollTop = el.scrollHeight;
-  }, [pinned, lastId, lastLen, lastActions, messages?.length, markers.length, error]);
+  }, [pinned, lastId, lastLen, lastActions, lastQuestionStatus, messages?.length, markers.length, error]);
 
   // New session → always start at the bottom.
   useEffect(() => {
     setPinned(true);
   }, [messages === undefined]);
 
-  const streamingId = turnRunning && messages ? messages.at(-1)?.id : undefined;
-  const rows = useMemo(() => (messages ? groupMarkers(mergeRows(messages, markers)) : []), [messages, markers]);
   // One retry, on the newest reply: the engine regenerates the whole run of messages the last
   // turn added, so a button per assistant message would promise something finer than it does.
   const retryable = onRetry && !turnRunning && canRetry(messages);
   const lastVisible = rows.at(-1);
-  const retryMessageId = retryable && lastVisible?.kind === 'message' && lastVisible.message.role === 'assistant' ? lastVisible.message.id : undefined;
+  const retryMessageId =
+    retryable && lastVisible?.kind === 'message' && lastVisible.message.role === 'assistant' && !lastVisible.message.question
+      ? lastVisible.message.id
+      : undefined;
 
   return (
     <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
@@ -144,6 +177,7 @@ export function MessageList({ messages, characterName, avatarUrl, userName, turn
                 streaming={row.message.id === streamingId && row.message.role === 'assistant'}
                 onDelete={onDeleteMessage}
                 onButton={onButton}
+                onAnswerQuestion={onAnswerQuestion}
                 {...(row.message.id === retryMessageId ? { onRetry } : {})}
               />
             ) : (

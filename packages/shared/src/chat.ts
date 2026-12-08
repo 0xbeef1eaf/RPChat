@@ -43,9 +43,51 @@ export interface ChatMessage {
    * the companion phone raises `message-button` with `kind: 'chat'` or `'companion'`.
    */
   buttons?: ChatButton[];
+  /**
+   * A character's structured question (`sdk.ui.confirm` / `choose` / `ask`) and its answer,
+   * persisted in the conversation so it stays shown after the prompt window closes.
+   */
+  question?: ChatQuestion;
   /** Provider usage for the turn that produced this message. */
   usage?: { inputTokens: number; outputTokens: number };
   error?: SerializedError;
+}
+
+/**
+ * A structured question asked via `sdk.ui.confirm`, `sdk.ui.choose` or `sdk.ui.ask`, stored on a
+ * `ChatMessage` so it stays visible in the conversation during and after the prompt window.
+ */
+export interface ChatQuestion {
+  promptId: string;
+  kind: 'confirm' | 'choose' | 'text';
+  question: string;
+  /** Choices offered for `kind === 'choose'`. */
+  options?: string[];
+  /** `pending` while waiting for an answer; `answered` once answered; `dismissed` if closed/timed out. */
+  status: 'pending' | 'answered' | 'dismissed';
+  /** The user's answer when `status === 'answered'` (`boolean` for `confirm`, `string` for `choose` / `text`). */
+  answer?: boolean | string;
+}
+
+/** Human-readable answer text for a settled `ChatQuestion`, or undefined while pending/dismissed. */
+export function formatQuestionAnswer(q: ChatQuestion): string | undefined {
+  if (q.status !== 'answered') return undefined;
+  if (q.kind === 'confirm') return q.answer === true ? 'Yes' : 'No';
+  return typeof q.answer === 'string' ? q.answer : '';
+}
+
+/**
+ * Markdown text stored in `ChatMessage.content` for a `ChatQuestion`, so surfaces that render
+ * plain Markdown (the companion phone, session previews, history summaries) show the question
+ * and its outcome clearly.
+ */
+export function formatQuestionContent(q: ChatQuestion): string {
+  if (q.status === 'pending') return q.question;
+  if (q.status === 'dismissed') return `${q.question}\n\n> *Dismissed*`;
+  const answer = formatQuestionAnswer(q) ?? '';
+  if (answer.length === 0) return `${q.question}\n\n> *(empty)*`;
+  const quoted = answer.replace(/\r\n/g, '\n').replace(/\n/g, '\n> ');
+  return `${q.question}\n\n> ${quoted}`;
 }
 
 /**

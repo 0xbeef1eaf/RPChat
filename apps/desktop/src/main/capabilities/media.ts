@@ -728,7 +728,7 @@ export class MediaManager {
     const entry: PhoneItem = { item, owner, device, playId: undefined, ...(playlist ? { playlist: { id: playlist.id, assets } } : {}) };
     // In the map before the call: the first track's event may arrive before the answer.
     this.phoneItems.set(id, entry);
-    const opts: PhonePlayOptions = {};
+    const opts: PhonePlayOptions = { characterRef: owner };
     for (const key of ['volume', 'fadeInMs', 'fadeOutMs', 'durationMs', 'crossfadeMs'] as const) if (typeof options[key] === 'number') opts[key] = options[key] as number;
     if (options.loop !== undefined) opts.loop = Boolean(options.loop);
     try {

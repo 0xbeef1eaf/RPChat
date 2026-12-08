@@ -405,6 +405,15 @@ export class ActionLoop {
           ran.push({ action, pending: p });
         }
 
+        // If no reply text has been written yet and the actions took time (e.g. a question the user
+        // answered mid-turn), advance the reply's timestamp so it sits after anything added during
+        // the action rather than above it.
+        const afterActions = this.now().toISOString();
+        if (message.content.length === 0 && afterActions > message.createdAt) {
+          message.createdAt = afterActions;
+          emit({ type: 'message-updated', sessionId, message });
+        }
+
         // Feed results back.
         conversation.push(withoutCodeComments(response.message));
         const resultParts: ContentPart[] = [];

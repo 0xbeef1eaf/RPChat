@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import type { ChatMessage } from '@rp/shared';
+import type { ChatMessage, ChatQuestion, UiPromptAnswer } from '@rp/shared';
 import { formatTime } from '../../lib/format';
 import { Avatar } from '../common/Avatar';
 import { Markdown } from '../common/Markdown';
@@ -18,6 +18,8 @@ interface MessageItemProps {
   onRetry?: () => void;
   /** A tap on one of the message's buttons (`ChatMessage.buttons`). */
   onButton?: (messageId: string, buttonId: string) => void;
+  /** Answer a pending `sdk.ui` question inline from the conversation. */
+  onAnswerQuestion?: (promptId: string, answer: UiPromptAnswer) => void;
 }
 
 function originLabel(origin: ChatMessage['origin']): string | null {
@@ -33,7 +35,7 @@ function originLabel(origin: ChatMessage['origin']): string | null {
   }
 }
 
-export const MessageItem = memo(function MessageItem({ message, characterName, avatarUrl, userName, streaming, onDelete, onRetry, onButton }: MessageItemProps) {
+export const MessageItem = memo(function MessageItem({ message, characterName, avatarUrl, userName, streaming, onDelete, onRetry, onButton, onAnswerQuestion }: MessageItemProps) {
   const deleteButton =
     onDelete && !streaming ? (
       <button type="button" className="msg-delete" title="Delete this message from the history" aria-label="Delete message" onClick={() => onDelete(message.id)}>
@@ -78,6 +80,7 @@ export const MessageItem = memo(function MessageItem({ message, characterName, a
       <div className="msg-body">
         <div className="msg-meta">
           <span>{isUser ? userName : isSystem ? 'System' : characterName}</span>
+          {message.question ? <span className="badge">question</span> : null}
           {origin ? <span className="badge">{origin}</span> : null}
           {message.via ? (
             <span className="badge" title={`Sent from the "${message.via.channel}" channel; the reply went back there too`}>
@@ -106,7 +109,9 @@ export const MessageItem = memo(function MessageItem({ message, characterName, a
             ))}
           </div>
         ) : null}
-        {hasText || (streaming && actions.length === 0) ? (
+        {message.question ? (
+          <QuestionBubble question={message.question} onAnswer={onAnswerQuestion} />
+        ) : hasText || (streaming && actions.length === 0) ? (
           <div className={streaming ? 'bubble streaming-caret' : 'bubble'}>
             {isUser ? <div className="md" style={{ whiteSpace: 'pre-wrap' }}>{message.content}</div> : <Markdown source={message.content} />}
           </div>
@@ -129,3 +134,78 @@ export const MessageItem = memo(function MessageItem({ message, characterName, a
     </div>
   );
 });
+
+/** A persisted `sdk.ui.confirm` / `choose` / `ask` question and its answer. */
+function QuestionBubble({ question: q, onAnswer }: { question: ChatQuestion; onAnswer?: (promptId: string, answer: UiPromptAnswer) => void }) {
+  const pending = q.status === 'pending';
+  const canAnswer = pending && Boolean(onAnswer);
+  const answered = q.status === 'answered';
+  const dismissed = q.status === 'dismissed';
+
+  return (
+    <div className={`bubble question-bubble${pending ? ' question-pending' : ''}`}>
+      <p className="question-text">{q.question}</p>
+      {q.kind === 'confirm' ? (
+        canAnswer ? (
+          <div className="question-actions" role="group" aria-label="Answer question">
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => onAnswer?.(q.promptId, true)}>
+              Yes
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => onAnswer?.(q.promptId, false)}>
+              No
+            </button>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => onAnswer?.(q.promptId, null)}>
+              Dismiss
+            </button>
+          </div>
+        ) : (
+          <div className="question-options">
+            {(['Yes', 'No'] as const).map((label) => {
+              const chosen = answered && (label === 'Yes' ? q.answer === true : q.answer === false);
+              return (
+                <span key={label} className={chosen ? 'question-option question-option-selected' : 'question-option'}>
+                  {chosen ? '✓ ' : ''}
+                  {label}
+                </span>
+              );
+            })}
+          </div>
+        )
+      ) : q.kind === 'choose' ? (
+        canAnswer ? (
+          <div className="question-actions" role="group" aria-label="Choose an option">
+            {(q.options ?? []).map((opt, i) => (
+              <button key={`${i}-${opt}`} type="button" className="btn btn-sm" onClick={() => onAnswer?.(q.promptId, opt)}>
+                {opt}
+              </button>
+            ))}
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => onAnswer?.(q.promptId, null)}>
+              None of these
+            </button>
+          </div>
+        ) : (
+          <div className="question-options">
+            {(q.options ?? []).map((opt, i) => {
+              const chosen = answered && q.answer === opt;
+              return (
+                <span key={`${i}-${opt}`} className={chosen ? 'question-option question-option-selected' : 'question-option'}>
+                  {chosen ? '✓ ' : ''}
+                  {opt}
+                </span>
+              );
+            })}
+          </div>
+        )
+      ) : answered ? (
+        <div className="question-answer">{typeof q.answer === 'string' && q.answer.length > 0 ? q.answer : <span className="muted">(empty)</span>}</div>
+      ) : null}
+      {pending ? (
+        <div className="question-status">
+          <span className="spinner" /> Waiting for answer…
+        </div>
+      ) : dismissed ? (
+        <div className="question-status">Dismissed</div>
+      ) : null}
+    </div>
+  );
+}

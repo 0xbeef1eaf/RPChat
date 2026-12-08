@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { CapabilityRegistry } from '@rp/sdk';
 import type { ActionContext, AppSettings, PermissionDecision, PermissionLevel, PermissionRequest } from '@rp/shared';
-import { functionAllowed, functionKey, isAlwaysAvailableModule, selectionCovers } from '@rp/shared';
+import { characterFunctionAllowed, characterRef, functionKey, isAlwaysAvailableModule, selectionCovers } from '@rp/shared';
 import type { EngineEmitter, Logger } from '../types.js';
 
 export type PermissionPrompter = (request: PermissionRequest) => Promise<PermissionDecision>;
@@ -34,9 +34,9 @@ export interface EffectiveCapabilities {
   denied: Record<string, DenialReason>;
 }
 
-/** `true` unless the app-wide policy explicitly turns this function (or its whole module) off. */
-export function policyAllows(settings: Pick<AppSettings, 'permissions'>, module: string, method: string): boolean {
-  return functionAllowed(settings.permissions?.functionAllow, module, method);
+/** `true` unless the app-wide or per-character policy explicitly turns this function (or its whole module) off. */
+export function policyAllows(settings: Pick<AppSettings, 'permissions'>, module: string, method: string, ref?: string): boolean {
+  return characterFunctionAllowed(settings.permissions, ref, module, method);
 }
 
 /** The `modules`/`methods` pair the `@rp/sdk` generators take, from a list of allowed modules. */
@@ -89,14 +89,15 @@ export class PermissionService {
   ) {}
 
   /** Every function the policy allows, grouped by module, and the switched-off ones with the reason. */
-  async effective(_packId?: string): Promise<EffectiveCapabilities> {
+  async effective(packId?: string, characterId?: string): Promise<EffectiveCapabilities> {
     const settings = await this.settings();
+    const ref = packId && characterId ? characterRef(packId, characterId) : undefined;
     const effective: AllowedModule[] = [];
     const denied: Record<string, DenialReason> = {};
     for (const spec of this.registry.list()) {
       const methods: string[] = [];
       for (const method of Object.keys(spec.methods)) {
-        if (policyAllows(settings, spec.id, method)) methods.push(method);
+        if (policyAllows(settings, spec.id, method, ref)) methods.push(method);
         else denied[functionKey(spec.id, method)] = 'policy';
       }
       if (methods.length > 0) effective.push({ id: spec.id, methods });
@@ -105,23 +106,23 @@ export class PermissionService {
   }
 
   /** Every module with at least one allowed function, each with its allowed methods, in registry order. */
-  async allowedFunctions(packId?: string): Promise<AllowedModule[]> {
-    return (await this.effective(packId)).effective;
+  async allowedFunctions(packId?: string, characterId?: string): Promise<AllowedModule[]> {
+    return (await this.effective(packId, characterId)).effective;
   }
 
   /** Module ids with at least one function left. */
-  async allowedModules(packId?: string): Promise<string[]> {
-    return (await this.allowedFunctions(packId)).map((m) => m.id);
+  async allowedModules(packId?: string, characterId?: string): Promise<string[]> {
+    return (await this.allowedFunctions(packId, characterId)).map((m) => m.id);
   }
 
   /** `module.method` keys switched off (for error messages and the help module). */
-  async deniedFunctions(packId?: string): Promise<string[]> {
-    return Object.keys((await this.effective(packId)).denied);
+  async deniedFunctions(packId?: string, characterId?: string): Promise<string[]> {
+    return Object.keys((await this.effective(packId, characterId)).denied);
   }
 
   /** Module ids registered but switched off entirely (no function of them is left). */
-  async deniedModules(packId?: string): Promise<string[]> {
-    const left = new Set(await this.allowedModules(packId));
+  async deniedModules(packId?: string, characterId?: string): Promise<string[]> {
+    const left = new Set(await this.allowedModules(packId, characterId));
     return this.registry
       .list()
       .map((spec) => spec.id)
@@ -131,7 +132,7 @@ export class PermissionService {
   async isAllowed(context: ActionContext, module: string, method: string): Promise<PermissionVerdict> {
     if (isAlwaysAvailableModule(module)) return 'allow';
     const level: PermissionLevel = this.registry.permissionFor(module, method);
-    if (!policyAllows(await this.settings(), module, method)) return 'deny';
+    if (!policyAllows(await this.settings(), module, method, characterRef(context.packId, context.characterId))) return 'deny';
     if (level !== 'prompt') return 'allow';
     return this.sessionAllows.has(this.sessionKey(context.sessionId, module, method)) ? 'allow' : 'prompt';
   }

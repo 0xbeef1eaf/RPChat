@@ -20,6 +20,28 @@ import type { CompanionPairing, CompanionPushInput, CompanionStatus } from './co
 
 export type Unsubscribe = () => void;
 
+/** One event on a character's calendar as shown in the chat's Calendar panel. */
+export interface CharacterCalendarEvent {
+  id: string;
+  title: string;
+  /** Timed: ISO date-time; allDay: `YYYY-MM-DD`. */
+  start: string;
+  end?: string;
+  allDay: boolean;
+  description?: string;
+  discreetTitle?: string;
+  answers?: Array<{ id: string; label: string }>;
+}
+
+/** Input for adding or editing an event in a character's calendar from the desktop UI. */
+export interface CharacterCalendarEventInput {
+  title: string;
+  start: string;
+  end?: string | null;
+  allDay?: boolean;
+  description?: string | null;
+}
+
 /** A question raised by `sdk.ui.confirm` / `sdk.ui.choose`, answered by the user in its own window. */
 export interface UiPromptRequest {
   promptId: string;
@@ -299,6 +321,15 @@ export interface IpcApi {
     /** Delete an item. Refused for `locked` items. */
     remove(characterRef: string, id: string): Promise<TodoList>;
     /** A character's list changed (by the pack, the user or the phone). */
+    onChanged(listener: (characterRef: string) => void): Unsubscribe;
+  };
+  /** A character's calendar (`sdk.calendar`), inside its conversation in the chat view. */
+  calendar: {
+    list(characterRef: string): Promise<CharacterCalendarEvent[]>;
+    create(characterRef: string, input: CharacterCalendarEventInput): Promise<CharacterCalendarEvent[]>;
+    update(characterRef: string, id: string, patch: Partial<CharacterCalendarEventInput>): Promise<CharacterCalendarEvent[]>;
+    remove(characterRef: string, id: string): Promise<CharacterCalendarEvent[]>;
+    answer(characterRef: string, eventId: string, answerId: string): Promise<void>;
     onChanged(listener: (characterRef: string) => void): Unsubscribe;
   };
   sessions: {
@@ -644,6 +675,7 @@ export const IPC_EVENT_CHANNELS = {
   updateStatus: 'updates:status',
   browserStatus: 'browser:status',
   todoChanged: 'todo:changed',
+  calendarChanged: 'calendar:changed',
 } as const;
 
 declare global {

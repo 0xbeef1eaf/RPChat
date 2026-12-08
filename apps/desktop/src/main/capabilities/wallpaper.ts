@@ -8,7 +8,7 @@
 import * as fs from 'node:fs/promises';
 import type { LoadedPack } from '@rp/shared';
 import type { ActionContext, CapabilityHandler, Json, MonitorSelector } from '@rp/shared';
-import { RpError } from '@rp/shared';
+import { RpError, characterRef } from '@rp/shared';
 import { resolveAssetPath } from '@rp/pack';
 import type { CommandRunner } from './commands-runner.js';
 import type { DisplayBackend } from '../display/backend.js';
@@ -27,8 +27,8 @@ export interface WallpaperHandlerDeps {
    * (`wallpaper.set` / `wallpaper.restore`). Rejects with `device-offline` when it is not connected.
    */
   phone?: {
-    set(device: string, packId: string, asset: string, screen: 'home' | 'lock' | 'both'): Promise<unknown>;
-    restore(device: string): Promise<{ restored?: Record<string, string> } | unknown>;
+    set(device: string, packId: string, asset: string, screen: 'home' | 'lock' | 'both', ref?: string): Promise<unknown>;
+    restore(device: string, ref?: string): Promise<{ restored?: Record<string, string> } | unknown>;
   };
 }
 
@@ -75,7 +75,7 @@ export class WallpaperHandler implements CapabilityHandler {
         return this.set(context, args[0], args[1]);
       case 'restore': {
         const device = deviceOf(args[0] && typeof args[0] === 'object' && !Array.isArray(args[0]) ? (args[0] as Record<string, unknown>)['device'] : undefined);
-        if (device) return this.phoneRestore(device);
+        if (device) return this.phoneRestore(device, characterRef(context.packId, context.characterId));
         return this.restore();
       }
       case 'current':
@@ -90,8 +90,8 @@ export class WallpaperHandler implements CapabilityHandler {
     return this.deps.phone;
   }
 
-  private async phoneRestore(device: string): Promise<boolean> {
-    const r = (await this.phoneOf().restore(device)) as { restored?: Record<string, string> } | undefined;
+  private async phoneRestore(device: string, ref?: string): Promise<boolean> {
+    const r = (await this.phoneOf().restore(device, ref)) as { restored?: Record<string, string> } | undefined;
     return Object.keys(r?.restored ?? {}).length > 0;
   }
 
@@ -104,7 +104,7 @@ export class WallpaperHandler implements CapabilityHandler {
     if (device) {
       const screen = options.screen ?? 'home';
       if (screen !== 'home' && screen !== 'lock' && screen !== 'both') throw new RpError('INVALID_ARGUMENT', 'screen must be "home", "lock" or "both"');
-      await this.phoneOf().set(device, context.packId, assetArg, screen);
+      await this.phoneOf().set(device, context.packId, assetArg, screen, characterRef(context.packId, context.characterId));
       return { asset: assetArg, device, screen };
     }
     let monitor = '';
