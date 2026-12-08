@@ -667,10 +667,7 @@ pub mod tests {
             "force_installed"
         );
         assert_eq!(parsed["ExtensionSettings"][ID]["update_url"], URL);
-        assert_eq!(
-            parsed["ExtensionSettings"][ID]["override_update_url"],
-            true
-        );
+        assert_eq!(parsed["ExtensionSettings"][ID]["override_update_url"], true);
         assert_eq!(
             parsed["3rdparty"]["extensions"][ID]["policy"]["port"],
             47821
