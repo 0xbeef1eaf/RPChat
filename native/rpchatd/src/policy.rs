@@ -154,6 +154,99 @@ pub struct DevPolicy {
     pub dev_tools: Option<bool>,
 }
 
+/// `PolicyFile.companion`: what the policy holds on the paired phones (pinned phone settings,
+/// unpairing and per-character overrides, Android device-owner hardening). The app sends it to the
+/// phones; the daemon does not act on it, but this struct denies unknown fields, so it is declared
+/// here to keep a policy that uses it loadable, and validated so a typo is refused on write rather
+/// than silently ignored on the phone.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CompanionPolicy {
+    /// Phone setting key -> pinned value; keys and ranges in [`COMPANION_SETTINGS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<serde_json::Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_unpair: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_character_overrides: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_owner: Option<CompanionDeviceOwnerPolicy>,
+}
+
+/// `PolicyFile.companion.deviceOwner`: the Android device-owner switches.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CompanionDeviceOwnerPolicy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_uninstall: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_force_stop: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_permissions: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_safe_boot: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_factory_reset: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_debugging: Option<bool>,
+}
+
+/// The phone settings `companion.settings` may pin: `(key, range)`, `None` for a boolean.
+/// Mirrors `COMPANION_POLICY_SETTINGS` in `@rp/shared` (`companion-policy.ts`).
+pub const COMPANION_SETTINGS: [(&str, Option<(f64, f64)>); 25] = [
+    ("serviceEnabled", None),
+    ("privateKeyboard", None),
+    ("desktopNotifications", None),
+    ("todoReminders", None),
+    ("calendar", None),
+    ("location", None),
+    ("drivingDetection", None),
+    ("health", None),
+    ("phoneAudio", None),
+    ("audioSpeaker", None),
+    ("audioVolumeCap", Some((0.1, 1.0))),
+    ("cameraCaptures", None),
+    ("phoneAlarms", None),
+    ("phoneFocus", None),
+    ("phoneOverlay", None),
+    ("phoneVibrate", None),
+    ("vibrateMaxMs", Some((1000.0, 3_600_000.0))),
+    ("phoneWallpaper", None),
+    ("wallpaperLockScreen", None),
+    ("phoneToys", None),
+    ("toysMaxStrength", Some((0.05, 1.0))),
+    ("toysMaxMs", Some((1000.0, 3_600_000.0))),
+    ("phoneLock", None),
+    ("lockMaxMs", Some((3_600_000.0, 90.0 * 86_400_000.0))),
+    ("memoryClearMs", Some((10_000.0, 60_000.0))),
+];
+
+fn validate_companion(c: &CompanionPolicy) -> Result<(), String> {
+    let Some(settings) = &c.settings else {
+        return Ok(());
+    };
+    for (key, value) in settings {
+        let Some((_, range)) = COMPANION_SETTINGS.iter().find(|(k, _)| k == key) else {
+            return Err(format!(
+                "companion.settings.{key} is not a phone setting a policy can pin"
+            ));
+        };
+        match range {
+            None if value.is_boolean() => {}
+            None => return Err(format!("companion.settings.{key} must be a boolean")),
+            Some((min, max)) => match value.as_f64() {
+                Some(n) if n.is_finite() && n >= *min && n <= *max => {}
+                _ => {
+                    return Err(format!(
+                        "companion.settings.{key} must be a number from {min} to {max}"
+                    ))
+                }
+            },
+        }
+    }
+    Ok(())
+}
+
 /// Effective `app` rules with defaults: quitting allowed, nobody listed.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AppRules {
@@ -524,6 +617,9 @@ pub struct PolicyFile {
     /// here — this file is world-readable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock: Option<LockPolicy>,
+    /// What the policy holds on the paired phones; the app's to send, kept here so it loads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub companion: Option<CompanionPolicy>,
 }
 
 /// Keys allowed under `settings` (documented in `docs/spec/system.md`).
@@ -797,6 +893,9 @@ impl PolicyFile {
         }
         if let Some(lock) = &self.lock {
             crate::seal::validate_lock(lock)?;
+        }
+        if let Some(companion) = &self.companion {
+            validate_companion(companion)?;
         }
         if let Some(guard) = &self.guard {
             validate_guard(guard)?;
@@ -1424,6 +1523,40 @@ mod tests {
             parse_policy("{not json"),
             Err(PolicyError::Invalid(_))
         ));
+    }
+
+    /// The `companion` block is the app's to send to the phones; the daemon must load it, keep it,
+    /// hand it back, and refuse a key or a value the phone would not understand.
+    #[test]
+    fn keeps_and_checks_the_companion_block() {
+        let v = json!({"version": 1, "companion": {
+            "settings": {"phoneToys": false, "lockMaxMs": 86_400_000, "audioVolumeCap": 0.5},
+            "allowUnpair": false,
+            "allowCharacterOverrides": false,
+            "deviceOwner": {"blockUninstall": true, "blockFactoryReset": false}
+        }});
+        let p = policy(v.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&p).unwrap()["companion"],
+            v["companion"]
+        );
+        let bad = [
+            json!({"version": 1, "companion": "on"}),
+            json!({"version": 1, "companion": {"allowUnpair": "no"}}),
+            json!({"version": 1, "companion": {"lockApp": true}}),
+            json!({"version": 1, "companion": {"settings": {"appLock": true}}}),
+            json!({"version": 1, "companion": {"settings": {"phoneToys": 1}}}),
+            json!({"version": 1, "companion": {"settings": {"lockMaxMs": 60_000}}}),
+            json!({"version": 1, "companion": {"settings": {"toysMaxStrength": true}}}),
+            json!({"version": 1, "companion": {"deviceOwner": {"blockEverything": true}}}),
+            json!({"version": 1, "companion": {"deviceOwner": {"blockUninstall": "yes"}}}),
+        ];
+        for b in bad {
+            assert!(
+                matches!(policy(b.clone()), Err(PolicyError::Invalid(_))),
+                "should reject {b}"
+            );
+        }
     }
 
     /// The `dev` block is the app's to act on; the daemon must load it, keep it and hand it back.

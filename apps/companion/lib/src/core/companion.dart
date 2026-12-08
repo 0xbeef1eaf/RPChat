@@ -13,6 +13,7 @@ import '../calendar/phone_calendar.dart';
 import '../chat/blob_cache.dart';
 import '../chat/chat_model.dart';
 import '../device/device_bridge.dart';
+import '../device/device_owner.dart';
 import '../location/geofence_platform.dart';
 import '../location/location_service.dart';
 import '../lock/lock_model.dart';
@@ -28,6 +29,7 @@ import '../protocol/connection.dart';
 import '../protocol/outbox.dart';
 import '../protocol/transport.dart';
 import '../sensors/phone_sensors.dart';
+import 'companion_policy.dart';
 import '../store/store.dart';
 import '../todo/todo_model.dart';
 import '../toys/ble.dart';
@@ -146,6 +148,7 @@ class Companion extends ChangeNotifier {
     LocationService? location,
     BleTransport? ble,
     this.speech = const PlatformSpeech(),
+    this.deviceOwner = const NoDeviceOwner(),
   })  : audio = audio ?? JustAudioPlatform(),
         toys = ToyManager(ble: ble ?? UniversalBleTransport(), docs: docs),
         chat = ChatModel(docs),
@@ -168,6 +171,22 @@ class Companion extends ChangeNotifier {
 
   /// Numbers read aloud by "clear memory".
   final Speech speech;
+
+  /// Android's device-owner powers for the policy's `deviceOwner` switches.
+  final DeviceOwner deviceOwner;
+
+  /// The desktop policy's `companion` block, as last received (see companion_policy.dart).
+  CompanionPolicy get policy => _policy;
+  CompanionPolicy _policy = CompanionPolicy.none;
+  late final CompanionPolicyStore _policyStore = CompanionPolicyStore(docs);
+  Timer? _reoffer;
+
+  /// What the device-owner side last said it engaged.
+  DeviceOwnerState get deviceOwnerState => _ownerState;
+  DeviceOwnerState _ownerState = DeviceOwnerState.unsupported;
+
+  /// Unpairing (and pairing with another desktop) is allowed by the policy.
+  bool get canUnpair => _policy.allowUnpair;
   final BlobCache blobs;
   final Notifier notifier;
   final DeviceBridge device;
@@ -250,6 +269,7 @@ class Companion extends ChangeNotifier {
       // While a toy plays, check the desktop link every few seconds: the toys stop when it drops.
       onToysPlaying: (playing) => _conn?.fastKeepAlive = playing,
       lock: lock,
+      applyPolicy: applyPolicy,
     )),
     guard: drivingGuard,
     allowCharacter: (ref, ability, _) => settings.abilityAllowedFor(ref, ability),
@@ -317,6 +337,10 @@ class Companion extends ChangeNotifier {
   Future<void> init() async {
     identity = await Identity.load(secrets);
     await settings.load();
+    // The policy holds from the first frame, before the desktop is even reached.
+    _policy = await _safe(_policyStore.load, CompanionPolicy.none);
+    await _safe(() => settings.applyPins(settings.pinsFrom(_policy.settings), lockOverrides: !_policy.allowCharacterOverrides), <String>{});
+    _ownerState = await _safe(() => deviceOwner.apply(_policy.deviceOwner ?? DeviceOwnerRules.none), DeviceOwnerState.unsupported);
     await _safe(toys.load, null);
     lock
       ..sendEvent = sendEvent
@@ -392,6 +416,7 @@ class Companion extends ChangeNotifier {
   /// Pairs with the desktop in a scanned QR code. Completes when the user said yes or no on the
   /// desktop, or the attempt failed.
   Future<PairResult> pair(String qrText) async {
+    if (paired && !canUnpair) return PairResult.failed('Pairing with another desktop is disabled by ${_policy.byLine}.');
     final QrPayload qr;
     try {
       qr = parseQrPayload(qrText.trim());
@@ -437,8 +462,11 @@ class Companion extends ChangeNotifier {
     return PairResult.ok(w.name);
   }
 
-  /// Forgets the desktop: the pairing, queued frames, cached chats and avatars.
-  Future<void> unpair({String? notice}) async {
+  /// Forgets the desktop: the pairing, queued frames, cached chats and avatars. Refused while the
+  /// policy takes unpairing away, unless the desktop itself ended the pairing ([byDesktop]): then
+  /// the policy goes with it.
+  Future<void> unpair({String? notice, bool byDesktop = false}) async {
+    if (!byDesktop && !canUnpair) throw StateError('Unpairing is disabled by ${_policy.byLine}.');
     await _stopConnection();
     await _safe(() => device.setServiceRunning(false), null);
     // Nothing the desktop set (Do Not Disturb, a wallpaper, …) outlives the pairing.
@@ -453,6 +481,8 @@ class Companion extends ChangeNotifier {
     final dir = mediaDir;
     if (dir != null) await _safe(() async => (await dir.exists()) ? dir.delete(recursive: true) : null, null);
     await docs.clear();
+    // A policy belongs to the desktop that sent it: the settings it pinned go back to the user's.
+    await _releasePolicy();
     await settings.update(); // keep the settings
     // A running lock outlives the pairing: its combination must never be lost.
     await _safe(lock.unpaired, null);
@@ -612,7 +642,7 @@ class Companion extends ChangeNotifier {
       _conn = null;
       final end = conn.end;
       if (end == ConnectionEnd.revoked || end == ConnectionEnd.unknownDevice) {
-        await unpair(notice: describeEnd(end!));
+        await unpair(notice: describeEnd(end!), byDesktop: true);
       } else if (end != null) {
         final tried = conn.lastFailures;
         _notice = [describeEnd(end), if (end == ConnectionEnd.unreachable && tried.isNotEmpty) ...tried].join('\n');
@@ -1146,6 +1176,102 @@ class Companion extends ChangeNotifier {
   /// Voice messages and photos still waiting to upload.
   int get mediaQueued => _mediaOut.length;
 
+  // ---- The desktop's policy ----
+
+  /// `policy.apply` from the desktop: store the block, pin the settings, lock or unlock the
+  /// per-character switches, engage the device-owner switches. Answers with the report the
+  /// desktop shows in Settings → Companion.
+  Future<Map<String, Object?>> applyPolicy(Map<String, Object?> args) async {
+    final next = CompanionPolicy.fromApply(args);
+    await _takePolicy(next);
+    return _report();
+  }
+
+  Future<void> _takePolicy(CompanionPolicy next) async {
+    final abilitiesBefore = calls.abilities();
+    _policy = next;
+    await _policyStore.save(next);
+    final changed = await settings.applyPins(settings.pinsFrom(next.settings), lockOverrides: !next.allowCharacterOverrides);
+    await _followSettings(changed);
+    _ownerState = await _safe(() => deviceOwner.apply(next.deviceOwner ?? DeviceOwnerRules.none), _ownerState);
+    notifyListeners();
+    // A changed ability list goes out in a fresh hello, after the answer to this call has left.
+    if (!listEquals(abilitiesBefore, calls.abilities())) {
+      _reoffer?.cancel();
+      _reoffer = Timer(const Duration(milliseconds: 500), () => unawaited(_offerAbilitiesAgain()));
+    }
+  }
+
+  /// Unpairing: everything the policy held is let go (the device owner itself stays, see [releaseDeviceOwner]).
+  Future<void> _releasePolicy() async {
+    _policy = CompanionPolicy.none;
+    final changed = await _safe(() => settings.applyPins(const {}, lockOverrides: false), <String>{});
+    await _safe(() => _followSettings(changed), null);
+    _ownerState = await _safe(() => deviceOwner.apply(DeviceOwnerRules.none), _ownerState);
+  }
+
+  /// Stops being Android's device owner. Only while the policy asks nothing of it.
+  Future<bool> releaseDeviceOwner() async {
+    if (_policy.deviceOwner != null) return false;
+    _ownerState = await _safe(deviceOwner.release, _ownerState);
+    notifyListeners();
+    return !_ownerState.owner;
+  }
+
+  /// Asks the native side again (Settings opens).
+  Future<void> refreshDeviceOwner() async {
+    _ownerState = await _safe(deviceOwner.status, _ownerState);
+    notifyListeners();
+  }
+
+  Map<String, Object?> _report() {
+    final o = _ownerState;
+    final want = _policy.deviceOwner;
+    final problems = <String>[...o.problems];
+    if (want != null && want.any && o.supported && !o.owner) {
+      problems.add('The app is not the device owner, so uninstalling, force-stopping and permissions are not locked. Provision it with: adb shell dpm set-device-owner app.rpchat.companion/.CompanionAdminReceiver');
+    }
+    if (want != null && !o.supported) problems.add('This phone has no device-owner support (iOS): only the in-app half of the policy applies.');
+    return {
+      'applied': true,
+      'deviceOwner': !o.supported ? 'unsupported' : (o.owner ? 'owner' : 'none'),
+      if (o.owner) ...{
+        'uninstallBlocked': o.uninstallBlocked,
+        'forceStopBlocked': o.forceStopBlocked,
+        'permissionsLocked': o.permissionsLocked,
+        'safeBootBlocked': o.safeBootBlocked,
+        'factoryResetBlocked': o.factoryResetBlocked,
+        'debuggingBlocked': o.debuggingBlocked,
+      },
+      if (problems.isNotEmpty) 'problems': problems,
+    };
+  }
+
+  /// What the setters do after a change, for settings the policy changed instead.
+  Future<void> _followSettings(Set<String> changed) async {
+    if (changed.isEmpty) return;
+    if (changed.contains('serviceEnabled')) await _applyService();
+    if (changed.contains('drivingDetection')) await _safe(() async => sensors?.setDrivingDetection(settings.drivingDetection, ask: false), null);
+    if (changed.contains('health')) await _checkHealth();
+    if (changed.contains('location')) {
+      if (settings.anyAllowedFor('location')) {
+        await _safe(location.restore, null);
+      } else {
+        await _safe(location.clearFences, null);
+      }
+    }
+    if (changed.contains('phoneToys') || changed.contains('toysMaxStrength') || changed.contains('toysMaxMs')) {
+      final anyToys = settings.anyAllowedFor('toys');
+      if (!anyToys || changed.contains('toysMaxStrength') || changed.contains('toysMaxMs')) await _safe(() async => calls.find<ToysAbility>()?.stopAll(), null);
+      await _safe(() => toys.setWanted(anyToys), null);
+    }
+    if (changed.contains('phoneFocus') && !settings.anyAllowedFor('focus')) await _safe(() async => calls.find<FocusAbility>()?.onSafeStop(), null);
+    if (changed.contains('phoneOverlay') && !settings.anyAllowedFor('overlay')) await _safe(() async => calls.find<OverlayAbility>()?.onSafeStop(), null);
+    if ((changed.contains('phoneVibrate') || changed.contains('vibrateMaxMs')) && !settings.anyAllowedFor('vibrate')) await _safe(() async => calls.find<VibrateAbility>()?.onSafeStop(), null);
+    if (changed.contains('phoneAudio') && !settings.anyAllowedFor('audio')) await _safe(() async => calls.find<AudioAbility>()?.onSafeStop(), null);
+    if (changed.contains('cameraCaptures') && !settings.anyAllowedFor('capture')) await _safe(() async => calls.find<CaptureAbility>()?.onSafeStop(), null);
+  }
+
   // ---- Settings ----
 
   Future<void> setServiceEnabled(bool on) async {
@@ -1161,6 +1287,7 @@ class Companion extends ChangeNotifier {
   /// Switches driving detection on (asking for activity recognition, or location when that is
   /// refused) or off.
   Future<DrivingMode> setDrivingDetection(bool on) async {
+    if (settings.isPinned('drivingDetection')) return drivingMode;
     await settings.update(drivingDetection: on);
     final mode = await sensors?.setDrivingDetection(on, ask: on) ?? DrivingMode.off;
     notifyListeners();
@@ -1179,6 +1306,7 @@ class Companion extends ChangeNotifier {
   /// Sets one ability permission for a single character, without affecting other characters.
   /// Works whether or not the lock is currently locked.
   Future<bool> setCharacterPermission(String characterRef, String ability, bool allowed) async {
+    if (settings.characterPermissionLocked(ability)) return false;
     if (ability == 'health' && allowed) {
       final h = health;
       final ok = h != null && await _safe(h.available, false) && await _safe(h.requestPermission, false);
@@ -1228,6 +1356,7 @@ class Companion extends ChangeNotifier {
   /// Switches health data on (asking Health Connect for access) or off. False when access was not
   /// granted. The desktop learns the new ability list on the next connection, which starts now.
   Future<bool> setHealth(bool on) async {
+    if (settings.isPinned('health')) return settings.health == on;
     final h = health;
     var ok = true;
     if (on) ok = h != null && await _safe(h.available, false) && await _safe(h.requestPermission, false);
@@ -1242,6 +1371,7 @@ class Companion extends ChangeNotifier {
   /// The location switch. Off removes every geofence. Either way the desktop hears at once: the
   /// connection starts over so `hello` lists the abilities again.
   Future<void> setLocationEnabled(bool on) async {
+    if (settings.isPinned('location')) return;
     final was = location.available;
     await settings.update(location: on);
     if (on) {
@@ -1299,9 +1429,9 @@ class Companion extends ChangeNotifier {
       wallpaperLockScreen: wallpaperLockScreen,
     );
     // Turning one off ends what it is doing now (the wallpaper stays until restore or Stop).
-    if (focus == false) await _safe(() async => calls.find<FocusAbility>()?.onSafeStop(), null);
-    if (overlay == false) await _safe(() async => calls.find<OverlayAbility>()?.onSafeStop(), null);
-    if (vibrate == false) await _safe(() async => calls.find<VibrateAbility>()?.onSafeStop(), null);
+    if (focus == false && !settings.phoneFocus) await _safe(() async => calls.find<FocusAbility>()?.onSafeStop(), null);
+    if (overlay == false && !settings.phoneOverlay) await _safe(() async => calls.find<OverlayAbility>()?.onSafeStop(), null);
+    if (vibrate == false && !settings.phoneVibrate) await _safe(() async => calls.find<VibrateAbility>()?.onSafeStop(), null);
     await _offerAbilitiesAgain();
   }
 
@@ -1321,6 +1451,7 @@ class Companion extends ChangeNotifier {
   /// Lets the desktop use the toys paired here (off by default). Off stops them and lets them go;
   /// on connects the remembered ones. The desktop learns the new ability list at once.
   Future<void> setPhoneToys(bool on) async {
+    if (settings.isPinned('phoneToys')) return;
     await settings.update(phoneToys: on);
     if (!on) await _safe(() async => calls.find<ToysAbility>()?.stopAll(), null);
     await _safe(() => toys.setWanted(on), null);
@@ -1347,12 +1478,14 @@ class Companion extends ChangeNotifier {
 
   /// Audio from the desktop. Switching it off stops what plays.
   Future<void> setPhoneAudio(bool on) async {
+    if (settings.isPinned('phoneAudio')) return;
     await settings.update(phoneAudio: on);
     if (!on) await _safe(() async => calls.find<AudioAbility>()?.onSafeStop(), null);
   }
 
   /// Photo requests (`capture`). Off closes a camera screen that is open for a request.
   Future<void> setCameraCaptures(bool on) async {
+    if (settings.isPinned('cameraCaptures')) return;
     await settings.update(cameraCaptures: on);
     if (!on) await _safe(() async => calls.find<CaptureAbility>()?.onSafeStop(), null);
     await _offerAbilitiesAgain();
@@ -1371,6 +1504,7 @@ class Companion extends ChangeNotifier {
   void dispose() {
     _reminders?.cancel();
     _lockTicker?.cancel();
+    _reoffer?.cancel();
     for (final s in _subs) {
       unawaited(s.cancel());
     }

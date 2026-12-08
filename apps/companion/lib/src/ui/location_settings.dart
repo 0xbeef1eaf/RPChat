@@ -27,7 +27,7 @@ class LocationSettings extends StatelessWidget {
             subtitle: const Text('Characters can ask where this phone is (rounded to about 100 m) and set geofences. '
                 'Turning it off removes every geofence.'),
             value: on,
-            onChanged: (want) => want ? _turnOn(context) : core.setLocationEnabled(false),
+            onChanged: unlessPinned(core, 'location', (want) => want ? _turnOn(context) : core.setLocationEnabled(false)),
           ),
           if (on) ...[
             ListTile(

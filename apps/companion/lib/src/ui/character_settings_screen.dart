@@ -51,7 +51,7 @@ class CharacterSettingsScreen extends StatelessWidget {
                   '$name can suggest using the lock, decide its settings, get notified when it is locked, and control it.',
                 ),
                 value: lockAllowed,
-                onChanged: (v) => core.setCharacterPermission(characterRef, 'lock', v),
+                onChanged: s.characterPermissionLocked('lock') ? null : (v) => core.setCharacterPermission(characterRef, 'lock', v),
               ),
               if (preset != null)
                 ListTile(
@@ -91,7 +91,7 @@ class CharacterSettingsScreen extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
                 child: Row(children: [
                   Expanded(child: Text('Permissions', style: Theme.of(context).textTheme.titleSmall)),
-                  if (hasOverrides)
+                  if (hasOverrides && !s.overridesLocked)
                     TextButton(
                       key: const Key('char-perms-reset'),
                       onPressed: () => core.clearCharacterPermissions(characterRef),
@@ -229,12 +229,13 @@ class _PermTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final core = CompanionScope.of(context);
     final allowed = core.settings.abilityAllowedFor(characterRef, ability);
+    final locked = core.settings.characterPermissionLocked(ability);
     return SwitchListTile(
       key: Key('char-perm-$ability'),
       title: Text(title),
-      subtitle: Text(subtitle),
+      subtitle: locked ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(subtitle), const ManagedNote()]) : Text(subtitle),
       value: allowed,
-      onChanged: (v) async {
+      onChanged: locked ? null : (v) async {
         final messenger = ScaffoldMessenger.of(context);
         final ok = await core.setCharacterPermission(characterRef, ability, v);
         if (!ok && v && context.mounted) {

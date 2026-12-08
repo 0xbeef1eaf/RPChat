@@ -11,6 +11,7 @@ import '../core/companion.dart';
 import '../toys/ble.dart';
 import '../toys/toy_manager.dart';
 import '../toys/toy_protocol.dart';
+import 'common.dart';
 
 /// The row in Settings that opens [ToysScreen].
 class ToysSettingsTile extends StatelessWidget {
@@ -147,7 +148,7 @@ class _ToysScreenState extends State<ToysScreen> {
               title: const Text('Let the desktop use these toys'),
               subtitle: const Text('Characters can buzz them, under the caps below and the desktop\'s. Never while you are driving. Stop ends everything, and so does losing the desktop.'),
               value: s.phoneToys,
-              onChanged: core.setPhoneToys,
+              onChanged: unlessPinned(core, 'phoneToys', core.setPhoneToys),
             ),
             ListTile(
               key: const Key('toys-cap-strength'),
@@ -157,7 +158,7 @@ class _ToysScreenState extends State<ToysScreen> {
                 min: 0.05,
                 max: 1,
                 divisions: 19,
-                onChanged: (v) => core.setToyCaps(maxStrength: v),
+                onChanged: unlessPinned(core, 'toysMaxStrength', (v) => core.setToyCaps(maxStrength: v)),
               ),
             ),
             ListTile(
@@ -166,7 +167,7 @@ class _ToysScreenState extends State<ToysScreen> {
               trailing: DropdownButton<int>(
                 value: toyCapChoicesMs.contains(s.toysMaxMs) ? s.toysMaxMs : 600000,
                 items: [for (final ms in toyCapChoicesMs) DropdownMenuItem(value: ms, child: Text(ms < 60000 ? '${ms ~/ 1000} s' : '${ms ~/ 60000} min'))],
-                onChanged: (ms) => core.setToyCaps(maxMs: ms),
+                onChanged: unlessPinned(core, 'toysMaxMs', (ms) => core.setToyCaps(maxMs: ms)),
               ),
             ),
             const Divider(),

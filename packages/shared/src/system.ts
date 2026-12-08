@@ -1,5 +1,6 @@
 import type { RunLimits } from './action.js';
 import type { AppSettings } from './settings.js';
+import type { CompanionPolicy } from './companion-policy.js';
 
 /**
  * Root-owned policy file (`/etc/rpchat/policy.json` on Linux). Values here override the user's
@@ -123,6 +124,12 @@ export interface PolicyFile {
    * in the root-only seal beside the policy file.
    */
   lock?: PolicyLock;
+  /**
+   * What the policy holds on the paired phones (docs/system-integration.md "Companion guard"):
+   * pinned phone settings, unpairing and per-character overrides taken away, and on Android the
+   * device-owner hardening. Sent to each phone through its `policy` ability.
+   */
+  companion?: CompanionPolicy;
 }
 
 /** `PolicyFile.dev`: whether the app honours its development switches at all. */

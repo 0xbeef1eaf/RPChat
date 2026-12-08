@@ -15,6 +15,7 @@ export * from './storage.js';
 export * from './memory.js';
 export * from './senses.js';
 export * from './companion.js';
+export * from './companion-policy.js';
 export * from './library.js';
 export * from './editor.js';
 export * from './plugin.js';

@@ -7,6 +7,21 @@ import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
 import '../core/companion.dart';
 import '../protocol/connection.dart';
 
+/// [onChanged], or null (the control greyed out) while the desktop's system policy pins [key].
+ValueChanged<T>? unlessPinned<T>(Companion core, String key, ValueChanged<T>? onChanged) => core.settings.isPinned(key) ? null : onChanged;
+
+/// The line under a control the desktop's system policy holds.
+class ManagedNote extends StatelessWidget {
+  const ManagedNote({super.key, this.text});
+  final String? text;
+
+  @override
+  Widget build(BuildContext context) {
+    final core = CompanionScope.of(context);
+    return Text(text ?? 'Set by ${core.policy.byLine}.', style: TextStyle(color: Theme.of(context).colorScheme.tertiary));
+  }
+}
+
 /// Gives every screen the [Companion].
 class CompanionScope extends InheritedWidget {
   const CompanionScope({super.key, required this.core, required super.child});
