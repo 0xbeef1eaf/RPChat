@@ -324,12 +324,15 @@ The file itself (`apps/desktop/src/main/browser/policy.ts` builds the same JSON)
 ```json
 {
   "ExtensionInstallForcelist": ["<id>;http://127.0.0.1:47821/extension/update.xml"],
+  "ExtensionSettings": { "<id>": { "installation_mode": "force_installed", "update_url": "http://127.0.0.1:47821/extension/update.xml", "override_update_url": true } },
   "ExtensionInstallSources": ["http://127.0.0.1:47821/*"],
   "LoopbackNetworkAllowedForUrls": ["*"],
   "LocalNetworkAccessAllowedForUrls": ["*"],
   "3rdparty": { "extensions": { "<id>": { "policy": { "port": 47821 } } } }
 }
 ```
+
+`ExtensionSettings` sets `override_update_url: true` alongside `ExtensionInstallForcelist`: Chromium only uses the forcelist's update URL for the initial install and otherwise checks `manifest.json`'s `update_url` on later updates, so `override_update_url` ensures both background update checks and `chrome.runtime.requestUpdateCheck()` keep polling the app's loopback update URL (even across port changes or for older installed copies that lacked a manifest `update_url`). The packed CRX also stamps `update_url` into its `manifest.json` at pack time, and when an older installed policy file for the same extension id and port is found at startup, the app quietly refreshes it through `rpchatd` (never running `pkexec`).
 
 `LoopbackNetworkAllowedForUrls` allows Chromium's Loopback Network permission (`settings/content/loopbackNetwork`) so pages can load pack assets from `127.0.0.1` without local-network prompts; `LocalNetworkAccessAllowedForUrls` is included alongside it as the broader fallback for older Chromium builds before the permission split.
 

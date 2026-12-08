@@ -479,9 +479,14 @@ pub fn file_name(user: &PolicyUser) -> String {
 /// The policy document, exactly as `browser_policy_json` in `install.sh` writes it (no trailing
 /// newline: the installer's `printf '%s' "$content"` drops it), so either writer sees the
 /// other's file as up to date.
+///
+/// `ExtensionSettings` sets `override_update_url: true` alongside `ExtensionInstallForcelist`:
+/// Chromium only uses the forcelist's update URL for the initial install and falls back to the
+/// extension's `manifest.json` `update_url` for subsequent updates unless `override_update_url` is
+/// enabled.
 pub fn policy_json(extension_id: &str, update_url: &str, port: u32) -> String {
     format!(
-        "{{\n  \"ExtensionInstallForcelist\": [\"{extension_id};{update_url}\"],\n  \"ExtensionInstallSources\": [\"http://127.0.0.1:{port}/*\"],\n  \"LoopbackNetworkAllowedForUrls\": [\"*\"],\n  \"LocalNetworkAccessAllowedForUrls\": [\"*\"],\n  \"3rdparty\": {{ \"extensions\": {{ \"{extension_id}\": {{ \"policy\": {{ \"port\": {port} }} }} }} }}\n}}"
+        "{{\n  \"ExtensionInstallForcelist\": [\"{extension_id};{update_url}\"],\n  \"ExtensionSettings\": {{ \"{extension_id}\": {{ \"installation_mode\": \"force_installed\", \"update_url\": \"{update_url}\", \"override_update_url\": true }} }},\n  \"ExtensionInstallSources\": [\"http://127.0.0.1:{port}/*\"],\n  \"LoopbackNetworkAllowedForUrls\": [\"*\"],\n  \"LocalNetworkAccessAllowedForUrls\": [\"*\"],\n  \"3rdparty\": {{ \"extensions\": {{ \"{extension_id}\": {{ \"policy\": {{ \"port\": {port} }} }} }} }}\n}}"
     )
 }
 
@@ -562,13 +567,20 @@ fn installed_extension_id(path: &Path) -> Option<Option<String>> {
     let id = read_small(path)
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         .and_then(|v| {
-            v.get("ExtensionInstallForcelist")?
-                .as_array()?
-                .first()?
-                .as_str()?
-                .split(';')
-                .next()
+            v.get("ExtensionInstallForcelist")
+                .and_then(|a| a.as_array())
+                .and_then(|a| a.first())
+                .and_then(|s| s.as_str())
+                .and_then(|s| s.split(';').next())
                 .map(str::to_string)
+                .or_else(|| {
+                    let map = v.get("ExtensionSettings")?.as_object()?;
+                    if map.len() == 1 {
+                        map.keys().next().cloned()
+                    } else {
+                        None
+                    }
+                })
         });
     Some(id)
 }
@@ -646,10 +658,19 @@ pub mod tests {
         assert_eq!(
             policy_json(ID, URL, 47821),
             format!(
-                "{{\n  \"ExtensionInstallForcelist\": [\"{ID};{URL}\"],\n  \"ExtensionInstallSources\": [\"http://127.0.0.1:47821/*\"],\n  \"LoopbackNetworkAllowedForUrls\": [\"*\"],\n  \"LocalNetworkAccessAllowedForUrls\": [\"*\"],\n  \"3rdparty\": {{ \"extensions\": {{ \"{ID}\": {{ \"policy\": {{ \"port\": 47821 }} }} }} }}\n}}"
+                "{{\n  \"ExtensionInstallForcelist\": [\"{ID};{URL}\"],\n  \"ExtensionSettings\": {{ \"{ID}\": {{ \"installation_mode\": \"force_installed\", \"update_url\": \"{URL}\", \"override_update_url\": true }} }},\n  \"ExtensionInstallSources\": [\"http://127.0.0.1:47821/*\"],\n  \"LoopbackNetworkAllowedForUrls\": [\"*\"],\n  \"LocalNetworkAccessAllowedForUrls\": [\"*\"],\n  \"3rdparty\": {{ \"extensions\": {{ \"{ID}\": {{ \"policy\": {{ \"port\": 47821 }} }} }} }}\n}}"
             )
         );
         let parsed: serde_json::Value = serde_json::from_str(&policy_json(ID, URL, 47821)).unwrap();
+        assert_eq!(
+            parsed["ExtensionSettings"][ID]["installation_mode"],
+            "force_installed"
+        );
+        assert_eq!(parsed["ExtensionSettings"][ID]["update_url"], URL);
+        assert_eq!(
+            parsed["ExtensionSettings"][ID]["override_update_url"],
+            true
+        );
         assert_eq!(
             parsed["3rdparty"]["extensions"][ID]["policy"]["port"],
             47821

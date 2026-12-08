@@ -1,15 +1,18 @@
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import type * as http from 'node:http';
 import * as path from 'node:path';
 import * as url from 'node:url';
+import { unzipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import { RpError } from '@rp/shared';
 import type { BrowserBridgeEvent, BrowserBridgeStatus } from '@rp/shared';
 import { BrowserBridge, CLOSE_CODES, NOT_CONNECTED_MESSAGE, compareVersions, extensionIdFromOrigin, rpChatFor } from './bridge.js';
 import type { BridgeSocket, BrowserBridgeDeps } from './bridge.js';
+import { parseCrxHeader } from './crx.js';
 import { ExtensionService, START_PAGE_HTML } from './extension.js';
-import { BROWSER_POLICY_DIRS, LEGACY_BROWSER_POLICY_FILENAME, browserPolicy, browserPolicyFilename, browserPolicyText, startUrlFor, updateXml } from './policy.js';
+import { BROWSER_POLICY_DIRS, LEGACY_BROWSER_POLICY_FILENAME, browserPolicy, browserPolicyFilename, browserPolicyText, classifyInstalledBrowserPolicy, startUrlFor, updateXml } from './policy.js';
 
 const ID_A = 'abcdefghijklmnopabcdefghijklmnop';
 const ID_B = 'ppppppppppppppppaaaaaaaaaaaaaaaa';
@@ -272,12 +275,27 @@ describe('policy', () => {
     const policy = browserPolicy(ID_A, 47821);
     expect(policy).toEqual({
       ExtensionInstallForcelist: [`${ID_A};http://127.0.0.1:47821/extension/update.xml`],
+      ExtensionSettings: {
+        [ID_A]: {
+          installation_mode: 'force_installed',
+          update_url: 'http://127.0.0.1:47821/extension/update.xml',
+          override_update_url: true,
+        },
+      },
       ExtensionInstallSources: ['http://127.0.0.1:47821/*'],
       LoopbackNetworkAllowedForUrls: ['*'],
       LocalNetworkAccessAllowedForUrls: ['*'],
       '3rdparty': { extensions: { [ID_A]: { policy: { port: 47821 } } } },
     });
     expect(JSON.parse(browserPolicyText(ID_A, 5000, 'http://127.0.0.1:5000/extension/update.xml'))).toEqual(browserPolicy(ID_A, 5000));
+    // classifyInstalledBrowserPolicy distinguishes current, legacy/outdated and unrelated files.
+    expect(classifyInstalledBrowserPolicy(policy, ID_A, 47821)).toBe('current');
+    const legacy = { ...policy } as Record<string, unknown>;
+    delete legacy['ExtensionSettings'];
+    expect(classifyInstalledBrowserPolicy(legacy, ID_A, 47821)).toBe('outdated');
+    expect(classifyInstalledBrowserPolicy(legacy, ID_B, 47821)).toBe('other');
+    expect(classifyInstalledBrowserPolicy(legacy, ID_A, 5000)).toBe('other');
+    expect(classifyInstalledBrowserPolicy({}, ID_A, 47821)).toBe('other');
     // The home page is a character's to set (sdk.browser.setHomePage), so the policy never carries one.
     expect(browserPolicy(ID_A, 5000)).not.toHaveProperty('HomepageLocation');
     expect(browserPolicy(ID_A, 5000)).not.toHaveProperty('HomepageIsNewTabPage');
@@ -336,5 +354,37 @@ describe('the start page', () => {
     expect(head[0]![1]['Content-Type']).toBe('text/html; charset=utf-8');
     expect(body).toBe(START_PAGE_HTML);
     expect(body).toContain('rpchat opened your browser');
+  });
+
+  it('stamps update_url into the packed CRX manifest and repacks when the port changes', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-ext-svc-'));
+    try {
+      const extDir = path.join(tmp, 'extension');
+      fs.mkdirSync(extDir, { recursive: true });
+      fs.writeFileSync(path.join(extDir, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'test', version: '0.4.0' }));
+      fs.writeFileSync(path.join(extDir, 'background.js'), 'console.log(1);');
+      let port = 47821;
+      const keyFile = path.join(tmp, 'extension-key.pem');
+      const service = new ExtensionService({ resourcesDirs: [tmp], keyFile, port: () => port, logger });
+      expect(service.hasKey()).toBe(false);
+      const first = await service.crx();
+      expect(service.hasKey()).toBe(true);
+      const unzipManifest = (crx: Buffer): Record<string, unknown> => {
+        const header = parseCrxHeader(crx);
+        const files = unzipSync(crx.subarray(header.zipOffset));
+        return JSON.parse(new TextDecoder().decode(files['manifest.json']!)) as Record<string, unknown>;
+      };
+      expect(unzipManifest(first.crx)['update_url']).toBe('http://127.0.0.1:47821/extension/update.xml');
+      // Same version + port hits the cache; the unpacked manifest on disk stays untouched.
+      expect(await service.crx()).toBe(first);
+      expect(JSON.parse(fs.readFileSync(path.join(extDir, 'manifest.json'), 'utf8'))).not.toHaveProperty('update_url');
+      // Changing the port repacks with the new update_url.
+      port = 50000;
+      const second = await service.crx();
+      expect(second).not.toBe(first);
+      expect(unzipManifest(second.crx)['update_url']).toBe('http://127.0.0.1:50000/extension/update.xml');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

@@ -233,6 +233,7 @@ check "another user's policy is left alone" test -f "$BP/rpchat-nobody.json"
 check "root owns it" test "$(stat -c %U "$POLICY_FILE")" = root
 check "no access for anyone else" test "$(stat -c %a "$POLICY_FILE" | sed 's/.*\(.\)$/\1/')" = 0
 check "it force-installs the extension from the app" grep -q "$EXT_ID;$EXT_URL" "$POLICY_FILE"
+check "it overrides the update URL so Chromium keeps updating the extension" grep -q "\"$EXT_ID\": { \"installation_mode\": \"force_installed\", \"update_url\": \"$EXT_URL\", \"override_update_url\": true }" "$POLICY_FILE"
 check "it allows loopback network access" grep -q '"LoopbackNetworkAllowedForUrls": \["\*"\]' "$POLICY_FILE"
 check "it allows local network access fallback" grep -q '"LocalNetworkAccessAllowedForUrls": \["\*"\]' "$POLICY_FILE"
 check "it carries no home page (a character's to set)" bash -c "! grep -q Homepage '$POLICY_FILE'"
