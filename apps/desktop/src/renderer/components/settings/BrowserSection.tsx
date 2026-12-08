@@ -129,7 +129,13 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
       const r = await api().browser.updateExtension();
       if (r.status === 'current') toast('success', `The extension is up to date (${r.from ?? r.to ?? 'current'})`);
       else if (r.status === 'update_available') toast('success', `Updating the extension${r.to ? ` to ${r.to}` : ''}; it reconnects in a few seconds`);
-      else if (r.status === 'no_update') toast('info', 'The browser found no newer version yet. If rpchat was just updated, try again in a minute.');
+      else if (r.status === 'no_update')
+        toast(
+          'info',
+          r.from && r.to && r.from !== r.to
+            ? 'The browser found no newer version yet. Re-install the browser policy below if it was installed by an older version, then try again.'
+            : 'The browser found no newer version yet. If rpchat was just updated, try again in a minute.',
+        );
       else if (r.status === 'throttled') toast('info', 'The browser checked for updates very recently; it will try again on its own shortly.');
       else toast('error', r.message ?? `The extension could not be updated (${r.status})`);
       await load();
@@ -497,11 +503,11 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
           <div className="grow">
             <h3 style={{ margin: 0 }}>Install browser policy</h3>
             <p className="muted small" style={{ margin: '4px 0 0' }}>
-              Writes a managed policy for Chromium, Chrome and every other Chromium-based browser found on this machine that force-installs the bundled
-              extension from this app, pins the port and allows loopback network access. With the system integration installed, rpchatd writes it
-              without a password prompt; otherwise (or for a directory the daemon may not touch) the installer asks for your password (pkexec).
-              The file is for your user account alone — owned by root, so nothing here can edit it, and readable only by you, so other users of
-              this computer keep their own.
+              Writes a managed policy for Chromium, Chrome and every other Chromium-based browser found on this machine that force-installs and keeps
+              the bundled extension updated from this app, pins the port and allows loopback network access. With the system integration installed,
+              rpchatd writes it without a password prompt; otherwise (or for a directory the daemon may not touch) the installer asks for your password
+              (pkexec). The file is for your user account alone — owned by root, so nothing here can edit it, and readable only by you, so other users
+              of this computer keep their own.
             </p>
           </div>
           <button
@@ -620,8 +626,9 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
               ) : null}
             </li>
             <li>
-              it force-installs extension <code>{status.installedExtensionId}</code> from <code>{status.updateUrl}</code> (this app, on this computer only),
-              tells it to use port {status.requestedPort} and allows loopback/local network access so pages can load local assets without prompts
+              it force-installs extension <code>{status.installedExtensionId}</code> from <code>{status.updateUrl}</code> (this app, on this computer
+              only), keeps it updated from that URL, tells it to use port {status.requestedPort} and allows loopback/local network access so pages can
+              load local assets without prompts
             </li>
             <li>
               the file stays owned by root and only your account may read it, so no character and no program of yours can change the policy, and another

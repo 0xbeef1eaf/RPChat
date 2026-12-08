@@ -1061,4 +1061,88 @@ describe('SystemIntegration', () => {
     expect(quiet.output).toContain('[ok]   browser policy removed');
     fs.rmSync(tmp, { recursive: true, force: true });
   });
+
+  it('refreshInstalledBrowserPolicy quietly updates only an outdated installed policy for the same extension and port', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-browser-refresh-'));
+    const root = path.join(tmp, 'root');
+    const chromiumDir = path.join(root, 'etc', 'chromium', 'policies', 'managed');
+    fs.mkdirSync(chromiumDir, { recursive: true });
+    const commands: string[][] = [];
+    const daemonCalls: unknown[] = [];
+    let daemonUp = true;
+    const daemon = {
+      isAvailable: async () => daemonUp,
+      browserPolicyInstall: async (input: unknown) => {
+        daemonCalls.push(input);
+        return { file: 'rpchat-alice.json', entries: [{ path: '/etc/chromium/policies/managed/rpchat-alice.json', action: 'written' as const }], complete: true };
+      },
+    } as unknown as DaemonClient;
+    const integration = new SystemIntegration({
+      platform: 'linux',
+      daemon,
+      policy: new PolicyWatcher(path.join(tmp, 'policy.json'), undefined, sandboxedSources(tmp)),
+      resourcesDirs: [],
+      homeDir: path.join(tmp, 'home'),
+      appBin: '/usr/bin/rpchat',
+      userName: 'alice',
+      uid: 1000,
+      browserPolicyRoot: root,
+      run: async (file, args) => {
+        commands.push([file, ...args]);
+        return { code: 0, stdout: '', stderr: '' };
+      },
+      logger: { info: () => undefined, warn: () => undefined, debug: () => undefined },
+    });
+    const id = 'abcdefghijklmnopabcdefghijklmnop';
+    const otherId = 'ponmlkjihgfedcbaponmlkjihgfedcba';
+    const updateUrl = 'http://127.0.0.1:47821/extension/update.xml';
+    const input = { extensionId: id, updateUrl, port: 47821 };
+    const policyFile = path.join(chromiumDir, 'rpchat-alice.json');
+
+    // No policy file on disk: nothing is installed or asked of the daemon.
+    expect(await integration.refreshInstalledBrowserPolicy(input)).toBe('skipped');
+    expect(daemonCalls).toEqual([]);
+
+    // A policy for another extension id (e.g. dev vs installed profile): untouched.
+    fs.writeFileSync(policyFile, JSON.stringify({
+      ExtensionInstallForcelist: [`${otherId};${updateUrl}`],
+      ExtensionInstallSources: ['http://127.0.0.1:47821/*'],
+      LoopbackNetworkAllowedForUrls: ['*'],
+      LocalNetworkAccessAllowedForUrls: ['*'],
+      '3rdparty': { extensions: { [otherId]: { policy: { port: 47821 } } } },
+    }));
+    expect(await integration.refreshInstalledBrowserPolicy(input)).toBe('skipped');
+    expect(daemonCalls).toEqual([]);
+
+    // Legacy policy for this extension id and port (missing ExtensionSettings): refreshed via rpchatd, never pkexec.
+    fs.writeFileSync(policyFile, JSON.stringify({
+      ExtensionInstallForcelist: [`${id};${updateUrl}`],
+      ExtensionInstallSources: ['http://127.0.0.1:47821/*'],
+      LoopbackNetworkAllowedForUrls: ['*'],
+      LocalNetworkAccessAllowedForUrls: ['*'],
+      '3rdparty': { extensions: { [id]: { policy: { port: 47821 } } } },
+    }));
+    daemonUp = false;
+    expect(await integration.refreshInstalledBrowserPolicy(input)).toBe('unavailable');
+    expect(commands).toEqual([]);
+    expect(daemonCalls).toEqual([]);
+
+    daemonUp = true;
+    expect(await integration.refreshInstalledBrowserPolicy(input)).toBe('updated');
+    expect(commands).toEqual([]);
+    expect(daemonCalls).toEqual([{ ...input, extraPolicyDirs: [] }]);
+
+    // Once up to date (with ExtensionSettings.override_update_url): no daemon call.
+    fs.writeFileSync(policyFile, JSON.stringify({
+      ExtensionInstallForcelist: [`${id};${updateUrl}`],
+      ExtensionSettings: { [id]: { installation_mode: 'force_installed', update_url: updateUrl, override_update_url: true } },
+      ExtensionInstallSources: ['http://127.0.0.1:47821/*'],
+      LoopbackNetworkAllowedForUrls: ['*'],
+      LocalNetworkAccessAllowedForUrls: ['*'],
+      '3rdparty': { extensions: { [id]: { policy: { port: 47821 } } } },
+    }));
+    expect(await integration.refreshInstalledBrowserPolicy(input)).toBe('current');
+    expect(daemonCalls).toHaveLength(1);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
 });

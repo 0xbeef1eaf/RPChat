@@ -107,13 +107,22 @@ export interface BrowserBridgeEvent {
 
 /**
  * Chromium policy JSON the installer writes into every managed-policy directory (`policy.ts`), as
- * one file per user. It force-installs the extension, pins the port, and allows loopback/local
- * network access so pages and the extension can reach the app's loopback server without LNA
- * prompts — and nothing else: the home page is a character's to set (`sdk.browser.setHomePage`),
- * not the policy's.
+ * one file per user. It force-installs the extension, pins its update URL for subsequent updates
+ * (`ExtensionSettings` with `override_update_url: true`, since `ExtensionInstallForcelist` only
+ * supplies the URL for the initial install), pins the port, and allows loopback/local network
+ * access so pages and the extension can reach the app's loopback server without LNA prompts — and
+ * nothing else: the home page is a character's to set (`sdk.browser.setHomePage`), not the policy's.
  */
 export interface BrowserPolicyJson {
   ExtensionInstallForcelist: string[];
+  ExtensionSettings: Record<
+    string,
+    {
+      installation_mode: 'force_installed';
+      update_url: string;
+      override_update_url: boolean;
+    }
+  >;
   ExtensionInstallSources: string[];
   LoopbackNetworkAllowedForUrls: string[];
   LocalNetworkAccessAllowedForUrls: string[];

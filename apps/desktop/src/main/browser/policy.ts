@@ -4,6 +4,7 @@
  * extensions, so the policy is meant for Linux Chrome and every Chromium-based build — see
  * docs/browser-extension.md.
  */
+import { isDeepStrictEqual } from 'node:util';
 import type { BrowserPolicyJson } from '@rp/shared';
 
 /**
@@ -56,10 +57,14 @@ export function startUrlFor(port: number): string {
 }
 
 /**
- * The policy document: force-install from the loopback update URL, allow loopback/local network
- * access (`LoopbackNetworkAllowedForUrls` for newer Chromium's split Loopback Network permission
- * and `LocalNetworkAccessAllowedForUrls` as the fallback on older builds, so pages and the
- * extension can load loopback assets without LNA prompts), and hand the extension its port.
+ * The policy document: force-install from the loopback update URL, keep it updated from that same
+ * URL (`ExtensionSettings` with `override_update_url: true` — Chromium only uses the URL in
+ * `ExtensionInstallForcelist` for the initial install and otherwise looks in `manifest.json` for
+ * updates, so without `override_update_url` background checks and `requestUpdateCheck()` never
+ * reach the app when the manifest has no `update_url` or the port moved), allow loopback/local
+ * network access (`LoopbackNetworkAllowedForUrls` for newer Chromium's split Loopback Network
+ * permission and `LocalNetworkAccessAllowedForUrls` as the fallback on older builds, so pages and
+ * the extension can load loopback assets without LNA prompts), and hand the extension its port.
  * The `3rdparty` block reaches the extension's `chrome.storage.managed` verbatim (Chromium passes
  * the JSON through, checked against the extension's `schema.json`); the nested `policy` object is
  * the layout Chrome documents for the Windows registry / macOS plist, and the extension accepts
@@ -70,6 +75,13 @@ export function startUrlFor(port: number): string {
 export function browserPolicy(extensionId: string, port: number, updateUrl: string = updateUrlFor(port)): BrowserPolicyJson {
   return {
     ExtensionInstallForcelist: [`${extensionId};${updateUrl}`],
+    ExtensionSettings: {
+      [extensionId]: {
+        installation_mode: 'force_installed',
+        update_url: updateUrl,
+        override_update_url: true,
+      },
+    },
     ExtensionInstallSources: [`http://127.0.0.1:${port}/*`],
     LoopbackNetworkAllowedForUrls: ['*'],
     LocalNetworkAccessAllowedForUrls: ['*'],
@@ -79,6 +91,33 @@ export function browserPolicy(extensionId: string, port: number, updateUrl: stri
 
 export function browserPolicyText(extensionId: string, port: number, updateUrl?: string): string {
   return `${JSON.stringify(browserPolicy(extensionId, port, updateUrl), null, 2)}\n`;
+}
+
+/**
+ * Pure: inspect a parsed policy JSON already on disk to see whether it belongs to this extension
+ * id and port (`current` or `outdated`), or is unrelated (`other`, e.g. another profile or a
+ * different port). Used so startup only refreshes an existing policy for this exact setup.
+ */
+export function classifyInstalledBrowserPolicy(
+  raw: unknown,
+  extensionId: string,
+  port: number,
+  updateUrl: string = updateUrlFor(port),
+): 'current' | 'outdated' | 'other' {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 'other';
+  const doc = raw as Record<string, unknown>;
+  const forcelist = doc['ExtensionInstallForcelist'];
+  const firstForcelist = Array.isArray(forcelist) && typeof forcelist[0] === 'string' ? forcelist[0] : undefined;
+  const forcelistId = firstForcelist?.split(';')[0];
+  const settings = doc['ExtensionSettings'];
+  const settingsKeys = settings && typeof settings === 'object' && !Array.isArray(settings) ? Object.keys(settings) : [];
+  const installedId = forcelistId ?? (settingsKeys.length === 1 ? settingsKeys[0] : undefined);
+  if (installedId !== extensionId) return 'other';
+  const thirdParty = doc['3rdparty'] as { extensions?: Record<string, { policy?: { port?: unknown }; port?: unknown }> } | undefined;
+  const extPolicy = thirdParty?.extensions?.[extensionId];
+  const installedPort = extPolicy?.policy?.port ?? extPolicy?.port;
+  if (installedPort !== port) return 'other';
+  return isDeepStrictEqual(doc, browserPolicy(extensionId, port, updateUrl)) ? 'current' : 'outdated';
 }
 
 /** Omaha v2 update manifest Chromium polls for force-installed extensions. */
