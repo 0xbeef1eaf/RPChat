@@ -20,6 +20,15 @@ String lockDuration(int ms) {
   return '${sec}s';
 }
 
+/// Formats an unlock timestamp in local time, e.g. "Dec 10, 18:00".
+String lockDateTime(int epochMs) {
+  final d = DateTime.fromMillisecondsSinceEpoch(epochMs).toLocal();
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  final hh = d.hour.toString().padLeft(2, '0');
+  final mm = d.minute.toString().padLeft(2, '0');
+  return '${months[d.month - 1]} ${d.day}, $hh:$mm';
+}
+
 const _lengths = <int>[
   30 * 60000, 3600000, 2 * 3600000, 4 * 3600000, 8 * 3600000, 12 * 3600000, //
   86400000, 2 * 86400000, 3 * 86400000, 7 * 86400000, 14 * 86400000, 30 * 86400000,
@@ -395,7 +404,9 @@ class _ProposalCard extends StatelessWidget {
     final t = proposal.terms;
     final hard = core.settings.lockMaxMs;
     final String length;
-    if (t.minMs != null && t.maxMs != null && t.maxMs! > t.minMs!) {
+    if (t.unlockAt != null) {
+      length = t.hidden ? 'a time kept hidden' : 'until ${lockDateTime(t.unlockAt!)}';
+    } else if (t.minMs != null && t.maxMs != null && t.maxMs! > t.minMs!) {
       final lo = lockDuration(t.minMs!.clamp(LockLimits.minSessionMs, hard));
       final hi = lockDuration(t.maxMs!.clamp(LockLimits.minSessionMs, hard));
       length = 'between $lo and $hi${t.hidden ? ' (timer hidden)' : ''}';
@@ -489,8 +500,11 @@ class _StartCard extends StatefulWidget {
 class _StartCardState extends State<_StartCard> {
   String? _keyholder;
   String? _appliedPresetFor;
+  LockPreset? _appliedPreset;
   int _min = 3600000;
   int _max = 3600000;
+  int? _presetInitialMs;
+  int? _presetUnlockAt;
   bool _hidden = false;
   bool _requireKeyholder = false;
   bool _initialized = false;
@@ -500,6 +514,8 @@ class _StartCardState extends State<_StartCard> {
     final hi = max(lo, preset.maxMs.clamp(LockLimits.minSessionMs, hard));
     _min = lo;
     _max = hi;
+    _presetInitialMs = preset.initialMs?.clamp(LockLimits.minSessionMs, hard);
+    _presetUnlockAt = preset.unlockAt;
     _hidden = preset.hidden;
     _requireKeyholder = preset.requireKeyholder;
   }
@@ -517,9 +533,15 @@ class _StartCardState extends State<_StartCard> {
     }
     if (_keyholder != null && !characters.any((c) => c.ref == _keyholder)) _keyholder = null;
     final preset = _keyholder == null ? null : core.lock.characterSettings[_keyholder!];
-    if (_keyholder != _appliedPresetFor) {
+    if (_keyholder != _appliedPresetFor || preset != _appliedPreset) {
       _appliedPresetFor = _keyholder;
-      if (preset != null) _applyPreset(preset, hard);
+      _appliedPreset = preset;
+      if (preset != null) {
+        _applyPreset(preset, hard);
+      } else {
+        _presetInitialMs = null;
+        _presetUnlockAt = null;
+      }
     }
     final lengthSet = <int>{
       for (final l in _lengths)
@@ -534,8 +556,13 @@ class _StartCardState extends State<_StartCard> {
           key: key,
           value: value,
           items: [for (final l in lengths) if (l >= from) DropdownMenuItem(value: l, child: Text(lockDuration(l)))],
-          onChanged: (v) => setState(() => set(v ?? value)),
+          onChanged: (v) => setState(() {
+            _presetInitialMs = null;
+            _presetUnlockAt = null;
+            set(v ?? value);
+          }),
         );
+    final hasPresetUnlock = _presetUnlockAt != null && _presetUnlockAt! > core.lock.now();
     return Card(
       key: const Key('lock-start'),
       child: Padding(
@@ -549,6 +576,28 @@ class _StartCardState extends State<_StartCard> {
                 'Using ${_keyholderName(core, _keyholder)}\'s lock settings (your hard limit still applies).',
                 key: const Key('lock-preset-banner'),
                 style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+          if (hasPresetUnlock && _keyholder != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                _hidden
+                    ? 'Unlock time: hidden (chosen by ${_keyholderName(core, _keyholder)})'
+                    : 'Unlocks at: ${lockDateTime(_presetUnlockAt!)} (calculated when started)',
+                key: const Key('lock-preset-unlock-at'),
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+            )
+          else if (_presetInitialMs != null && _keyholder != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                _hidden
+                    ? 'Initial time: hidden (chosen by ${_keyholderName(core, _keyholder)})'
+                    : 'Initial time: ${lockDuration(_presetInitialMs!)}',
+                key: const Key('lock-preset-initial'),
+                style: Theme.of(context).textTheme.bodyMedium,
               ),
             ),
           const SizedBox(height: 8),
@@ -567,6 +616,7 @@ class _StartCardState extends State<_StartCard> {
                 onChanged: (v) => setState(() {
                   _keyholder = v;
                   _appliedPresetFor = null;
+                  _appliedPreset = null;
                 }),
               ),
             ),
@@ -604,12 +654,21 @@ class _StartCardState extends State<_StartCard> {
             icon: const Icon(Icons.casino_outlined),
             label: const Text('Make up a combination'),
             onPressed: () {
-              final length = _min == _max ? _min : _min + (Random.secure().nextDouble() * (_max - _min)).round();
+              final int length;
+              final int? unlockAt = hasPresetUnlock ? _presetUnlockAt : null;
+              if (unlockAt != null) {
+                length = max(LockLimits.minSessionMs, unlockAt - core.lock.now());
+              } else if (_presetInitialMs != null) {
+                length = _presetInitialMs!;
+              } else {
+                length = _min == _max ? _min : _min + (Random.secure().nextDouble() * (_max - _min)).round();
+              }
               core.lock.begin(LockTerms(
                 keyholder: _keyholder,
                 durationMs: length,
-                minMs: _min == _max ? null : _min,
-                maxMs: _min == _max ? null : _max,
+                unlockAt: unlockAt,
+                minMs: unlockAt == null && _presetInitialMs == null && _min != _max ? _min : null,
+                maxMs: unlockAt == null && _presetInitialMs == null && _min != _max ? _max : null,
                 hidden: _hidden,
                 requireKeyholder: _requireKeyholder && _keyholder != null,
               ));

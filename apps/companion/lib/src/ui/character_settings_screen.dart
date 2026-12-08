@@ -181,12 +181,17 @@ class CharacterSettingsScreen extends StatelessWidget {
 }
 
 String _presetSummary(LockPreset p) {
-  final duration = p.minMs == p.maxMs ? lockDuration(p.minMs) : '${lockDuration(p.minMs)} – ${lockDuration(p.maxMs)}';
-  final parts = <String>[
-    duration,
-    p.hidden ? 'Timer hidden' : 'Timer visible',
-    if (p.requireKeyholder) 'Wait for keyholder',
-  ];
+  final parts = <String>[];
+  if (p.unlockAt != null) {
+    parts.add(p.hidden ? 'Unlock time hidden' : 'Unlocks ${lockDateTime(p.unlockAt!)}');
+  } else if (p.initialMs != null) {
+    parts.add(p.hidden ? 'Initial time hidden' : 'Initial: ${lockDuration(p.initialMs!)}');
+    if (p.minMs != p.maxMs) parts.add('Range: ${lockDuration(p.minMs)} – ${lockDuration(p.maxMs)}');
+  } else {
+    parts.add(p.minMs == p.maxMs ? lockDuration(p.minMs) : '${lockDuration(p.minMs)} – ${lockDuration(p.maxMs)}');
+  }
+  parts.add(p.hidden ? 'Timer hidden' : 'Timer visible');
+  if (p.requireKeyholder) parts.add('Wait for keyholder');
   return parts.join(' · ');
 }
 

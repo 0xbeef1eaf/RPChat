@@ -87,23 +87,33 @@ class LockTask {
       LockTask(todoId: j['todoId'] as String, penaltyMs: j['penaltyMs'] as int? ?? 0, rewardMs: j['rewardMs'] as int? ?? 0);
 }
 
-/// Settings a character chose for the lock (`sdk.lock.setSettings`): min/max duration,
-/// whether the timer is hidden from the wearer, and whether they must wait for a keyholder.
+/// Settings a character chose for the lock (`sdk.lock.setSettings` / `sdk.lock.setInitialTime`):
+/// optional initial duration or target unlock date & time, min/max duration, whether the timer is
+/// hidden from the wearer, and whether they must wait for a keyholder.
 @immutable
 class LockPreset {
   const LockPreset({
+    this.initialMs,
+    this.unlockAt,
     required this.minMs,
     required this.maxMs,
     this.hidden = false,
     this.requireKeyholder = false,
   });
 
+  /// Explicit initial duration in ms, if set (mutually exclusive with [unlockAt]).
+  final int? initialMs;
+
+  /// Specific unlock date & time in epoch ms: when the lock starts, duration is `unlockAt - startedAt`.
+  final int? unlockAt;
   final int minMs;
   final int maxMs;
   final bool hidden;
   final bool requireKeyholder;
 
   Map<String, Object?> toJson() => {
+        if (initialMs != null) 'initialMs': initialMs,
+        if (unlockAt != null) 'unlockAt': unlockAt,
         'minMs': minMs,
         'maxMs': maxMs,
         'hidden': hidden,
@@ -117,7 +127,11 @@ class LockPreset {
     if (lo is! int || hi is! int) return null;
     final clampedLo = lo.clamp(LockLimits.minSessionMs, LockLimits.maxStepMs);
     final clampedHi = max(clampedLo, hi.clamp(LockLimits.minSessionMs, LockLimits.maxStepMs));
+    final rawInitial = j['initialMs'];
+    final rawUnlockAt = j['unlockAt'];
     return LockPreset(
+      initialMs: rawInitial is int ? rawInitial.clamp(LockLimits.minSessionMs, LockLimits.maxStepMs) : null,
+      unlockAt: rawUnlockAt is int ? rawUnlockAt : null,
       minMs: clampedLo,
       maxMs: clampedHi,
       hidden: j['hidden'] == true,
@@ -125,12 +139,30 @@ class LockPreset {
     );
   }
 
-  /// Picks a session duration in [minMs, maxMs] (random when they differ).
-  int pickDurationMs([Random? random]) {
+  /// Picks a session duration given [startAt] (epoch ms): [unlockAt] - startAt, else [initialMs],
+  /// else random in [minMs, maxMs].
+  int pickDurationMs({int? startAt, Random? random}) {
+    if (unlockAt != null && startAt != null) {
+      return (unlockAt! - startAt).clamp(LockLimits.minSessionMs, LockLimits.maxStepMs);
+    }
+    if (initialMs != null) return initialMs!;
     if (maxMs <= minMs) return minMs;
     final r = random ?? Random.secure();
     return minMs + (r.nextDouble() * (maxMs - minMs)).round();
   }
+
+  @override
+  bool operator ==(Object other) =>
+      other is LockPreset &&
+      other.initialMs == initialMs &&
+      other.unlockAt == unlockAt &&
+      other.minMs == minMs &&
+      other.maxMs == maxMs &&
+      other.hidden == hidden &&
+      other.requireKeyholder == requireKeyholder;
+
+  @override
+  int get hashCode => Object.hash(initialMs, unlockAt, minMs, maxMs, hidden, requireKeyholder);
 }
 
 /// What a session is asked to be: from the wearer's own start, or a keyholder's proposal.
@@ -139,6 +171,7 @@ class LockTerms {
   const LockTerms({
     this.keyholder,
     required this.durationMs,
+    this.unlockAt,
     this.minMs,
     this.maxMs,
     this.hidden = false,
@@ -148,6 +181,10 @@ class LockTerms {
   /// The keyholder character's ref, or null for the wearer's own timer.
   final String? keyholder;
   final int durationMs;
+
+  /// Specific unlock date & time (epoch ms): when the lock starts, duration is calculated as
+  /// `unlockAt - startedAt`.
+  final int? unlockAt;
 
   /// Optional range when a random length was proposed (shown instead of the secret draw).
   final int? minMs;
@@ -160,6 +197,7 @@ class LockTerms {
   Map<String, Object?> toJson() => {
         'keyholder': keyholder,
         'durationMs': durationMs,
+        if (unlockAt != null) 'unlockAt': unlockAt,
         if (minMs != null) 'minMs': minMs,
         if (maxMs != null) 'maxMs': maxMs,
         'hidden': hidden,
@@ -168,6 +206,7 @@ class LockTerms {
   static LockTerms fromJson(Map j) => LockTerms(
         keyholder: j['keyholder'] as String?,
         durationMs: j['durationMs'] as int,
+        unlockAt: j['unlockAt'] as int?,
         minMs: j['minMs'] as int?,
         maxMs: j['maxMs'] as int?,
         hidden: j['hidden'] as bool? ?? false,
@@ -231,6 +270,7 @@ class LockSession {
     required this.keyholder,
     required this.code,
     required this.startedAt,
+    int? initialDurationMs,
     required this.endsAt,
     required this.maxEndsAt,
     this.frozenAt,
@@ -246,12 +286,16 @@ class LockSession {
     List<LockTask>? tasks,
     this.addedMs = 0,
     this.removedMs = 0,
-  }) : tasks = tasks ?? [];
+  })  : initialDurationMs = initialDurationMs ?? max(0, endsAt - startedAt),
+        tasks = tasks ?? [];
 
   final String id;
   String? keyholder;
   String code;
   final int startedAt;
+
+  /// Initial duration set on the lock (ms from [startedAt]).
+  int initialDurationMs;
 
   /// The end, not counting a freeze in progress (see [effectiveEndsAt]).
   int endsAt;
@@ -304,6 +348,7 @@ class LockSession {
         'keyholder': keyholder,
         'code': code,
         'startedAt': startedAt,
+        'initialDurationMs': initialDurationMs,
         'endsAt': endsAt,
         'maxEndsAt': maxEndsAt,
         'frozenAt': frozenAt,
@@ -326,6 +371,7 @@ class LockSession {
         keyholder: j['keyholder'] as String?,
         code: j['code'] as String,
         startedAt: j['startedAt'] as int,
+        initialDurationMs: j['initialDurationMs'] as int?,
         endsAt: j['endsAt'] as int,
         maxEndsAt: j['maxEndsAt'] as int,
         frozenAt: j['frozenAt'] as int?,
@@ -355,6 +401,7 @@ class LockSession {
       'keyholder': keyholder,
       'state': st.name,
       'startedAt': startedAt,
+      'initialDurationMs': initialDurationMs,
       'endsAt': effectiveEndsAt(now),
       'maxEndsAt': maxEndsAt,
       'frozen': frozen,
@@ -545,7 +592,8 @@ class LockModel extends ChangeNotifier {
     }
     final terms = st.terms!;
     final hard = hardLimitMs().clamp(LockLimits.minHardMs, LockLimits.maxHardMs);
-    final duration = terms.durationMs.clamp(LockLimits.minSessionMs, hard);
+    final rawDuration = terms.unlockAt != null ? (terms.unlockAt! - t) : terms.durationMs;
+    final duration = rawDuration.clamp(LockLimits.minSessionMs, hard);
     final allowed = allowedCharacters?.call().toList() ?? const <String>[];
     final kh = terms.keyholder ?? (terms.requireKeyholder && allowed.isNotEmpty ? allowed.first : null);
     final created = LockSession(
@@ -553,6 +601,7 @@ class LockModel extends ChangeNotifier {
       keyholder: kh,
       code: st.code,
       startedAt: t,
+      initialDurationMs: duration,
       endsAt: t + duration,
       maxEndsAt: t + hard,
       hidden: terms.hidden,
@@ -585,6 +634,7 @@ class LockModel extends ChangeNotifier {
       terms: LockTerms(
         keyholder: characterRef,
         durationMs: terms.durationMs,
+        unlockAt: terms.unlockAt,
         minMs: terms.minMs,
         maxMs: terms.maxMs,
         hidden: terms.hidden,
@@ -623,24 +673,49 @@ class LockModel extends ChangeNotifier {
     return s;
   }
 
-  /// Stores a character's chosen lock settings (min/max duration, hidden timer, wait for keyholder).
-  /// Works whether or not a session is running; during an active session this character controls,
-  /// [hidden] and [requireKeyholder] also take effect immediately.
+  /// Stores a character's chosen lock settings (initial time or unlock date & time, min/max
+  /// duration, hidden timer, wait for keyholder). Works whether or not a session is running;
+  /// during an active session this character controls, [initialMs], [unlockAt], [hidden], and
+  /// [requireKeyholder] also take effect immediately.
   Future<LockPreset> setSettings(
     String characterRef, {
+    int? initialMs,
+    int? unlockAt,
     int? minMs,
     int? maxMs,
     bool? hidden,
     bool? requireKeyholder,
   }) async {
     final prev = characterSettings[characterRef];
-    var lo = minMs ?? prev?.minMs ?? (maxMs ?? 3600000);
-    var hi = maxMs ?? prev?.maxMs ?? (minMs ?? 3600000);
+    var lo = minMs ?? prev?.minMs ?? (initialMs ?? maxMs ?? 3600000);
+    var hi = maxMs ?? prev?.maxMs ?? (initialMs ?? minMs ?? 3600000);
     if (minMs != null && maxMs == null && lo > hi) hi = lo;
     if (maxMs != null && minMs == null && hi < lo) lo = hi;
+
+    int? nextInitial;
+    int? nextUnlockAt;
+    if (unlockAt != null) {
+      nextUnlockAt = unlockAt;
+      nextInitial = null;
+    } else if (initialMs != null) {
+      nextInitial = initialMs.clamp(LockLimits.minSessionMs, LockLimits.maxStepMs);
+      nextUnlockAt = null;
+      if (minMs == null && lo > nextInitial) lo = nextInitial;
+      if (maxMs == null && hi < nextInitial) hi = nextInitial;
+    } else if (minMs != null || maxMs != null) {
+      nextUnlockAt = null;
+      final kept = prev?.initialMs;
+      nextInitial = kept != null && kept >= lo && kept <= hi ? kept : null;
+    } else {
+      nextInitial = prev?.initialMs;
+      nextUnlockAt = prev?.unlockAt;
+    }
+
     lo = lo.clamp(LockLimits.minSessionMs, LockLimits.maxStepMs);
     hi = max(lo, hi.clamp(LockLimits.minSessionMs, LockLimits.maxStepMs));
     final next = LockPreset(
+      initialMs: nextInitial,
+      unlockAt: nextUnlockAt,
       minMs: lo,
       maxMs: hi,
       hidden: hidden ?? prev?.hidden ?? false,
@@ -650,8 +725,20 @@ class LockModel extends ChangeNotifier {
 
     final s = session;
     LockChange? hiddenChange;
+    int? timeDelta;
     var checkTick = false;
     if (s != null && hasControlFor(characterRef)) {
+      if (initialMs != null || unlockAt != null) {
+        final t = now();
+        final frozenDelta = s.frozenAt == null ? 0 : max(0, t - s.frozenAt!);
+        final oldEffective = s.effectiveEndsAt(t);
+        final desiredEnd = unlockAt ?? (s.startedAt + nextInitial!);
+        final target = min(s.maxEndsAt, max(t, desiredEnd));
+        s.initialDurationMs = max(0, target - s.startedAt);
+        s.endsAt = target - frozenDelta;
+        timeDelta = target - oldEffective;
+        checkTick = true;
+      }
       if (hidden != null && s.hidden != hidden) {
         s.hidden = hidden;
         hiddenChange = hidden ? LockChange.hidden : LockChange.shown;
@@ -663,11 +750,34 @@ class LockModel extends ChangeNotifier {
       }
     }
     await save();
+    if (s != null && timeDelta != null && timeDelta != 0) {
+      await _changed(s, LockChange.time, reason: LockChangeReason.keyholder, deltaMs: timeDelta, withEnd: true);
+    }
     if (s != null && hiddenChange != null) {
       await _changed(s, hiddenChange, reason: LockChangeReason.keyholder);
     }
     if (checkTick) await tick();
     return next;
+  }
+
+  /// Sets the initial time on the lock: either [ms] (a duration) or [unlockAt] (a target date &
+  /// time in epoch ms, which calculates the duration from when the lock starts). Returns the
+  /// updated settings and whether the wearer's hard limit cut the requested time short.
+  Future<({LockPreset settings, bool clamped})> setInitialTime(String characterRef, {int? ms, int? unlockAt}) async {
+    assert((ms != null) != (unlockAt != null), 'pass ms or unlockAt');
+    final s = session;
+    final t = now();
+    final bool clamped;
+    if (s != null && hasControlFor(characterRef)) {
+      final desiredEnd = unlockAt ?? (s.startedAt + ms!);
+      clamped = desiredEnd > s.maxEndsAt;
+    } else {
+      final hard = hardLimitMs().clamp(LockLimits.minHardMs, LockLimits.maxHardMs);
+      final desiredDuration = unlockAt != null ? (unlockAt - t) : ms!;
+      clamped = desiredDuration > hard;
+    }
+    final preset = await setSettings(characterRef, initialMs: ms, unlockAt: unlockAt);
+    return (settings: preset, clamped: clamped);
   }
 
   /// Adds time; returns whether the hard limit cut it short.

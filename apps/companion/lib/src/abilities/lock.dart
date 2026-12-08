@@ -40,6 +40,18 @@ class LockAbility extends Ability {
           final message = stringArg(args, 'message', max: LockLimits.maxNote);
           final p = await model.propose(ref, terms, message: message == null || message.isEmpty ? null : message);
           return {'proposalId': p.id, 'state': 'pending'};
+        case 'setInitialTime':
+          final unlockAt = _unlockAtArg(args);
+          final ms = unlockAt == null ? intArg(args, 'ms', min: LockLimits.minSessionMs, max: LockLimits.maxStepMs) : null;
+          if (unlockAt != null && args['ms'] != null) invalid('give ms or unlockAt, not both');
+          if (unlockAt == null && ms == null) invalid('ms or unlockAt is required');
+          final res = await model.setInitialTime(ref, ms: ms, unlockAt: unlockAt);
+          final s = model.session;
+          return {
+            'settings': res.settings.toJson(),
+            'clamped': res.clamped,
+            'session': s?.wireFor(ref, model.now(), isController: model.hasControlFor(ref)),
+          };
         case 'addTime':
           final clamped = await model.addTime(ref, _ms(args));
           return {..._session(ref), 'clamped': clamped};
@@ -61,6 +73,8 @@ class LockAbility extends Ability {
           final opts = _settings(args);
           final preset = await model.setSettings(
             ref,
+            initialMs: opts.initialMs,
+            unlockAt: opts.unlockAt,
             minMs: opts.minMs,
             maxMs: opts.maxMs,
             hidden: opts.hidden,
@@ -102,25 +116,55 @@ class LockAbility extends Ability {
   Map<String, Object?> _session(String ref) =>
       model.session!.wireFor(ref, model.now(), isController: model.hasControlFor(ref));
 
-  ({int? minMs, int? maxMs, bool? hidden, bool? requireKeyholder}) _settings(Map<String, Object?> args) {
+  int? _unlockAtArg(Map<String, Object?> args) {
+    final raw = args['unlockAt'];
+    if (raw == null) return null;
+    int ms;
+    if (raw is int) {
+      ms = raw;
+    } else if (raw is double && raw.isFinite) {
+      ms = raw.round();
+    } else if (raw is String && raw.trim().isNotEmpty) {
+      final dt = DateTime.tryParse(raw.trim());
+      if (dt == null) invalid('unlockAt must be an ISO date-time string or epoch ms');
+      ms = dt.millisecondsSinceEpoch;
+    } else {
+      invalid('unlockAt must be an ISO date-time string or epoch ms');
+    }
+    final now = model.now();
+    if (ms <= now) invalid('unlockAt must be in the future');
+    if (ms - now > LockLimits.maxStepMs) invalid('unlockAt must be within 365 days');
+    return ms;
+  }
+
+  ({int? initialMs, int? unlockAt, int? minMs, int? maxMs, bool? hidden, bool? requireKeyholder}) _settings(Map<String, Object?> args) {
+    var initial = intArg(args, 'initialMs', min: LockLimits.minSessionMs, max: LockLimits.maxStepMs);
     final duration = intArg(args, 'durationMs', min: LockLimits.minSessionMs, max: LockLimits.maxStepMs);
+    final unlockAt = _unlockAtArg(args);
     var lo = intArg(args, 'minMs', min: LockLimits.minSessionMs, max: LockLimits.maxStepMs);
     var hi = intArg(args, 'maxMs', min: LockLimits.minSessionMs, max: LockLimits.maxStepMs);
-    if (duration != null) {
+    final explicitCount = (initial != null ? 1 : 0) + (duration != null ? 1 : 0) + (unlockAt != null ? 1 : 0);
+    if (explicitCount > 1) invalid('give only one of initialMs, durationMs, or unlockAt');
+    if (unlockAt != null) {
+      if (lo != null || hi != null) invalid('give unlockAt, or minMs and maxMs, not both');
+    } else if (duration != null) {
       if (lo != null || hi != null) invalid('give durationMs, or minMs and maxMs, not both');
+      initial = duration;
       lo = duration;
       hi = duration;
-    } else if (lo != null && hi != null && hi < lo) {
-      invalid('maxMs must not be less than minMs');
+    } else {
+      if (lo != null && hi != null && hi < lo) invalid('maxMs must not be less than minMs');
+      if (initial != null && lo != null && initial < lo) invalid('initialMs must not be less than minMs');
+      if (initial != null && hi != null && initial > hi) invalid('initialMs must not be more than maxMs');
     }
     final hidden = args['hidden'];
     final require = args['requireKeyholder'];
     if (hidden != null && hidden is! bool) invalid('hidden must be true or false');
     if (require != null && require is! bool) invalid('requireKeyholder must be true or false');
-    if (lo == null && hi == null && hidden == null && require == null) {
-      invalid('setSettings needs at least one of durationMs, minMs, maxMs, hidden, or requireKeyholder');
+    if (initial == null && unlockAt == null && lo == null && hi == null && hidden == null && require == null) {
+      invalid('setSettings needs at least one of initialMs, durationMs, unlockAt, minMs, maxMs, hidden, or requireKeyholder');
     }
-    return (minMs: lo, maxMs: hi, hidden: hidden as bool?, requireKeyholder: require as bool?);
+    return (initialMs: initial, unlockAt: unlockAt, minMs: lo, maxMs: hi, hidden: hidden as bool?, requireKeyholder: require as bool?);
   }
 
   int _ms(Map<String, Object?> args) {
@@ -129,20 +173,34 @@ class LockAbility extends Ability {
     return ms;
   }
 
-  /// `durationMs`, or `minMs` and `maxMs` for a random length in between (picked here, so the
-  /// wearer does not learn it from the desktop).
+  /// `initialMs`/`durationMs`, `unlockAt` (calculated at lock start), or `minMs` and `maxMs` for a
+  /// random length in between (picked here, so the wearer does not learn it from the desktop).
   LockTerms _terms(Map<String, Object?> args) {
+    final initial = intArg(args, 'initialMs', min: LockLimits.minSessionMs, max: LockLimits.maxStepMs);
     final duration = intArg(args, 'durationMs', min: LockLimits.minSessionMs, max: LockLimits.maxStepMs);
+    final unlockAt = _unlockAtArg(args);
     final lo = intArg(args, 'minMs', min: LockLimits.minSessionMs, max: LockLimits.maxStepMs);
     final hi = intArg(args, 'maxMs', min: LockLimits.minSessionMs, max: LockLimits.maxStepMs);
+    final explicitCount = (initial != null ? 1 : 0) + (duration != null ? 1 : 0) + (unlockAt != null ? 1 : 0);
+    if (explicitCount > 1) invalid('give only one of initialMs, durationMs, or unlockAt');
     int length;
     int? minMs;
     int? maxMs;
-    if (duration != null) {
+    if (unlockAt != null) {
+      if (lo != null || hi != null) invalid('give unlockAt, or minMs and maxMs, not both');
+      length = max(LockLimits.minSessionMs, unlockAt - model.now());
+    } else if (duration != null) {
       if (lo != null || hi != null) invalid('give durationMs, or minMs and maxMs, not both');
       length = duration;
+    } else if (initial != null) {
+      if (lo != null && hi != null && hi < lo) invalid('maxMs must not be less than minMs');
+      if (lo != null && initial < lo) invalid('initialMs must not be less than minMs');
+      if (hi != null && initial > hi) invalid('initialMs must not be more than maxMs');
+      length = initial;
+      minMs = lo;
+      maxMs = hi;
     } else {
-      if (lo == null || hi == null) invalid('durationMs, or minMs and maxMs, is required');
+      if (lo == null || hi == null) invalid('initialMs, durationMs, unlockAt, or minMs and maxMs is required');
       if (hi < lo) invalid('maxMs must not be less than minMs');
       // nextInt stops at 2^32 ms (about 50 days): pick a fraction instead.
       length = lo + (Random.secure().nextDouble() * (hi - lo)).round();
@@ -153,6 +211,13 @@ class LockAbility extends Ability {
     final require = args['requireKeyholder'];
     if (hidden != null && hidden is! bool) invalid('hidden must be true or false');
     if (require != null && require is! bool) invalid('requireKeyholder must be true or false');
-    return LockTerms(durationMs: length, minMs: minMs, maxMs: maxMs, hidden: hidden == true, requireKeyholder: require == true);
+    return LockTerms(
+      durationMs: length,
+      unlockAt: unlockAt,
+      minMs: minMs,
+      maxMs: maxMs,
+      hidden: hidden == true,
+      requireKeyholder: require == true,
+    );
   }
 }

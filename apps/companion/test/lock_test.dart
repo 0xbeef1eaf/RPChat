@@ -425,6 +425,62 @@ void main() {
       final e = await refused(r.ability.call('addTime', {'characterRef': 'p/other', 'ms': hour}));
       expect(e.code, ErrorCodes.permissionDenied);
     });
+
+    test('setInitialTime sets initial duration before or after locking, then addTime extends and removeTime shortens', () async {
+      final r = Rig();
+      // Before locking: stores initialMs in settings alongside min/max.
+      await r.call('setSettings', {'minMs': hour, 'maxMs': 6 * hour, 'initialMs': 3 * hour});
+      expect(r.model.characterSettings[kh]!.initialMs, 3 * hour);
+
+      // Start session with default 1h, then character sets initial time to 4h, extends +1h, removes 30m.
+      final s = await r.start(ms: hour);
+      expect(s.initialDurationMs, hour);
+      final setRes = await r.call('setInitialTime', {'ms': 4 * hour}) as Map;
+      expect(setRes['clamped'], isFalse);
+      expect(s.initialDurationMs, 4 * hour);
+      expect(s.endsAt, r.t + 4 * hour);
+
+      await r.call('addTime', {'ms': hour});
+      expect(s.endsAt, r.t + 5 * hour);
+      expect(s.addedMs, hour);
+
+      await r.call('removeTime', {'ms': 30 * 60000});
+      expect(s.endsAt, r.t + 4 * hour + 30 * 60000);
+      expect(s.removedMs, 30 * 60000);
+    });
+
+    test('unlockAt calculates lock duration based on when the lock actually starts, and can then be extended or shortened', () async {
+      final r = Rig();
+      await r.model.configure(const LockConfig(name: 'Box', digits: 4));
+      final targetUnlock = r.t + 5 * hour;
+      await r.call('propose', {'unlockAt': targetUnlock});
+      expect(r.model.proposal!.terms.unlockAt, targetUnlock);
+      await r.model.answerProposal(true);
+
+      // 2 hours pass before the user finishes setting the lock!
+      r.t += 2 * hour;
+      await r.model.confirmSet();
+      final s = r.model.session!;
+      // Lock duration is calculated from when it started (5h - 2h = 3h), unlocking at targetUnlock!
+      expect(s.startedAt, r.t);
+      expect(s.initialDurationMs, 3 * hour);
+      expect(s.endsAt, targetUnlock);
+
+      // Character can still extend it or remove time afterwards.
+      await r.call('addTime', {'ms': hour});
+      expect(s.endsAt, targetUnlock + hour);
+      await r.call('removeTime', {'ms': 2 * hour});
+      expect(s.endsAt, targetUnlock - hour);
+
+      // setInitialTime with unlockAt also updates an active session directly.
+      final newTarget = r.t + 6 * hour;
+      await r.call('setInitialTime', {'unlockAt': newTarget});
+      expect(s.endsAt, newTarget);
+      expect(s.initialDurationMs, 6 * hour);
+
+      // Past unlockAt is rejected.
+      await refused(r.call('setInitialTime', {'unlockAt': r.t - 1000}));
+    });
   });
 
   group('clear memory', () {
