@@ -710,9 +710,22 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   const secretStore = new SecretStore({ file: path.join(opts.userData, 'secrets.json'), safeStorage, logger });
   const secrets = new SecretsHandler({ store: secretStore, askSecret: (question, placeholder, context) => ui.askSecret(question, placeholder, context) });
   let oauth: OAuthHandler | undefined;
-  // cloudflared for the companion's tunnels and the callbacks' quick tunnel: the app's own copy (userData/bin) first, then PATH.
+  // cloudflared for the companion's tunnels and web callbacks: the app's own copy (userData/bin) first, then PATH.
   const cloudflared = new CloudflaredInstaller({ dir: path.join(opts.userData, 'bin'), env, logger });
-  // sdk.web.callbackUrl: a 127.0.0.1 server of its own (never the loopback one) behind the user's tunnel or a cloudflared quick tunnel.
+  // The companion's connection (Tailscale, Cloudflare named or quick tunnel, own URL); the token stays in the secret store.
+  const companionTunnel = new CompanionTunnel({
+    secrets: secretStore,
+    installer: cloudflared,
+    settings: async () => (await settingsOf()).companion,
+    saveSettings: async (patch) => {
+      const current = (await settingsOf()).companion;
+      await engine.settings.update({ companion: { ...current, ...patch } });
+    },
+    run: (command, args, o) => spawnCapture(command, args, { timeoutMs: o.timeoutMs, env }),
+    env,
+    logger,
+  });
+  // sdk.web.callbackUrl: a 127.0.0.1 server of its own (never the loopback one) behind the user's tunnel, the Cloudflare tunnel from Settings → Companion, or a quick tunnel.
   const webCallbacks = new WebCallbacks({
     store: new CallbackStore({ file: path.join(opts.userData, 'web-callbacks.json'), logger }),
     settings: async () => (await settingsOf()).web,
@@ -723,6 +736,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
         context,
       ),
     cloudflaredAvailable: () => cloudflared.available(),
+    sharedTunnel: companionTunnel,
     cloudflaredCommand: () => cloudflared.command(),
     logger,
   });
@@ -1085,8 +1099,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   });
 
   await engine.start();
-  // Stored callback URLs keep working across restarts (with the user's own base URL; a quick tunnel starts on the next callbackUrl).
-  void webCallbacks.restore();
   const telegram = new TelegramInbox({
     channels: async () => (await settingsOf()).messaging.channels,
     stateFile: path.join(dataDir, 'telegram-inbox.json'),
@@ -1115,13 +1127,15 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   });
   await telegram.refresh().catch((err: unknown) => logger.warn('[telegram] starting the inbox failed', err));
   /**
-   * Start, stop or rebind the gateway to match the settings. Without a companion tunnel URL of its
-   * own, the callback server's tunnel carries it: that server then stays up while the gateway is on.
+   * Start, stop or rebind the gateway and callback server/tunnel to match the settings. Without a
+   * companion tunnel URL of its own, the callback server's tunnel carries it; with a Cloudflare
+   * tunnel in Settings → Companion, callbacks share that tunnel too.
    */
   async function refreshCompanion(): Promise<void> {
     await companion?.refresh();
     const all = await settingsOf();
     await webCallbacks.holdOpen(all.companion.enabled && !all.companion.publicUrl.trim() && Boolean(all.web.callbackBaseUrl.trim()));
+    await webCallbacks.refresh();
   }
   // Content-free pushes to an offline phone, with the user's own APNs key / FCM service account (§4).
   const pushCredentials = new PushCredentialStore(secretStore);
@@ -1129,19 +1143,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     sender: new PushSender({ credentials: () => pushCredentials.load() }),
     hushed: () => engine.hush.state() !== null,
     onInvalidToken: (deviceId) => companion?.forgetPushToken(deviceId),
-    logger,
-  });
-  // The companion's connection (Tailscale, Cloudflare named or quick tunnel, own URL); the token stays in the secret store.
-  const companionTunnel = new CompanionTunnel({
-    secrets: secretStore,
-    installer: cloudflared,
-    settings: async () => (await settingsOf()).companion,
-    saveSettings: async (patch) => {
-      const current = (await settingsOf()).companion;
-      await engine.settings.update({ companion: { ...current, ...patch } });
-    },
-    run: (command, args, o) => spawnCapture(command, args, { timeoutMs: o.timeoutMs, env }),
-    env,
     logger,
   });
   // The phone companion (docs/spec/companion.md): its own server, only while switched on.
@@ -1154,6 +1155,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     staticKey: () => loadStaticKey(secretStore),
     tailscaleIp: () => tailscaleIp(),
     tunnel: companionTunnel,
+    onRequest: (req, res) => webCallbacks.handleRequest(req, res),
     desktopName: () => os.hostname() || 'rpchat',
     characters: () =>
       engine.packs.characters().map((c) => ({
