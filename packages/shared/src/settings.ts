@@ -470,7 +470,8 @@ export interface AppSettings {
     /**
      * Public https base URL of the user's own tunnel (Tailscale Funnel, ngrok, a Cloudflare named
      * tunnel) that forwards to `callbackPort`. `sdk.web.callbackUrl` hands out `<base>/cb/<token>`.
-     * Empty: a Cloudflare quick tunnel is started when `cloudflared` is installed.
+     * Empty: uses the Cloudflare tunnel configured in Settings → Companion when set up, else a
+     * Cloudflare quick tunnel started when `cloudflared` is installed.
      */
     callbackBaseUrl: string;
     /** Local port of the callback server (127.0.0.1, serves only `/cb/<token>`). Default 47831. */

@@ -11,7 +11,7 @@ import * as os from 'node:os';
 import type { CompanionActiveConnection, CompanionConnection, CompanionSettings, CompanionTunnelStatus, CloudflaredInfo } from '@rp/shared';
 import { RpError, TUNNEL_LABEL_PATTERN, tunnelLabelFrom } from '@rp/shared';
 import type { CommandResult } from '../commands.js';
-import { QuickTunnel } from '../capabilities/web-callbacks.js';
+import { QuickTunnel, type SharedTunnel, type SharedTunnelState } from '../capabilities/web-callbacks.js';
 import {
   CloudflaredRunner,
   TOKEN_NAME,
@@ -107,15 +107,20 @@ export interface CompanionTunnelDeps {
   timers?: RunnerTimers;
   /** Tests: the quick tunnel. */
   quick?: QuickLike;
+  /** How long `acquireForCallbacks` waits for a freshly-started named tunnel to connect. */
+  connectTimeoutMs?: number;
   env?: NodeJS.ProcessEnv;
   logger: { info(m: string, ...r: unknown[]): void; warn(m: string, ...r: unknown[]): void };
   onChange?(): void;
 }
 
-export class CompanionTunnel {
+export class CompanionTunnel implements SharedTunnel {
   private readonly runner: CloudflaredRunner;
   private readonly quick: QuickLike;
   private resolved: ResolvedConnection | undefined;
+  private companionApplied: { r: ResolvedConnection; port: number; c: CompanionSettings } | null = null;
+  /** Callback server port when the logged-in named tunnel forwards directly to it (companion does not own it). */
+  private callbackPort: number | null = null;
   private quickPort: number | undefined;
   private quickStarting: Promise<string> | undefined;
   private quickError: string | undefined;
@@ -203,18 +208,48 @@ export class CompanionTunnel {
   async apply(r: ResolvedConnection | null, port: number | null, c: CompanionSettings): Promise<void> {
     this.planError = undefined;
     if (!r || port === null) {
-      this.stop();
+      this.companionApplied = null;
+      this.stopQuick();
+      await this.reconcileRunner(c);
       return;
     }
-    // The named tunnel.
-    if (r.active === 'cloudflare') {
-      const plan = await this.namedPlan(r, port, c);
-      if (plan) this.runner.start(plan);
-      else this.runner.stop();
-    } else this.runner.stop();
+    this.companionApplied = { r, port, c };
+    await this.reconcileRunner(c);
     // The quick tunnel.
     if (r.active === 'quick-tunnel') this.startQuick(port);
     else this.stopQuick();
+  }
+
+  private async reconcileRunner(c: CompanionSettings): Promise<void> {
+    const comp = this.companionApplied;
+    if (comp && comp.r.active === 'cloudflare') {
+      const plan = await this.namedPlan(comp.r, comp.port, c);
+      if (plan) this.runner.start(plan);
+      else this.runner.stop();
+      return;
+    }
+    if (this.callbackPort !== null) {
+      const plan = await this.callbackLoginPlan(c, this.callbackPort);
+      if (plan) {
+        this.runner.start(plan);
+        return;
+      }
+    }
+    this.runner.stop();
+  }
+
+  /** Logged-in named tunnel pointed directly at the callback server when the companion does not own it. */
+  private async callbackLoginPlan(c: CompanionSettings, port: number) {
+    if (!this.deps.installer.command()) return undefined;
+    if (await this.token()) return undefined;
+    const cert = this.originCert();
+    if (!cert) return undefined;
+    const hostname = namedHostname(c, 'login');
+    if (!hostname) return undefined;
+    const creds = credentialsFileFor(cert, c.cloudflareTunnelId);
+    if (!this.exists(creds)) return undefined;
+    if (!this.swept.has(`${c.cloudflareTunnelId} ${hostname}`)) this.cleanupOldAddresses(cert, c.cloudflareTunnelId, c.cloudflareZone, hostname);
+    return loginRunPlan({ tunnelId: c.cloudflareTunnelId, credentialsFile: creds, port });
   }
 
   private async namedPlan(r: ResolvedConnection, port: number, c: CompanionSettings) {
@@ -305,8 +340,84 @@ export class CompanionTunnel {
   }
 
   stop(): void {
+    this.companionApplied = null;
+    this.callbackPort = null;
     this.runner.stop();
     this.stopQuick();
+  }
+
+  // ---- web callbacks sharing ---------------------------------------------------------------
+
+  /** How this tunnel can carry `/cb/<token>` right now, without starting anything. */
+  async callbackTunnel(): Promise<SharedTunnelState | null> {
+    if (!this.deps.installer.command()) return null;
+    const comp = this.companionApplied;
+    if (comp) {
+      if (comp.r.active === 'cloudflare') {
+        if (!comp.r.hostname) return null;
+        if (comp.r.flavour === 'login') {
+          if (!comp.r.originCert) return null;
+          if (!this.exists(credentialsFileFor(comp.r.originCert, comp.c.cloudflareTunnelId))) return null;
+        } else if (comp.r.flavour !== 'token' || !comp.r.tokenSet) {
+          return null;
+        }
+        const error = this.runner.error ?? this.planError;
+        return { mode: 'companion', kind: 'named', url: `https://${comp.r.hostname}`, ...(error ? { error } : {}) };
+      }
+      if (comp.r.active === 'quick-tunnel') {
+        return { mode: 'companion', kind: 'quick', url: this.quick.url ?? null, ...(this.quickError ? { error: this.quickError } : {}) };
+      }
+    }
+    // Companion is not using Cloudflare: a logged-in named tunnel can forward straight to CallbackServer.
+    if (await this.token()) return null;
+    const cert = this.originCert();
+    if (!cert) return null;
+    const c = await this.deps.settings();
+    const hostname = namedHostname(c, 'login');
+    if (!hostname) return null;
+    if (!this.exists(credentialsFileFor(cert, c.cloudflareTunnelId))) return null;
+    const error = this.callbackPort !== null ? this.runner.error : undefined;
+    return { mode: 'callback-port', kind: 'named', url: `https://${hostname}`, ...(error ? { error } : {}) };
+  }
+
+  /**
+   * Make sure this tunnel is serving callbacks (waits for a starting companion tunnel, or starts
+   * the logged-in named tunnel pointed at `port`). Returns the public base URL, or null when no
+   * shared Cloudflare tunnel applies.
+   */
+  async acquireForCallbacks(port: number | null, opts?: { wait?: boolean }): Promise<{ url: string; kind: 'named' | 'quick' } | null> {
+    const wait = opts?.wait !== false;
+    const state = await this.callbackTunnel();
+    if (!state) return null;
+    if (state.mode === 'companion') {
+      this.callbackPort = null;
+      if (state.kind === 'named') {
+        if (wait && this.runner.state === 'starting') await this.runner.waitConnected(this.deps.connectTimeoutMs);
+        if (wait && this.runner.state === 'error') throw new RpError('CAPABILITY_FAILED', this.runner.error ?? 'The Cloudflare tunnel is not connected');
+        return state.url ? { url: state.url, kind: 'named' } : null;
+      }
+      if (wait) {
+        if (!this.quick.url) {
+          if (!this.quickStarting && this.companionApplied) this.startQuick(this.companionApplied.port);
+          await this.settled();
+        }
+        if (!this.quick.url) throw new RpError('CAPABILITY_FAILED', this.quickError ?? 'The companion quick tunnel could not start');
+      }
+      return this.quick.url ? { url: this.quick.url, kind: 'quick' } : null;
+    }
+    if (port === null) return null;
+    this.callbackPort = port;
+    await this.reconcileRunner(await this.deps.settings());
+    if (wait && this.runner.state === 'starting') await this.runner.waitConnected(this.deps.connectTimeoutMs);
+    if (wait && this.runner.state === 'error') throw new RpError('CAPABILITY_FAILED', this.runner.error ?? 'The Cloudflare tunnel could not start');
+    return state.url ? { url: state.url, kind: 'named' } : null;
+  }
+
+  /** Stop forwarding the logged-in named tunnel to `CallbackServer` (no-op while companion owns it). */
+  async releaseForCallbacks(): Promise<void> {
+    if (this.callbackPort === null) return;
+    this.callbackPort = null;
+    await this.reconcileRunner(await this.deps.settings());
   }
 
   async status(c: CompanionSettings): Promise<CompanionTunnelStatus> {

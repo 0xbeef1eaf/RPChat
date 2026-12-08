@@ -32,8 +32,11 @@ export interface WebCallbackStatus {
   port: number | null;
   /** The port the server listens on (or will) from settings. */
   configuredPort: number;
-  /** `settings`: the user's base URL; `cloudflared`: a quick tunnel the app started; `none`: no public URL yet. */
-  source: 'settings' | 'cloudflared' | 'none';
+  /**
+   * `settings`: the user's base URL; `cloudflare`: the named Cloudflare tunnel from Settings → Companion;
+   * `cloudflared`: a quick tunnel the app started; `none`: no public URL yet.
+   */
+  source: 'settings' | 'cloudflare' | 'cloudflared' | 'none';
   baseUrl: string | null;
   /** Whether `cloudflared` is installed (the quick tunnel fallback). */
   cloudflaredAvailable: boolean;
