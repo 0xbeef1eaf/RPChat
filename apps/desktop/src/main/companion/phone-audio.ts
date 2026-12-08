@@ -51,6 +51,7 @@ export interface PhonePlayOptions {
   fadeOutMs?: number;
   durationMs?: number;
   crossfadeMs?: number;
+  characterRef?: string;
 }
 
 export interface PhonePlayListener {
@@ -159,7 +160,7 @@ export class PhoneAudio {
     // Registered before the call: the phone's first `audio-track` may arrive before its result.
     this.plays.set(playId, { device: target.name, deviceId: target.id, blobs, listener });
     listener.onStart?.({ playId, device: target.name });
-    const args: Record<string, unknown> = { playId, ...phoneOptions(options, kind) };
+    const args: Record<string, unknown> = { playId, ...(options.characterRef ? { characterRef: options.characterRef } : {}), ...phoneOptions(options, kind) };
     if (kind === 'play') args.track = wire[0];
     else args.tracks = wire;
     try {

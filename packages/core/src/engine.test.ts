@@ -972,5 +972,12 @@ describe('trailingReply', () => {
     expect(trailingReply([])).toEqual([]);
     // A whole transcript of assistant messages has no input left to answer.
     expect(trailingReply([m('greeting', 'assistant')]).map((x) => x.id)).toEqual(['greeting']);
+    // Persisted question messages stay intact when retrying a reply.
+    const questionMsg: ChatMessage = {
+      ...m('q1', 'assistant'),
+      question: { promptId: 'p1', kind: 'confirm', question: 'Stay?', status: 'answered', answer: true },
+    };
+    expect(trailingReply([m('u1', 'user'), questionMsg, { ...m('reply', 'assistant'), turnId: 't1' }]).map((x) => x.id)).toEqual(['reply']);
+    expect(trailingReply([m('u1', 'user'), questionMsg]).map((x) => x.id)).toEqual([]);
   });
 });

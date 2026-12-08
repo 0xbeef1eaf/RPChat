@@ -3,11 +3,12 @@
  * value it made up must not make it louder than `normal`.
  */
 import { describe, expect, it, vi } from 'vitest';
-import type { ActionContext, HostEvent } from '@rp/shared';
+import type { ActionContext, ChatMessage, ChatQuestion, HostEvent, UiPromptRequest } from '@rp/shared';
+import { formatQuestionContent } from '@rp/shared';
 import type { ActionNotification } from './notify-actions.js';
 import { PendingPrompts } from '../prompts.js';
 import { UiHandler, notificationOptions, urgencyOf } from './ui.js';
-import type { NotificationUrgency } from './ui.js';
+import type { NotificationUrgency, QuestionTranscript } from './ui.js';
 
 vi.mock('electron', () => ({
   Notification: { isSupported: () => false },
@@ -148,5 +149,128 @@ describe('ui.notify with threadId', () => {
     const count = shown.length;
     expect(await ui.invoke('notify', ['Luna', 'x', { threadId: 'quiet' }], ctx)).toMatchObject({ actions: false, muted: true });
     expect(shown).toHaveLength(count);
+  });
+});
+
+describe('ui.confirm / choose / ask persisted in conversation', () => {
+  function setup() {
+    const prompts = new PendingPrompts<boolean | string | null>({ fallback: null });
+    const delivered: UiPromptRequest[] = [];
+    const added: ChatMessage[] = [];
+    const updated: ChatMessage[] = [];
+    const transcript: QuestionTranscript = {
+      add: async (sessionId, question: ChatQuestion, origin) => {
+        const message: ChatMessage = {
+          id: `msg-${added.length + 1}`,
+          sessionId,
+          role: 'assistant',
+          content: formatQuestionContent(question),
+          createdAt: '2026-01-01T00:00:00.000Z',
+          origin,
+          question,
+        };
+        added.push(message);
+        return message;
+      },
+      update: async (message) => {
+        updated.push(message);
+      },
+    };
+    const ui = new UiHandler({
+      prompts,
+      deliver: (req) => {
+        delivered.push(req);
+        return true;
+      },
+      characterName: () => 'Luna',
+      transcript,
+      logger,
+    });
+    return { prompts, delivered, added, updated, ui };
+  }
+
+  it('adds confirm as pending while waiting, then updates with Yes, No, or Dismissed', async () => {
+    const { prompts, delivered, added, updated, ui } = setup();
+
+    const p1 = ui.invoke('confirm', ['Play the song?'], ctx);
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    expect(added[0]!.question).toEqual({ promptId: delivered[0]!.promptId, kind: 'confirm', question: 'Play the song?', status: 'pending' });
+    expect(added[0]!.content).toBe('Play the song?');
+    prompts.respond(delivered[0]!.promptId, true);
+    expect(await p1).toBe(true);
+    expect(updated[0]!.question).toMatchObject({ kind: 'confirm', status: 'answered', answer: true });
+    expect(updated[0]!.content).toBe('Play the song?\n\n> Yes');
+
+    const p2 = ui.invoke('confirm', ['Another?'], ctx);
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    prompts.respond(delivered[1]!.promptId, false);
+    expect(await p2).toBe(false);
+    expect(updated[1]!.question).toMatchObject({ kind: 'confirm', status: 'answered', answer: false });
+    expect(updated[1]!.content).toBe('Another?\n\n> No');
+
+    const p3 = ui.invoke('confirm', ['Dismissed?'], ctx);
+    await vi.waitFor(() => expect(delivered).toHaveLength(3));
+    prompts.respond(delivered[2]!.promptId, null);
+    expect(await p3).toBe(false);
+    expect(updated[2]!.question).toMatchObject({ kind: 'confirm', status: 'dismissed' });
+    expect(updated[2]!.content).toBe('Dismissed?\n\n> *Dismissed*');
+  });
+
+  it('records choose with its options and chosen answer, or Dismissed', async () => {
+    const { prompts, delivered, added, updated, ui } = setup();
+
+    const p1 = ui.invoke('choose', ['Drink?', ['tea', 'coffee', 'water']], ctx);
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    expect(added[0]!.question).toEqual({ promptId: delivered[0]!.promptId, kind: 'choose', question: 'Drink?', options: ['tea', 'coffee', 'water'], status: 'pending' });
+    prompts.respond(delivered[0]!.promptId, 'tea');
+    expect(await p1).toBe('tea');
+    expect(updated[0]!.question).toMatchObject({ kind: 'choose', options: ['tea', 'coffee', 'water'], status: 'answered', answer: 'tea' });
+    expect(updated[0]!.content).toBe('Drink?\n\n> tea');
+
+    const p2 = ui.invoke('choose', ['Snack?', ['apple', 'cake']], ctx);
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    prompts.respond(delivered[1]!.promptId, null);
+    expect(await p2).toBeNull();
+    expect(updated[1]!.question).toMatchObject({ kind: 'choose', status: 'dismissed' });
+  });
+
+  it('records ask with trimmed text (multiline quoted), empty answer, or Dismissed', async () => {
+    const { prompts, delivered, updated, ui } = setup();
+
+    const p1 = ui.invoke('ask', ['Cat name?'], ctx);
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    prompts.respond(delivered[0]!.promptId, '  Miso\nJr  ');
+    expect(await p1).toBe('Miso\nJr');
+    expect(updated[0]!.question).toMatchObject({ kind: 'text', status: 'answered', answer: 'Miso\nJr' });
+    expect(updated[0]!.content).toBe('Cat name?\n\n> Miso\n> Jr');
+
+    const p2 = ui.invoke('ask', ['Optional note?'], ctx);
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    prompts.respond(delivered[1]!.promptId, '   ');
+    expect(await p2).toBe('');
+    expect(updated[1]!.question).toMatchObject({ kind: 'text', status: 'answered', answer: '' });
+    expect(updated[1]!.content).toBe('Optional note?\n\n> *(empty)*');
+  });
+
+  it('does not record host-side security prompts (confirmFor, askConfirm, askSecret)', async () => {
+    const { prompts, delivered, added, updated, ui } = setup();
+
+    const p1 = ui.confirmFor('Allow origin?', ctx);
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    prompts.respond(delivered[0]!.promptId, true);
+    expect(await p1).toBe(true);
+
+    const p2 = ui.askConfirm('Give public address?', ctx);
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    prompts.respond(delivered[1]!.promptId, false);
+    expect(await p2).toBe(false);
+
+    const p3 = ui.askSecret('Paste API token', undefined, ctx);
+    await vi.waitFor(() => expect(delivered).toHaveLength(3));
+    prompts.respond(delivered[2]!.promptId, 'super-secret-token');
+    expect(await p3).toBe('super-secret-token');
+
+    expect(added).toEqual([]);
+    expect(updated).toEqual([]);
   });
 });

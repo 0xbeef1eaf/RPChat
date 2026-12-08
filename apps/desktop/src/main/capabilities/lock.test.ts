@@ -85,6 +85,20 @@ describe('sdk.lock', () => {
     ]);
   });
 
+  it('setSettings configures min/max time, hidden, and requireKeyholder', async () => {
+    const { h, calls } = handler({ settings: { minMs: 3_600_000, maxMs: 7_200_000, hidden: true, requireKeyholder: true }, session: null });
+    const res = await h.invoke('setSettings', [{ minMs: 3_600_000, maxMs: 7_200_000, hidden: true, requireKeyholder: true }], ctx);
+    expect(res).toMatchObject({ settings: { minMs: 3_600_000, maxMs: 7_200_000, hidden: true, requireKeyholder: true }, device: 'phone' });
+    await h.invoke('setSettings', [{ durationMs: 1_800_000, device: 'Pixel 9' }], ctx);
+    expect(calls).toEqual([
+      { device: 'phone', ability: 'lock', method: 'setSettings', args: { characterRef: 'p/velvet', minMs: 3_600_000, maxMs: 7_200_000, hidden: true, requireKeyholder: true } },
+      { device: 'Pixel 9', ability: 'lock', method: 'setSettings', args: { characterRef: 'p/velvet', minMs: 1_800_000, maxMs: 1_800_000 } },
+    ]);
+    await expect(h.invoke('setSettings', [{}], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(h.invoke('setSettings', [{ minMs: 7_200_000, maxMs: 3_600_000 }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(h.invoke('setSettings', [{ durationMs: 3_600_000, minMs: 60_000 }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  });
+
   it('allows a hygiene opening', async () => {
     const { h, calls } = handler();
     await h.invoke('allowHygiene', [{ durationMs: 900_000, withinMs: 1_800_000 }], ctx);

@@ -104,7 +104,7 @@ export class BehaviourRunner implements BehaviourHooks {
       code: wrapBehaviourScript(source, input),
       language: 'ts',
       context,
-      surface: await this.surfaceFor(packId),
+      surface: await this.surfaceFor(packId, characterId),
       invoker: this.o.invoker,
       limits: await this.limits(),
     };
@@ -119,8 +119,8 @@ export class BehaviourRunner implements BehaviourHooks {
    * every pack. A pack's `promptFunctions` narrows what the character is *told* about, never this —
    * so a `lib` function may call something the character's own reference never mentions.
    */
-  async surfaceFor(packId: string): Promise<SdkSurface> {
-    return describeSurface(this.o.registry, selectionOptions(await this.o.permissions.allowedFunctions(packId)));
+  async surfaceFor(packId: string, characterId?: string): Promise<SdkSurface> {
+    return describeSurface(this.o.registry, selectionOptions(await this.o.permissions.allowedFunctions(packId, characterId)));
   }
 
   async limits(): Promise<RunLimits> {
@@ -157,7 +157,7 @@ export class BehaviourRunner implements BehaviourHooks {
       code: wrapBehaviourScript(source, input),
       language: 'ts',
       context,
-      surface: await this.surfaceFor(packId),
+      surface: await this.surfaceFor(packId, characterId),
       invoker: this.o.invoker,
       limits: await this.limits(),
     };

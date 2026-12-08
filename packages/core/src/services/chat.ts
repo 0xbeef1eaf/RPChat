@@ -736,10 +736,10 @@ export class ChatService {
     // What the code may call, and — narrowed by the pack author's `promptFunctions` — what the
     // character is told about. The two differ on purpose: an author may keep a module out of the
     // reference while their own `lib` functions still use it.
-    const allowedFunctions = await this.o.permissions.allowedFunctions(pack.manifest.id);
+    const allowedFunctions = await this.o.permissions.allowedFunctions(pack.manifest.id, character.definition.id);
     const sdkSelection = selectionOptions(promptSelection(allowedFunctions, character.definition.promptFunctions));
     const allowedModules = allowedFunctions.map((m) => m.id);
-    const surface = await this.o.behaviours.surfaceFor(pack.manifest.id);
+    const surface = await this.o.behaviours.surfaceFor(pack.manifest.id, character.definition.id);
     const target = { packId: pack.manifest.id, characterId: character.definition.id };
     const state = await this.o.storage.state.all(characterScope(target));
     delete state[LIB_STATE_KEY]; // the library has its own <library> section; the raw sources would only bloat <state>
@@ -953,7 +953,7 @@ export function trailingReply(transcript: ChatMessage[]): ChatMessage[] {
   while (start > 0 && transcript[start - 1]?.role === 'assistant') start--;
   const run = transcript.slice(start);
   const last = [...run].reverse().find((m) => m.turnId !== undefined)?.turnId;
-  if (last === undefined) return run;
+  if (last === undefined) return run.filter((m) => !m.question);
   return run.filter((m) => m.turnId === last);
 }
 

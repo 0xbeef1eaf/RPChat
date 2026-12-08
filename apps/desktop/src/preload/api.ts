@@ -26,6 +26,7 @@ export const INVOKE_METHODS: { [K in Namespaces]: ReadonlyArray<keyof IpcApi[K] 
   companion: ['status', 'pair', 'cancelPairing', 'revoke', 'setPush', 'setCloudflareToken', 'setupCloudflare', 'newCloudflareAddress', 'installCloudflared'],
   toys: ['status', 'connect', 'scan', 'stopAll'],
   todo: ['list', 'act', 'remove'],
+  calendar: ['list', 'create', 'update', 'remove', 'answer'],
   sessions: ['list', 'create', 'get', 'update', 'remove', 'messages', 'removeMessage', 'clearMessages', 'resetState', 'setThreadMuted', 'closeThread'],
   chat: ['send', 'retry', 'abort', 'queued', 'unqueue', 'tapButton'],
   permissions: ['respond'],
@@ -65,6 +66,7 @@ export const EVENT_METHODS: { [K in Namespaces]?: Partial<Record<keyof IpcApi[K]
   updates: { onStatus: IPC_EVENT_CHANNELS.updateStatus },
   browser: { onStatus: IPC_EVENT_CHANNELS.browserStatus },
   todo: { onChanged: IPC_EVENT_CHANNELS.todoChanged },
+  calendar: { onChanged: IPC_EVENT_CHANNELS.calendarChanged },
 };
 
 export function channelFor(namespace: string, method: string): string {

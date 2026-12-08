@@ -21,7 +21,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { ActionContext, CapabilityHandler, HostEvent, Json, ToyCaps, ToyDeviceView, ToysSettings, ToysStatus } from '@rp/shared';
-import { RpError, globalToyCaps, stricterToyCaps } from '@rp/shared';
+import { RpError, characterRef, globalToyCaps, stricterToyCaps } from '@rp/shared';
 import type { PhoneEvent } from '../companion/gateway.js';
 
 export const PHONE_TOY_PREFIX = 'phone:';
@@ -292,7 +292,7 @@ export class ToysRouter implements CapabilityHandler {
       async (d) => {
         const name = this.phoneName(d);
         const caps = await this.caps();
-        const r = rec(await this.phoneCall(d, 'list', {}));
+        const r = rec(await this.phoneCall(d, 'list', { characterRef: characterRef(context.packId, context.characterId) }));
         const views = (Array.isArray(r['toys']) ? r['toys'] : []).map((t) => phoneToyView(t, name, caps)).filter((t): t is ToyDeviceView => t !== undefined);
         this.remember(this.gateway()?.device(d)?.id ?? d, name, views);
         return scope.phoneToy && scope.single ? views.filter((v) => v.id === PHONE_TOY_PREFIX + scope.phoneToy) : views;
@@ -313,7 +313,7 @@ export class ToysRouter implements CapabilityHandler {
     const { parts, skipped } = await this.fanOut<Record<string, unknown>>(
       scope,
       async () => rec(await this.deps.desktop.invoke('vibrate', [{ strength, durationMs, ...(scope.desktopDevice ? { device: scope.desktopDevice } : {}) }], context)),
-      async (d) => ({ ...rec(await this.phoneCall(d, 'vibrate', { strength, durationMs, caps, ...(scope.phoneToy ? { toy: scope.phoneToy } : {}) })), device: this.phoneName(d) }),
+      async (d) => ({ ...rec(await this.phoneCall(d, 'vibrate', { characterRef: characterRef(context.packId, context.characterId), strength, durationMs, caps, ...(scope.phoneToy ? { toy: scope.phoneToy } : {}) })), device: this.phoneName(d) }),
     );
     return this.merged(parts, skipped, scope, caps, (p) => ({ strength: Math.max(...p.map((x) => num(x['strength']) ?? 0)) }));
   }
@@ -326,7 +326,7 @@ export class ToysRouter implements CapabilityHandler {
     const { parts, skipped } = await this.fanOut<Record<string, unknown>>(
       scope,
       async () => rec(await this.deps.desktop.invoke('pattern', [steps, { ...(repeat !== undefined ? { repeat } : {}), ...(scope.desktopDevice ? { device: scope.desktopDevice } : {}) }], context)),
-      async (d) => ({ ...rec(await this.phoneCall(d, 'pattern', { steps, caps, ...(repeat !== undefined && repeat !== null ? { repeat } : {}), ...(scope.phoneToy ? { toy: scope.phoneToy } : {}) })), device: this.phoneName(d) }),
+      async (d) => ({ ...rec(await this.phoneCall(d, 'pattern', { characterRef: characterRef(context.packId, context.characterId), steps, caps, ...(repeat !== undefined && repeat !== null ? { repeat } : {}), ...(scope.phoneToy ? { toy: scope.phoneToy } : {}) })), device: this.phoneName(d) }),
     );
     return this.merged(parts, skipped, scope, caps, (p) => ({ steps: (p[0]!['steps'] ?? []) as Json, plays: (p[0]!['plays'] ?? null) as Json }));
   }
@@ -362,7 +362,7 @@ export class ToysRouter implements CapabilityHandler {
     const { parts } = await this.fanOut<Named[]>(
       scope,
       async () => desktopNamed(rec(await this.deps.desktop.invoke('stop', scope.desktopDevice ? [scope.desktopDevice] : [], context))['stopped']),
-      async (d) => phoneNamed(rec(await this.phoneCall(d, 'stop', scope.phoneToy ? { toy: scope.phoneToy } : {}))['stopped'], this.phoneName(d)),
+      async (d) => phoneNamed(rec(await this.phoneCall(d, 'stop', { characterRef: characterRef(context.packId, context.characterId), ...(scope.phoneToy ? { toy: scope.phoneToy } : {}) }))['stopped'], this.phoneName(d)),
     );
     return { stopped: parts.flat() } as unknown as Json;
   }

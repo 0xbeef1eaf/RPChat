@@ -340,7 +340,8 @@ enum GeofenceTransition {
 
 enum CalendarEditKind {
   block('block'),
-  override('override');
+  override('override'),
+  event('event');
 
   const CalendarEditKind(this.wire);
 
@@ -352,7 +353,7 @@ enum CalendarEditKind {
     for (final v in values) {
       if (v.wire == s) return v;
     }
-    fail(path, 'must be one of block, override');
+    fail(path, 'must be one of block, override, event');
   }
 }
 
@@ -928,9 +929,9 @@ final class Message {
       };
 }
 
-/// What the user changed on the phone's Calendar screen. A block edit sets day, start and end (or remove); an override edit sets from, until, situation and note (or remove). The pack applies it and sends the week again.
+/// What the user changed on the phone's Calendar screen. An event edit sets title, from, until, allDay, description (or remove). Legacy block/override edits keep their fields.
 final class CalendarChange {
-  const CalendarChange({this.day, this.start, this.end, this.from, this.until, this.situation, this.note, this.remove});
+  const CalendarChange({this.day, this.start, this.end, this.from, this.until, this.situation, this.note, this.title, this.allDay, this.description, this.remove});
 
   /// 0 (Sunday) to 6 (Saturday).
   final int? day;
@@ -949,10 +950,16 @@ final class CalendarChange {
 
   final String? note;
 
-  /// True: remove the block or override.
+  final String? title;
+
+  final bool? allDay;
+
+  final String? description;
+
+  /// True: remove the event, block or override.
   final bool? remove;
 
-  static const _keys = <String>{'day', 'start', 'end', 'from', 'until', 'situation', 'note', 'remove'};
+  static const _keys = <String>{'day', 'start', 'end', 'from', 'until', 'situation', 'note', 'title', 'allDay', 'description', 'remove'};
   static const _required = <String>{};
 
   factory CalendarChange.fromJson(Object? json, [String path = r'$']) {
@@ -965,6 +972,9 @@ final class CalendarChange {
       until: m.containsKey('until') ? checkString(m['until'], '$path.until', minLength: 1, maxLength: 64) : null,
       situation: m.containsKey('situation') ? checkString(m['situation'], '$path.situation', minLength: 1, maxLength: 64) : null,
       note: m.containsKey('note') ? checkString(m['note'], '$path.note', maxLength: 200) : null,
+      title: m.containsKey('title') ? checkString(m['title'], '$path.title', minLength: 1, maxLength: 200) : null,
+      allDay: m.containsKey('allDay') ? checkBool(m['allDay'], '$path.allDay') : null,
+      description: m.containsKey('description') ? checkString(m['description'], '$path.description', maxLength: 2000) : null,
       remove: m.containsKey('remove') ? checkBool(m['remove'], '$path.remove') : null,
     );
   }
@@ -977,6 +987,9 @@ final class CalendarChange {
         if (until != null) 'until': until!,
         if (situation != null) 'situation': situation!,
         if (note != null) 'note': note!,
+        if (title != null) 'title': title!,
+        if (allDay != null) 'allDay': allDay!,
+        if (description != null) 'description': description!,
         if (remove != null) 'remove': remove!,
       };
 }

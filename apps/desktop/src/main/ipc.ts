@@ -10,6 +10,7 @@ import { mimeFor } from '@rp/pack';
 import type {
   BrowserBlock,
   AppSettings,
+  CharacterCalendarEvent,
   CommandTemplate,
   CliInstallNotice,
   CommandTemplates,
@@ -17,6 +18,7 @@ import type {
   CreateSessionInput,
   EmbeddingStatus,
   IpcApi,
+  Json,
   MediaWindowEvent,
   MemoryEntry,
   MemoryImportance,
@@ -27,7 +29,7 @@ import type {
   UiPromptAnswer,
   UiSnapshot,
 } from '@rp/shared';
-import { IPC_EVENT_CHANNELS, RpError, parseCharacterRef } from '@rp/shared';
+import { IPC_EVENT_CHANNELS, RpError, formatQuestionContent, parseCharacterRef } from '@rp/shared';
 import type { Engine, Logger } from '@rp/core';
 import { chatButtonEvent } from './chat-buttons.js';
 import { resolveAssetUrl } from './asset-protocol.js';
@@ -103,6 +105,34 @@ function requireString(v: unknown, what: string): string {
 export function registerIpc(opts: RegisterIpcOptions): () => void {
   const { services, windows, logger } = opts;
   const { engine } = services;
+
+  const calendarOwner = (ref: string) => {
+    const { packId, characterId } = parseCharacterRef(ref);
+    let characterName = characterId;
+    try {
+      characterName = engine.packs.getCharacter(ref).character.definition.name;
+    } catch {
+      /* fallback */
+    }
+    return { packId, characterId, characterName };
+  };
+
+  const listCharacterCalendar = async (ref: string): Promise<CharacterCalendarEvent[]> => {
+    const owner = calendarOwner(ref);
+    const events = await services.ownCalendars.list(owner);
+    return events
+      .filter((e) => !e.hidden)
+      .map((e) => ({
+        id: e.id,
+        title: e.title,
+        start: e.start,
+        ...(e.end ? { end: e.end } : {}),
+        allDay: e.allDay,
+        ...(e.description ? { description: e.description } : {}),
+        ...(e.discreetTitle ? { discreetTitle: e.discreetTitle } : {}),
+        ...(e.answers ? { answers: e.answers.map((a) => ({ ...a })) } : {}),
+      }));
+  };
 
   const handlers: Handlers = {
     app: {
@@ -240,6 +270,60 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         return services.todo.list(ref);
       },
     },
+    calendar: {
+      list: async (_e, characterRef) => listCharacterCalendar(requireString(characterRef, 'characterRef')),
+      create: async (_e, characterRef, input) => {
+        const ref = requireString(characterRef, 'characterRef');
+        if (!input || typeof input !== 'object') throw new RpError('INVALID_ARGUMENT', 'input must be an object');
+        const owner = calendarOwner(ref);
+        const created = await services.ownCalendars.create(owner, input as unknown as Json);
+        const change: Record<string, Json> = {
+          title: input.title,
+          from: input.start,
+          ...(input.end ? { until: input.end } : {}),
+          ...(input.allDay !== undefined ? { allDay: input.allDay } : {}),
+          ...(input.description ? { description: input.description } : {}),
+        };
+        engine.hostEvents.emit({ name: 'calendar-edit', data: { characterRef: ref, kind: 'event', id: created.id, change, by: 'desktop' }, at: new Date().toISOString() });
+        return listCharacterCalendar(ref);
+      },
+      update: async (_e, characterRef, id, patch) => {
+        const ref = requireString(characterRef, 'characterRef');
+        const eventId = requireString(id, 'id');
+        if (!patch || typeof patch !== 'object') throw new RpError('INVALID_ARGUMENT', 'patch must be an object');
+        const owner = calendarOwner(ref);
+        await services.ownCalendars.update(owner, eventId, patch as unknown as Json);
+        const change: Record<string, Json> = {
+          ...(patch.title !== undefined ? { title: patch.title } : {}),
+          ...(patch.start !== undefined ? { from: patch.start } : {}),
+          ...(patch.end ? { until: patch.end } : {}),
+          ...(patch.allDay !== undefined ? { allDay: patch.allDay } : {}),
+          ...(patch.description ? { description: patch.description } : {}),
+        };
+        engine.hostEvents.emit({ name: 'calendar-edit', data: { characterRef: ref, kind: 'event', id: eventId, change, by: 'desktop' }, at: new Date().toISOString() });
+        return listCharacterCalendar(ref);
+      },
+      remove: async (_e, characterRef, id) => {
+        const ref = requireString(characterRef, 'characterRef');
+        const eventId = requireString(id, 'id');
+        const owner = calendarOwner(ref);
+        const res = await services.ownCalendars.delete(owner, eventId);
+        if (res.deleted) {
+          engine.hostEvents.emit({ name: 'calendar-edit', data: { characterRef: ref, kind: 'event', id: eventId, change: { remove: true }, by: 'desktop' }, at: new Date().toISOString() });
+        }
+        return listCharacterCalendar(ref);
+      },
+      answer: async (_e, characterRef, eventId, answerId) => {
+        const ref = requireString(characterRef, 'characterRef');
+        const eId = requireString(eventId, 'eventId');
+        const aId = requireString(answerId, 'answerId');
+        const { packId, characterId } = parseCharacterRef(ref);
+        const ev = await services.ownCalendars.event(packId, characterId, eId);
+        const ans = ev && !ev.hidden ? ev.answers?.find((a) => a.id === aId) : undefined;
+        if (!ev || !ans) throw new RpError('NOT_FOUND', 'That calendar event or answer is no longer there');
+        engine.hostEvents.emit({ name: 'calendar-answer', data: { characterRef: ref, eventId: eId, id: aId, label: ans.label, title: ev.title, by: 'desktop' }, at: new Date().toISOString() });
+      },
+    },
     companion: {
       status: () => services.companion.status(),
       pair: () => services.companion.pair(),
@@ -295,7 +379,25 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         }
         return engine.sessions.remove(id);
       },
-      messages: (_e, sessionId) => engine.sessions.messages(requireString(sessionId, 'sessionId')),
+      messages: async (_e, sessionId) => {
+        const id = requireString(sessionId, 'sessionId');
+        const list = await engine.sessions.messages(id);
+        let changed = false;
+        const out = list.map((m) => {
+          if (m.question?.status === 'pending' && !services.uiPrompts.has(m.question.promptId)) {
+            changed = true;
+            const dismissed = { ...m.question, status: 'dismissed' as const };
+            return { ...m, content: formatQuestionContent(dismissed), question: dismissed };
+          }
+          return m;
+        });
+        if (changed) {
+          for (let i = 0; i < out.length; i++) {
+            if (out[i] !== list[i]) await engine.sessions.persistMessage(out[i]!);
+          }
+        }
+        return out;
+      },
       removeMessage: (_e, sessionId, messageId) => engine.chat.removeMessage(requireString(sessionId, 'sessionId'), requireString(messageId, 'messageId')),
       clearMessages: (_e, sessionId) => engine.chat.clearMessages(requireString(sessionId, 'sessionId')),
       resetState: async (_e, sessionId) => {

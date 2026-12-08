@@ -12,10 +12,11 @@ import 'ability.dart';
 import 'args.dart';
 
 class LockAbility extends Ability {
-  LockAbility({required this.model, required this.on});
+  LockAbility({required this.model, required this.on, this.allowed});
 
   final LockModel model;
   final bool Function() on;
+  final bool Function(String characterRef)? allowed;
 
   @override
   String get name => 'lock';
@@ -28,6 +29,7 @@ class LockAbility extends Ability {
     if (!on()) switchedOff('The lock');
     final ref = stringArg(args, 'characterRef');
     if (ref == null || ref.length < 3) invalid('characterRef is required');
+    if (allowed != null && !allowed!(ref)) switchedOff('The lock');
     try {
       switch (method) {
         case 'status':
@@ -55,6 +57,20 @@ class LockAbility extends Ability {
           if (hidden is! bool) invalid('hidden must be true or false');
           await model.setHidden(ref, hidden);
           return _session(ref);
+        case 'setSettings':
+          final opts = _settings(args);
+          final preset = await model.setSettings(
+            ref,
+            minMs: opts.minMs,
+            maxMs: opts.maxMs,
+            hidden: opts.hidden,
+            requireKeyholder: opts.requireKeyholder,
+          );
+          final s = model.session;
+          return {
+            'settings': preset.toJson(),
+            'session': s?.wireFor(ref, model.now(), isController: model.hasControlFor(ref)),
+          };
         case 'release':
           await model.release(ref);
           return _session(ref);
@@ -83,7 +99,29 @@ class LockAbility extends Ability {
     }
   }
 
-  Map<String, Object?> _session(String ref) => model.session!.wireFor(ref, model.now());
+  Map<String, Object?> _session(String ref) =>
+      model.session!.wireFor(ref, model.now(), isController: model.hasControlFor(ref));
+
+  ({int? minMs, int? maxMs, bool? hidden, bool? requireKeyholder}) _settings(Map<String, Object?> args) {
+    final duration = intArg(args, 'durationMs', min: LockLimits.minSessionMs, max: LockLimits.maxStepMs);
+    var lo = intArg(args, 'minMs', min: LockLimits.minSessionMs, max: LockLimits.maxStepMs);
+    var hi = intArg(args, 'maxMs', min: LockLimits.minSessionMs, max: LockLimits.maxStepMs);
+    if (duration != null) {
+      if (lo != null || hi != null) invalid('give durationMs, or minMs and maxMs, not both');
+      lo = duration;
+      hi = duration;
+    } else if (lo != null && hi != null && hi < lo) {
+      invalid('maxMs must not be less than minMs');
+    }
+    final hidden = args['hidden'];
+    final require = args['requireKeyholder'];
+    if (hidden != null && hidden is! bool) invalid('hidden must be true or false');
+    if (require != null && require is! bool) invalid('requireKeyholder must be true or false');
+    if (lo == null && hi == null && hidden == null && require == null) {
+      invalid('setSettings needs at least one of durationMs, minMs, maxMs, hidden, or requireKeyholder');
+    }
+    return (minMs: lo, maxMs: hi, hidden: hidden as bool?, requireKeyholder: require as bool?);
+  }
 
   int _ms(Map<String, Object?> args) {
     final ms = intArg(args, 'ms', min: 1, max: LockLimits.maxStepMs);
@@ -98,6 +136,8 @@ class LockAbility extends Ability {
     final lo = intArg(args, 'minMs', min: LockLimits.minSessionMs, max: LockLimits.maxStepMs);
     final hi = intArg(args, 'maxMs', min: LockLimits.minSessionMs, max: LockLimits.maxStepMs);
     int length;
+    int? minMs;
+    int? maxMs;
     if (duration != null) {
       if (lo != null || hi != null) invalid('give durationMs, or minMs and maxMs, not both');
       length = duration;
@@ -106,11 +146,13 @@ class LockAbility extends Ability {
       if (hi < lo) invalid('maxMs must not be less than minMs');
       // nextInt stops at 2^32 ms (about 50 days): pick a fraction instead.
       length = lo + (Random.secure().nextDouble() * (hi - lo)).round();
+      minMs = lo;
+      maxMs = hi;
     }
     final hidden = args['hidden'];
     final require = args['requireKeyholder'];
     if (hidden != null && hidden is! bool) invalid('hidden must be true or false');
     if (require != null && require is! bool) invalid('requireKeyholder must be true or false');
-    return LockTerms(durationMs: length, hidden: hidden == true, requireKeyholder: require == true);
+    return LockTerms(durationMs: length, minMs: minMs, maxMs: maxMs, hidden: hidden == true, requireKeyholder: require == true);
   }
 }

@@ -13,10 +13,11 @@ export '../abilities/notifications.dart' show notificationsAbility;
 export '../abilities/todo.dart' show todoAbility;
 
 class CallRouter {
-  CallRouter(this._abilities, {DrivingGuard? guard}) : _guard = guard ?? DrivingGuard();
+  CallRouter(this._abilities, {DrivingGuard? guard, this.allowCharacter}) : _guard = guard ?? DrivingGuard();
 
   final List<Ability> _abilities;
   final DrivingGuard _guard;
+  final bool Function(String characterRef, String ability, String method)? allowCharacter;
 
   /// The abilities to offer in hello.
   List<String> abilities() => [for (final a in _abilities) if (a.enabled) a.name];
@@ -51,6 +52,10 @@ class CallRouter {
     }
     if (ability == null) return _error(c.id, ErrorCodes.capabilityUnknown, 'no ability "${c.ability}" on this phone');
     try {
+      final ref = c.args['characterRef'];
+      if (allowCharacter != null && ref is String && ref.isNotEmpty && !allowCharacter!(ref, c.ability, c.method)) {
+        return _error(c.id, ErrorCodes.permissionDenied, '${c.ability} is switched off for this character', const {'reason': 'ability-off'});
+      }
       // Toys, vibration, overlays and audio are refused while driving, even if the ability forgot to ask.
       _guard.checkListed(c.ability, c.method);
       final value = await ability.call(c.method, c.args);

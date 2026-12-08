@@ -93,7 +93,7 @@ describe('PhoneHandler', () => {
   it('vibrate: checked steps go to vibrate.play on "phone" by default', async () => {
     const r = rig();
     const out = await r.handler.invoke('vibrate', [[{ strength: 0.5, durationMs: 10 }, { strength: 0, durationMs: 200.4 }], { repeat: 3 }], ctx);
-    expect(r.calls).toEqual([{ device: 'phone', ability: 'vibrate', method: 'play', args: { steps: [{ strength: 0.5, durationMs: 50 }, { strength: 0, durationMs: 200 }], repeat: 3 } }]);
+    expect(r.calls).toEqual([{ device: 'phone', ability: 'vibrate', method: 'play', args: { characterRef: 'p/c', steps: [{ strength: 0.5, durationMs: 50 }, { strength: 0, durationMs: 200 }], repeat: 3 } }]);
     expect(out).toEqual({ ok: true, device: 'phone' });
   });
 
@@ -121,27 +121,27 @@ describe('PhoneHandler', () => {
     const r = rig();
     expect(alarmTime('2026-12-07T07:00:00Z')).toBe(Date.parse('2026-12-07T07:00:00Z'));
     await r.handler.invoke('alarm', [{ at: '2026-12-07T07:00:00Z', label: `  ${'x'.repeat(60)} ` }], ctx);
-    expect(r.calls[0]).toEqual({ device: 'phone', ability: 'alarm', method: 'set', args: { at: Date.parse('2026-12-07T07:00:00Z'), label: 'x'.repeat(40) } });
+    expect(r.calls[0]).toEqual({ device: 'phone', ability: 'alarm', method: 'set', args: { characterRef: 'p/c', at: Date.parse('2026-12-07T07:00:00Z'), label: 'x'.repeat(40) } });
     await expect(r.handler.invoke('alarm', [{ at: ACTION_NOW - 1 }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await expect(r.handler.invoke('alarm', [{ at: 'soon' }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await r.handler.invoke('cancelAlarm', [42], ctx);
-    expect(r.calls[1]).toMatchObject({ ability: 'alarm', method: 'cancel', args: { id: 42 } });
+    expect(r.calls[1]).toMatchObject({ ability: 'alarm', method: 'cancel', args: { characterRef: 'p/c', id: 42 } });
   });
 
   it('focus: on/off with untilMs', async () => {
     const r = rig();
     await r.handler.invoke('focus', [{ on: true, untilMs: 1800000.7 }], ctx);
-    expect(r.calls[0]).toEqual({ device: 'phone', ability: 'focus', method: 'set', args: { on: true, untilMs: 1800001 } });
+    expect(r.calls[0]).toEqual({ device: 'phone', ability: 'focus', method: 'set', args: { characterRef: 'p/c', on: true, untilMs: 1800001 } });
     await expect(r.handler.invoke('focus', [{}], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
 
   it('flash: text goes as is; an asset is shared as a one-use blob with a longer timeout', async () => {
     const r = rig();
     await r.handler.invoke('flash', [{ text: ' Good girl ', durationMs: 800 }], ctx);
-    expect(r.calls[0]).toEqual({ device: 'phone', ability: 'overlay', method: 'show', args: { text: 'Good girl', durationMs: 800 } });
+    expect(r.calls[0]).toEqual({ device: 'phone', ability: 'overlay', method: 'show', args: { characterRef: 'p/c', text: 'Good girl', durationMs: 800 } });
     await r.handler.invoke('flash', [{ asset: { path: 'images/spiral.png', kind: 'image' } }], ctx);
     expect(r.shares).toEqual([{ device: 'phone', packId: 'p', asset: 'images/spiral.png' }]);
-    expect(r.calls[1]).toEqual({ device: 'dev-1', ability: 'overlay', method: 'show', args: { blob: 'asset:token-1' }, timeoutMs: 60000 });
+    expect(r.calls[1]).toEqual({ device: 'dev-1', ability: 'overlay', method: 'show', args: { characterRef: 'p/c', blob: 'asset:token-1' }, timeoutMs: 60000 });
     await expect(r.handler.invoke('flash', [{}], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await expect(r.handler.invoke('flash', [{ text: 'a', asset: 'b.png' }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await expect(r.handler.invoke('flash', [{ asset: { source: 'home', path: 'x.png' } }], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });

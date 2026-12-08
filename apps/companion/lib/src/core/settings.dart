@@ -81,6 +81,76 @@ class Settings extends ChangeNotifier {
   /// How long "clear memory" flashes and reads numbers after a combination is set, ms.
   int memoryClearMs = 20000;
 
+  /// Per-character ability overrides: `characterRef -> { abilityName -> allowed }`.
+  /// When absent for a character+ability pair, the global switch above acts as the default.
+  Map<String, Map<String, bool>> characterPermissions = {};
+
+  /// The global default for an ability when a character has no explicit override.
+  bool globalAbilityDefault(String ability) => switch (ability) {
+        'notifications' => desktopNotifications,
+        'calendar' => calendar,
+        'audio' => phoneAudio,
+        'capture' => cameraCaptures,
+        'location' => location,
+        'health' => health,
+        'vibrate' => phoneVibrate,
+        'alarm' => phoneAlarms,
+        'focus' => phoneFocus,
+        'wallpaper' => phoneWallpaper,
+        'overlay' => phoneOverlay,
+        'toys' => phoneToys,
+        'lock' => phoneLock,
+        _ => true,
+      };
+
+  /// Whether [characterRef] may use [ability].
+  bool abilityAllowedFor(String characterRef, String ability) {
+    final override = characterPermissions[characterRef]?[ability];
+    return override ?? globalAbilityDefault(ability);
+  }
+
+  /// Whether at least one character (globally or via per-character override) may use [ability].
+  bool anyAllowedFor(String ability) {
+    if (globalAbilityDefault(ability)) return true;
+    return characterPermissions.values.any((m) => m[ability] == true);
+  }
+
+  /// Whether [characterRef] is allowed to use the combination lock.
+  bool lockAllowedFor(String characterRef) => abilityAllowedFor(characterRef, 'lock');
+
+  /// Whether any character is allowed to use the combination lock.
+  bool get anyLockAllowed => anyAllowedFor('lock');
+
+  /// Every known character allowed to use the combination lock.
+  List<String> lockAllowedCharacters(Iterable<String> knownRefs) {
+    final refs = <String>{...knownRefs, ...characterPermissions.keys};
+    return [for (final ref in refs) if (lockAllowedFor(ref)) ref];
+  }
+
+  Future<void> setCharacterPermission(String characterRef, String ability, bool? allowed) async {
+    final next = <String, Map<String, bool>>{
+      for (final e in characterPermissions.entries) e.key: Map<String, bool>.from(e.value),
+    };
+    if (allowed == null) {
+      next[characterRef]?.remove(ability);
+      if (next[characterRef]?.isEmpty ?? false) next.remove(characterRef);
+    } else {
+      next.putIfAbsent(characterRef, () => {})[ability] = allowed;
+    }
+    characterPermissions = next;
+    await update();
+  }
+
+  Future<void> clearCharacterPermissions(String characterRef) async {
+    if (!characterPermissions.containsKey(characterRef)) return;
+    final next = <String, Map<String, bool>>{
+      for (final e in characterPermissions.entries)
+        if (e.key != characterRef) e.key: Map<String, bool>.from(e.value),
+    };
+    characterPermissions = next;
+    await update();
+  }
+
   Future<void> load() async {
     final j = await _store.read('settings');
     if (j is Map) {
@@ -110,6 +180,19 @@ class Settings extends ChangeNotifier {
       phoneLock = j['phoneLock'] as bool? ?? false;
       lockMaxMs = ((j['lockMaxMs'] as num?)?.toInt() ?? 7 * 86400000).clamp(3600000, 90 * 86400000);
       memoryClearMs = ((j['memoryClearMs'] as num?)?.toInt() ?? 20000).clamp(10000, 60000);
+      final rawPerms = j['characterPermissions'];
+      characterPermissions = {};
+      if (rawPerms is Map) {
+        for (final entry in rawPerms.entries) {
+          if (entry.key is String && entry.value is Map) {
+            final inner = <String, bool>{};
+            for (final kv in (entry.value as Map).entries) {
+              if (kv.key is String && kv.value is bool) inner[kv.key as String] = kv.value as bool;
+            }
+            if (inner.isNotEmpty) characterPermissions[entry.key as String] = inner;
+          }
+        }
+      }
     }
     notifyListeners();
   }
@@ -195,6 +278,7 @@ class Settings extends ChangeNotifier {
       'phoneLock': this.phoneLock,
       'lockMaxMs': this.lockMaxMs,
       'memoryClearMs': this.memoryClearMs,
+      'characterPermissions': characterPermissions,
     });
     notifyListeners();
   }

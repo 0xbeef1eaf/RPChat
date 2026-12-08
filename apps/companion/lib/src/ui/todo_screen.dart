@@ -8,43 +8,64 @@ import '../todo/todo_model.dart';
 import 'common.dart';
 import 'settings_screen.dart';
 
-/// Every character's open to-do items (`sdk.todo`). Shows the discreet title wherever it is set.
+/// Every character's open to-do items (`sdk.todo`), or one character's items when opened from
+/// inside their conversation ([characterRef]). Shows the discreet title wherever it is set.
 class TodoScreen extends StatelessWidget {
-  const TodoScreen({super.key});
+  const TodoScreen({super.key, this.characterRef});
+
+  /// Scopes the list to one character when non-null.
+  final String? characterRef;
 
   @override
   Widget build(BuildContext context) {
     final core = CompanionScope.of(context);
-    return Scaffold(
-      appBar: companionAppBar(context, title: const Text('To-do'), actions: [
-        IconButton(
-          tooltip: 'Settings',
-          icon: const Icon(Icons.settings_outlined),
-          onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
-        ),
-      ]),
-      body: ListenableBuilder(
-        listenable: Listenable.merge([core, core.chat, core.todo]),
-        builder: (context, _) {
-          final refs = core.todo.characterRefs;
-          if (refs.isEmpty) {
-            return const Center(
-              child: Padding(padding: EdgeInsets.all(24), child: Text('Nothing to do right now.', textAlign: TextAlign.center)),
-            );
-          }
-          return ListView(children: [
-            for (final ref in refs) ...[
-              ListTile(
-                leading: CharacterAvatar(characterRef: ref),
-                title: Text(core.chat.character(ref)?.name ?? ref, style: Theme.of(context).textTheme.titleSmall),
-                dense: true,
-              ),
-              for (final e in core.todo.itemsOf(ref)) TodoTile(entry: e),
-              const Divider(height: 1),
+    return ListenableBuilder(
+      listenable: Listenable.merge([core, core.chat, core.todo]),
+      builder: (context, _) {
+        final scoped = characterRef;
+        final scopedName = scoped == null ? null : (core.chat.character(scoped)?.name ?? scoped);
+        final items = scoped != null ? core.todo.itemsOf(scoped) : null;
+        final refs = scoped == null ? core.todo.characterRefs : const <String>[];
+
+        return Scaffold(
+          appBar: companionAppBar(
+            context,
+            title: Text(scopedName != null ? '$scopedName · To-do' : 'To-do'),
+            actions: [
+              if (scoped == null)
+                IconButton(
+                  tooltip: 'Settings',
+                  icon: const Icon(Icons.settings_outlined),
+                  onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
+                ),
             ],
-          ]);
-        },
-      ),
+          ),
+          body: scoped != null
+              ? items!.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text('Nothing to do for $scopedName right now.', textAlign: TextAlign.center),
+                      ),
+                    )
+                  : ListView(children: [for (final e in items) TodoTile(entry: e)])
+              : refs.isEmpty
+                  ? const Center(
+                      child: Padding(padding: EdgeInsets.all(24), child: Text('Nothing to do right now.', textAlign: TextAlign.center)),
+                    )
+                  : ListView(children: [
+                      for (final ref in refs) ...[
+                        ListTile(
+                          leading: CharacterAvatar(characterRef: ref),
+                          title: Text(core.chat.character(ref)?.name ?? ref, style: Theme.of(context).textTheme.titleSmall),
+                          dense: true,
+                        ),
+                        for (final e in core.todo.itemsOf(ref)) TodoTile(entry: e),
+                        const Divider(height: 1),
+                      ],
+                    ]),
+        );
+      },
     );
   }
 }

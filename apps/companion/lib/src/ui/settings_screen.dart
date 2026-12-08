@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../sensors/phone_sensors.dart';
 import 'common.dart';
 import 'location_settings.dart';
+import 'lock_screen.dart';
 import 'phone_actions_settings.dart';
 import 'toys_screen.dart';
 
@@ -150,6 +151,14 @@ class SettingsScreen extends StatelessWidget {
             const Divider(),
             PhoneActionsSettings(core: core),
             ToysSettingsTile(core: core),
+            ListTile(
+              key: const Key('setting-combination-lock'),
+              leading: const Icon(Icons.lock_outline),
+              title: const Text('Combination lock'),
+              subtitle: const Text('Set up your lock, manage an active session, or use emergency release.'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const LockScreen())),
+            ),
             const Divider(),
             ListTile(
               title: const Text('Desktop'),

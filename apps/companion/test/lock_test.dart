@@ -371,6 +371,60 @@ void main() {
       expect(s.tasks, isEmpty);
       await refused(r.call('linkTask', {'todoId': 'bad id!'}));
     });
+
+    test('setSettings stores min/max time, hidden and requireKeyholder when unlocked and updates active session', () async {
+      final r = Rig();
+      final res = await r.call('setSettings', {'minMs': 2 * hour, 'maxMs': 6 * hour, 'hidden': true, 'requireKeyholder': true}) as Map;
+      expect(res['settings'], {'minMs': 2 * hour, 'maxMs': 6 * hour, 'hidden': true, 'requireKeyholder': true});
+      expect(res['session'], isNull);
+
+      final st = await r.call('status') as Map;
+      expect(st['settings'], {'minMs': 2 * hour, 'maxMs': 6 * hour, 'hidden': true, 'requireKeyholder': true});
+
+      // Survives persistence.
+      final again = LockModel(r.docs, now: () => r.t);
+      await again.load();
+      expect(again.characterSettings[kh]!.minMs, 2 * hour);
+      expect(again.characterSettings[kh]!.maxMs, 6 * hour);
+      expect(again.characterSettings[kh]!.hidden, isTrue);
+      expect(again.characterSettings[kh]!.requireKeyholder, isTrue);
+
+      // During an active session, hidden and requireKeyholder apply immediately.
+      final s = await r.start(hidden: false, requireKeyholder: false);
+      await r.call('setSettings', {'hidden': true, 'requireKeyholder': true});
+      expect(s.hidden, isTrue);
+      expect(s.requireKeyholder, isTrue);
+      expect(r.changes.last.change, LockChange.hidden);
+
+      // Invalid args rejected.
+      await refused(r.call('setSettings', {}));
+      await refused(r.call('setSettings', {'minMs': 5 * hour, 'maxMs': 2 * hour}));
+      await refused(r.call('setSettings', {'durationMs': hour, 'minMs': hour}));
+    });
+
+    test('allowed characters get started event when locked and can control the session', () async {
+      final r = Rig();
+      final allowed = {'p/luna', 'p/aria'};
+      r.model
+        ..canControl = allowed.contains
+        ..allowedCharacters = () => allowed;
+      await r.model.configure(const LockConfig(name: 'Box', digits: 4));
+      await r.model.begin(const LockTerms(keyholder: null, durationMs: 2 * hour));
+      await r.model.confirmSet();
+
+      final startedRefs = r.changes.where((c) => c.change == LockChange.started).map((c) => c.characterRef).toSet();
+      expect(startedRefs, {'p/luna', 'p/aria'});
+
+      // Both allowed characters see mine: true and can control the lock.
+      final ariaStatus = await r.ability.call('status', {'characterRef': 'p/aria'}) as Map;
+      expect((ariaStatus['session'] as Map)['mine'], isTrue);
+      await r.ability.call('addTime', {'characterRef': 'p/aria', 'ms': hour});
+      expect(r.model.session!.endsAt, r.t + 3 * hour);
+
+      // A disallowed character cannot control it.
+      final e = await refused(r.ability.call('addTime', {'characterRef': 'p/other', 'ms': hour}));
+      expect(e.code, ErrorCodes.permissionDenied);
+    });
   });
 
   group('clear memory', () {

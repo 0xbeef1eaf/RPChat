@@ -87,23 +87,89 @@ class LockTask {
       LockTask(todoId: j['todoId'] as String, penaltyMs: j['penaltyMs'] as int? ?? 0, rewardMs: j['rewardMs'] as int? ?? 0);
 }
 
+/// Settings a character chose for the lock (`sdk.lock.setSettings`): min/max duration,
+/// whether the timer is hidden from the wearer, and whether they must wait for a keyholder.
+@immutable
+class LockPreset {
+  const LockPreset({
+    required this.minMs,
+    required this.maxMs,
+    this.hidden = false,
+    this.requireKeyholder = false,
+  });
+
+  final int minMs;
+  final int maxMs;
+  final bool hidden;
+  final bool requireKeyholder;
+
+  Map<String, Object?> toJson() => {
+        'minMs': minMs,
+        'maxMs': maxMs,
+        'hidden': hidden,
+        'requireKeyholder': requireKeyholder,
+      };
+
+  static LockPreset? fromJson(Object? j) {
+    if (j is! Map) return null;
+    final lo = j['minMs'];
+    final hi = j['maxMs'];
+    if (lo is! int || hi is! int) return null;
+    final clampedLo = lo.clamp(LockLimits.minSessionMs, LockLimits.maxStepMs);
+    final clampedHi = max(clampedLo, hi.clamp(LockLimits.minSessionMs, LockLimits.maxStepMs));
+    return LockPreset(
+      minMs: clampedLo,
+      maxMs: clampedHi,
+      hidden: j['hidden'] == true,
+      requireKeyholder: j['requireKeyholder'] == true,
+    );
+  }
+
+  /// Picks a session duration in [minMs, maxMs] (random when they differ).
+  int pickDurationMs([Random? random]) {
+    if (maxMs <= minMs) return minMs;
+    final r = random ?? Random.secure();
+    return minMs + (r.nextDouble() * (maxMs - minMs)).round();
+  }
+}
+
 /// What a session is asked to be: from the wearer's own start, or a keyholder's proposal.
 @immutable
 class LockTerms {
-  const LockTerms({this.keyholder, required this.durationMs, this.hidden = false, this.requireKeyholder = false});
+  const LockTerms({
+    this.keyholder,
+    required this.durationMs,
+    this.minMs,
+    this.maxMs,
+    this.hidden = false,
+    this.requireKeyholder = false,
+  });
 
   /// The keyholder character's ref, or null for the wearer's own timer.
   final String? keyholder;
   final int durationMs;
+
+  /// Optional range when a random length was proposed (shown instead of the secret draw).
+  final int? minMs;
+  final int? maxMs;
   final bool hidden;
 
   /// At the end, wait for the keyholder to release (or for the hard limit).
   final bool requireKeyholder;
 
-  Map<String, Object?> toJson() => {'keyholder': keyholder, 'durationMs': durationMs, 'hidden': hidden, 'requireKeyholder': requireKeyholder};
+  Map<String, Object?> toJson() => {
+        'keyholder': keyholder,
+        'durationMs': durationMs,
+        if (minMs != null) 'minMs': minMs,
+        if (maxMs != null) 'maxMs': maxMs,
+        'hidden': hidden,
+        'requireKeyholder': requireKeyholder,
+      };
   static LockTerms fromJson(Map j) => LockTerms(
         keyholder: j['keyholder'] as String?,
         durationMs: j['durationMs'] as int,
+        minMs: j['minMs'] as int?,
+        maxMs: j['maxMs'] as int?,
         hidden: j['hidden'] as bool? ?? false,
         requireKeyholder: j['requireKeyholder'] as bool? ?? false,
       );
@@ -277,11 +343,12 @@ class LockSession {
         removedMs: j['removedMs'] as int? ?? 0,
       );
 
-  /// What a character sees through `lock.status`: everything when it is the keyholder, only the
-  /// state otherwise.
-  Map<String, Object?> wireFor(String characterRef, int now) {
+  /// What a character sees through `lock.status`: everything when it is allowed to control the
+  /// session, only the state otherwise.
+  Map<String, Object?> wireFor(String characterRef, int now, {bool? isController}) {
     final st = state(now);
-    if (characterRef != keyholder) return {'id': id, 'mine': false, 'state': st.name};
+    final mine = isController ?? (characterRef == keyholder);
+    if (!mine) return {'id': id, 'mine': false, 'state': st.name};
     return {
       'id': id,
       'mine': true,
@@ -335,13 +402,36 @@ class LockModel extends ChangeNotifier {
   /// Called once when a session becomes openable (a notification).
   void Function(LockSession s, LockChangeReason reason)? onUnlockable;
 
+  /// Whether [characterRef] is allowed to control an active lock session (set by the core from
+  /// per-character lock settings). When null, only [LockSession.keyholder] may control it.
+  bool Function(String characterRef)? canControl;
+
+  /// Characters allowed to use the lock (set by the core). They receive `lock-changed` and
+  /// `lock-request` events whenever the lock is active.
+  Iterable<String> Function()? allowedCharacters;
+
   LockConfig? config;
   LockSession? session;
   LockProposal? proposal;
   LockSetup? setup;
   LockReveal? reveal;
 
+  /// Lock settings chosen per character (`sdk.lock.setSettings`).
+  final Map<String, LockPreset> characterSettings = {};
+
   bool get ready => config != null;
+
+  bool hasControlFor(String characterRef) {
+    final s = session;
+    if (s == null) return false;
+    if (s.keyholder == characterRef) return true;
+    return canControl?.call(characterRef) ?? false;
+  }
+
+  Set<String> _recipients(LockSession s) => {
+        if (s.keyholder != null) s.keyholder!,
+        if (allowedCharacters != null) ...allowedCharacters!(),
+      };
 
   String _id(String prefix) => newId?.call() ?? '$prefix${List.generate(12, (_) => _random.nextInt(36).toRadixString(36)).join()}';
 
@@ -353,6 +443,16 @@ class LockModel extends ChangeNotifier {
     proposal = j['proposal'] is Map ? LockProposal.fromJson(j['proposal'] as Map) : null;
     setup = j['setup'] is Map ? LockSetup.fromJson(j['setup'] as Map) : null;
     reveal = j['reveal'] is Map ? LockReveal.fromJson(j['reveal'] as Map) : null;
+    characterSettings.clear();
+    final rawSettings = j['characterSettings'];
+    if (rawSettings is Map) {
+      for (final e in rawSettings.entries) {
+        if (e.key is String) {
+          final preset = LockPreset.fromJson(e.value);
+          if (preset != null) characterSettings[e.key as String] = preset;
+        }
+      }
+    }
     notifyListeners();
   }
 
@@ -363,6 +463,7 @@ class LockModel extends ChangeNotifier {
       'proposal': proposal?.toJson(),
       'setup': setup?.toJson(),
       'reveal': reveal?.toJson(),
+      'characterSettings': {for (final e in characterSettings.entries) e.key: e.value.toJson()},
     });
     notifyListeners();
   }
@@ -373,17 +474,20 @@ class LockModel extends ChangeNotifier {
   }
 
   Future<void> _changed(LockSession s, LockChange change, {LockChangeReason? reason, int? deltaMs, String? todoId, bool withEnd = false}) async {
-    final ref = s.keyholder;
-    if (ref == null) return;
-    await _event(LockChangedEventData(
-      characterRef: ref,
-      sessionId: s.id,
-      change: change,
-      reason: reason,
-      deltaMs: deltaMs,
-      endsAt: withEnd ? s.effectiveEndsAt(now()) : null,
-      todoId: todoId,
-    ));
+    final refs = _recipients(s);
+    if (refs.isEmpty) return;
+    final end = withEnd ? s.effectiveEndsAt(now()) : null;
+    for (final ref in refs) {
+      await _event(LockChangedEventData(
+        characterRef: ref,
+        sessionId: s.id,
+        change: change,
+        reason: reason,
+        deltaMs: deltaMs,
+        endsAt: end,
+        todoId: todoId,
+      ));
+    }
   }
 
   // ---- the wearer: the lock ---------------------------------------------------------------
@@ -442,15 +546,17 @@ class LockModel extends ChangeNotifier {
     final terms = st.terms!;
     final hard = hardLimitMs().clamp(LockLimits.minHardMs, LockLimits.maxHardMs);
     final duration = terms.durationMs.clamp(LockLimits.minSessionMs, hard);
+    final allowed = allowedCharacters?.call().toList() ?? const <String>[];
+    final kh = terms.keyholder ?? (terms.requireKeyholder && allowed.isNotEmpty ? allowed.first : null);
     final created = LockSession(
       id: _id('ls-'),
-      keyholder: terms.keyholder,
+      keyholder: kh,
       code: st.code,
       startedAt: t,
       endsAt: t + duration,
       maxEndsAt: t + hard,
       hidden: terms.hidden,
-      requireKeyholder: terms.requireKeyholder && terms.keyholder != null,
+      requireKeyholder: terms.requireKeyholder && kh != null,
     );
     session = created;
     setup = null;
@@ -474,7 +580,19 @@ class LockModel extends ChangeNotifier {
     if (config == null) throw const LockRefusal('no-lock', 'No combination lock is set up on the phone');
     if (session != null || setup != null) throw const LockRefusal('busy', 'A lock session is already running');
     if (proposal != null) throw const LockRefusal('busy', 'Another proposal is waiting for an answer');
-    final p = LockProposal(id: _id('lp-'), terms: LockTerms(keyholder: characterRef, durationMs: terms.durationMs, hidden: terms.hidden, requireKeyholder: terms.requireKeyholder), message: message, at: now());
+    final p = LockProposal(
+      id: _id('lp-'),
+      terms: LockTerms(
+        keyholder: characterRef,
+        durationMs: terms.durationMs,
+        minMs: terms.minMs,
+        maxMs: terms.maxMs,
+        hidden: terms.hidden,
+        requireKeyholder: terms.requireKeyholder,
+      ),
+      message: message,
+      at: now(),
+    );
     proposal = p;
     await save();
     return p;
@@ -501,8 +619,55 @@ class LockModel extends ChangeNotifier {
     if (config == null) throw const LockRefusal('no-lock', 'No combination lock is set up on the phone');
     final s = session;
     if (s == null) throw const LockRefusal('no-session', 'No lock session is running');
-    if (s.keyholder != characterRef) throw const LockRefusal('not-keyholder', 'This character is not the keyholder');
+    if (!hasControlFor(characterRef)) throw const LockRefusal('not-keyholder', 'This character is not allowed to control the lock');
     return s;
+  }
+
+  /// Stores a character's chosen lock settings (min/max duration, hidden timer, wait for keyholder).
+  /// Works whether or not a session is running; during an active session this character controls,
+  /// [hidden] and [requireKeyholder] also take effect immediately.
+  Future<LockPreset> setSettings(
+    String characterRef, {
+    int? minMs,
+    int? maxMs,
+    bool? hidden,
+    bool? requireKeyholder,
+  }) async {
+    final prev = characterSettings[characterRef];
+    var lo = minMs ?? prev?.minMs ?? (maxMs ?? 3600000);
+    var hi = maxMs ?? prev?.maxMs ?? (minMs ?? 3600000);
+    if (minMs != null && maxMs == null && lo > hi) hi = lo;
+    if (maxMs != null && minMs == null && hi < lo) lo = hi;
+    lo = lo.clamp(LockLimits.minSessionMs, LockLimits.maxStepMs);
+    hi = max(lo, hi.clamp(LockLimits.minSessionMs, LockLimits.maxStepMs));
+    final next = LockPreset(
+      minMs: lo,
+      maxMs: hi,
+      hidden: hidden ?? prev?.hidden ?? false,
+      requireKeyholder: requireKeyholder ?? prev?.requireKeyholder ?? false,
+    );
+    characterSettings[characterRef] = next;
+
+    final s = session;
+    LockChange? hiddenChange;
+    var checkTick = false;
+    if (s != null && hasControlFor(characterRef)) {
+      if (hidden != null && s.hidden != hidden) {
+        s.hidden = hidden;
+        hiddenChange = hidden ? LockChange.hidden : LockChange.shown;
+      }
+      if (requireKeyholder != null && s.requireKeyholder != requireKeyholder) {
+        if (requireKeyholder && s.keyholder == null) s.keyholder = characterRef;
+        s.requireKeyholder = requireKeyholder;
+        checkTick = true;
+      }
+    }
+    await save();
+    if (s != null && hiddenChange != null) {
+      await _changed(s, hiddenChange, reason: LockChangeReason.keyholder);
+    }
+    if (checkTick) await tick();
+    return next;
   }
 
   /// Adds time; returns whether the hard limit cut it short.
@@ -595,7 +760,7 @@ class LockModel extends ChangeNotifier {
   /// reward when done and its penalty when declined, even offline.
   Future<void> todoActed(String characterRef, String todoId, {required bool done}) async {
     final s = session;
-    if (s == null || s.keyholder != characterRef) return;
+    if (s == null || !hasControlFor(characterRef)) return;
     final i = s.tasks.indexWhere((t) => t.todoId == todoId);
     if (i < 0) return;
     final task = s.tasks.removeAt(i);
@@ -618,14 +783,19 @@ class LockModel extends ChangeNotifier {
 
   Future<void> request(LockRequestKind kind, {String? note}) async {
     final s = session;
-    if (s == null || s.keyholder == null) return;
+    if (s == null) return;
+    final refs = _recipients(s);
+    if (refs.isEmpty) return;
     final text = note?.trim();
-    await _event(LockRequestEventData(
-      characterRef: s.keyholder!,
-      sessionId: s.id,
-      kind: kind,
-      note: text == null || text.isEmpty ? null : text.substring(0, min(text.length, LockLimits.maxNote)),
-    ));
+    final clipped = text == null || text.isEmpty ? null : text.substring(0, min(text.length, LockLimits.maxNote));
+    for (final ref in refs) {
+      await _event(LockRequestEventData(
+        characterRef: ref,
+        sessionId: s.id,
+        kind: kind,
+        note: clipped,
+      ));
+    }
   }
 
   /// Starts an allowed hygiene opening: returns the combination to open with.
@@ -739,11 +909,13 @@ class LockModel extends ChangeNotifier {
     final t = now();
     final c = config;
     final p = proposal;
+    final preset = characterSettings[characterRef];
     return {
       'ready': c != null,
       if (c != null) 'lock': {'name': c.name, 'digits': c.digits},
-      'session': session?.wireFor(characterRef, t),
+      'session': session?.wireFor(characterRef, t, isController: hasControlFor(characterRef)),
       if (p != null) 'proposal': {'id': p.id, 'characterRef': p.characterRef, 'mine': p.characterRef == characterRef},
+      if (preset != null) 'settings': preset.toJson(),
     };
   }
 
@@ -753,6 +925,7 @@ class LockModel extends ChangeNotifier {
     proposal = null;
     setup = null;
     reveal = null;
+    characterSettings.clear();
     await _docs.delete(lockDoc);
     notifyListeners();
   }

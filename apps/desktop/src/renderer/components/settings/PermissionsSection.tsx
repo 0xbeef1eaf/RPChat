@@ -37,7 +37,8 @@ export function PermissionsSection({ settings, onPatch }: PermissionsSectionProp
    * Every write sends the whole map (a patch replaces it rather than merging), and every key that
    * would only repeat "on" is left out, so the stored policy stays as small as the decisions in it.
    */
-  const write = (next: Record<string, boolean>) => onPatch({ permissions: { functionAllow: next } });
+  const write = (next: Record<string, boolean>) =>
+    onPatch({ permissions: { ...(settings.permissions ?? {}), functionAllow: next } });
 
   const setModule = (c: CapabilityInfo, allowed: boolean) => {
     const next = { ...allow };
