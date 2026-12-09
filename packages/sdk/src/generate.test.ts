@@ -120,6 +120,8 @@ const info = await sdk.pack.info();
 const pics = await sdk.pack.listAssets("media/images", "image");
 const pick = pics[Math.floor(Math.random() * pics.length)];
 if (pick) {
+  const _meta: { w?: number; h?: number; d?: number } = { w: pick.width, h: pick.height, d: pick.durationMs };
+  void _meta;
   const handle = await sdk.media.showImage(pick, { durationMs: 8000, position: "bottom-right", caption: info.name });
   await sdk.state.session.set("lastImage", handle.id);
 }

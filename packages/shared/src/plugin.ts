@@ -71,6 +71,12 @@ export interface RemoteMediaItem {
   tags?: string[];
   /** Size in bytes, when known. */
   bytes?: number;
+  /** Pixel width, when known (image and video). */
+  width?: number;
+  /** Pixel height, when known (image and video). */
+  height?: number;
+  /** Length in milliseconds, when known (video and audio). */
+  durationMs?: number;
 }
 
 /**

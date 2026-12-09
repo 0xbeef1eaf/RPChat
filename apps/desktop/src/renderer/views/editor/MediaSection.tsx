@@ -79,6 +79,10 @@ export function MediaSection() {
     void (async () => {
       for (const asset of project.assets) {
         if (asset.kind === 'image' || probed.current.has(asset.path)) continue; // images report their size on load
+        const hasAll =
+          (asset.kind === 'audio' && asset.durationMs !== undefined) ||
+          (asset.kind === 'video' && asset.width !== undefined && asset.height !== undefined && asset.durationMs !== undefined);
+        if (hasAll) continue;
         probed.current.add(asset.path);
         const read = await probeMedia(asset);
         if (!live) {
@@ -254,7 +258,14 @@ export function MediaSection() {
               const e = draft.perAsset[a.path] ?? { tags: [], description: '' };
               const viaRules = a.manifestTags.filter((t) => !e.tags.includes(t));
               const source = wallpaperSource(wallpaperOf(a));
-              const read = meta[a.path];
+              const indexedMeta: MediaMeta | undefined =
+                a.width !== undefined || a.durationMs !== undefined
+                  ? {
+                      ...(a.width !== undefined && a.height !== undefined ? { width: a.width, height: a.height } : {}),
+                      ...(a.durationMs !== undefined ? { durationMs: a.durationMs } : {}),
+                    }
+                  : undefined;
+              const read = meta[a.path] ? { ...indexedMeta, ...meta[a.path] } : indexedMeta;
               const dimensions = formatMediaMeta(read);
               const warnings = source && read?.width && read.height ? wallpaperWarnings(read.width, read.height) : [];
               return (

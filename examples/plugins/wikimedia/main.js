@@ -55,7 +55,15 @@ export async function activate(host) {
               const description = text(info.extmetadata?.ImageDescription) || text(info.extmetadata?.ObjectName) || p.title.replace(/^File:/, '');
               const tags = text(info.extmetadata?.Categories).split('|').map((t) => t.trim().toLowerCase()).filter((t) => t && t.length < 40).slice(0, 8);
               // The page id is stable; fetch() asks for a fresh thumbnail URL when the item is shown.
-              return { id: String(p.pageid), kind: 'image', mime: info.mime, description: description.slice(0, 200), tags };
+              return {
+                id: String(p.pageid),
+                kind: 'image',
+                mime: info.mime,
+                description: description.slice(0, 200),
+                tags,
+                ...(typeof info.size === 'number' ? { bytes: info.size } : {}),
+                ...(typeof info.width === 'number' && typeof info.height === 'number' ? { width: info.width, height: info.height } : {}),
+              };
             });
         },
 
