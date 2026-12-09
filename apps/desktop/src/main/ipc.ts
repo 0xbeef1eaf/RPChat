@@ -307,9 +307,19 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         const ref = requireString(characterRef, 'characterRef');
         const eventId = requireString(id, 'id');
         const owner = calendarOwner(ref);
-        const res = await services.ownCalendars.delete(owner, eventId);
-        if (res.deleted) {
-          engine.hostEvents.emit({ name: 'calendar-edit', data: { characterRef: ref, kind: 'event', id: eventId, change: { remove: true }, by: 'desktop' }, at: new Date().toISOString() });
+        const removed = await services.ownCalendars.deleteByUser(owner, eventId);
+        if (removed) {
+          const at = new Date().toISOString();
+          engine.hostEvents.emit({
+            name: 'calendar-deleted',
+            data: { characterRef: ref, eventId: removed.id, title: removed.title, by: 'desktop' },
+            at,
+          });
+          engine.hostEvents.emit({
+            name: 'calendar-edit',
+            data: { characterRef: ref, kind: 'event', id: removed.id, change: { remove: true }, by: 'desktop' },
+            at,
+          });
         }
         return listCharacterCalendar(ref);
       },
