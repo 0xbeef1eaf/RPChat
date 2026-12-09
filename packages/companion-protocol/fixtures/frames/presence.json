@@ -37,6 +37,22 @@
       "chatVisible": "s-2",
       "screenOn": true,
       "onCall": true
+    },
+    {
+      "t": "presence",
+      "seq": 15,
+      "foreground": false,
+      "chatVisible": null,
+      "screenOn": true,
+      "headphones": true,
+      "nowPlaying": {
+        "title": "Nightcall",
+        "artist": "Kavinsky",
+        "album": "OutRun",
+        "app": "Spotify",
+        "status": "playing",
+        "durationMs": 258000
+      }
     }
   ],
   "invalid": [
@@ -91,6 +107,45 @@
         "screenOn": true,
         "driving": true,
         "drivingSource": "bluetooth"
+      }
+    },
+    {
+      "why": "nowPlaying is null (nothing playing is absent, not null)",
+      "frame": {
+        "t": "presence",
+        "seq": 18,
+        "foreground": true,
+        "chatVisible": null,
+        "screenOn": true,
+        "nowPlaying": null
+      }
+    },
+    {
+      "why": "nowPlaying status is not playing or paused",
+      "frame": {
+        "t": "presence",
+        "seq": 19,
+        "foreground": true,
+        "chatVisible": null,
+        "screenOn": true,
+        "nowPlaying": {
+          "title": "Nightcall",
+          "status": "stopped"
+        }
+      }
+    },
+    {
+      "why": "nowPlaying title is empty",
+      "frame": {
+        "t": "presence",
+        "seq": 20,
+        "foreground": true,
+        "chatVisible": null,
+        "screenOn": true,
+        "nowPlaying": {
+          "title": "",
+          "status": "playing"
+        }
       }
     }
   ]

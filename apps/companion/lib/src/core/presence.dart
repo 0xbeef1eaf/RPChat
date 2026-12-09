@@ -48,6 +48,7 @@ class Presence {
         drivingSource: _drivingSource,
         onCall: sensors.onCall,
         headphones: sensors.headphones,
+        nowPlaying: sensors.nowPlaying,
       );
 
   PresenceEventData toEvent() => PresenceEventData(
@@ -59,6 +60,7 @@ class Presence {
         drivingSource: _drivingSource,
         onCall: sensors.onCall,
         headphones: sensors.headphones,
+        nowPlaying: sensors.nowPlaying,
       );
 
   /// Whether going from [old] to this is worth telling the desktop: any change in what is

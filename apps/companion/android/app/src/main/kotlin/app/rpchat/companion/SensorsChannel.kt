@@ -63,17 +63,30 @@ object SensorsChannel {
     /** The last activity transition seen since the process started ("vehicle", "bicycle", "other"). */
     private var lastActivity: String? = null
     private var activityListener: ((Map<String, Any>) -> Unit)? = null
+    private var mediaMonitor: MediaPlaybackMonitor? = null
 
     fun attach(context: Context, messenger: BinaryMessenger) {
         val audio = context.getSystemService(AudioManager::class.java)
+        val media = MediaPlaybackMonitor(context).also { mediaMonitor = it }
         MethodChannel(messenger, "app.rpchat.companion/sensors").setMethodCallHandler { call, result ->
             when (call.method) {
                 "state" -> result.success(
-                    mapOf("onCall" to onCall(audio), "headphones" to headphones(audio), "activity" to lastActivity),
+                    mapOf(
+                        "onCall" to onCall(audio),
+                        "headphones" to headphones(audio),
+                        "activity" to lastActivity,
+                        "nowPlaying" to media.current(),
+                    ),
                 )
                 "activityPermitted" -> result.success(activityPermitted(context))
                 "requestActivityPermission" -> requestActivityPermission(context, result)
                 "setActivityUpdates" -> setActivityUpdates(context, call.argument<Boolean>("on") == true, result)
+                "mediaPermitted" -> result.success(media.permitted())
+                "openMediaSettings" -> {
+                    media.openSettings()
+                    result.success(null)
+                }
+                "setMediaUpdates" -> result.success(media.setEnabled(call.argument<Boolean>("on") == true))
                 else -> result.notImplemented()
             }
         }
@@ -88,6 +101,7 @@ object SensorsChannel {
 
             override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
                 activityListener = { events.success(it) }
+                media.setListener { now -> events.success(mapOf("type" to "media", "nowPlaying" to now)) }
                 val checkCall = {
                     val now = onCall(audio)
                     if (now != lastCall) {
@@ -124,6 +138,7 @@ object SensorsChannel {
 
             override fun onCancel(arguments: Any?) {
                 activityListener = null
+                media.setListener(null)
                 deviceCallback?.let { audio.unregisterAudioDeviceCallback(it) }
                 deviceCallback = null
                 if (Build.VERSION.SDK_INT >= 31) modeListener?.let { audio.removeOnModeChangedListener(it) }
@@ -195,6 +210,11 @@ object SensorsChannel {
             // No Play services, or the permission went away.
             result.success(false)
         }
+    }
+
+    /** From [MediaNotificationListener], when notification access is granted or revoked. */
+    fun onMediaAccessChanged() {
+        mediaMonitor?.refreshAccess()
     }
 
     /** From [ActivityTransitionReceiver], on the main thread. */

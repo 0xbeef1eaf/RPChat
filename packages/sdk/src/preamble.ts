@@ -325,6 +325,8 @@ interface PresenceSnapshot {
     onCall: boolean | null;
     /** Audio goes to headphones (wired, USB or Bluetooth). null when unknown. */
     headphones: boolean | null;
+    /** What another app on the phone is playing (when reporting is switched on in the app). null when nothing plays, offline or off. */
+    nowPlaying: NowPlaying | null;
     /** Charge 0..1. */
     battery?: { level: number; charging: boolean };
   }>;
@@ -378,7 +380,7 @@ interface CalendarEvent {
  * 'widget' (a widget window, with widgetId and its owner) or 'other'; overlays never take focus;
  * 'app-launched' { app }; 'file-added' { path, dir, name } (watched directories);
  * 'battery-low' { percent } (crosses below filter.percent, default 20); 'screen-locked' {};
- * 'screen-unlocked' {}; 'song-changed' NowPlaying; 'time' { hour, minute, weekday, iso }
+ * 'screen-unlocked' {}; 'song-changed' NowPlaying & { device?: string } (device is the phone's name when it came from a paired phone); 'time' { hour, minute, weekday, iso }
  * (filter { hour?, minute?, weekday? }, checked every minute); 'widget-message' { widgetId, message };
  * 'avatar-clicked' {}; 'chat-shown' { hiddenMs? } and 'chat-hidden' { shownMs?, reason } (the rpchat window itself
  * became visible or went away — the tray, close-to-tray, minimising, a notification click; reason is 'hidden',

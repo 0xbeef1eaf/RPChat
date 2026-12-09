@@ -809,13 +809,13 @@ describe('presence and routing', () => {
     await until(() => r.gw.chatVisible('s1'));
     expect(r.gw.chatVisible('s2')).toBe(false);
     expect(r.gw.presenceDevices('s2')).toEqual([
-      { id: 'dev-Pixel9', kind: 'phone', name: 'Pixel 9', online: true, lastSeen: expect.any(String), chatVisible: false, foreground: true, screenOn: true, driving: null, onCall: null, headphones: null, battery: { level: 0.8, charging: true } },
+      { id: 'dev-Pixel9', kind: 'phone', name: 'Pixel 9', online: true, lastSeen: expect.any(String), chatVisible: false, foreground: true, screenOn: true, driving: null, onCall: null, headphones: null, nowPlaying: null, battery: { level: 0.8, charging: true } },
     ]);
     expect(r.gw.reachableDevice()?.name).toBe('Pixel 9');
 
     phone.terminate();
     await until(() => r.gw.presenceDevices().every((d) => !d.online));
-    expect(r.gw.presenceDevices('s1')[0]).toMatchObject({ online: false, chatVisible: null, foreground: null, screenOn: null, driving: null, onCall: null, headphones: null });
+    expect(r.gw.presenceDevices('s1')[0]).toMatchObject({ online: false, chatVisible: null, foreground: null, screenOn: null, driving: null, onCall: null, headphones: null, nowPlaying: null });
     // Just dropped off: still the place to send replies (it syncs when back).
     expect(r.gw.reachableDevice()?.name).toBe('Pixel 9');
     const later = Date.now() + 3 * 60_000;
@@ -873,6 +873,45 @@ describe('phone sensors', () => {
     await new Promise((res) => setTimeout(res, 100));
     expect(r.gw.presenceDevices()[0]?.driving).toBe(false);
     expect(driving(r)).toHaveLength(2);
+  });
+
+  it('reports phone media playback in presence.devices and raises song-changed for new playing tracks', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    const songs = () => r.emitted.filter((e) => e.name === 'song-changed');
+
+    // A stale paused track on connect is reported in presence, without firing song-changed.
+    phone.send({ t: 'presence', foreground: false, chatVisible: null, screenOn: true, nowPlaying: { title: 'Old Track', artist: 'Someone', status: 'paused' } });
+    await until(() => r.gw.presenceDevices()[0]?.nowPlaying?.title === 'Old Track');
+    expect(songs()).toEqual([]);
+
+    // Pressing play raises song-changed with the phone's name.
+    phone.send({ t: 'presence', foreground: false, chatVisible: null, screenOn: true, nowPlaying: { title: 'Nightcall', artist: 'Kavinsky', album: 'OutRun', app: 'Spotify', status: 'playing', durationMs: 258000 } });
+    await until(() => songs().length === 1);
+    expect(r.gw.presenceDevices()[0]?.nowPlaying).toEqual({ title: 'Nightcall', artist: 'Kavinsky', album: 'OutRun', app: 'Spotify', status: 'playing', durationMs: 258000 });
+    expect(songs()[0]).toMatchObject({
+      name: 'song-changed',
+      data: { title: 'Nightcall', artist: 'Kavinsky', album: 'OutRun', app: 'Spotify', status: 'playing', durationMs: 258000, device: 'Pixel 9' },
+    });
+
+    // Pausing and resuming the same track updates presence without repeating song-changed.
+    phone.send({ t: 'presence', foreground: false, chatVisible: null, screenOn: true, nowPlaying: { title: 'Nightcall', artist: 'Kavinsky', album: 'OutRun', app: 'Spotify', status: 'paused', durationMs: 258000 } });
+    await until(() => r.gw.presenceDevices()[0]?.nowPlaying?.status === 'paused');
+    phone.send({ t: 'presence', foreground: false, chatVisible: null, screenOn: true, nowPlaying: { title: 'Nightcall', artist: 'Kavinsky', album: 'OutRun', app: 'Spotify', status: 'playing', durationMs: 258000 } });
+    await until(() => r.gw.presenceDevices()[0]?.nowPlaying?.status === 'playing');
+    expect(songs()).toHaveLength(1);
+
+    // Next track raises song-changed again.
+    phone.send({ t: 'presence', foreground: false, chatVisible: null, screenOn: true, nowPlaying: { title: 'Pacific Coast Highway', artist: 'Kavinsky', status: 'playing' } });
+    await until(() => songs().length === 2);
+    expect(songs()[1]).toMatchObject({ name: 'song-changed', data: { title: 'Pacific Coast Highway', artist: 'Kavinsky', status: 'playing', device: 'Pixel 9' } });
+
+    // Stopping clears nowPlaying; playing the same track later raises song-changed again.
+    phone.send({ t: 'presence', foreground: false, chatVisible: null, screenOn: true });
+    await until(() => r.gw.presenceDevices()[0]?.nowPlaying === null);
+    phone.send({ t: 'presence', foreground: false, chatVisible: null, screenOn: true, nowPlaying: { title: 'Pacific Coast Highway', artist: 'Kavinsky', status: 'playing' } });
+    await until(() => songs().length === 3);
   });
 
   it('refuses toy, vibration, overlay and audio calls without sending them while the phone is driving', async () => {

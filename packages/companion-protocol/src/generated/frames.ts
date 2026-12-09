@@ -101,6 +101,10 @@ export const LOCK_PROPOSAL_ANSWER_VALUES: readonly LockProposalAnswer[] = ['acce
 export type DrivingSource = 'activity' | 'speed';
 export const DRIVING_SOURCE_VALUES: readonly DrivingSource[] = ['activity', 'speed'];
 
+/** Whether the phone's media player is playing or paused. */
+export type MediaPlaybackStatus = 'playing' | 'paused';
+export const MEDIA_PLAYBACK_STATUS_VALUES: readonly MediaPlaybackStatus[] = ['playing', 'paused'];
+
 export type ByeReason = 'shutdown' | 'revoked' | 'rejected' | 'replaced' | 'protocol-error' | 'unsupported-version' | 'idle';
 export const BYE_REASON_VALUES: readonly ByeReason[] = ['shutdown', 'revoked', 'rejected', 'replaced', 'protocol-error', 'unsupported-version', 'idle'];
 
@@ -128,6 +132,18 @@ export interface Battery {
   /** Charge from 0 to 1. */
   level: number;
   charging: boolean;
+}
+
+/** What another app on the phone is playing (when media playback reporting is switched on). */
+export interface NowPlaying {
+  title: string;
+  artist?: string;
+  album?: string;
+  /** The player's name or package. */
+  app?: string;
+  status: MediaPlaybackStatus;
+  positionMs?: number;
+  durationMs?: number;
 }
 
 export interface Network {
@@ -292,6 +308,8 @@ export interface PresenceEventData {
   onCall?: boolean;
   /** Absent when unknown. */
   headphones?: boolean;
+  /** Absent when nothing is playing, stopped, or reporting is off. */
+  nowPlaying?: NowPlaying;
 }
 
 /** The user ticked, snoozed, declined or opened a to-do item (sdk.todo) on the phone. */
@@ -548,6 +566,8 @@ export interface PresenceFrame {
   onCall?: boolean;
   /** Audio goes to wired, USB or Bluetooth headphones. Absent when unknown. */
   headphones?: boolean;
+  /** What another app on the phone is playing. Absent when nothing is playing, stopped, or reporting is off. */
+  nowPlaying?: NowPlaying;
 }
 
 /** Acknowledges reliable frames when there is nothing else to send. */
@@ -1009,6 +1029,14 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           "speed"
         ]
       },
+      MediaPlaybackStatus: {
+        description: "Whether the phone's media player is playing or paused.",
+        type: "string",
+        enum: [
+          "playing",
+          "paused"
+        ]
+      },
       ByeReason: {
         type: "string",
         enum: [
@@ -1037,6 +1065,51 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           },
           charging: {
             type: "boolean"
+          }
+        }
+      },
+      NowPlaying: {
+        description: "What another app on the phone is playing (when media playback reporting is switched on).",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "title",
+          "status"
+        ],
+        properties: {
+          title: {
+            type: "string",
+            minLength: 1,
+            maxLength: 500
+          },
+          artist: {
+            type: "string",
+            minLength: 1,
+            maxLength: 500
+          },
+          album: {
+            type: "string",
+            minLength: 1,
+            maxLength: 500
+          },
+          app: {
+            description: "The player's name or package.",
+            type: "string",
+            minLength: 1,
+            maxLength: 200
+          },
+          status: {
+            $ref: "#/$defs/MediaPlaybackStatus"
+          },
+          positionMs: {
+            type: "integer",
+            minimum: 0,
+            maximum: 86400000
+          },
+          durationMs: {
+            type: "integer",
+            minimum: 0,
+            maximum: 86400000
           }
         }
       },
@@ -1572,6 +1645,10 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           headphones: {
             description: "Absent when unknown.",
             type: "boolean"
+          },
+          nowPlaying: {
+            description: "Absent when nothing is playing, stopped, or reporting is off.",
+            $ref: "defs.json#/$defs/NowPlaying"
           }
         }
       },
@@ -2485,6 +2562,10 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           headphones: {
             description: "Audio goes to wired, USB or Bluetooth headphones. Absent when unknown.",
             type: "boolean"
+          },
+          nowPlaying: {
+            description: "What another app on the phone is playing. Absent when nothing is playing, stopped, or reporting is off.",
+            $ref: "defs.json#/$defs/NowPlaying"
           }
         }
       },
