@@ -1154,6 +1154,45 @@ describe('calendar', () => {
     ]);
   });
 
+  it('emits calendar-deleted when the phone deletes one of a character’s own events, and skips gone/hidden/week ones', async () => {
+    const r = await rig();
+    const { OwnCalendarStore } = await import('../capabilities/own-calendar.js');
+    const store = new OwnCalendarStore({ dir: path.join(r.dir, 'calendars') });
+    const owner = { packId: 'p', characterId: 'velvet', characterName: 'Velvet' };
+    const start = new Date(Date.now() + 3_600_000).toISOString();
+    const visible = await store.create(owner, { title: 'Date night', discreetTitle: 'Dinner', start });
+    const secret = await store.create(owner, { title: 'Secret plan', start, hidden: true });
+    r.deps.calendarEventEdit = async (edit) => {
+      if (edit.change.remove && edit.id) {
+        const removed = await store.deleteByUser(owner, edit.id);
+        return removed ? { deleted: { id: removed.id, title: removed.title } } : undefined;
+      }
+      return undefined;
+    };
+
+    const phone = new FakePhone();
+    await phone.ready(r);
+    const at = Date.now();
+    // Deleting a week override or hidden/missing event never raises calendar-deleted.
+    phone.send({ t: 'event', id: 'd1', name: 'calendar-edit', data: { characterRef: 'p/velvet', kind: 'override', id: 'ov-1', change: { remove: true } }, at });
+    phone.send({ t: 'event', id: 'd2', name: 'calendar-edit', data: { characterRef: 'p/velvet', kind: 'event', id: secret.id, change: { remove: true } }, at });
+    phone.send({ t: 'event', id: 'd3', name: 'calendar-edit', data: { characterRef: 'p/velvet', kind: 'event', id: 'nope', change: { remove: true } }, at });
+    // Deleting a visible event raises calendar-deleted with its real title, once.
+    phone.send({ t: 'event', id: 'd4', name: 'calendar-edit', data: { characterRef: 'p/velvet', kind: 'event', id: visible.id, change: { remove: true } }, at });
+    phone.send({ t: 'event', id: 'd5', name: 'calendar-edit', data: { characterRef: 'p/velvet', kind: 'event', id: visible.id, change: { remove: true } }, at });
+    await until(() => r.emitted.filter((e) => e.name === 'calendar-edit').length >= 5);
+
+    expect(r.emitted.filter((e) => e.name === 'calendar-deleted')).toEqual([
+      {
+        name: 'calendar-deleted',
+        data: { characterRef: 'p/velvet', eventId: visible.id, title: 'Date night', by: 'phone', device: 'Pixel 9' },
+        at: new Date(at).toISOString(),
+      },
+    ]);
+    // Hidden event survived; visible event is gone.
+    expect((await store.list(owner)).map((e) => e.id)).toEqual([secret.id]);
+  });
+
   it('turns lock-changed, lock-request and lock-proposal into host events for the keyholder only', async () => {
     const r = await rig();
     const phone = new FakePhone();

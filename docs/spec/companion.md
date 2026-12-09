@@ -597,8 +597,9 @@ The design is §7.2. What was built:
   `setWeek` sends a fresh `sync`. Phones get events from 7 days back to 90 days ahead, with
   descriptions cut to 500 characters. Calls are never queued: a phone that was offline gets the full
   state when it next connects.
-- **Events back**: `calendar-edit` `{ characterRef, kind, id?, change, by: 'phone', device }` and
-  `calendar-answer` `{ characterRef, eventId, id, label, title, by: 'phone', device }`. Both are
+- **Events back**: `calendar-edit` `{ characterRef, kind, id?, change, by: 'phone', device }`,
+  `calendar-answer` `{ characterRef, eventId, id, label, title, by: 'phone', device }` and
+  `calendar-deleted` `{ characterRef, eventId, title, by: 'phone' | 'desktop', device? }`. All are
   host events for that character only, with no model turn. The pack applies an edit and calls
   `setWeek` again. Until then the phone shows the edit as pending.
 - **The phone**: a Calendar screen (from the Chats app bar) with today's situation, the week grid

@@ -602,6 +602,46 @@ describe('event matching', () => {
     await t.engine.eventService.idle();
     expect(runs).toEqual(['sub:time']);
   });
+
+  it('routes calendar-deleted only to the owning character without debouncing', async () => {
+    const runs: Array<{ who: string; input: string }> = [];
+    t = await createTestEngine({
+      runnerHandler: async (request) => {
+        const trig = request.context.trigger;
+        if (trig.kind === 'event' || (trig.kind === 'behaviour' && trig.hook === 'onEvent')) {
+          const who = `${request.context.packId}/${request.context.characterId}`;
+          runs.push({ who, input: request.code.slice(0, request.code.indexOf(';')) });
+        }
+        return null;
+      },
+    });
+    await t.engine.packs.install(MINIMAL_DIR);
+    await installLunaWith(t.engine, t.packsDir, {
+      patchCharacter: (def) => {
+        (def.behaviours as Record<string, string>).onEvent = 'scripts/on-event.ts';
+      },
+      extraFiles: { 'characters/luna/scripts/on-event.ts': 'return input;' },
+    });
+    const echoSession = await t.engine.sessions.create({ characterRef: ECHO_REF });
+    await t.engine.sessions.create({ characterRef: LUNA_REF });
+    const echoCtx = ctxOf(MINIMAL_ID, 'echo', echoSession.id);
+    expect(HOST_EVENT_NAMES).toContain('calendar-deleted');
+    expect((await invoke(echoCtx, 'events', 'on', 'calendar-deleted', 'return 1;')).ok).toBe(true);
+
+    const at = t.clock.now().toISOString();
+    // Luna's deletion reaches only Luna's onEvent behaviour, never Echo's subscription.
+    t.engine.hostEvents.emit({ name: 'calendar-deleted', data: { characterRef: LUNA_REF, eventId: 'ev-1', title: 'Date night', by: 'phone', device: 'Pixel 9' }, at });
+    // Two quick deletions for Echo both fire (interaction event, never debounced) and never reach Luna.
+    t.engine.hostEvents.emit({ name: 'calendar-deleted', data: { characterRef: ECHO_REF, eventId: 'ev-2', title: 'Coffee', by: 'desktop' }, at });
+    t.engine.hostEvents.emit({ name: 'calendar-deleted', data: { characterRef: ECHO_REF, eventId: 'ev-3', title: 'Dinner', by: 'desktop' }, at });
+    await t.engine.eventService.idle();
+
+    expect(runs).toEqual([
+      { who: LUNA_REF, input: `const input = {"event":"calendar-deleted","data":{"characterRef":"${LUNA_REF}","eventId":"ev-1","title":"Date night","by":"phone","device":"Pixel 9"}}` },
+      { who: ECHO_REF, input: `const input = {"event":"calendar-deleted","data":{"characterRef":"${ECHO_REF}","eventId":"ev-2","title":"Coffee","by":"desktop"}}` },
+      { who: ECHO_REF, input: `const input = {"event":"calendar-deleted","data":{"characterRef":"${ECHO_REF}","eventId":"ev-3","title":"Dinner","by":"desktop"}}` },
+    ]);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------
