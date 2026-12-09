@@ -32,7 +32,7 @@
     "MessageRole": { "type": "string", "enum": ["user", "assistant", "system"] },
     "MessageKind": { "type": "string", "enum": ["text", "emote"] },
     "MessageOrigin": { "type": "string", "enum": ["llm", "behaviour", "timer", "event", "routine", "greeting"] },
-    "EventName": { "type": "string", "enum": ["button", "notify-action", "safe-stop", "presence", "todo-action", "geofence", "calendar-edit", "calendar-answer", "audio-track", "audio-ended", "toy-connected", "toy-disconnected", "lock-changed", "lock-request", "lock-proposal"] },
+    "EventName": { "type": "string", "enum": ["button", "notify-action", "safe-stop", "presence", "todo-action", "geofence", "calendar-edit", "calendar-answer", "audio-track", "audio-ended", "toy-connected", "toy-disconnected", "lock-changed", "lock-request", "lock-proposal", "phone-notification"] },
     "TodoActionKind": { "description": "What the user did with a to-do item (sdk.todo).", "type": "string", "enum": ["done", "snooze", "decline", "open"] },
     "GeofenceId": {
       "description": "A geofence on the phone: the character ref, a colon, then the pack's own id (location ability).",

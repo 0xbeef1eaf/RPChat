@@ -47,8 +47,8 @@ export const MESSAGE_KIND_VALUES: readonly MessageKind[] = ['text', 'emote'];
 export type MessageOrigin = 'llm' | 'behaviour' | 'timer' | 'event' | 'routine' | 'greeting';
 export const MESSAGE_ORIGIN_VALUES: readonly MessageOrigin[] = ['llm', 'behaviour', 'timer', 'event', 'routine', 'greeting'];
 
-export type EventName = 'button' | 'notify-action' | 'safe-stop' | 'presence' | 'todo-action' | 'geofence' | 'calendar-edit' | 'calendar-answer' | 'audio-track' | 'audio-ended' | 'toy-connected' | 'toy-disconnected' | 'lock-changed' | 'lock-request' | 'lock-proposal';
-export const EVENT_NAME_VALUES: readonly EventName[] = ['button', 'notify-action', 'safe-stop', 'presence', 'todo-action', 'geofence', 'calendar-edit', 'calendar-answer', 'audio-track', 'audio-ended', 'toy-connected', 'toy-disconnected', 'lock-changed', 'lock-request', 'lock-proposal'];
+export type EventName = 'button' | 'notify-action' | 'safe-stop' | 'presence' | 'todo-action' | 'geofence' | 'calendar-edit' | 'calendar-answer' | 'audio-track' | 'audio-ended' | 'toy-connected' | 'toy-disconnected' | 'lock-changed' | 'lock-request' | 'lock-proposal' | 'phone-notification';
+export const EVENT_NAME_VALUES: readonly EventName[] = ['button', 'notify-action', 'safe-stop', 'presence', 'todo-action', 'geofence', 'calendar-edit', 'calendar-answer', 'audio-track', 'audio-ended', 'toy-connected', 'toy-disconnected', 'lock-changed', 'lock-request', 'lock-proposal', 'phone-notification'];
 
 /** What the user did with a to-do item (sdk.todo). */
 export type TodoActionKind = 'done' | 'snooze' | 'decline' | 'open';
@@ -403,6 +403,24 @@ export interface LockProposalEventData {
   answer: LockProposalAnswer;
 }
 
+/** Another app posted a notification on the phone (when notification forwarding is switched on). */
+export interface PhoneNotificationEventData {
+  /** Android package name of the app that posted the notification, e.g. com.whatsapp. */
+  packageName: string;
+  /** Human-readable app name resolved on the phone, e.g. WhatsApp. */
+  app?: string;
+  /** Notification title (or conversation title). */
+  title?: string;
+  /** Notification body text (big text when present, else text or lines). */
+  text?: string;
+  /** Secondary header text, e.g. account or group. */
+  subText?: string;
+  /** Android notification category, e.g. msg, email, call, event, alarm. */
+  category?: string;
+  /** When the notification was posted on the phone (ms since epoch). */
+  postedAt: Timestamp;
+}
+
 /** The JSON inside the pairing QR code. */
 export interface QrPayload {
   v: 1;
@@ -721,6 +739,7 @@ export interface EventDataMap {
   'lock-changed': LockChangedEventData;
   'lock-request': LockRequestEventData;
   'lock-proposal': LockProposalEventData;
+  'phone-notification': PhoneNotificationEventData;
 }
 
 /** Any frame. Switch on `t`. */
@@ -904,7 +923,8 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           "toy-disconnected",
           "lock-changed",
           "lock-request",
-          "lock-proposal"
+          "lock-proposal",
+          "phone-notification"
         ]
       },
       TodoActionKind: {
@@ -1942,6 +1962,57 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           },
           answer: {
             $ref: "defs.json#/$defs/LockProposalAnswer"
+          }
+        }
+      },
+      "phone-notification": {
+        description: "Another app posted a notification on the phone (when notification forwarding is switched on).",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "packageName",
+          "postedAt"
+        ],
+        properties: {
+          packageName: {
+            description: "Android package name of the app that posted the notification, e.g. com.whatsapp.",
+            type: "string",
+            minLength: 1,
+            maxLength: 200
+          },
+          app: {
+            description: "Human-readable app name resolved on the phone, e.g. WhatsApp.",
+            type: "string",
+            minLength: 1,
+            maxLength: 200
+          },
+          title: {
+            description: "Notification title (or conversation title).",
+            type: "string",
+            minLength: 1,
+            maxLength: 500
+          },
+          text: {
+            description: "Notification body text (big text when present, else text or lines).",
+            type: "string",
+            minLength: 1,
+            maxLength: 2000
+          },
+          subText: {
+            description: "Secondary header text, e.g. account or group.",
+            type: "string",
+            minLength: 1,
+            maxLength: 500
+          },
+          category: {
+            description: "Android notification category, e.g. msg, email, call, event, alarm.",
+            type: "string",
+            minLength: 1,
+            maxLength: 64
+          },
+          postedAt: {
+            description: "When the notification was posted on the phone (ms since epoch).",
+            $ref: "defs.json#/$defs/Timestamp"
           }
         }
       }
