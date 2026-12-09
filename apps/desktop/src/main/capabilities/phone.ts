@@ -25,6 +25,7 @@ export type PhoneCalls = Required<Pick<PhoneHandlerDeps, 'call' | 'shareAsset'>>
 
 export const HEALTH_MAX_DAYS = 30;
 export const HEALTH_KINDS = ['steps', 'workouts'] as const;
+export const PHONE_NOTIFICATIONS_MAX = 50;
 const HEALTH_TIMEOUT_MS = 30_000;
 const DAY_MS = 86_400_000;
 
@@ -91,6 +92,40 @@ export function cleanHealth(raw: unknown, since: number, kinds: string[]): Json 
           ...(distance !== undefined ? { distanceKm: Math.round(distance * 100) / 100 } : {}),
         };
       });
+  }
+  return out;
+}
+
+/** Keeps only the documented fields of the phone's active notifications list, bounded. */
+export function cleanPhoneNotifications(raw: unknown): Json {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>)['notifications'])
+      ? ((raw as Record<string, unknown>)['notifications'] as unknown[])
+      : [];
+  const out: Json[] = [];
+  for (const item of list.slice(0, PHONE_NOTIFICATIONS_MAX)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const n = item as Record<string, unknown>;
+    const packageName = str(n['packageName'], 200);
+    if (!packageName) continue;
+    const rawTime = n['postedAt'];
+    const ms = typeof rawTime === 'number' ? rawTime : typeof rawTime === 'string' ? Date.parse(rawTime) : NaN;
+    if (!Number.isFinite(ms) || ms < 0) continue;
+    const app = str(n['app'], 200);
+    const title = str(n['title'], 500);
+    const text = str(n['text'], 2000);
+    const subText = str(n['subText'], 500);
+    const category = str(n['category'], 64);
+    out.push({
+      packageName,
+      ...(app !== undefined ? { app } : {}),
+      ...(title !== undefined ? { title } : {}),
+      ...(text !== undefined ? { text } : {}),
+      ...(subText !== undefined ? { subText } : {}),
+      ...(category !== undefined ? { category } : {}),
+      postedAt: new Date(ms).toISOString(),
+    });
   }
   return out;
 }
@@ -297,6 +332,12 @@ export class PhoneHandler implements CapabilityHandler {
         const device = phoneDevice(optsOf(args[0])['device']);
         if (!this.deps.capture || !context) throw new RpError('CAPABILITY_FAILED', 'No phone companion in this app', { reason: 'no-device' });
         return (await this.deps.capture(device, characterRef(context.packId, context.characterId), opts)) as unknown as Json;
+      }
+      case 'notifications': {
+        const opts = optsOf(args[0]);
+        const device = phoneDevice(opts['device']);
+        const value = await this.call(device, 'phone-notifications', 'list', { ...ref });
+        return cleanPhoneNotifications(value);
       }
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `phone.${method} does not exist`);

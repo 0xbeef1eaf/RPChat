@@ -914,6 +914,48 @@ describe('phone sensors', () => {
     await until(() => songs().length === 3);
   });
 
+  it('forwards phone-notification events as host events and drops stale ones', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+    const notifs = () => r.emitted.filter((e) => e.name === 'phone-notification');
+
+    const now = Date.now();
+    phone.send({
+      t: 'event',
+      id: 'pn-1',
+      name: 'phone-notification',
+      data: { packageName: 'com.whatsapp', app: 'WhatsApp', title: 'Alex', text: 'On my way!', subText: 'Personal', category: 'msg', postedAt: now - 1000 },
+      at: now,
+    });
+    await until(() => notifs().length === 1);
+    expect(notifs()[0]).toEqual({
+      name: 'phone-notification',
+      data: {
+        packageName: 'com.whatsapp',
+        app: 'WhatsApp',
+        title: 'Alex',
+        text: 'On my way!',
+        subText: 'Personal',
+        category: 'msg',
+        postedAt: new Date(now - 1000).toISOString(),
+        device: 'Pixel 9',
+      },
+      at: new Date(now).toISOString(),
+    });
+
+    // Notifications older than PHONE_NOTIFICATION_MAX_AGE_MS are dropped so offline bursts do not flood characters.
+    phone.send({
+      t: 'event',
+      id: 'pn-stale',
+      name: 'phone-notification',
+      data: { packageName: 'com.whatsapp', app: 'WhatsApp', title: 'Old', text: 'Yesterday', postedAt: now - 10 * 60_000 },
+      at: now - 10 * 60_000,
+    });
+    await new Promise((res) => setTimeout(res, 100));
+    expect(notifs()).toHaveLength(1);
+  });
+
   it('refuses toy, vibration, overlay and audio calls without sending them while the phone is driving', async () => {
     const r = await rig();
     const phone = new FakePhone();

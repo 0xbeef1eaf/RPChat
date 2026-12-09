@@ -13,6 +13,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.service.notification.StatusBarNotification
 import com.google.android.gms.location.ActivityRecognition
 import com.google.android.gms.location.ActivityTransition
 import com.google.android.gms.location.ActivityTransitionRequest
@@ -64,10 +65,12 @@ object SensorsChannel {
     private var lastActivity: String? = null
     private var activityListener: ((Map<String, Any>) -> Unit)? = null
     private var mediaMonitor: MediaPlaybackMonitor? = null
+    private var notificationMonitor: PhoneNotificationMonitor? = null
 
     fun attach(context: Context, messenger: BinaryMessenger) {
         val audio = context.getSystemService(AudioManager::class.java)
         val media = MediaPlaybackMonitor(context).also { mediaMonitor = it }
+        val notif = PhoneNotificationMonitor(context).also { notificationMonitor = it }
         MethodChannel(messenger, "app.rpchat.companion/sensors").setMethodCallHandler { call, result ->
             when (call.method) {
                 "state" -> result.success(
@@ -87,6 +90,13 @@ object SensorsChannel {
                     result.success(null)
                 }
                 "setMediaUpdates" -> result.success(media.setEnabled(call.argument<Boolean>("on") == true))
+                "notificationsPermitted" -> result.success(notif.permitted())
+                "openNotificationSettings" -> {
+                    notif.openSettings()
+                    result.success(null)
+                }
+                "setNotificationUpdates" -> result.success(notif.setEnabled(call.argument<Boolean>("on") == true))
+                "activeNotifications" -> result.success(notif.active())
                 else -> result.notImplemented()
             }
         }
@@ -102,6 +112,7 @@ object SensorsChannel {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
                 activityListener = { events.success(it) }
                 media.setListener { now -> events.success(mapOf("type" to "media", "nowPlaying" to now)) }
+                notif.setListener { n -> events.success(mapOf("type" to "notification", "notification" to n)) }
                 val checkCall = {
                     val now = onCall(audio)
                     if (now != lastCall) {
@@ -139,6 +150,7 @@ object SensorsChannel {
             override fun onCancel(arguments: Any?) {
                 activityListener = null
                 media.setListener(null)
+                notif.setListener(null)
                 deviceCallback?.let { audio.unregisterAudioDeviceCallback(it) }
                 deviceCallback = null
                 if (Build.VERSION.SDK_INT >= 31) modeListener?.let { audio.removeOnModeChangedListener(it) }
@@ -215,6 +227,16 @@ object SensorsChannel {
     /** From [MediaNotificationListener], when notification access is granted or revoked. */
     fun onMediaAccessChanged() {
         mediaMonitor?.refreshAccess()
+    }
+
+    /** From [MediaNotificationListener], when another app posts a notification. */
+    fun onNotificationPosted(sbn: StatusBarNotification) {
+        notificationMonitor?.onPosted(sbn)
+    }
+
+    /** From [MediaNotificationListener], when a notification is dismissed or cleared. */
+    fun onNotificationRemoved(sbn: StatusBarNotification) {
+        notificationMonitor?.onRemoved(sbn)
     }
 
     /** From [ActivityTransitionReceiver], on the main thread. */

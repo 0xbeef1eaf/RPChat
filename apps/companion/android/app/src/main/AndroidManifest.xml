@@ -109,9 +109,9 @@
             </intent-filter>
         </service>
 
-        <!-- Bound by Android solely so MediaSessionManager can read active media playback when the
-             user turns on "Report media playback" and grants notification access. Notifications
-             themselves are never read. -->
+        <!-- Bound by Android when the user grants notification access, backing "Report media
+             playback" (MediaSessionManager) and "Forward phone notifications" (both off by
+             default). Keeps the class name so existing notification access grants survive updates. -->
         <service
             android:name=".MediaNotificationListener"
             android:exported="true"

@@ -3,7 +3,7 @@ library;
 
 import 'dart:io';
 
-import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart' show EventData;
+import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart' show EventData, PhoneNotificationEventData;
 
 import '../audio/audio_cache.dart';
 import '../audio/audio_platform.dart';
@@ -31,6 +31,7 @@ import 'location.dart';
 import 'lock.dart';
 import 'notifications.dart';
 import 'overlay.dart';
+import 'phone_notifications.dart';
 import 'policy.dart';
 import 'todo.dart';
 import 'toys.dart';
@@ -65,6 +66,8 @@ class AbilityContext {
     this.onToysPlaying,
     this.lock,
     this.applyPolicy,
+    this.activePhoneNotifications,
+    this.phoneNotificationsReady,
   });
 
   final Notifier notifier;
@@ -122,6 +125,10 @@ class AbilityContext {
 
   /// `policy.apply`: the desktop's system policy for this phone. Null: no `policy` ability.
   final Future<Map<String, Object?>> Function(Map<String, Object?> args)? applyPolicy;
+
+  /// Active phone notifications (`phone-notifications.list`). Null: no `phone-notifications` ability.
+  final Future<List<PhoneNotificationEventData>> Function()? activePhoneNotifications;
+  final bool Function()? phoneNotificationsReady;
 }
 
 List<Ability> buildAbilities(AbilityContext ctx) => [
@@ -134,6 +141,12 @@ List<Ability> buildAbilities(AbilityContext ctx) => [
       LocationAbility(service: ctx.location),
       if (ctx.lock case final lock?) LockAbility(model: lock, on: () => ctx.settings.anyLockAllowed, allowed: (ref) => ctx.settings.lockAllowedFor(ref)),
       NotificationsAbility(notifier: ctx.notifier, on: () => ctx.settings.anyAllowedFor('notifications'), avatarFor: ctx.avatarFor),
+      if (ctx.activePhoneNotifications case final list?)
+        PhoneNotificationsAbility(
+          on: () => ctx.settings.phoneNotifications,
+          ready: ctx.phoneNotificationsReady ?? () => false,
+          list: list,
+        ),
       if (ctx.applyPolicy case final apply?) PolicyAbility(apply: apply),
       OverlayAbility(phone: ctx.phone, caps: ctx.phoneCaps, on: () => ctx.settings.anyAllowedFor('overlay'), drivingGuard: ctx.drivingGuard, fetchBlob: ctx.fetchBlob),
       TodoAbility(model: ctx.todo),

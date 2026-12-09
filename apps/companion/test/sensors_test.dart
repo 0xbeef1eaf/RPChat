@@ -328,6 +328,53 @@ void main() {
       await _wait();
       expect(sensors.state.nowPlaying?.title, 'Veridis Quo');
     });
+
+    test('phone notification forwarding stays off until enabled, emits notifications, and stops when turned off', () async {
+      const sample = PhoneNotificationEventData(
+        packageName: 'com.whatsapp',
+        app: 'WhatsApp',
+        title: 'Alex',
+        text: 'Dinner at 8?',
+        category: 'msg',
+        postedAt: 1765044125000,
+      );
+      bridge.activeNotifs = [sample];
+      await sensors.start(drivingDetection: false, phoneNotifications: false);
+      expect(sensors.notificationMode, NotificationForwardMode.off);
+      expect(await sensors.activeNotifications(), isEmpty);
+
+      final received = <PhoneNotificationEventData>[];
+      final sub = sensors.notifications.listen(received.add);
+      bridge.emit(const NotificationReceived(sample));
+      await _wait();
+      expect(received, isEmpty, reason: 'ignored while off');
+
+      expect(await sensors.setPhoneNotifications(true), NotificationForwardMode.active);
+      expect((await sensors.activeNotifications()).single.title, 'Alex');
+      bridge.emit(const NotificationReceived(sample));
+      await _wait();
+      expect(received, hasLength(1));
+      expect(received.single.packageName, 'com.whatsapp');
+      expect(received.single.text, 'Dinner at 8?');
+
+      expect(await sensors.setPhoneNotifications(false), NotificationForwardMode.off);
+      expect(await sensors.activeNotifications(), isEmpty);
+      bridge.emit(const NotificationReceived(sample));
+      await _wait();
+      expect(received, hasLength(1));
+      expect(bridge.notificationUpdates, [true, false]);
+      await sub.cancel();
+    });
+
+    test('phone notification forwarding without notification access reports noPermission until granted and refreshed', () async {
+      bridge.notificationAccess = false;
+      await sensors.start(drivingDetection: false, phoneNotifications: true);
+      expect(sensors.notificationMode, NotificationForwardMode.noPermission);
+      expect(await sensors.activeNotifications(), isEmpty);
+
+      bridge.notificationAccess = true;
+      expect(await sensors.refreshNotificationAccess(true), NotificationForwardMode.active);
+    });
   });
 
   group('Presence', () {
@@ -411,6 +458,69 @@ void main() {
       expect(f.nowPlaying?.app, 'Spotify');
       expect(f.nowPlaying?.status, MediaPlaybackStatus.playing);
       expect(h.core.mediaMode, MediaMode.active);
+    });
+
+    test('phone notifications are forwarded as events when online and active notifications are served via phone-notifications.list', () async {
+      const sample = PhoneNotificationEventData(
+        packageName: 'com.whatsapp',
+        app: 'WhatsApp',
+        title: 'Alex',
+        text: 'On my way',
+        category: 'msg',
+        postedAt: 1765044125000,
+      );
+      final bridge = FakeSensorBridge()..activeNotifs = [sample];
+      final sensors = PhoneSensors(bridge: bridge, speed: FakeSpeedSource(), debounce: const Duration(milliseconds: 20));
+      h = await Harness.create(sensors: sensors);
+      await h.core.settings.load();
+      await h.core.settings.update(phoneNotifications: true);
+      final hello = h.desktop.next<HelloFrame>();
+      await h.core.init();
+      expect((await hello).abilities, contains('phone-notifications'));
+      await h.online();
+      await h.settle();
+
+      final ev = h.desktop.next<EventFrame>();
+      bridge.emit(const NotificationReceived(sample));
+      final frame = await ev;
+      expect(frame.name, EventName.phoneNotification);
+      final data = frame.data as PhoneNotificationEventData;
+      expect(data.packageName, 'com.whatsapp');
+      expect(data.app, 'WhatsApp');
+      expect(data.title, 'Alex');
+      expect(data.text, 'On my way');
+      expect(data.postedAt, 1765044125000);
+
+      final res = h.desktop.next<ResultFrame>();
+      await h.desktop.sendLive(const CallFrame(seq: 0, id: 'pn-list', ability: 'phone-notifications', method: 'list', args: {}));
+      final answer = await res;
+      expect(answer.ok, isTrue);
+      expect(answer.value, {
+        'notifications': [
+          {
+            'packageName': 'com.whatsapp',
+            'app': 'WhatsApp',
+            'title': 'Alex',
+            'text': 'On my way',
+            'category': 'msg',
+            'postedAt': 1765044125000,
+          },
+        ],
+      });
+    });
+
+    test('phone notifications arriving offline are not queued into the outbox', () async {
+      const sample = PhoneNotificationEventData(packageName: 'com.whatsapp', title: 'Alex', text: 'Offline ping', postedAt: 1765044125000);
+      final bridge = FakeSensorBridge();
+      final sensors = PhoneSensors(bridge: bridge, speed: FakeSpeedSource(), debounce: const Duration(milliseconds: 20));
+      h = await Harness.create(sensors: sensors);
+      h.desktop.up = false;
+      await h.core.settings.load();
+      await h.core.settings.update(phoneNotifications: true);
+      await h.core.init();
+      bridge.emit(const NotificationReceived(sample));
+      await h.settle();
+      expect(h.core.queuedCount, 0);
     });
   });
 }

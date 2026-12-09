@@ -561,6 +561,13 @@ The phone app talks to the desktop's `CompanionGateway` (docs/spec/companion.md)
   through Health Connect, steps per local day and workouts. `since` is an ISO time or epoch ms,
   moved up to 30 days back. The host keeps only the documented fields. The phone offers `health`
   only when the user switched it on and Health Connect granted access.
+- **Phone notifications** (`phone-notification` host event, `sdk.phone.notifications({ device? })` dangerous):
+  Android, off by default (Settings → Forward phone notifications, using Android notification access).
+  Notifications from other apps (excluding rpchat itself, ongoing/foreground-service notices and group
+  summaries) arrive live as `phone-notification` `{ packageName, app?, title?, text?, subText?, category?,
+  postedAt, device }` to every character (never debounced; substring filters on `app`/`packageName`/`title`/`text`,
+  exact on `category`/`device`), and `sdk.phone.notifications()` reads the currently active ones (at most 50,
+  newest first) through the `phone-notifications` ability.
 - **`safe-stop`** `{ by: 'phone', at, source, device }`: the phone's Stop button, delivered even late.
   The host stops every toy (`toys.stopAll`) and closes all media first. Then core's `HushService`
   hushes every character for 15 minutes: `ui.notify` returns `{ hushed: true }` and shows nothing (on

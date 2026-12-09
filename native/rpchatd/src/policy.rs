@@ -193,7 +193,7 @@ pub struct CompanionDeviceOwnerPolicy {
 
 /// The phone settings `companion.settings` may pin: `(key, range)`, `None` for a boolean.
 /// Mirrors `COMPANION_POLICY_SETTINGS` in `@rp/shared` (`companion-policy.ts`).
-pub const COMPANION_SETTINGS: [(&str, Option<(f64, f64)>); 26] = [
+pub const COMPANION_SETTINGS: [(&str, Option<(f64, f64)>); 27] = [
     ("serviceEnabled", None),
     ("privateKeyboard", None),
     ("desktopNotifications", None),
@@ -202,6 +202,7 @@ pub const COMPANION_SETTINGS: [(&str, Option<(f64, f64)>); 26] = [
     ("location", None),
     ("drivingDetection", None),
     ("mediaPlayback", None),
+    ("phoneNotifications", None),
     ("health", None),
     ("phoneAudio", None),
     ("audioSpeaker", None),
