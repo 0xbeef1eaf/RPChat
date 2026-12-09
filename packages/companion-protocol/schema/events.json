@@ -46,7 +46,8 @@
         "driving": { "description": "Absent when unknown.", "type": "boolean" },
         "drivingSource": { "$ref": "defs.json#/$defs/DrivingSource" },
         "onCall": { "description": "Absent when unknown.", "type": "boolean" },
-        "headphones": { "description": "Absent when unknown.", "type": "boolean" }
+        "headphones": { "description": "Absent when unknown.", "type": "boolean" },
+        "nowPlaying": { "description": "Absent when nothing is playing, stopped, or reporting is off.", "$ref": "defs.json#/$defs/NowPlaying" }
       }
     },
     "todo-action": {

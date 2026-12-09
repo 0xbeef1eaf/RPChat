@@ -27,6 +27,7 @@ export const COMPANION_POLICY_SETTINGS = [
   { key: 'calendar', kind: 'boolean', label: 'Calendar', fallback: true },
   { key: 'location', kind: 'boolean', label: 'Location and geofences', fallback: false },
   { key: 'drivingDetection', kind: 'boolean', label: 'Driving detection', fallback: false },
+  { key: 'mediaPlayback', kind: 'boolean', label: 'Report media playback', fallback: false },
   { key: 'health', kind: 'boolean', label: 'Health data', fallback: false },
   { key: 'phoneAudio', kind: 'boolean', label: 'Audio and voice', fallback: true },
   { key: 'audioSpeaker', kind: 'boolean', label: 'Audio through the speaker', fallback: false },

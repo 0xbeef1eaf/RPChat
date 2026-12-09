@@ -52,7 +52,7 @@ import {
   verifyPairingProof,
   validateEventData,
 } from '@rp/companion-protocol';
-import type { ByeReason, CalendarChange, EventFrame, Frame, HelloFrame, KeyPair, OutgoingFrame, PresenceFrame, ResultFrame, SyncRequestFrame, Transport, Character, Battery, DrivingSource } from '@rp/companion-protocol';
+import type { ByeReason, CalendarChange, EventFrame, Frame, HelloFrame, KeyPair, NowPlaying as ProtocolNowPlaying, OutgoingFrame, PresenceFrame, ResultFrame, SyncRequestFrame, Transport, Character, Battery, DrivingSource } from '@rp/companion-protocol';
 import { RpError } from '@rp/shared';
 import type { ChatEvent, ChatMessage, CompanionActiveConnection, CompanionDeviceGuard, CompanionDeviceInfo, CompanionPairing, CompanionPushInput, CompanionPushStatus, CompanionSettings, CompanionStatus, CompanionTunnelStatus, HostEvent, Json, MessageVia, PresenceDevice, Session } from '@rp/shared';
 import { ChangeJournal, DeviceRegistry, DeviceStateStore, type PairedDevice } from './store.js';
@@ -203,12 +203,18 @@ interface DevicePresence {
   drivingSource?: DrivingSource;
   onCall?: boolean;
   headphones?: boolean;
+  nowPlaying?: ProtocolNowPlaying;
   /** When the phone said so (ms). */
   at: number;
 }
 
 /** What a `presence` frame or late `presence` event carries. */
-type PresenceUpdate = Pick<PresenceFrame, 'foreground' | 'chatVisible' | 'screenOn' | 'battery' | 'driving' | 'drivingSource' | 'onCall' | 'headphones'>;
+type PresenceUpdate = Pick<PresenceFrame, 'foreground' | 'chatVisible' | 'screenOn' | 'battery' | 'driving' | 'drivingSource' | 'onCall' | 'headphones' | 'nowPlaying'>;
+
+function phoneSongKey(n: ProtocolNowPlaying | undefined): string | null {
+  if (!n || !n.title) return null;
+  return `${n.title}\u0000${n.artist ?? ''}\u0000${n.album ?? ''}`;
+}
 
 type ConnState = 'handshake' | 'hello' | 'confirm' | 'ready' | 'closed';
 
@@ -356,6 +362,8 @@ export class CompanionGateway {
   /** One outbox per device, shared by its successive connections. */
   private readonly outboxes = new Map<string, Outbox>();
   private readonly presence = new Map<string, DevicePresence>();
+  /** The last actively-playing track key emitted as `song-changed` per device, to avoid repeats on pause/resume or reconnect. */
+  private readonly lastPlayingSong = new Map<string, string>();
   /** What each phone said the policy's `companion` block engaged (`policy-sync.ts`). */
   private readonly guards = new Map<string, CompanionDeviceGuard>();
   /** When each device's connection ended (ms), for the routing grace. */
@@ -628,6 +636,7 @@ export class CompanionGateway {
     this.live.get(id)?.bye('revoked', CLOSE_CODES.revoked);
     this.outboxes.delete(id);
     this.presence.delete(id);
+    this.lastPlayingSong.delete(id);
     this.guards.delete(id);
     this.states.remove(id);
     this.deps.push?.reset(id);
@@ -712,6 +721,7 @@ export class CompanionGateway {
         driving: p?.driving ?? null,
         onCall: p?.onCall ?? null,
         headphones: p?.headphones ?? null,
+        nowPlaying: p?.nowPlaying ? { ...p.nowPlaying } : null,
         ...(this.presence.get(d.id)?.battery ? { battery: { ...this.presence.get(d.id)!.battery! } } : {}),
       };
     });
@@ -1237,6 +1247,7 @@ export class CompanionGateway {
       ...(p.driving !== undefined && p.drivingSource ? { drivingSource: p.drivingSource } : {}),
       ...(p.onCall !== undefined ? { onCall: p.onCall } : {}),
       ...(p.headphones !== undefined ? { headphones: p.headphones } : {}),
+      ...(p.nowPlaying !== undefined ? { nowPlaying: { ...p.nowPlaying } } : {}),
       at,
     });
     // Unknown after driving counts as the end: the guard lifts, so packs should hear it.
@@ -1246,6 +1257,13 @@ export class CompanionGateway {
       const source = (is ? p.drivingSource : old?.drivingSource) ?? 'activity';
       this.deps.logger.info(`[companion] ${device.name}: driving ${is ? 'started' : 'ended'} (${source})`);
       this.deps.emit({ name: is ? 'phone-driving-started' : 'phone-driving-ended', data: { device: device.name, source }, at: new Date(at).toISOString() });
+    }
+    const song = phoneSongKey(p.nowPlaying);
+    if (!song) {
+      this.lastPlayingSong.delete(device.id);
+    } else if (p.nowPlaying?.status === 'playing' && this.lastPlayingSong.get(device.id) !== song) {
+      this.lastPlayingSong.set(device.id, song);
+      this.deps.emit({ name: 'song-changed', data: { ...p.nowPlaying, device: device.name }, at: new Date(at).toISOString() });
     }
     this.changed();
   }
