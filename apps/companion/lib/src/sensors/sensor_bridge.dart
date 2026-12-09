@@ -4,7 +4,7 @@
 library;
 
 import 'package:flutter/services.dart';
-import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart' show NowPlaying;
+import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart' show NowPlaying, PhoneNotificationEventData;
 
 /// What activity recognition reports. Only [vehicle] and [bicycle] count as driving.
 enum Activity { vehicle, bicycle, other }
@@ -36,6 +36,12 @@ class HeadphonesChanged extends SensorEvent {
 class MediaChanged extends SensorEvent {
   const MediaChanged(this.nowPlaying);
   final NowPlaying? nowPlaying;
+}
+
+/// Another app posted a notification on the phone (when notification forwarding is switched on).
+class NotificationReceived extends SensorEvent {
+  const NotificationReceived(this.notification);
+  final PhoneNotificationEventData notification;
 }
 
 class SensorSnapshot {
@@ -71,6 +77,18 @@ abstract interface class SensorBridge {
 
   /// Starts or stops watching active media sessions. True when they are running.
   Future<bool> setMediaUpdates(bool on);
+
+  /// Whether the app has notification access to read notifications from other apps.
+  Future<bool> notificationsPermitted();
+
+  /// Opens Android's Notification Access settings so the user can allow reading notifications.
+  Future<void> openNotificationSettings();
+
+  /// Starts or stops forwarding notifications from other apps. True when active and permitted.
+  Future<bool> setNotificationUpdates(bool on);
+
+  /// Active notifications currently shown on the phone (from other apps).
+  Future<List<PhoneNotificationEventData>> activeNotifications();
 }
 
 Activity _activity(Object? s) => switch (s) {
@@ -88,6 +106,20 @@ NowPlaying? _nowPlaying(Object? raw) {
   }
 }
 
+PhoneNotificationEventData? _phoneNotification(Object? raw) {
+  if (raw is! Map) return null;
+  try {
+    return PhoneNotificationEventData.fromJson(raw);
+  } on Object {
+    return null;
+  }
+}
+
+NotificationReceived? _notificationEvent(Object? raw) {
+  final n = _phoneNotification(raw);
+  return n == null ? null : NotificationReceived(n);
+}
+
 class PlatformSensorBridge implements SensorBridge {
   static const _methods = MethodChannel('app.rpchat.companion/sensors');
   static const _events = EventChannel('app.rpchat.companion/sensor-events');
@@ -100,6 +132,7 @@ class PlatformSensorBridge implements SensorBridge {
       'call' => CallChanged(m['on'] == true),
       'headphones' => HeadphonesChanged(m['on'] == true),
       'media' => MediaChanged(_nowPlaying(m['nowPlaying'])),
+      'notification' => _notificationEvent(m['notification']),
       _ => null,
     };
   }).where((e) => e != null).cast<SensorEvent>();
@@ -133,4 +166,21 @@ class PlatformSensorBridge implements SensorBridge {
 
   @override
   Future<bool> setMediaUpdates(bool on) async => await _methods.invokeMethod<bool>('setMediaUpdates', {'on': on}) ?? false;
+
+  @override
+  Future<bool> notificationsPermitted() async => await _methods.invokeMethod<bool>('notificationsPermitted') ?? false;
+
+  @override
+  Future<void> openNotificationSettings() async => await _methods.invokeMethod<void>('openNotificationSettings');
+
+  @override
+  Future<bool> setNotificationUpdates(bool on) async => await _methods.invokeMethod<bool>('setNotificationUpdates', {'on': on}) ?? false;
+
+  @override
+  Future<List<PhoneNotificationEventData>> activeNotifications() async {
+    final raw = await _methods.invokeListMethod<Object?>('activeNotifications') ?? const [];
+    return [
+      for (final item in raw) ?_phoneNotification(item),
+    ];
+  }
 }

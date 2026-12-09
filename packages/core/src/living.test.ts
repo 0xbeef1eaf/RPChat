@@ -137,6 +137,13 @@ describe('event matching', () => {
     expect(matchesFilter('media-closed', { ...clicked, reason: 'timeout' }, { reason: 'timeout' })).toBe(true);
     expect(matchesFilter('media-closed', { ...clicked, reason: 'click' }, { mediaId: 'm1', reason: 'timeout' })).toBe(false);
     expect(matchesFilter('song-changed', { title: 'x', status: 'playing' }, undefined)).toBe(true);
+    const notif = { packageName: 'com.whatsapp', app: 'WhatsApp', title: 'Alex', text: 'Dinner at 8?', category: 'msg', device: 'Pixel 9' };
+    expect(matchesFilter('phone-notification', notif, { app: 'whats' })).toBe(true);
+    expect(matchesFilter('phone-notification', notif, { app: 'signal' })).toBe(false);
+    expect(matchesFilter('phone-notification', notif, { packageName: 'WHATSAPP' })).toBe(true);
+    expect(matchesFilter('phone-notification', notif, { title: 'alex', text: 'dinner' })).toBe(true);
+    expect(matchesFilter('phone-notification', notif, { category: 'msg', device: 'Pixel 9' })).toBe(true);
+    expect(matchesFilter('phone-notification', notif, { category: 'email' })).toBe(false);
     expect(matchesFilter('custom:tick', { n: 1 }, { n: 1 })).toBe(true);
     expect(matchesFilter('custom:tick', { n: 1 }, { n: 2 })).toBe(false);
     // time: missing = any; minute defaults to 0 when only hour is given
@@ -641,6 +648,35 @@ describe('event matching', () => {
       { who: ECHO_REF, input: `const input = {"event":"calendar-deleted","data":{"characterRef":"${ECHO_REF}","eventId":"ev-2","title":"Coffee","by":"desktop"}}` },
       { who: ECHO_REF, input: `const input = {"event":"calendar-deleted","data":{"characterRef":"${ECHO_REF}","eventId":"ev-3","title":"Dinner","by":"desktop"}}` },
     ]);
+  });
+
+  it('delivers phone-notification to subscribed characters through filters without debouncing', async () => {
+    const runs: Array<{ who: string; input: string }> = [];
+    t = await createTestEngine({
+      runnerHandler: async (request) => {
+        const trig = request.context.trigger;
+        if (trig.kind === 'event' || (trig.kind === 'behaviour' && trig.hook === 'onEvent')) {
+          const who = `${request.context.packId}/${request.context.characterId}`;
+          runs.push({ who, input: request.code.slice(0, request.code.indexOf(';')) });
+        }
+        return null;
+      },
+    });
+    await t.engine.packs.install(MINIMAL_DIR);
+    const echoSession = await t.engine.sessions.create({ characterRef: ECHO_REF });
+    const echoCtx = ctxOf(MINIMAL_ID, 'echo', echoSession.id);
+    expect(HOST_EVENT_NAMES).toContain('phone-notification');
+    expect((await invoke(echoCtx, 'events', 'on', 'phone-notification', 'return 1;', { filter: { app: 'whatsapp' } })).ok).toBe(true);
+
+    const at = t.clock.now().toISOString();
+    t.engine.hostEvents.emit({ name: 'phone-notification', data: { packageName: 'com.whatsapp', app: 'WhatsApp', title: 'Alex', text: 'One', postedAt: at, device: 'Pixel 9' }, at });
+    t.engine.hostEvents.emit({ name: 'phone-notification', data: { packageName: 'com.google.android.gm', app: 'Gmail', title: 'Receipt', text: 'Two', postedAt: at, device: 'Pixel 9' }, at });
+    t.engine.hostEvents.emit({ name: 'phone-notification', data: { packageName: 'com.whatsapp', app: 'WhatsApp', title: 'Sam', text: 'Three', postedAt: at, device: 'Pixel 9' }, at });
+    await t.engine.eventService.idle();
+
+    expect(runs).toHaveLength(2);
+    expect(runs[0]?.input).toContain('"title":"Alex"');
+    expect(runs[1]?.input).toContain('"title":"Sam"');
   });
 });
 

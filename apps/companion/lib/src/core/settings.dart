@@ -30,6 +30,9 @@ class Settings extends ChangeNotifier {
   /// Tell the desktop what music, videos or podcasts are playing on this phone. Off by default.
   bool mediaPlayback = false;
 
+  /// Forward notifications from other apps on this phone to the desktop. Off by default.
+  bool phoneNotifications = false;
+
   /// Let characters read steps and workouts from Health Connect (the `health` ability). Off by default.
   bool health = false;
   /// Let the desktop show characters' calendars here (the `calendar` ability).
@@ -139,6 +142,7 @@ class Settings extends ChangeNotifier {
     'location': (get: () => location, set: (v) => location = v as bool),
     'drivingDetection': (get: () => drivingDetection, set: (v) => drivingDetection = v as bool),
     'mediaPlayback': (get: () => mediaPlayback, set: (v) => mediaPlayback = v as bool),
+    'phoneNotifications': (get: () => phoneNotifications, set: (v) => phoneNotifications = v as bool),
     'health': (get: () => health, set: (v) => health = v as bool),
     'phoneAudio': (get: () => phoneAudio, set: (v) => phoneAudio = v as bool),
     'audioSpeaker': (get: () => audioSpeaker, set: (v) => audioSpeaker = v as bool),
@@ -281,6 +285,7 @@ class Settings extends ChangeNotifier {
       location = j['location'] as bool? ?? false;
       drivingDetection = j['drivingDetection'] as bool? ?? false;
       mediaPlayback = j['mediaPlayback'] as bool? ?? false;
+      phoneNotifications = j['phoneNotifications'] as bool? ?? false;
       health = j['health'] as bool? ?? false;
       calendar = j['calendar'] as bool? ?? true;
       phoneAlarms = j['phoneAlarms'] as bool? ?? false;
@@ -334,6 +339,7 @@ class Settings extends ChangeNotifier {
     bool? location,
     bool? drivingDetection,
     bool? mediaPlayback,
+    bool? phoneNotifications,
     bool? health,
     bool? calendar,
     bool? phoneAlarms,
@@ -362,6 +368,7 @@ class Settings extends ChangeNotifier {
     this.location = location ?? this.location;
     this.drivingDetection = drivingDetection ?? this.drivingDetection;
     this.mediaPlayback = mediaPlayback ?? this.mediaPlayback;
+    this.phoneNotifications = phoneNotifications ?? this.phoneNotifications;
     this.health = health ?? this.health;
     this.calendar = calendar ?? this.calendar;
     this.phoneAlarms = phoneAlarms ?? this.phoneAlarms;
@@ -392,6 +399,7 @@ class Settings extends ChangeNotifier {
       'location': this.location,
       'drivingDetection': this.drivingDetection,
       'mediaPlayback': this.mediaPlayback,
+      'phoneNotifications': this.phoneNotifications,
       'health': this.health,
       'calendar': this.calendar,
       'phoneAlarms': this.phoneAlarms,

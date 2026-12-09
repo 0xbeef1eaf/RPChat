@@ -270,6 +270,8 @@ class Companion extends ChangeNotifier {
       onToysPlaying: (playing) => _conn?.fastKeepAlive = playing,
       lock: lock,
       applyPolicy: applyPolicy,
+      activePhoneNotifications: switch (sensors) { final s? => s.activeNotifications, null => null },
+      phoneNotificationsReady: () => sensors?.notificationMode == NotificationForwardMode.active,
     )),
     guard: drivingGuard,
     allowCharacter: (ref, ability, _) => settings.abilityAllowedFor(ref, ability),
@@ -939,10 +941,16 @@ class Companion extends ChangeNotifier {
   Future<void> _startSensors() async {
     final s = sensors;
     if (s == null) return;
-    await _safe(() => s.start(drivingDetection: settings.drivingDetection, mediaPlayback: settings.mediaPlayback), null);
+    await _safe(() => s.start(drivingDetection: settings.drivingDetection, mediaPlayback: settings.mediaPlayback, phoneNotifications: settings.phoneNotifications), null);
     _presence = _presence.copyWith(sensors: s.state);
     _subs.add(s.changes.listen((state) => _updatePresence(_presence.copyWith(sensors: state))));
+    _subs.add(s.notifications.listen(_onPhoneNotification));
     _applySpeedAllowed();
+  }
+
+  void _onPhoneNotification(PhoneNotificationEventData n) {
+    if (_pairing == null || !online || !settings.phoneNotifications) return;
+    unawaited(sendEvent(n));
   }
 
   /// Speed readings (the driving fallback) run only while the app is in front or the service runs.
@@ -964,8 +972,9 @@ class Companion extends ChangeNotifier {
     kick();
     // The user may be back from the system settings with a different location permission.
     unawaited(_refreshLocationAccess());
-    // Back from Android's Notification Access screen, media playback reporting may now work.
+    // Back from Android's Notification Access screen, media playback and notification forwarding may now work.
     unawaited(_refreshMediaAccess());
+    unawaited(_refreshNotificationAccess());
     // Back from the system settings, a permission may have been granted.
     unawaited(_safe(() => _offerAbilitiesAgain(), null));
     // The desktop skips stream.delta while the phone is in the background: catch up.
@@ -1259,6 +1268,7 @@ class Companion extends ChangeNotifier {
     if (changed.contains('serviceEnabled')) await _applyService();
     if (changed.contains('drivingDetection')) await _safe(() async => sensors?.setDrivingDetection(settings.drivingDetection, ask: false), null);
     if (changed.contains('mediaPlayback')) await _safe(() async => sensors?.setMediaPlayback(settings.mediaPlayback), null);
+    if (changed.contains('phoneNotifications')) await _safe(() async => sensors?.setPhoneNotifications(settings.phoneNotifications), null);
     if (changed.contains('health')) await _checkHealth();
     if (changed.contains('location')) {
       if (settings.anyAllowedFor('location')) {
@@ -1326,6 +1336,37 @@ class Companion extends ChangeNotifier {
     final was = s.mediaMode;
     await _safe(() => s.refreshMediaAccess(settings.mediaPlayback), was);
     if (s.mediaMode != was) notifyListeners();
+  }
+
+  /// How phone notification forwarding is working right now (for Settings).
+  NotificationForwardMode get phoneNotificationMode => sensors?.notificationMode ?? NotificationForwardMode.off;
+
+  /// Switches forwarding of notifications from other apps on or off.
+  Future<NotificationForwardMode> setPhoneNotifications(bool on) async {
+    if (settings.isPinned('phoneNotifications')) return phoneNotificationMode;
+    final was = calls.abilities();
+    await settings.update(phoneNotifications: on);
+    final mode = await sensors?.setPhoneNotifications(on) ?? NotificationForwardMode.off;
+    notifyListeners();
+    if (!listEquals(was, calls.abilities())) await _rehello();
+    return mode;
+  }
+
+  /// Opens Android's Notification Access settings so the user can allow reading notifications.
+  Future<void> openNotificationAccessSettings() async {
+    final s = sensors;
+    if (s == null) return;
+    await _safe(s.openNotificationSettings, null);
+  }
+
+  Future<void> _refreshNotificationAccess() async {
+    final s = sensors;
+    if (s == null || !settings.phoneNotifications) return;
+    final wasMode = s.notificationMode;
+    final wasAbilities = calls.abilities();
+    await _safe(() => s.refreshNotificationAccess(settings.phoneNotifications), wasMode);
+    if (s.notificationMode != wasMode) notifyListeners();
+    if (!listEquals(wasAbilities, calls.abilities())) await _rehello();
   }
 
   /// Health Connect is installed here: Settings offers the health switch only then.

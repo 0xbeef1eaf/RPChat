@@ -9,7 +9,7 @@ export const phoneModule: CapabilityModuleSpec = {
   id: 'phone',
   version: '1.0.0',
   title: 'Phone',
-  summary: "Things only the user's paired phone (the rpchat companion app) can do: health data (steps and workouts), vibration patterns, one-off alarms, Do Not Disturb, short overlays, and trusted photos and clips from its own camera.",
+  summary: "Things only the user's paired phone (the rpchat companion app) can do: health data (steps and workouts), active phone notifications, vibration patterns, one-off alarms, Do Not Disturb, short overlays, and trusted photos and clips from its own camera.",
   permission: 'pack',
   apiTypeName: 'PhoneApi',
   typings: `/** Which paired phone: "phone" (the default: the one seen most recently) or a device id or name from sdk.presence.status().devices. */
@@ -57,6 +57,24 @@ interface PhoneCapture {
   verified: true;
   /** A clip's length. */
   durationMs?: number;
+}
+
+/** One notification currently shown on the paired phone (from sdk.phone.notifications()). */
+interface PhoneNotification {
+  /** Android package name of the app that posted it, e.g. "com.whatsapp". */
+  packageName: string;
+  /** Human-readable app name, e.g. "WhatsApp". */
+  app?: string;
+  /** Notification title (or conversation title). */
+  title?: string;
+  /** Notification body text. */
+  text?: string;
+  /** Secondary header text, e.g. account or group. */
+  subText?: string;
+  /** Android notification category, e.g. "msg", "email", "call", "event", "alarm". */
+  category?: string;
+  /** When the notification was posted (ISO-8601). */
+  postedAt: string;
 }
 
 /**
@@ -133,12 +151,23 @@ interface PhoneApi {
    *   const seen = await sdk.vision.look(shot.asset, { question: "How many fingers are held up?", answer: { fingers: "number" } });
    */
   capture(opts?: { kind?: "photo" | "video"; seconds?: number; facing?: "front" | "back"; overlay?: string; timeoutMs?: number; device?: PhoneDevice }): Promise<PhoneCapture>;
+  /**
+   * Read the active notifications currently shown on the user's phone (from other apps; rpchat's
+   * own notifications, ongoing notifications and group summaries are excluded). Off by default: the
+   * user switches on "Forward phone notifications" in the companion app and grants Android
+   * notification access. Incoming notifications also arrive live as \`phone-notification\` host events.
+   * @param opts device: which phone.
+   * @returns Active notifications, newest first (at most 50).
+   * @example const list = await sdk.phone.notifications(); return list.map(n => [n.app ?? n.packageName, n.title, n.text]);
+   */
+  notifications(opts?: { device?: PhoneDevice }): Promise<PhoneNotification[]>;
 }`,
   docs: `Abilities of the user's paired phone (the rpchat companion app).
 
 - Every method fails fast when the phone is offline (\`CAPABILITY_FAILED\`, \`details.reason: "device-offline"\`). Nothing is queued.
 - Each ability is switched on in the app by the user. Off, it fails with \`PERMISSION_DENIED\`.
 - \`health\` reads steps and workouts only. It is private: use it for what the user agreed to (a step goal, a workout check-in), and do not repeat the numbers to anyone else.
+- \`notifications\` reads the active notifications currently on the phone (opt-in on Android; newest first, at most 50). Live incoming notifications also fire the \`phone-notification\` host event (subscribe with \`sdk.events.on("phone-notification", ...)\`). They are private: respect the user's trust and do not repeat sensitive codes or private messages to anyone else.
 - \`capture\` asks the user to take a photo or clip now, with the app's own camera. It cannot come from the gallery. The phone signs it and this app checks the signature before saving it under \`companion/\` in your home. \`sdk.vision.meta(asset)\` shows the signed time, place and phone again later (\`capture\`). The signature proves which phone made these bytes and when, not what was in front of the camera: use \`overlay\` for a fresh code word or gesture, and check it with \`sdk.vision.look\`. The user may cancel (\`details.reason: "cancelled"\`): ask once, do not loop.
 - **Safety lives on the phone.** It refuses everything while the user is driving (\`details.reason: "driving"\`), caps vibration time itself, and its Stop button stops vibration, takes overlays down, ends Do Not Disturb and puts the wallpaper back.
 - **After Stop** the host keeps you quiet for 15 minutes: \`vibrate\`, \`alarm\` and \`flash\` return \`{ hushed: true }\` and do nothing.
@@ -162,5 +191,6 @@ return { steps: h.steps?.total, workouts: h.workouts?.length };
     focus: { description: "Turn Do Not Disturb on or off on the user's phone.", dangerous: true },
     flash: { description: "Show a short overlay above other apps on the user's phone.", dangerous: true },
     capture: { description: "Ask the user for a trusted photo or clip from their phone's own camera.", dangerous: true },
+    notifications: { description: "Read the active notifications currently on the user's phone.", dangerous: true },
   },
 };

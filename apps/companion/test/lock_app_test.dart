@@ -134,6 +134,8 @@ void main() {
     await tester.tap(find.byTooltip('Settings'));
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(find.byKey(const Key('setting-combination-lock')), 200, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(find.byKey(const Key('setting-combination-lock')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('setting-combination-lock')));
     await tester.pumpAndSettle();
 

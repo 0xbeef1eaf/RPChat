@@ -288,6 +288,10 @@ class FakeSensorBridge implements SensorBridge {
   bool mediaAccess = true;
   int openedMediaSettings = 0;
   final List<bool> mediaUpdates = [];
+  bool notificationAccess = true;
+  int openedNotificationSettings = 0;
+  final List<bool> notificationUpdates = [];
+  List<PhoneNotificationEventData> activeNotifs = [];
 
   void emit(SensorEvent e) => sensorEvents.add(e);
 
@@ -323,6 +327,23 @@ class FakeSensorBridge implements SensorBridge {
     mediaUpdates.add(on);
     return on && mediaAccess;
   }
+
+  @override
+  Future<bool> notificationsPermitted() async => notificationAccess;
+
+  @override
+  Future<void> openNotificationSettings() async {
+    openedNotificationSettings++;
+  }
+
+  @override
+  Future<bool> setNotificationUpdates(bool on) async {
+    notificationUpdates.add(on);
+    return on && notificationAccess;
+  }
+
+  @override
+  Future<List<PhoneNotificationEventData>> activeNotifications() async => [...activeNotifs];
 }
 
 class FakeSpeedSource implements SpeedSource {

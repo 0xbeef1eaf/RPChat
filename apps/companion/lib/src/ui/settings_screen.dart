@@ -24,9 +24,19 @@ String _mediaText(bool on, MediaMode mode) {
   const base = 'Tell the desktop what music, videos or podcasts are playing on this phone.';
   if (!on) return base;
   return switch (mode) {
-    MediaMode.active => '$base Reads active media sessions; notifications themselves are never read.',
-    MediaMode.noPermission => 'Needs notification access to read active media sessions. Notifications themselves are never read.',
+    MediaMode.active => '$base Reads active media sessions.',
+    MediaMode.noPermission => 'Needs notification access to read active media sessions.',
     MediaMode.off => base,
+  };
+}
+
+String _phoneNotificationsText(bool on, NotificationForwardMode mode) {
+  const base = 'Forward notifications from other apps on this phone to characters on the desktop.';
+  if (!on) return base;
+  return switch (mode) {
+    NotificationForwardMode.active => '$base Characters receive them as events and can read active notifications.',
+    NotificationForwardMode.noPermission => 'Needs notification access in Android settings.',
+    NotificationForwardMode.off => base,
   };
 }
 
@@ -100,6 +110,24 @@ class SettingsScreen extends StatelessWidget {
                     style: TextStyle(color: Theme.of(context).colorScheme.error),
                   ),
                   trailing: TextButton(onPressed: core.openMediaSettings, child: const Text('Open settings')),
+                ),
+              SwitchListTile(
+                key: const Key('setting-phone-notifications'),
+                title: const Text('Forward phone notifications'),
+                subtitle: Text(_phoneNotificationsText(s.phoneNotifications, core.phoneNotificationMode)),
+                value: s.phoneNotifications,
+                onChanged: unlessPinned(core, 'phoneNotifications', core.setPhoneNotifications),
+              ),
+              if (s.phoneNotifications && core.phoneNotificationMode == NotificationForwardMode.noPermission)
+                ListTile(
+                  key: const Key('setting-phone-notifications-permission'),
+                  dense: true,
+                  contentPadding: const EdgeInsets.only(left: 72, right: 16),
+                  title: Text(
+                    'Allow notification access for Companion so it can forward notifications from other apps.',
+                    style: TextStyle(color: Theme.of(context).colorScheme.error),
+                  ),
+                  trailing: TextButton(onPressed: core.openNotificationAccessSettings, child: const Text('Open settings')),
                 ),
             ],
             if (core.healthAvailable)
