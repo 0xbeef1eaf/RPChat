@@ -3,7 +3,9 @@ import { SELF_WAKE_PREFIX } from '@rp/shared';
 import type { ChatMessage, SerializedError, UiPromptAnswer } from '@rp/shared';
 import { formatTime } from '../../lib/format';
 import type { EventMarker } from '../../store/state';
+import { Avatar } from '../common/Avatar';
 import { MessageItem } from './MessageItem';
+import { TypingDots } from './TypingDots';
 
 interface MessageListProps {
   messages: ChatMessage[] | undefined;
@@ -97,10 +99,15 @@ export function canRetry(messages: ChatMessage[] | undefined): boolean {
 export function streamingMessageId(messages: ChatMessage[] | undefined, turnRunning: boolean, activeTurnId?: string | null): string | undefined {
   if (!turnRunning || !messages || messages.length === 0) return undefined;
   if (activeTurnId) {
-    const match = [...messages].reverse().find((m) => m.role === 'assistant' && m.turnId === activeTurnId);
-    if (match) return match.id;
+    return [...messages].reverse().find((m) => m.role === 'assistant' && m.turnId === activeTurnId)?.id;
   }
   return [...messages].reverse().find((m) => m.role === 'assistant' && !m.question && !m.notification)?.id;
+}
+
+/** True when a turn is running but the assistant reply message has not appeared in the transcript yet. */
+export function shouldShowTypingBubble(messages: ChatMessage[] | undefined, turnRunning: boolean, activeTurnId?: string | null): boolean {
+  if (!turnRunning || messages === undefined) return false;
+  return streamingMessageId(messages, turnRunning, activeTurnId) === undefined;
 }
 
 export function MessageList({
@@ -128,6 +135,7 @@ export function MessageList({
   };
 
   const streamingId = streamingMessageId(messages, turnRunning, activeTurnId);
+  const showTypingBubble = shouldShowTypingBubble(messages, turnRunning, activeTurnId);
   const rows = useMemo(() => (messages ? groupMarkers(mergeRows(messages, markers)) : []), [messages, markers]);
   const lastRow = rows.at(-1);
   const lastMsg = lastRow?.kind === 'message' ? lastRow.message : undefined;
@@ -138,7 +146,7 @@ export function MessageList({
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && pinned) el.scrollTop = el.scrollHeight;
-  }, [pinned, lastId, lastLen, lastActions, lastQuestionStatus, messages?.length, markers.length, error]);
+  }, [pinned, lastId, lastLen, lastActions, lastQuestionStatus, messages?.length, markers.length, showTypingBubble, error]);
 
   // New session → always start at the bottom.
   useEffect(() => {
@@ -161,7 +169,7 @@ export function MessageList({
           <div className="row muted">
             <span className="spinner" /> Loading…
           </div>
-        ) : messages.length === 0 ? (
+        ) : messages.length === 0 && !showTypingBubble ? (
           <p className="muted" style={{ textAlign: 'center' }}>
             Say hello to {characterName}.
           </p>
@@ -185,6 +193,19 @@ export function MessageList({
             ),
           )
         )}
+        {showTypingBubble ? (
+          <div className="msg msg-assistant msg-typing" role="status" aria-label={`${characterName} is typing`}>
+            <Avatar name={characterName} url={avatarUrl} />
+            <div className="msg-body">
+              <div className="msg-meta">
+                <span>{characterName}</span>
+              </div>
+              <div className="bubble typing-bubble">
+                <TypingDots />
+              </div>
+            </div>
+          </div>
+        ) : null}
         {error ? (
           <div className="callout callout-danger small">
             <strong>{error.code}</strong>: {error.message}

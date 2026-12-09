@@ -6,6 +6,7 @@ import { closeThread, createSession, navigate, openSession, setThreadMuted } fro
 import type { RouteName } from '../store/state';
 import { useAppState } from '../store/store';
 import { Avatar } from './common/Avatar';
+import { TypingDots } from './chat/TypingDots';
 
 /** `needs`: the restriction a route depends on — the entry is hidden while the policy withholds it. */
 const NAV: Array<{ route: RouteName; label: string; needs?: keyof AppRestrictions }> = [
@@ -36,6 +37,14 @@ export function Sidebar() {
   const unreadTotal = useMemo(() => Object.values(unread).reduce((sum, n) => sum + n, 0), [unread]);
 
   const characterByRef = useMemo(() => new Map(characters.map((c) => [c.ref, c])), [characters]);
+
+  const typingCharacters = useMemo(() => {
+    const refs = new Set<string>();
+    for (const s of sessions) {
+      if (runtime[s.id]?.turnId != null) refs.add(s.characterRef);
+    }
+    return refs;
+  }, [sessions, runtime]);
 
   // Threads (`sdk.chat.threads`) sit under their main session; archived ones are not listed.
   const { mains, threadsOf } = useMemo(() => {
@@ -85,24 +94,30 @@ export function Sidebar() {
               No packs installed.
             </div>
           ) : (
-            characters.map((c) => (
-              <div key={c.ref} className="char-item" onDoubleClick={() => createSession(c.ref)}>
-                <Avatar name={c.name} url={c.avatarUrl} />
-                <div className="item-text">
-                  <span className="item-title">{c.name}</span>
-                  <span className="item-sub">{c.tagline ?? c.packName}</span>
+            characters.map((c) => {
+              const typing = typingCharacters.has(c.ref);
+              return (
+                <div key={c.ref} className="char-item" onDoubleClick={() => createSession(c.ref)}>
+                  <Avatar name={c.name} url={c.avatarUrl} />
+                  <div className="item-text">
+                    <span className="item-title">{c.name}</span>
+                    <span className={typing ? 'item-sub typing-label' : 'item-sub'}>
+                      {typing ? 'typing…' : (c.tagline ?? c.packName)}
+                    </span>
+                  </div>
+                  {typing ? <TypingDots size="sm" /> : null}
+                  <button
+                    type="button"
+                    className="btn btn-icon btn-sm"
+                    title={`Open chat with ${c.name}`}
+                    aria-label={`Open chat with ${c.name}`}
+                    onClick={() => createSession(c.ref)}
+                  >
+                    ›
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-icon btn-sm"
-                  title={`Open chat with ${c.name}`}
-                  aria-label={`Open chat with ${c.name}`}
-                  onClick={() => createSession(c.ref)}
-                >
-                  ›
-                </button>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       </div>
@@ -133,27 +148,35 @@ export function Sidebar() {
                   <Avatar name={c?.name ?? '?'} url={c?.avatarUrl} />
                   <div className="item-text">
                     <span className="item-title">{s.title}</span>
-                    <span className="item-sub">{s.lastMessagePreview ?? c?.name ?? s.characterRef}</span>
+                    <span className={running ? 'item-sub typing-label' : 'item-sub'}>
+                      {running ? 'typing…' : (s.lastMessagePreview ?? c?.name ?? s.characterRef)}
+                    </span>
                   </div>
                   {unseen > 0 ? (
                     <span className="badge badge-accent" title={`${unseen} message(s) you have not read`}>
                       {unseen}
                     </span>
                   ) : null}
-                  {running ? <span className="spinner" /> : <span className="item-meta">{formatRelative(s.updatedAt)}</span>}
+                  {running ? <TypingDots size="sm" /> : <span className="item-meta">{formatRelative(s.updatedAt)}</span>}
                 </button>
                 {threads.length > 0 ? (
                   <div className="thread-list" role="group" aria-label={`Threads of ${c?.name ?? s.title}`}>
                     {threads.map((t) => {
                       const threadUnseen = unread[t.id] ?? 0;
+                      const threadRunning = runtime[t.id]?.turnId != null;
                       const muted = t.thread?.muted === true;
                       return (
                         <div key={t.id} className="thread-item" aria-current={t.id === activeSessionId && route === 'chat' ? 'true' : undefined}>
-                          <button type="button" className="thread-open" onClick={() => openSession(t.id)} title={t.lastMessagePreview ?? t.title}>
+                          <button
+                            type="button"
+                            className="thread-open"
+                            onClick={() => openSession(t.id)}
+                            title={threadRunning ? `${c?.name ?? t.title} is typing…` : (t.lastMessagePreview ?? t.title)}
+                          >
                             <span className="thread-icon" aria-hidden="true">{t.thread?.icon ?? '#'}</span>
                             <span className="item-title">{t.title}</span>
                             {threadUnseen > 0 ? <span className="badge badge-accent">{threadUnseen}</span> : null}
-                            {runtime[t.id]?.turnId != null ? <span className="spinner" /> : null}
+                            {threadRunning ? <TypingDots size="sm" label={`${t.title} is typing`} /> : null}
                           </button>
                           <button
                             type="button"

@@ -371,4 +371,45 @@ describe('streamingMessageId', () => {
     expect(streamingMessageId([turnMsg, questionMsg], true)).toBe('m1');
     expect(streamingMessageId([turnMsg, questionMsg], false, 't1')).toBeUndefined();
   });
+
+  it('does not attach a new activeTurnId to an earlier turn message before the new reply arrives', async () => {
+    const { streamingMessageId, shouldShowTypingBubble } = await import('../components/chat/MessageList');
+    const previousReply = msg('m1', 'Earlier reply', { role: 'assistant', turnId: 't1' });
+    const userPrompt = msg('m2', 'Hello again', { role: 'user' });
+    expect(streamingMessageId([previousReply, userPrompt], true, 't2')).toBeUndefined();
+    expect(shouldShowTypingBubble([previousReply, userPrompt], true, 't2')).toBe(true);
+    expect(shouldShowTypingBubble(undefined, true, 't2')).toBe(false);
+
+    const newReply = msg('m3', '', { role: 'assistant', turnId: 't2' });
+    expect(streamingMessageId([previousReply, userPrompt, newReply], true, 't2')).toBe('m3');
+    expect(shouldShowTypingBubble([previousReply, userPrompt, newReply], true, 't2')).toBe(false);
+    expect(shouldShowTypingBubble([previousReply, userPrompt], false, null)).toBe(false);
+  });
+});
+
+describe('isMessageTyping', () => {
+  it('shows typing dots while a streaming assistant message awaits text, except during a running action', async () => {
+    const { isMessageTyping } = await import('../components/chat/MessageItem');
+    const empty = msg('m1', '', { role: 'assistant', turnId: 't1', actions: [] });
+    expect(isMessageTyping(empty, true)).toBe(true);
+    expect(isMessageTyping(empty, false)).toBe(false);
+
+    const withText = msg('m1', 'Hello', { role: 'assistant', turnId: 't1', actions: [] });
+    expect(isMessageTyping(withText, true)).toBe(false);
+
+    const runningAction: ActionRecord = { id: 'a1', purpose: 'check', code: '1', language: 'ts', source: 'tool', startedAt: '2026-01-01T00:00:00Z' };
+    expect(isMessageTyping({ ...empty, actions: [runningAction] }, true)).toBe(false);
+
+    const finishedAction: ActionRecord = {
+      ...runningAction,
+      result: { ok: true, logs: [], calls: [], durationMs: 10 },
+    };
+    expect(isMessageTyping({ ...empty, actions: [finishedAction] }, true)).toBe(true);
+
+    const questionMsg = msg('m2', '', {
+      role: 'assistant',
+      question: { promptId: 'p1', kind: 'confirm', question: 'Ok?', status: 'pending' },
+    });
+    expect(isMessageTyping(questionMsg, true)).toBe(false);
+  });
 });
