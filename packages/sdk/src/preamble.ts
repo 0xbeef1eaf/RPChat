@@ -35,6 +35,12 @@ interface AssetRef {
   readonly description?: string;
   /** Tempo in beats per minute, when the pack author set one in media.json (pack audio/video only). */
   readonly bpm?: number;
+  /** Pixel width, when readable from the file (images and videos). */
+  readonly width?: number;
+  /** Pixel height, when readable from the file (images and videos). */
+  readonly height?: number;
+  /** Length in milliseconds, when readable from the file (videos and audio). */
+  readonly durationMs?: number;
 }
 
 /** A tag in use in the pack, with how many assets carry it and what the author says it means. */

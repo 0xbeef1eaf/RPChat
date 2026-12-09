@@ -102,6 +102,46 @@ describe('WebcamHandler', () => {
     expect(ref.path.endsWith('.mp4')).toBe(true);
   });
 
+  it('populates image dimensions on takeImage and video dimensions + length on takeVideo when readable', async () => {
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x01, 0xe0, 0x02, 0x80, 0x03, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9]);
+    const imgHandler = handlerWith(configured, (vars) => {
+      fs.mkdirSync(path.dirname(vars.file!), { recursive: true });
+      fs.writeFileSync(vars.file!, jpeg);
+    });
+    const imgRef = (await imgHandler.invoke('takeImage', [], ctx)) as Record<string, unknown>;
+    expect(imgRef).toMatchObject({ kind: 'image', width: 640, height: 480 });
+    expect(imgRef).not.toHaveProperty('durationMs');
+
+    // Minimal MP4 with mvhd (3 s) + video trak/tkhd (1280×720).
+    const isoBox = (type: string, ...children: Buffer[]): Buffer => {
+      const body = Buffer.concat(children);
+      const h = Buffer.alloc(8);
+      h.writeUInt32BE(8 + body.length, 0);
+      h.write(type, 4, 'latin1');
+      return Buffer.concat([h, body]);
+    };
+    const mvhd = Buffer.alloc(100);
+    mvhd.writeUInt32BE(1000, 12);
+    mvhd.writeUInt32BE(3000, 16);
+    const tkhd = Buffer.alloc(84);
+    tkhd.writeInt32BE(0x00010000, 40);
+    tkhd.writeInt32BE(0x00010000, 56);
+    tkhd.writeUInt32BE(1280 * 65536, 76);
+    tkhd.writeUInt32BE(720 * 65536, 80);
+    const hdlr = Buffer.alloc(24);
+    hdlr.write('vide', 8, 'latin1');
+    const mp4 = Buffer.concat([
+      isoBox('ftyp', Buffer.from('isom\0\0\0\0', 'latin1')),
+      isoBox('moov', isoBox('mvhd', mvhd), isoBox('trak', isoBox('tkhd', tkhd), isoBox('mdia', isoBox('hdlr', hdlr)))),
+    ]);
+    const vidHandler = handlerWith(configured, (vars) => {
+      fs.mkdirSync(path.dirname(vars.file!), { recursive: true });
+      fs.writeFileSync(vars.file!, mp4);
+    });
+    const vidRef = (await vidHandler.invoke('takeVideo', [3], ctx)) as Record<string, unknown>;
+    expect(vidRef).toMatchObject({ kind: 'video', width: 1280, height: 720, durationMs: 3000 });
+  });
+
   it('a clip outlives the 30 s default command timeout; a photo keeps it', async () => {
     const handler = handlerWith(configured, writeBytes('x'));
     await handler.invoke('takeVideo', [45], ctx);

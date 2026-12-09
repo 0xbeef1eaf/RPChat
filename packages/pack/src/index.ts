@@ -48,6 +48,23 @@ export { globToRegExp, isGlob, matchesGlob } from './glob.js';
 export { mediaManifestSchema, validateMediaManifest, MIN_BPM, MAX_BPM } from './media-manifest.js';
 
 export {
+  aacDurationMs,
+  audioDurationMs,
+  bufferSource,
+  fileDurationMs,
+  fileSource,
+  flacDurationMs,
+  mp3DurationMs,
+  mp3FrameAt,
+  mp4DurationMs,
+  oggDurationMs,
+  readFileMediaMeta,
+  readMediaMeta,
+  wavDurationMs,
+} from './media-meta.js';
+export type { ByteSource, MediaMetadata, Mp3Frame } from './media-meta.js';
+
+export {
   MAX_DESCRIPTION_LENGTH,
   MAX_TAGS_PER_ASSET,
   MAX_TAG_LENGTH,

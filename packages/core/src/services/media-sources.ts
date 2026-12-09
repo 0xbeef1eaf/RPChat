@@ -246,6 +246,26 @@ function toRemoteRef(info: MediaSourceInfo, raw: unknown, kind: MediaKind | unde
     tags: Array.isArray(item.tags) ? [...new Set(item.tags.filter((t): t is string => typeof t === 'string').map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0))].sort() : [],
   };
   if (typeof item.description === 'string' && item.description.trim().length > 0) ref.description = item.description.trim().slice(0, 300);
+  if (
+    (item.kind === 'image' || item.kind === 'video') &&
+    typeof item.width === 'number' &&
+    typeof item.height === 'number' &&
+    Number.isFinite(item.width) &&
+    Number.isFinite(item.height) &&
+    item.width > 0 &&
+    item.height > 0
+  ) {
+    ref.width = Math.round(item.width);
+    ref.height = Math.round(item.height);
+  }
+  if (
+    (item.kind === 'video' || item.kind === 'audio') &&
+    typeof item.durationMs === 'number' &&
+    Number.isFinite(item.durationMs) &&
+    item.durationMs > 0
+  ) {
+    ref.durationMs = Math.round(item.durationMs);
+  }
   return ref;
 }
 

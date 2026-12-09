@@ -169,9 +169,17 @@ function humanSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** `path (kind, size) [tag, tag] — description`, empty parts omitted. */
+/** `path (kind, size[, W×H][, duration]) [tag, tag] — description`, empty parts omitted. */
 export function assetLine(asset: AssetEntry): string {
-  let line = `${asset.path} (${asset.kind}, ${humanSize(asset.bytes)})`;
+  const details: string[] = [asset.kind, humanSize(asset.bytes)];
+  if ((asset.kind === 'image' || asset.kind === 'video') && typeof asset.width === 'number' && typeof asset.height === 'number') {
+    details.push(`${asset.width}×${asset.height}`);
+  }
+  if ((asset.kind === 'video' || asset.kind === 'audio') && typeof asset.durationMs === 'number') {
+    const secs = asset.durationMs / 1000;
+    details.push(secs >= 60 ? `${Math.floor(secs / 60)}m${Math.round(secs % 60)}s` : `${Math.round(secs * 10) / 10}s`);
+  }
+  let line = `${asset.path} (${details.join(', ')})`;
   const tags = tagsOf(asset);
   if (tags.length > 0) line += ` [${tags.join(', ')}]`;
   if (asset.description && asset.description.trim().length > 0) line += ` — ${asset.description.trim()}`;

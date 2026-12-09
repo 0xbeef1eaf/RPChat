@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import type { ActionContext, CapabilityHandler, Json } from '@rp/shared';
 import { RpError, characterRef } from '@rp/shared';
 import type { AssetRef } from '@rp/core';
-import { assetKindFor, mimeFor } from '@rp/pack';
+import { assetKindFor, mimeFor, readFileMediaMeta } from '@rp/pack';
 import type { CommandResult } from '../commands.js';
 import { hasExecutable, notConfigured, spawnCapture, templateLocation } from '../commands.js';
 import type { CommandRunner } from './commands-runner.js';
@@ -168,6 +168,17 @@ export class WebcamHandler implements CapabilityHandler {
         { template, file: absolute },
       );
     }
-    return { source: 'home', path: relative, kind: assetKindFor(relative), mime: mimeFor(relative), bytes: stat.size, tags: [WEBCAM_DIR] };
+    const kind = assetKindFor(relative);
+    const meta = await readFileMediaMeta(absolute, kind);
+    return {
+      source: 'home',
+      path: relative,
+      kind,
+      mime: mimeFor(relative),
+      bytes: stat.size,
+      tags: [WEBCAM_DIR],
+      ...(meta.width !== undefined && meta.height !== undefined ? { width: meta.width, height: meta.height } : {}),
+      ...(meta.durationMs !== undefined ? { durationMs: meta.durationMs } : {}),
+    };
   }
 }

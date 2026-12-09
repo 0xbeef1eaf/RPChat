@@ -46,6 +46,10 @@ interface MediaAnalysis {
   durationMs: number | null;
   /** Beats per minute from the pack's media.json; null when the author set none. Never guessed from the sound. */
   bpm: number | null;
+  /** Pixel width of a video asset, when readable from the file. */
+  width?: number;
+  /** Pixel height of a video asset, when readable from the file. */
+  height?: number;
 }
 
 /**
@@ -152,8 +156,9 @@ interface MediaApi {
    */
   stopPlaylist(playlist?: PlaylistHandle | string): Promise<boolean>;
   /**
-   * Length and tempo of an audio or video asset. The length is read from the file; the bpm only comes
-   * from the pack's media.json (the "bpm" field of an entry) — nothing listens to the beat.
+   * Length, dimensions (for video) and tempo of an audio or video asset. Length and video dimensions
+   * are read from the file; the bpm only comes from the pack's media.json (the "bpm" field of an
+   * entry) — nothing listens to the beat.
    * @example const a = await sdk.media.analyze("media/audio/drill.mp3"); const beatMs = a.bpm ? 60000 / a.bpm : 500;
    */
   analyze(asset: AssetRef | string): Promise<MediaAnalysis>;

@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const packModule: CapabilityModuleSpec = {
   id: 'pack',
-  version: '1.2.0',
+  version: '1.3.0',
   title: 'Pack assets',
   summary: 'Find and inspect the files (images, video, audio, text) shipped with your pack.',
   permission: 'trusted',
@@ -14,9 +14,9 @@ export const packModule: CapabilityModuleSpec = {
  */
 interface PackApi {
   /**
-   * Validate a path and describe the file (kind, mime, size). Use the result with
-   * sdk.media.* functions. Throws NOT_FOUND if the file does not exist and
-   * PATH_ESCAPE if the path points outside the pack.
+   * Validate a path and describe the file (kind, mime, size, and media metadata: width/height for
+   * images and videos, durationMs for videos and audio). Use the result with sdk.media.* functions.
+   * Throws NOT_FOUND if the file does not exist and PATH_ESCAPE if the path points outside the pack.
    * @param path Pack-relative path, e.g. "media/images/smile.png".
    * @example const pic = await sdk.pack.asset("media/images/smile.png");
    */
