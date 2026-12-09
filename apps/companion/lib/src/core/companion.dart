@@ -535,6 +535,7 @@ class Companion extends ChangeNotifier {
     // The stopped connection's own phase changes are ignored from here on (see _onPhase).
     _phase = ConnectionPhase.idle;
     chat.clearStreams();
+    chat.clearTyping();
     _sentPresence = null;
     _syncRequestId = null;
     // No desktop, no toys: the dead-man stop.
@@ -633,6 +634,7 @@ class Companion extends ChangeNotifier {
     if (ph != ConnectionPhase.online) {
       uploads.failAll();
       chat.clearStreams();
+      chat.clearTyping();
       _sentPresence = null;
       _syncRequestId = null;
     }
@@ -682,6 +684,8 @@ class Companion extends ChangeNotifier {
         await _onBatch(f);
       case StreamDeltaFrame():
         chat.applyDelta(f);
+      case TypingFrame():
+        chat.applyTyping(f);
       case CallFrame():
         final r = await calls.handle(f);
         await _sendQuiet(r);
