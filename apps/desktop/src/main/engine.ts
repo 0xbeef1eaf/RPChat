@@ -1277,8 +1277,9 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       const owner = { packId, characterId, characterName: characterOf(packId, characterId).name };
       const c = edit.change;
       if (c.remove) {
-        if (edit.id) await ownCalendars.delete(owner, edit.id);
-        return;
+        if (!edit.id) return;
+        const removed = await ownCalendars.deleteByUser(owner, edit.id);
+        return removed ? { deleted: { id: removed.id, title: removed.title } } : undefined;
       }
       if (edit.id) {
         const patch: Record<string, Json> = {};

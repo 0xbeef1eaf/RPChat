@@ -299,7 +299,7 @@ transitions + wake, mood decay/nudge/prompt words, senses line rendering.
   events (never in the feed or on the phone), discreet titles (used in the feed and the phone's own
   calendar, without the description), answers, the week grid (`setWeek`, stored in the same file)
   and the sync to the phone companion (`companion/calendar-sync.ts`; docs/spec/companion.md §7.2).
-  Edits and answers from the phone arrive as the `calendar-edit` and `calendar-answer` host events. `web` (allowlist match on hostname, `preauthorize` =
+  Edits, answers and deletions from the phone or desktop arrive as the `calendar-edit`, `calendar-answer` and `calendar-deleted` host events. `web` (allowlist match on hostname, `preauthorize` =
   allowlisted; http(s) only; timeout 20 s; `maxBytes`; `rss` via a small RSS/Atom parser; `weather`
   via open-meteo geocoding + forecast; callback URLs, below), `avatar` (one overlay per character, kind `avatar`, loads
   `media.html` with `avatar-*` commands; expressions from `avatarSet` (fallback: the `avatar` image as

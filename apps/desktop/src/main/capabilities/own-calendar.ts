@@ -686,6 +686,23 @@ export class OwnCalendarStore {
     return result;
   }
 
+  /**
+   * Delete one visible event on the user's behalf (from the desktop calendar panel or phone).
+   * Hidden events belong to the character alone and are left untouched. Returns the deleted event
+   * (for `calendar-deleted`), or undefined when no visible event had that id.
+   */
+  async deleteByUser(owner: OwnCalendarOwner, id: string): Promise<OwnEvent | undefined> {
+    if (typeof id !== 'string' || id.length === 0) throw new RpError('INVALID_ARGUMENT', 'id must be an event id from create() or list()');
+    const removed = await this.change(owner, (file) => {
+      const i = file.events.findIndex((e) => e.id === id && !e.hidden);
+      if (i < 0) return undefined;
+      const [ev] = file.events.splice(i, 1);
+      return ev;
+    });
+    if (removed) this.notify(owner, { kind: 'events', upserted: [], removed: [id] });
+    return removed;
+  }
+
   /** Replace the character's week grid (`sdk.calendar.setWeek`). */
   async setWeek(owner: OwnCalendarOwner, input: Json | undefined): Promise<{ blocks: number; overrides: number }> {
     const week = parseWeekInput(input, this.now());
