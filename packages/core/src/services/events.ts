@@ -16,7 +16,7 @@ export const HOST_EVENT_NAMES: readonly HostEventName[] = [
   'toy-connected', 'toy-disconnected',
   'todo-declined', 'todo-done', 'todo-opened', 'todo-snoozed',
   'geofence',
-  'phone-driving-started', 'phone-driving-ended',
+  'phone-driving-started', 'phone-driving-ended', 'phone-notification',
   'calendar-answer', 'calendar-deleted', 'calendar-edit',
   'lock-changed', 'lock-request', 'lock-proposal',
   'safe-stop',
@@ -31,7 +31,7 @@ export const INTERACTION_EVENTS: ReadonlySet<string> = new Set([
   'voice-heard', 'app-started', 'web-callback',
   'message-button', 'notify-action', 'tray-action',
   'todo-declined', 'todo-done', 'todo-opened', 'todo-snoozed',
-  'geofence',
+  'geofence', 'phone-notification',
   'calendar-answer', 'calendar-deleted', 'calendar-edit',
   'lock-changed', 'lock-request', 'lock-proposal',
   'safe-stop',
@@ -120,7 +120,13 @@ export function matchesFilter(event: string, data: Json, filter: Record<string, 
         break;
       case 'window-changed:title':
       case 'browser-navigated:title':
+      case 'phone-notification:title':
         if (!includesCi(field(data, 'title'), wanted)) return false;
+        break;
+      case 'phone-notification:app':
+      case 'phone-notification:packageName':
+      case 'phone-notification:text':
+        if (!includesCi(field(data, key), wanted)) return false;
         break;
       case 'browser-navigated:url':
       case 'browser-message:url':

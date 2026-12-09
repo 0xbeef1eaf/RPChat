@@ -78,6 +78,8 @@ export const SHARED_BLOB_TTL_MS = 5 * 60_000;
 export const SHARED_BLOB_MAX = 16;
 /** `capture.take` waits this long by default: the user frames, takes and confirms the shot, then it uploads. */
 export const CAPTURE_TIMEOUT_MS = 5 * 60_000;
+/** Phone notifications older than this when they reach the desktop are dropped (stale after a long offline spell). */
+export const PHONE_NOTIFICATION_MAX_AGE_MS = 5 * 60_000;
 /** Largest `stream.delta.delta`. */
 const DELTA_MAX = 16_384;
 const MAX_NOISE_MESSAGE = 65_535;
@@ -1399,6 +1401,25 @@ export class CompanionGateway {
           return;
         }
         this.deps.emit({ name: event.name, data: lockEventData(event, device.name), at });
+        return;
+      }
+      case 'phone-notification': {
+        if (this.now() - event.at > PHONE_NOTIFICATION_MAX_AGE_MS) return;
+        const d = event.data;
+        this.deps.emit({
+          name: 'phone-notification',
+          data: {
+            packageName: d.packageName,
+            ...(d.app !== undefined ? { app: d.app } : {}),
+            ...(d.title !== undefined ? { title: d.title } : {}),
+            ...(d.text !== undefined ? { text: d.text } : {}),
+            ...(d.subText !== undefined ? { subText: d.subText } : {}),
+            ...(d.category !== undefined ? { category: d.category } : {}),
+            postedAt: new Date(d.postedAt).toISOString(),
+            device: device.name,
+          },
+          at,
+        });
         return;
       }
       default:

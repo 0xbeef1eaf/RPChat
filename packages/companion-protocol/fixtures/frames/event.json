@@ -265,6 +265,21 @@
         "answer": "declined"
       },
       "at": 1765044120000
+    },
+    {
+      "t": "event",
+      "seq": 23,
+      "id": "ev-notif-1",
+      "name": "phone-notification",
+      "data": {
+        "packageName": "com.whatsapp",
+        "app": "WhatsApp",
+        "title": "Alex",
+        "text": "Are you free tonight?",
+        "category": "msg",
+        "postedAt": 1765044125000
+      },
+      "at": 1765044130000
     }
   ],
   "invalid": [
@@ -550,6 +565,20 @@
         "data": {
           "characterRef": "velvet/mira",
           "sessionId": "ls-1"
+        },
+        "at": 1
+      }
+    },
+    {
+      "why": "phone-notification needs packageName and postedAt",
+      "frame": {
+        "t": "event",
+        "seq": 13,
+        "id": "e",
+        "name": "phone-notification",
+        "data": {
+          "app": "WhatsApp",
+          "title": "Alex"
         },
         "at": 1
       }

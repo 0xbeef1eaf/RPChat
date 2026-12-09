@@ -148,6 +148,7 @@ sealed class EventData {
         EventName.lockChanged => LockChangedEventData.fromJson(json, path),
         EventName.lockRequest => LockRequestEventData.fromJson(json, path),
         EventName.lockProposal => LockProposalEventData.fromJson(json, path),
+        EventName.phoneNotification => PhoneNotificationEventData.fromJson(json, path),
       };
 }
 
@@ -282,7 +283,8 @@ enum EventName {
   toyDisconnected('toy-disconnected'),
   lockChanged('lock-changed'),
   lockRequest('lock-request'),
-  lockProposal('lock-proposal');
+  lockProposal('lock-proposal'),
+  phoneNotification('phone-notification');
 
   const EventName(this.wire);
 
@@ -294,7 +296,7 @@ enum EventName {
     for (final v in values) {
       if (v.wire == s) return v;
     }
-    fail(path, 'must be one of button, notify-action, safe-stop, presence, todo-action, geofence, calendar-edit, calendar-answer, audio-track, audio-ended, toy-connected, toy-disconnected, lock-changed, lock-request, lock-proposal');
+    fail(path, 'must be one of button, notify-action, safe-stop, presence, todo-action, geofence, calendar-edit, calendar-answer, audio-track, audio-ended, toy-connected, toy-disconnected, lock-changed, lock-request, lock-proposal, phone-notification');
   }
 }
 
@@ -1726,6 +1728,62 @@ final class LockProposalEventData extends EventData {
         'characterRef': characterRef,
         'proposalId': proposalId,
         'answer': answer.wire,
+      };
+}
+
+/// Another app posted a notification on the phone (when notification forwarding is switched on).
+final class PhoneNotificationEventData extends EventData {
+  const PhoneNotificationEventData({required this.packageName, this.app, this.title, this.text, this.subText, this.category, required this.postedAt});
+
+  /// Android package name of the app that posted the notification, e.g. com.whatsapp.
+  final String packageName;
+
+  /// Human-readable app name resolved on the phone, e.g. WhatsApp.
+  final String? app;
+
+  /// Notification title (or conversation title).
+  final String? title;
+
+  /// Notification body text (big text when present, else text or lines).
+  final String? text;
+
+  /// Secondary header text, e.g. account or group.
+  final String? subText;
+
+  /// Android notification category, e.g. msg, email, call, event, alarm.
+  final String? category;
+
+  /// When the notification was posted on the phone (ms since epoch).
+  final int postedAt;
+
+  @override
+  EventName get name => EventName.phoneNotification;
+
+  static const _keys = <String>{'packageName', 'app', 'title', 'text', 'subText', 'category', 'postedAt'};
+  static const _required = <String>{'packageName', 'postedAt'};
+
+  factory PhoneNotificationEventData.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return PhoneNotificationEventData(
+      packageName: checkString(m['packageName'], '$path.packageName', minLength: 1, maxLength: 200),
+      app: m.containsKey('app') ? checkString(m['app'], '$path.app', minLength: 1, maxLength: 200) : null,
+      title: m.containsKey('title') ? checkString(m['title'], '$path.title', minLength: 1, maxLength: 500) : null,
+      text: m.containsKey('text') ? checkString(m['text'], '$path.text', minLength: 1, maxLength: 2000) : null,
+      subText: m.containsKey('subText') ? checkString(m['subText'], '$path.subText', minLength: 1, maxLength: 500) : null,
+      category: m.containsKey('category') ? checkString(m['category'], '$path.category', minLength: 1, maxLength: 64) : null,
+      postedAt: checkInt(m['postedAt'], '$path.postedAt', minimum: 0, maximum: 9007199254740991),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        'packageName': packageName,
+        if (app != null) 'app': app!,
+        if (title != null) 'title': title!,
+        if (text != null) 'text': text!,
+        if (subText != null) 'subText': subText!,
+        if (category != null) 'category': category!,
+        'postedAt': postedAt,
       };
 }
 

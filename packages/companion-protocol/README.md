@@ -171,6 +171,7 @@ The `data` of an event is checked against `schema/events.json`, by event name.
 | `lock-changed` | `{ characterRef, sessionId, change, reason?, deltaMs?, endsAt?, todoId? }`: something changed in a lock session (see `lock` below). `characterRef` is the keyholder. |
 | `lock-request` | `{ characterRef, sessionId, kind: "hygiene" \| "release", note? }`: the wearer asks the keyholder for a hygiene opening or to be released. |
 | `lock-proposal` | `{ characterRef, proposalId, answer: "accepted" \| "declined" }`: the wearer answered a `lock.propose`. |
+| `phone-notification` | `{ packageName, app?, title?, text?, subText?, category?, postedAt }`: another app posted a notification on the phone (opt-in; `postedAt` is ms since epoch). |
 
 The `presence` frame is the live state, and the latest one wins. The `presence` event is for a
 change that happened offline and must still be delivered.
@@ -415,6 +416,17 @@ Shows a notification for a character. The desktop sends it for `sdk.ui.notify(..
   it sends no event.
 - The desktop waits 15 s for the `result` (`call.timeoutMs`), then fails the call with
   `SANDBOX_TIMEOUT`.
+
+### `phone-notifications.list`
+
+Reads the active notifications currently shown on the phone (from other apps; excludes rpchat's own
+notifications, ongoing/foreground-service notifications and group summaries), for
+`sdk.phone.notifications()`. Offer `phone-notifications` in `hello.abilities` only while the user
+switched "Forward phone notifications" on and Android notification access is granted.
+
+- `args`: `{ characterRef? }`.
+- Answer with `result` `{ ok: true, value: { notifications: [{ packageName, app?, title?, text?, subText?, category?, postedAt }] } }` (newest first, at most 50).
+- Refuse with `PERMISSION_DENIED` when the switch is off or notification access is not granted.
 
 ### `todo.*` (`sdk.todo`)
 

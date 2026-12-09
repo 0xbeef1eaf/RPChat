@@ -5,7 +5,7 @@ library;
 
 import 'dart:async';
 
-import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart' show DrivingSource, NowPlaying;
+import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart' show DrivingSource, NowPlaying, PhoneNotificationEventData;
 
 import '../core/driving_guard.dart';
 import 'driving_detector.dart';
@@ -97,6 +97,17 @@ enum MediaMode {
   noPermission,
 }
 
+/// How phone notification forwarding is working right now, for the settings screen.
+enum NotificationForwardMode {
+  off,
+
+  /// Notification access is granted and notifications from other apps are forwarded.
+  active,
+
+  /// Switched on, but notification access is not granted yet.
+  noPermission,
+}
+
 class PhoneSensors {
   PhoneSensors({
     required this.bridge,
@@ -121,10 +132,12 @@ class PhoneSensors {
   final DrivingGuard guard = DrivingGuard();
 
   final _changes = StreamController<SensorState>.broadcast();
+  final _notifications = StreamController<PhoneNotificationEventData>.broadcast();
   SensorState _raw = const SensorState();
   SensorState _sent = const SensorState();
   DrivingMode _mode = DrivingMode.off;
   MediaMode _mediaMode = MediaMode.off;
+  NotificationForwardMode _notificationMode = NotificationForwardMode.off;
   bool _speedAllowed = false;
   bool _started = false;
   Timer? _debounce;
@@ -139,11 +152,15 @@ class PhoneSensors {
   SensorState get current => _raw;
   DrivingMode get mode => _mode;
   MediaMode get mediaMode => _mediaMode;
+  NotificationForwardMode get notificationMode => _notificationMode;
 
   /// Debounced changes.
   Stream<SensorState> get changes => _changes.stream;
 
-  Future<void> start({required bool drivingDetection, bool mediaPlayback = false}) async {
+  /// Incoming phone notifications from other apps (not debounced).
+  Stream<PhoneNotificationEventData> get notifications => _notifications.stream;
+
+  Future<void> start({required bool drivingDetection, bool mediaPlayback = false, bool phoneNotifications = false}) async {
     if (_started) return;
     _started = true;
     _events = bridge.events.listen(_onEvent, onError: (Object _) {});
@@ -160,6 +177,9 @@ class PhoneSensors {
       await setMediaPlayback(true);
       _debounce?.cancel();
       _sent = _raw;
+    }
+    if (phoneNotifications) {
+      await setPhoneNotifications(true);
     }
   }
 
@@ -193,6 +213,32 @@ class PhoneSensors {
   }
 
   Future<void> openMediaSettings() => _safe(bridge.openMediaSettings, null);
+
+  /// Switches forwarding of notifications from other apps on or off.
+  Future<NotificationForwardMode> setPhoneNotifications(bool on) async {
+    if (!on) {
+      await _safe(() => bridge.setNotificationUpdates(false), false);
+      _notificationMode = NotificationForwardMode.off;
+      return _notificationMode;
+    }
+    final active = await _safe(() => bridge.setNotificationUpdates(true), false);
+    _notificationMode = active ? NotificationForwardMode.active : NotificationForwardMode.noPermission;
+    return _notificationMode;
+  }
+
+  /// Re-checks notification access (e.g. after returning from Android settings).
+  Future<NotificationForwardMode> refreshNotificationAccess(bool wantOn) async {
+    if (!wantOn) return _notificationMode;
+    return setPhoneNotifications(true);
+  }
+
+  Future<void> openNotificationSettings() => _safe(bridge.openNotificationSettings, null);
+
+  /// Active notifications currently shown on the phone (empty while off or without access).
+  Future<List<PhoneNotificationEventData>> activeNotifications() async {
+    if (_notificationMode != NotificationForwardMode.active) return const [];
+    return _safe(bridge.activeNotifications, const <PhoneNotificationEventData>[]);
+  }
 
   /// Switches driving detection on or off. With [ask], asks for the permissions it needs:
   /// activity recognition first, location only when that is refused.
@@ -265,6 +311,8 @@ class PhoneSensors {
         _set(_raw.copyWith(headphones: connected));
       case MediaChanged(:final nowPlaying):
         if (_mediaMode == MediaMode.active) _set(_raw.copyWith(nowPlaying: () => nowPlaying));
+      case NotificationReceived(:final notification):
+        if (_notificationMode == NotificationForwardMode.active) _notifications.add(notification);
     }
   }
 
@@ -296,5 +344,6 @@ class PhoneSensors {
     await _stopSpeed();
     await _events?.cancel();
     await _changes.close();
+    await _notifications.close();
   }
 }
