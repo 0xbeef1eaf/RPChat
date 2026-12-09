@@ -180,8 +180,7 @@ class PlatformSensorBridge implements SensorBridge {
   Future<List<PhoneNotificationEventData>> activeNotifications() async {
     final raw = await _methods.invokeListMethod<Object?>('activeNotifications') ?? const [];
     return [
-      for (final item in raw)
-        if (_phoneNotification(item) case final n?) n,
+      for (final item in raw) ?_phoneNotification(item),
     ];
   }
 }
