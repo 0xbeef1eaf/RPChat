@@ -285,6 +285,9 @@ class FakeSensorBridge implements SensorBridge {
   bool updatesWork = true;
   int asked = 0;
   final List<bool> updates = [];
+  bool mediaAccess = true;
+  int openedMediaSettings = 0;
+  final List<bool> mediaUpdates = [];
 
   void emit(SensorEvent e) => sensorEvents.add(e);
 
@@ -305,6 +308,20 @@ class FakeSensorBridge implements SensorBridge {
   Future<bool> setActivityUpdates(bool on) async {
     updates.add(on);
     return on && updatesWork;
+  }
+
+  @override
+  Future<bool> mediaPermitted() async => mediaAccess;
+
+  @override
+  Future<void> openMediaSettings() async {
+    openedMediaSettings++;
+  }
+
+  @override
+  Future<bool> setMediaUpdates(bool on) async {
+    mediaUpdates.add(on);
+    return on && mediaAccess;
   }
 }
 

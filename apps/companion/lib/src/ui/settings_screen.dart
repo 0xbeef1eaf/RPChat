@@ -20,6 +20,16 @@ String _drivingText(bool on, DrivingMode mode) {
   };
 }
 
+String _mediaText(bool on, MediaMode mode) {
+  const base = 'Tell the desktop what music, videos or podcasts are playing on this phone.';
+  if (!on) return base;
+  return switch (mode) {
+    MediaMode.active => '$base Reads active media sessions; notifications themselves are never read.',
+    MediaMode.noPermission => 'Needs notification access to read active media sessions. Notifications themselves are never read.',
+    MediaMode.off => base,
+  };
+}
+
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
 
@@ -72,6 +82,26 @@ class SettingsScreen extends StatelessWidget {
               value: s.drivingDetection,
               onChanged: unlessPinned(core, 'drivingDetection', core.setDrivingDetection),
             ),
+            if (!core.isIos) ...[
+              SwitchListTile(
+                key: const Key('setting-media-playback'),
+                title: const Text('Report media playback'),
+                subtitle: Text(_mediaText(s.mediaPlayback, core.mediaMode)),
+                value: s.mediaPlayback,
+                onChanged: unlessPinned(core, 'mediaPlayback', core.setMediaPlayback),
+              ),
+              if (s.mediaPlayback && core.mediaMode == MediaMode.noPermission)
+                ListTile(
+                  key: const Key('setting-media-permission'),
+                  dense: true,
+                  contentPadding: const EdgeInsets.only(left: 72, right: 16),
+                  title: Text(
+                    'Allow notification access for Companion so it can see what is playing.',
+                    style: TextStyle(color: Theme.of(context).colorScheme.error),
+                  ),
+                  trailing: TextButton(onPressed: core.openMediaSettings, child: const Text('Open settings')),
+                ),
+            ],
             if (core.healthAvailable)
               SwitchListTile(
                 key: const Key('setting-health'),

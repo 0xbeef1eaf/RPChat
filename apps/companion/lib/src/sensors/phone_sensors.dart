@@ -1,28 +1,46 @@
-/// The phone's sensors for presence: driving, on a call, headphones. Changes go out debounced, and
-/// only when something changed. The driving guard follows driving at once, without the debounce.
+/// The phone's sensors for presence: driving, on a call, headphones, and media playback. Changes
+/// go out debounced, and only when something changed. The driving guard follows driving at once,
+/// without the debounce.
 library;
 
 import 'dart:async';
 
-import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart' show DrivingSource;
+import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart' show DrivingSource, NowPlaying;
 
 import '../core/driving_guard.dart';
 import 'driving_detector.dart';
 import 'sensor_bridge.dart';
 import 'speed_source.dart';
 
+bool _sameNowPlaying(NowPlaying? a, NowPlaying? b) =>
+    a?.title == b?.title &&
+    a?.artist == b?.artist &&
+    a?.album == b?.album &&
+    a?.app == b?.app &&
+    a?.status == b?.status &&
+    a?.positionMs == b?.positionMs &&
+    a?.durationMs == b?.durationMs;
+
 class SensorState {
-  const SensorState({this.driving, this.drivingSource, this.onCall, this.headphones});
+  const SensorState({this.driving, this.drivingSource, this.onCall, this.headphones, this.nowPlaying});
   final bool? driving;
   final DrivingSource? drivingSource;
   final bool? onCall;
   final bool? headphones;
+  final NowPlaying? nowPlaying;
 
-  SensorState copyWith({DrivingReading? driving, bool? onCall, bool? headphones}) => SensorState(
+  SensorState copyWith({
+    DrivingReading? driving,
+    bool? onCall,
+    bool? headphones,
+    NowPlaying? Function()? nowPlaying,
+  }) =>
+      SensorState(
         driving: driving != null ? driving.driving : this.driving,
         drivingSource: driving != null ? driving.source : drivingSource,
         onCall: onCall ?? this.onCall,
         headphones: headphones ?? this.headphones,
+        nowPlaying: nowPlaying != null ? nowPlaying() : this.nowPlaying,
       );
 
   @override
@@ -31,13 +49,27 @@ class SensorState {
       other.driving == driving &&
       other.drivingSource == drivingSource &&
       other.onCall == onCall &&
-      other.headphones == headphones;
+      other.headphones == headphones &&
+      _sameNowPlaying(other.nowPlaying, nowPlaying);
 
   @override
-  int get hashCode => Object.hash(driving, drivingSource, onCall, headphones);
+  int get hashCode => Object.hash(
+        driving,
+        drivingSource,
+        onCall,
+        headphones,
+        nowPlaying?.title,
+        nowPlaying?.artist,
+        nowPlaying?.album,
+        nowPlaying?.app,
+        nowPlaying?.status,
+        nowPlaying?.positionMs,
+        nowPlaying?.durationMs,
+      );
 
   @override
-  String toString() => 'SensorState(driving: $driving ${drivingSource?.wire}, onCall: $onCall, headphones: $headphones)';
+  String toString() =>
+      'SensorState(driving: $driving ${drivingSource?.wire}, onCall: $onCall, headphones: $headphones, nowPlaying: ${nowPlaying?.title} ${nowPlaying?.status.wire})';
 }
 
 /// How driving is detected right now, for the settings screen.
@@ -51,6 +83,17 @@ enum DrivingMode {
   speed,
 
   /// Switched on, but neither permission was granted.
+  noPermission,
+}
+
+/// How media playback reporting is working right now, for the settings screen.
+enum MediaMode {
+  off,
+
+  /// Notification access is granted and media sessions are being watched.
+  active,
+
+  /// Switched on, but notification access is not granted yet.
   noPermission,
 }
 
@@ -81,6 +124,7 @@ class PhoneSensors {
   SensorState _raw = const SensorState();
   SensorState _sent = const SensorState();
   DrivingMode _mode = DrivingMode.off;
+  MediaMode _mediaMode = MediaMode.off;
   bool _speedAllowed = false;
   bool _started = false;
   Timer? _debounce;
@@ -94,11 +138,12 @@ class PhoneSensors {
   /// The state right now, before the debounce.
   SensorState get current => _raw;
   DrivingMode get mode => _mode;
+  MediaMode get mediaMode => _mediaMode;
 
   /// Debounced changes.
   Stream<SensorState> get changes => _changes.stream;
 
-  Future<void> start({required bool drivingDetection}) async {
+  Future<void> start({required bool drivingDetection, bool mediaPlayback = false}) async {
     if (_started) return;
     _started = true;
     _events = bridge.events.listen(_onEvent, onError: (Object _) {});
@@ -111,7 +156,43 @@ class PhoneSensors {
     }
     _sent = _raw;
     await setDrivingDetection(drivingDetection);
+    if (mediaPlayback) {
+      await setMediaPlayback(true);
+      _debounce?.cancel();
+      _sent = _raw;
+    }
   }
+
+  /// Switches media playback reporting on or off.
+  Future<MediaMode> setMediaPlayback(bool on) async {
+    if (!on) {
+      await _safe(() => bridge.setMediaUpdates(false), false);
+      _mediaMode = MediaMode.off;
+      _set(_raw.copyWith(nowPlaying: () => null));
+      return _mediaMode;
+    }
+    final active = await _safe(() => bridge.setMediaUpdates(true), false);
+    _mediaMode = active ? MediaMode.active : MediaMode.noPermission;
+    if (active) {
+      try {
+        final s = await bridge.snapshot();
+        _set(_raw.copyWith(nowPlaying: () => s.nowPlaying));
+      } on Object {
+        // Wait for the next media event.
+      }
+    } else {
+      _set(_raw.copyWith(nowPlaying: () => null));
+    }
+    return _mediaMode;
+  }
+
+  /// Re-checks notification access (e.g. after returning from Android settings).
+  Future<MediaMode> refreshMediaAccess(bool wantOn) async {
+    if (!wantOn) return _mediaMode;
+    return setMediaPlayback(true);
+  }
+
+  Future<void> openMediaSettings() => _safe(bridge.openMediaSettings, null);
 
   /// Switches driving detection on or off. With [ask], asks for the permissions it needs:
   /// activity recognition first, location only when that is refused.
@@ -182,6 +263,8 @@ class PhoneSensors {
         _set(_raw.copyWith(onCall: onCall));
       case HeadphonesChanged(:final connected):
         _set(_raw.copyWith(headphones: connected));
+      case MediaChanged(:final nowPlaying):
+        if (_mediaMode == MediaMode.active) _set(_raw.copyWith(nowPlaying: () => nowPlaying));
     }
   }
 

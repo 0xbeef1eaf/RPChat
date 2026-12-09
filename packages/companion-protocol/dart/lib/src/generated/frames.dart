@@ -553,6 +553,25 @@ enum DrivingSource {
   }
 }
 
+/// Whether the phone's media player is playing or paused.
+enum MediaPlaybackStatus {
+  playing('playing'),
+  paused('paused');
+
+  const MediaPlaybackStatus(this.wire);
+
+  /// The value on the wire.
+  final String wire;
+
+  static MediaPlaybackStatus fromJson(Object? json, [String path = r'$']) {
+    final s = checkString(json, path);
+    for (final v in values) {
+      if (v.wire == s) return v;
+    }
+    fail(path, 'must be one of playing, paused');
+  }
+}
+
 enum ByeReason {
   shutdown('shutdown'),
   revoked('revoked'),
@@ -598,6 +617,52 @@ final class Battery {
   Map<String, Object?> toJson() => <String, Object?>{
         'level': level,
         'charging': charging,
+      };
+}
+
+/// What another app on the phone is playing (when media playback reporting is switched on).
+final class NowPlaying {
+  const NowPlaying({required this.title, this.artist, this.album, this.app, required this.status, this.positionMs, this.durationMs});
+
+  final String title;
+
+  final String? artist;
+
+  final String? album;
+
+  /// The player's name or package.
+  final String? app;
+
+  final MediaPlaybackStatus status;
+
+  final int? positionMs;
+
+  final int? durationMs;
+
+  static const _keys = <String>{'title', 'artist', 'album', 'app', 'status', 'positionMs', 'durationMs'};
+  static const _required = <String>{'title', 'status'};
+
+  factory NowPlaying.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return NowPlaying(
+      title: checkString(m['title'], '$path.title', minLength: 1, maxLength: 500),
+      artist: m.containsKey('artist') ? checkString(m['artist'], '$path.artist', minLength: 1, maxLength: 500) : null,
+      album: m.containsKey('album') ? checkString(m['album'], '$path.album', minLength: 1, maxLength: 500) : null,
+      app: m.containsKey('app') ? checkString(m['app'], '$path.app', minLength: 1, maxLength: 200) : null,
+      status: MediaPlaybackStatus.fromJson(m['status'], '$path.status'),
+      positionMs: m.containsKey('positionMs') ? checkInt(m['positionMs'], '$path.positionMs', minimum: 0, maximum: 86400000) : null,
+      durationMs: m.containsKey('durationMs') ? checkInt(m['durationMs'], '$path.durationMs', minimum: 0, maximum: 86400000) : null,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'title': title,
+        if (artist != null) 'artist': artist!,
+        if (album != null) 'album': album!,
+        if (app != null) 'app': app!,
+        'status': status.wire,
+        if (positionMs != null) 'positionMs': positionMs!,
+        if (durationMs != null) 'durationMs': durationMs!,
       };
 }
 
@@ -1212,7 +1277,7 @@ final class SafeStopEventData extends EventData {
 
 /// A presence change that must reach the desktop even if it happened offline.
 final class PresenceEventData extends EventData {
-  const PresenceEventData({required this.foreground, required this.chatVisible, required this.screenOn, this.battery, this.driving, this.drivingSource, this.onCall, this.headphones});
+  const PresenceEventData({required this.foreground, required this.chatVisible, required this.screenOn, this.battery, this.driving, this.drivingSource, this.onCall, this.headphones, this.nowPlaying});
 
   final bool foreground;
 
@@ -1234,10 +1299,13 @@ final class PresenceEventData extends EventData {
   /// Absent when unknown.
   final bool? headphones;
 
+  /// Absent when nothing is playing, stopped, or reporting is off.
+  final NowPlaying? nowPlaying;
+
   @override
   EventName get name => EventName.presence;
 
-  static const _keys = <String>{'foreground', 'chatVisible', 'screenOn', 'battery', 'driving', 'drivingSource', 'onCall', 'headphones'};
+  static const _keys = <String>{'foreground', 'chatVisible', 'screenOn', 'battery', 'driving', 'drivingSource', 'onCall', 'headphones', 'nowPlaying'};
   static const _required = <String>{'foreground', 'chatVisible', 'screenOn'};
 
   factory PresenceEventData.fromJson(Object? json, [String path = r'$']) {
@@ -1251,6 +1319,7 @@ final class PresenceEventData extends EventData {
       drivingSource: m.containsKey('drivingSource') ? DrivingSource.fromJson(m['drivingSource'], '$path.drivingSource') : null,
       onCall: m.containsKey('onCall') ? checkBool(m['onCall'], '$path.onCall') : null,
       headphones: m.containsKey('headphones') ? checkBool(m['headphones'], '$path.headphones') : null,
+      nowPlaying: m.containsKey('nowPlaying') ? NowPlaying.fromJson(m['nowPlaying'], '$path.nowPlaying') : null,
     );
   }
 
@@ -1264,6 +1333,7 @@ final class PresenceEventData extends EventData {
         if (drivingSource != null) 'drivingSource': drivingSource!.wire,
         if (onCall != null) 'onCall': onCall!,
         if (headphones != null) 'headphones': headphones!,
+        if (nowPlaying != null) 'nowPlaying': nowPlaying!.toJson(),
       };
 }
 
@@ -2269,7 +2339,7 @@ final class EventFrame extends Frame {
 
 /// The phone's current state. The latest one wins.
 final class PresenceFrame extends Frame {
-  const PresenceFrame({required this.seq, this.ack, required this.foreground, required this.chatVisible, required this.screenOn, this.battery, this.driving, this.drivingSource, this.onCall, this.headphones});
+  const PresenceFrame({required this.seq, this.ack, required this.foreground, required this.chatVisible, required this.screenOn, this.battery, this.driving, this.drivingSource, this.onCall, this.headphones, this.nowPlaying});
 
   static const type = 'presence';
 
@@ -2303,11 +2373,14 @@ final class PresenceFrame extends Frame {
   /// Audio goes to wired, USB or Bluetooth headphones. Absent when unknown.
   final bool? headphones;
 
+  /// What another app on the phone is playing. Absent when nothing is playing, stopped, or reporting is off.
+  final NowPlaying? nowPlaying;
+
   @override
   PresenceFrame withHeader({required int seq, int? ack}) =>
-      PresenceFrame(seq: seq, ack: ack, foreground: foreground, chatVisible: chatVisible, screenOn: screenOn, battery: battery, driving: driving, drivingSource: drivingSource, onCall: onCall, headphones: headphones);
+      PresenceFrame(seq: seq, ack: ack, foreground: foreground, chatVisible: chatVisible, screenOn: screenOn, battery: battery, driving: driving, drivingSource: drivingSource, onCall: onCall, headphones: headphones, nowPlaying: nowPlaying);
 
-  static const _keys = <String>{'t', 'seq', 'ack', 'foreground', 'chatVisible', 'screenOn', 'battery', 'driving', 'drivingSource', 'onCall', 'headphones'};
+  static const _keys = <String>{'t', 'seq', 'ack', 'foreground', 'chatVisible', 'screenOn', 'battery', 'driving', 'drivingSource', 'onCall', 'headphones', 'nowPlaying'};
   static const _required = <String>{'t', 'seq', 'foreground', 'chatVisible', 'screenOn'};
 
   factory PresenceFrame.fromJson(Object? json, [String path = r'$']) {
@@ -2324,6 +2397,7 @@ final class PresenceFrame extends Frame {
       drivingSource: m.containsKey('drivingSource') ? DrivingSource.fromJson(m['drivingSource'], '$path.drivingSource') : null,
       onCall: m.containsKey('onCall') ? checkBool(m['onCall'], '$path.onCall') : null,
       headphones: m.containsKey('headphones') ? checkBool(m['headphones'], '$path.headphones') : null,
+      nowPlaying: m.containsKey('nowPlaying') ? NowPlaying.fromJson(m['nowPlaying'], '$path.nowPlaying') : null,
     );
   }
 
@@ -2340,6 +2414,7 @@ final class PresenceFrame extends Frame {
         if (drivingSource != null) 'drivingSource': drivingSource!.wire,
         if (onCall != null) 'onCall': onCall!,
         if (headphones != null) 'headphones': headphones!,
+        if (nowPlaying != null) 'nowPlaying': nowPlaying!.toJson(),
       };
 }
 

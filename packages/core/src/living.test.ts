@@ -790,7 +790,7 @@ describe('senses', () => {
   it('says briefly where the paired phones are', () => {
     const base = { at: 't', idleMs: 0, atKeyboard: true, appIdleMs: 0, inApp: true, activeWindow: null, screenLocked: null, onBattery: null, batteryPercent: null, nowPlaying: null, chatVisible: null, chatFocused: null, inCall: null, screenSharing: null, cameraInUseBy: null, sinceLastMessageMs: null, localTime: '21:14', dayPart: 'evening' as const };
     const head = 'Right now: 21:14 (evening); user at keyboard; in the app';
-    const phone = { id: 'd1', kind: 'phone' as const, name: 'Pixel 9', online: true, lastSeen: 't', chatVisible: true, foreground: true, screenOn: true, driving: null, onCall: null, headphones: null };
+    const phone = { id: 'd1', kind: 'phone' as const, name: 'Pixel 9', online: true, lastSeen: 't', chatVisible: true, foreground: true, screenOn: true, driving: null, onCall: null, headphones: null, nowPlaying: null };
     expect(sensesLine({ ...base, devices: [] })).toBe(head);
     expect(sensesLine({ ...base, devices: [phone] })).toBe(`${head}; phone "Pixel 9" online, chat open`);
     expect(sensesLine({ ...base, devices: [{ ...phone, chatVisible: false }] })).toBe(`${head}; phone "Pixel 9" online, app open`);
@@ -799,6 +799,12 @@ describe('senses', () => {
     // The phone's sensors: only what is true is said.
     expect(sensesLine({ ...base, devices: [{ ...phone, chatVisible: false, foreground: false, driving: true, onCall: false, headphones: true }] })).toBe(`${head}; phone "Pixel 9" online, app in background, driving, headphones in`);
     expect(sensesLine({ ...base, devices: [{ ...phone, chatVisible: false, foreground: false, screenOn: false, onCall: true }] })).toBe(`${head}; phone "Pixel 9" online, app in background, on a call, screen off`);
+    expect(sensesLine({ ...base, devices: [{ ...phone, chatVisible: false, foreground: false, headphones: true, nowPlaying: { title: 'Nightcall', artist: 'Kavinsky', app: 'Spotify', status: 'playing' } }] })).toBe(
+      `${head}; phone "Pixel 9" online, app in background, headphones in, playing: Nightcall — Kavinsky`,
+    );
+    expect(sensesLine({ ...base, devices: [{ ...phone, chatVisible: false, foreground: false, nowPlaying: { title: 'Episode 4', status: 'paused' } }] })).toBe(
+      `${head}; phone "Pixel 9" online, app in background, playing: Episode 4 (paused)`,
+    );
   });
 
   it('says whether the chat window is up and whether a call or screen share is on', () => {
