@@ -291,7 +291,7 @@ next).
 | Distance (**built**) | `sdk.location.distanceFrom("home" \| "here" \| geofenceId)` | km rounded to 0.1, computed on the phone; no coordinates leave it |
 | Geofences (**built**) | `sdk.location.geofence.add/remove/list` | §6.3 |
 | Notifications with buttons | `sdk.ui.notify(..., { device: "phone", actions })` | marked sensitive so the OS hides it on the lock screen per her settings (§6.4); `notify-action` with `by: "phone"` |
-| Presence | `sdk.presence.status().devices[]` | `{ id, kind: 'phone', online, lastSeen, chatVisible, foreground, screenOn, driving, onCall, headphones, battery }` (**built**) |
+| Presence | `sdk.presence.status().devices[]`, `sdk.presence.nowPlaying({ device: "phone" })` | `{ id, kind: 'phone', online, lastSeen, chatVisible, foreground, screenOn, driving, onCall, headphones, nowPlaying, battery }` (**built**) |
 | Audio | `sdk.media.playAudio(asset, { device: "phone", fadeOutMs? })`, `playPlaylist` too | **Built (M5, "Audio on the phone" below).** headphones-only by default; respects silent mode; volume cap |
 | TTS voice | `sdk.voice.speak(text, { device: "phone" })` | **Built (M5).** synthesised on the desktop, played on the phone (same rules as audio) |
 | Vibration patterns | `sdk.phone.vibrate(steps, { repeat? })` | **built**; the pulse code; same step format as `sdk.toys.pattern`; capped by the phone |
@@ -706,9 +706,18 @@ Not built yet: iOS region monitoring (20 fences, "Always" permission).
 ## What the phone sensors built
 
 - **Presence fields.** The `presence` frame and event carry optional `driving`, `drivingSource`
-  (`activity` | `speed`), `onCall` and `headphones`. Absent means unknown, so older apps still
-  validate. `presence.devices[]` gains `screenOn`, `driving`, `onCall` and `headphones`
-  (`boolean | null`). The phone sends changes only, debounced 2 s.
+  (`activity` | `speed`), `onCall`, `headphones` and `nowPlaying`. Absent means unknown (or nothing
+  playing), so older apps still validate. `presence.devices[]` gains `screenOn`, `driving`, `onCall`,
+  `headphones` (`boolean | null`) and `nowPlaying` (`NowPlaying | null`). The phone sends changes
+  only, debounced 2 s.
+- **Media playback** (Android, off by default): Settings → **Report media playback** watches active
+  media sessions through `MediaSessionManager` using a minimal `NotificationListenerService`
+  (`MediaNotificationListener`, which never reads notifications). It ignores the companion app's own
+  playback, prefers a playing session over a paused one, and reports `{ title, artist?, album?, app?,
+  status: 'playing' | 'paused', durationMs? }` in `presence` (and in `<senses>`). On the desktop,
+  starting a new playing track raises `song-changed` `{ ...nowPlaying, device }`, and
+  `sdk.presence.nowPlaying({ device: "phone" })` reads it directly. The setting can be pinned in the
+  system policy (`companion.settings.mediaPlayback`).
 - **Driving** (Android): the Activity Recognition Transition API (`IN_VEHICLE`, `ON_BICYCLE`) after
   the user switches driving detection on and allows activity recognition. If that is refused, speed
   from location: 25 km/h or more for a minute starts a drive, three slow minutes end it, five

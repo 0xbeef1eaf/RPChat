@@ -64,6 +64,7 @@
     "LockRequestKind": { "description": "What the wearer asks the keyholder for.", "type": "string", "enum": ["hygiene", "release"] },
     "LockProposalAnswer": { "description": "The wearer's answer to a lock proposal.", "type": "string", "enum": ["accepted", "declined"] },
     "DrivingSource": { "description": "What told the phone it is driving: activity recognition, or speed from location.", "type": "string", "enum": ["activity", "speed"] },
+    "MediaPlaybackStatus": { "description": "Whether the phone's media player is playing or paused.", "type": "string", "enum": ["playing", "paused"] },
     "ByeReason": {
       "type": "string",
       "enum": ["shutdown", "revoked", "rejected", "replaced", "protocol-error", "unsupported-version", "idle"]
@@ -75,6 +76,21 @@
       "properties": {
         "level": { "description": "Charge from 0 to 1.", "type": "number", "minimum": 0, "maximum": 1 },
         "charging": { "type": "boolean" }
+      }
+    },
+    "NowPlaying": {
+      "description": "What another app on the phone is playing (when media playback reporting is switched on).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "status"],
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "artist": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "album": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "app": { "description": "The player's name or package.", "type": "string", "minLength": 1, "maxLength": 200 },
+        "status": { "$ref": "#/$defs/MediaPlaybackStatus" },
+        "positionMs": { "type": "integer", "minimum": 0, "maximum": 86400000 },
+        "durationMs": { "type": "integer", "minimum": 0, "maximum": 86400000 }
       }
     },
     "Network": {

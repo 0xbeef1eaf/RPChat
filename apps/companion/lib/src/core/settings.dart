@@ -27,6 +27,9 @@ class Settings extends ChangeNotifier {
   /// Tell the desktop when you are driving (activity recognition, or speed). Off by default.
   bool drivingDetection = false;
 
+  /// Tell the desktop what music, videos or podcasts are playing on this phone. Off by default.
+  bool mediaPlayback = false;
+
   /// Let characters read steps and workouts from Health Connect (the `health` ability). Off by default.
   bool health = false;
   /// Let the desktop show characters' calendars here (the `calendar` ability).
@@ -135,6 +138,7 @@ class Settings extends ChangeNotifier {
     'calendar': (get: () => calendar, set: (v) => calendar = v as bool),
     'location': (get: () => location, set: (v) => location = v as bool),
     'drivingDetection': (get: () => drivingDetection, set: (v) => drivingDetection = v as bool),
+    'mediaPlayback': (get: () => mediaPlayback, set: (v) => mediaPlayback = v as bool),
     'health': (get: () => health, set: (v) => health = v as bool),
     'phoneAudio': (get: () => phoneAudio, set: (v) => phoneAudio = v as bool),
     'audioSpeaker': (get: () => audioSpeaker, set: (v) => audioSpeaker = v as bool),
@@ -276,6 +280,7 @@ class Settings extends ChangeNotifier {
       todoReminders = j['todoReminders'] as bool? ?? true;
       location = j['location'] as bool? ?? false;
       drivingDetection = j['drivingDetection'] as bool? ?? false;
+      mediaPlayback = j['mediaPlayback'] as bool? ?? false;
       health = j['health'] as bool? ?? false;
       calendar = j['calendar'] as bool? ?? true;
       phoneAlarms = j['phoneAlarms'] as bool? ?? false;
@@ -328,6 +333,7 @@ class Settings extends ChangeNotifier {
     bool? todoReminders,
     bool? location,
     bool? drivingDetection,
+    bool? mediaPlayback,
     bool? health,
     bool? calendar,
     bool? phoneAlarms,
@@ -355,6 +361,7 @@ class Settings extends ChangeNotifier {
     this.todoReminders = todoReminders ?? this.todoReminders;
     this.location = location ?? this.location;
     this.drivingDetection = drivingDetection ?? this.drivingDetection;
+    this.mediaPlayback = mediaPlayback ?? this.mediaPlayback;
     this.health = health ?? this.health;
     this.calendar = calendar ?? this.calendar;
     this.phoneAlarms = phoneAlarms ?? this.phoneAlarms;
@@ -384,6 +391,7 @@ class Settings extends ChangeNotifier {
       'todoReminders': this.todoReminders,
       'location': this.location,
       'drivingDetection': this.drivingDetection,
+      'mediaPlayback': this.mediaPlayback,
       'health': this.health,
       'calendar': this.calendar,
       'phoneAlarms': this.phoneAlarms,

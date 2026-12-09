@@ -74,7 +74,13 @@
         "driving": true,
         "onCall": false,
         "headphones": false,
-        "drivingSource": "speed"
+        "drivingSource": "speed",
+        "nowPlaying": {
+          "title": "Nightcall",
+          "artist": "Kavinsky",
+          "app": "Spotify",
+          "status": "paused"
+        }
       },
       "at": 1765044050000
     },

@@ -935,7 +935,7 @@ class Companion extends ChangeNotifier {
   Future<void> _startSensors() async {
     final s = sensors;
     if (s == null) return;
-    await _safe(() => s.start(drivingDetection: settings.drivingDetection), null);
+    await _safe(() => s.start(drivingDetection: settings.drivingDetection, mediaPlayback: settings.mediaPlayback), null);
     _presence = _presence.copyWith(sensors: s.state);
     _subs.add(s.changes.listen((state) => _updatePresence(_presence.copyWith(sensors: state))));
     _applySpeedAllowed();
@@ -960,6 +960,8 @@ class Companion extends ChangeNotifier {
     kick();
     // The user may be back from the system settings with a different location permission.
     unawaited(_refreshLocationAccess());
+    // Back from Android's Notification Access screen, media playback reporting may now work.
+    unawaited(_refreshMediaAccess());
     // Back from the system settings, a permission may have been granted.
     unawaited(_safe(() => _offerAbilitiesAgain(), null));
     // The desktop skips stream.delta while the phone is in the background: catch up.
@@ -1252,6 +1254,7 @@ class Companion extends ChangeNotifier {
     if (changed.isEmpty) return;
     if (changed.contains('serviceEnabled')) await _applyService();
     if (changed.contains('drivingDetection')) await _safe(() async => sensors?.setDrivingDetection(settings.drivingDetection, ask: false), null);
+    if (changed.contains('mediaPlayback')) await _safe(() async => sensors?.setMediaPlayback(settings.mediaPlayback), null);
     if (changed.contains('health')) await _checkHealth();
     if (changed.contains('location')) {
       if (settings.anyAllowedFor('location')) {
@@ -1292,6 +1295,33 @@ class Companion extends ChangeNotifier {
     final mode = await sensors?.setDrivingDetection(on, ask: on) ?? DrivingMode.off;
     notifyListeners();
     return mode;
+  }
+
+  /// How media playback reporting is working right now (for Settings).
+  MediaMode get mediaMode => sensors?.mediaMode ?? MediaMode.off;
+
+  /// Switches media playback reporting on or off.
+  Future<MediaMode> setMediaPlayback(bool on) async {
+    if (settings.isPinned('mediaPlayback')) return mediaMode;
+    await settings.update(mediaPlayback: on);
+    final mode = await sensors?.setMediaPlayback(on) ?? MediaMode.off;
+    notifyListeners();
+    return mode;
+  }
+
+  /// Opens Android's Notification Access settings so the user can allow reading media playback.
+  Future<void> openMediaSettings() async {
+    final s = sensors;
+    if (s == null) return;
+    await _safe(s.openMediaSettings, null);
+  }
+
+  Future<void> _refreshMediaAccess() async {
+    final s = sensors;
+    if (s == null || !settings.mediaPlayback) return;
+    final was = s.mediaMode;
+    await _safe(() => s.refreshMediaAccess(settings.mediaPlayback), was);
+    if (s.mediaMode != was) notifyListeners();
   }
 
   /// Health Connect is installed here: Settings offers the health switch only then.

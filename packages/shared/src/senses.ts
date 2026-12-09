@@ -59,6 +59,8 @@ export interface PresenceDevice {
   onCall: boolean | null;
   /** Audio goes to headphones (wired, USB or Bluetooth); null when unknown. */
   headphones: boolean | null;
+  /** What another app on the phone is playing (opt-in on the phone); null when nothing plays, offline or off. */
+  nowPlaying: NowPlaying | null;
   battery?: { level: number; charging: boolean };
 }
 
@@ -118,7 +120,7 @@ export type HostEventName =
   | 'battery-low'        // data: { percent }       crosses below filter.percent (default 20)
   | 'screen-locked'      // data: {}
   | 'screen-unlocked'    // data: {}
-  | 'song-changed'       // data: NowPlaying
+  | 'song-changed'       // data: NowPlaying & { device? }  the desktop player or a paired phone (with device = the phone's name) started a new track
   | 'time'               // data: { hour, minute, weekday, iso }  matches filter { hour?, minute?, weekday? } evaluated each minute
   | 'widget-message'     // data: { widgetId, message }
   | 'avatar-clicked'     // data: {}

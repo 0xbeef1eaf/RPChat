@@ -125,7 +125,7 @@ Every frame has:
 | `call` | desktop → phone | no | `id`, `ability`, `method`, `args`, `timeoutMs?` |
 | `result` | phone → desktop | no | `id`, `ok`, `value?`, `error?: { code, message, details? }` |
 | `event` | phone → desktop | **yes** | `id`, `name`, `data`, `at` |
-| `presence` | phone → desktop | no | `foreground`, `chatVisible` (session id or null), `screenOn`, `battery?`, `driving?`, `drivingSource?`, `onCall?`, `headphones?` |
+| `presence` | phone → desktop | no | `foreground`, `chatVisible` (session id or null), `screenOn`, `battery?`, `driving?`, `drivingSource?`, `onCall?`, `headphones?`, `nowPlaying?` |
 | `ack` | both | no | `ack` (required here) |
 | `blob.request` | phone → desktop | no | `id`, `offset?` |
 | `blob.chunk` | desktop → phone | no | `id`, `offset`, `total`, `mime?`, `data` (base64), `last`, `error?` |
@@ -159,7 +159,7 @@ The `data` of an event is checked against `schema/events.json`, by event name.
 | `button` | `{ messageId, buttonId }`: a tap on a button under a message card. |
 | `notify-action` | `{ notificationId, actionId }`: a tap on a notification action. |
 | `safe-stop` | `{ source: "app" \| "notification" \| "tile" }`: the Stop button. |
-| `presence` | `{ foreground, chatVisible, screenOn, battery?, driving?, drivingSource?, onCall?, headphones? }`: a change that must arrive even late. |
+| `presence` | `{ foreground, chatVisible, screenOn, battery?, driving?, drivingSource?, onCall?, headphones?, nowPlaying? }`: a change that must arrive even late. |
 | `todo-action` | `{ characterRef, id, action: "done" \| "snooze" \| "decline" \| "open" }`: the user acted on a to-do item (`sdk.todo`). |
 | `geofence` | `{ id, transition: "enter" \| "exit" \| "dwell", at }`: the phone crossed a geofence (M2). `id` is `<characterRef>:<id>`. `at` is when the OS saw it, also the frame's `at`. Never any coordinates. |
 | `calendar-edit` | `{ characterRef, kind: "block" \| "override", id?, change }`: an edit on the Calendar screen (see `calendar` below). |
@@ -193,11 +193,14 @@ the phone is not connected (design §4).
 | `drivingSource` | `activity` (activity recognition) or `speed` (from location). Sent with `driving`. |
 | `onCall` | On a phone or VoIP call (the audio mode). |
 | `headphones` | Audio goes to wired, USB or Bluetooth headphones. |
+| `nowPlaying` | `{ title, artist?, album?, app?, status: "playing" \| "paused", positionMs?, durationMs? }`: what another app on the phone is playing (opt-in; absent when nothing plays or stopped). |
 
-- Each is optional. **Absent means unknown**; `null` is not allowed. Older phones simply leave them out.
+- Each is optional. **Absent means unknown** (or nothing playing for `nowPlaying`); `null` is not allowed. Older phones simply leave them out.
 - The phone sends them only on change, debounced (2 s).
 - A phone whose `driving` goes from `true` to `false` or absent ends the drive. The desktop raises
   `phone-driving-started` / `phone-driving-ended` `{ device, source }`.
+- When a phone starts playing a new track (`nowPlaying.status === "playing"`), the desktop raises
+  `song-changed` `{ ...nowPlaying, device }`.
 
 ### Driving guard
 

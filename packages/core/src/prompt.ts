@@ -246,8 +246,12 @@ function deviceLine(d: PresenceSnapshot['devices'][number]): string {
   const state = d.chatVisible === true ? ', chat open' : d.foreground === true ? ', app open' : d.foreground === false ? ', app in background' : '';
   // Only what is true is said; unknown and false stay out of the prompt.
   const sensors = `${d.driving === true ? ', driving' : ''}${d.onCall === true ? ', on a call' : ''}${d.headphones === true ? ', headphones in' : ''}${d.screenOn === false ? ', screen off' : ''}`;
+  const playing =
+    d.nowPlaying && d.nowPlaying.status !== 'stopped'
+      ? `, playing: ${d.nowPlaying.title}${d.nowPlaying.artist ? ` — ${d.nowPlaying.artist}` : ''}${d.nowPlaying.status === 'paused' ? ' (paused)' : ''}`
+      : '';
   const battery = d.battery && d.battery.level < 0.15 && !d.battery.charging ? `, battery ${Math.round(d.battery.level * 100)}%` : '';
-  return `${name} online${state}${sensors}${battery}`;
+  return `${name} online${state}${sensors}${playing}${battery}`;
 }
 
 function turnNoteText(notes: string[]): string {

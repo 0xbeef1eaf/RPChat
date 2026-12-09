@@ -559,6 +559,10 @@
         "headphones": {
           "description": "Audio goes to wired, USB or Bluetooth headphones. Absent when unknown.",
           "type": "boolean"
+        },
+        "nowPlaying": {
+          "description": "What another app on the phone is playing. Absent when nothing is playing, stopped, or reporting is off.",
+          "$ref": "defs.json#/$defs/NowPlaying"
         }
       }
     },

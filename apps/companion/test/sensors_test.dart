@@ -286,6 +286,48 @@ void main() {
       expect(sensors.state.driving, isNull);
       expect(sensors.guard.active, isFalse);
     });
+
+    test('media playback stays off until enabled, reports changes, and clears when turned off', () async {
+      const track = NowPlaying(title: 'Nightcall', artist: 'Kavinsky', app: 'Spotify', status: MediaPlaybackStatus.playing, durationMs: 258000);
+      bridge.snap = const SensorSnapshot(onCall: false, headphones: true, nowPlaying: track);
+      await sensors.start(drivingDetection: false, mediaPlayback: false);
+      expect(sensors.mediaMode, MediaMode.off);
+      expect(sensors.state.nowPlaying, isNull);
+      bridge.emit(const MediaChanged(track));
+      await _wait();
+      expect(sensors.state.nowPlaying, isNull, reason: 'ignored while off');
+
+      final out = <SensorState>[];
+      sensors.changes.listen(out.add);
+      expect(await sensors.setMediaPlayback(true), MediaMode.active);
+      await _wait();
+      expect(out.last.nowPlaying?.title, 'Nightcall');
+      expect(out.last.nowPlaying?.status, MediaPlaybackStatus.playing);
+
+      const paused = NowPlaying(title: 'Nightcall', artist: 'Kavinsky', app: 'Spotify', status: MediaPlaybackStatus.paused, durationMs: 258000);
+      bridge.emit(const MediaChanged(paused));
+      await _wait();
+      expect(out.last.nowPlaying?.status, MediaPlaybackStatus.paused);
+
+      expect(await sensors.setMediaPlayback(false), MediaMode.off);
+      await _wait();
+      expect(sensors.state.nowPlaying, isNull);
+      expect(bridge.mediaUpdates, [true, false]);
+    });
+
+    test('media playback without notification access reports noPermission until granted and refreshed', () async {
+      const track = NowPlaying(title: 'Veridis Quo', artist: 'Daft Punk', status: MediaPlaybackStatus.playing);
+      bridge.mediaAccess = false;
+      bridge.snap = const SensorSnapshot(onCall: false, headphones: false, nowPlaying: track);
+      await sensors.start(drivingDetection: false, mediaPlayback: true);
+      expect(sensors.mediaMode, MediaMode.noPermission);
+      expect(sensors.state.nowPlaying, isNull);
+
+      bridge.mediaAccess = true;
+      expect(await sensors.refreshMediaAccess(true), MediaMode.active);
+      await _wait();
+      expect(sensors.state.nowPlaying?.title, 'Veridis Quo');
+    });
   });
 
   group('Presence', () {
@@ -307,6 +349,11 @@ void main() {
       expect(b.differsFrom(a), isTrue);
       expect(b.visiblyDiffersFrom(a), isTrue);
       expect(a.copyWith(sensors: const SensorState()).differsFrom(a), isFalse);
+      const track = NowPlaying(title: 'Nightcall', artist: 'Kavinsky', status: MediaPlaybackStatus.playing);
+      final c = a.copyWith(sensors: const SensorState(nowPlaying: track));
+      expect(c.differsFrom(a), isTrue);
+      expect(c.toFrame().toJson()['nowPlaying'], {'title': 'Nightcall', 'artist': 'Kavinsky', 'status': 'playing'});
+      expect(a.toFrame().toJson().containsKey('nowPlaying'), isFalse);
     });
   });
 
@@ -345,6 +392,25 @@ void main() {
       bridge.emit(const ActivityTransition(Activity.vehicle, entering: true));
       await h.settle();
       expect(h.core.queuedCount, 1);
+    });
+
+    test('media playback changes go to the desktop as presence frames when enabled', () async {
+      final bridge = FakeSensorBridge();
+      final sensors = PhoneSensors(bridge: bridge, speed: FakeSpeedSource(), debounce: const Duration(milliseconds: 20));
+      h = await Harness.create(sensors: sensors);
+      await h.core.settings.load();
+      await h.core.settings.update(mediaPlayback: true);
+      await h.core.init();
+      await h.online();
+      await h.settle();
+      final frame = h.desktop.next<PresenceFrame>();
+      bridge.emit(const MediaChanged(NowPlaying(title: 'Nightcall', artist: 'Kavinsky', app: 'Spotify', status: MediaPlaybackStatus.playing)));
+      final f = await frame;
+      expect(f.nowPlaying?.title, 'Nightcall');
+      expect(f.nowPlaying?.artist, 'Kavinsky');
+      expect(f.nowPlaying?.app, 'Spotify');
+      expect(f.nowPlaying?.status, MediaPlaybackStatus.playing);
+      expect(h.core.mediaMode, MediaMode.active);
     });
   });
 }
