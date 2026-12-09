@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -181,11 +182,14 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
         final name = thread == null ? character : '$character · ${thread.icon == null ? '' : '${thread.icon} '}${thread.title}';
         final openTodos = ref == null ? 0 : _core.todo.itemsOf(ref).length;
         final pendingProposal = ref != null && _core.lock.proposal?.characterRef == ref ? _core.lock.proposal : null;
+        final streams = chat.streams(widget.sessionId);
+        final typing = chat.isTyping(widget.sessionId);
         final items = <Widget>[
           for (final m in chat.messages(widget.sessionId))
             if (m.role != MessageRole.system || m.content.isNotEmpty) MessageBubble(message: m, characterRef: ref),
-          for (final e in chat.streams(widget.sessionId).entries) StreamingBubble(key: ValueKey('stream-${e.key}'), text: e.value),
+          for (final e in streams.entries) StreamingBubble(key: ValueKey('stream-${e.key}'), text: e.value, characterRef: ref),
           for (final p in chat.pending(widget.sessionId)) PendingBubble(pending: p, online: _core.online),
+          if (typing && streams.isEmpty) TypingBubble(key: const Key('typing-indicator'), characterRef: ref, characterName: character),
         ];
         return Scaffold(
           appBar: companionAppBar(
@@ -193,7 +197,21 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
             title: Row(children: [
               if (ref != null) CharacterAvatar(characterRef: ref, radius: 16),
               const SizedBox(width: 10),
-              Expanded(child: Text(name, overflow: TextOverflow.ellipsis)),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(name, overflow: TextOverflow.ellipsis),
+                    if (typing)
+                      Text(
+                        'typing…',
+                        key: const Key('typing-status'),
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.primary),
+                      ),
+                  ],
+                ),
+              ),
             ]),
             actions: [
               if (ref != null) ...[
@@ -476,17 +494,97 @@ class MessageBubble extends StatelessWidget {
 }
 
 class StreamingBubble extends StatelessWidget {
-  const StreamingBubble({super.key, required this.text});
+  const StreamingBubble({super.key, required this.text, this.characterRef});
   final String text;
+  final String? characterRef;
 
   @override
   Widget build(BuildContext context) {
     final color = Theme.of(context).colorScheme.onSurface;
     return _Bubble(
       mine: false,
+      leading: characterRef == null ? null : CharacterAvatar(characterRef: characterRef!, radius: 14),
       child: MarkdownBody(data: text.isEmpty ? '…' : '$text ▍', styleSheet: _markdownStyle(context, color)),
     );
   }
+}
+
+/// Animated three-dot indicator shown while a character is thinking or acting before text streams.
+class TypingBubble extends StatefulWidget {
+  const TypingBubble({super.key, this.characterRef, required this.characterName});
+  final String? characterRef;
+  final String characterName;
+
+  @override
+  State<TypingBubble> createState() => _TypingBubbleState();
+}
+
+class _TypingBubbleState extends State<TypingBubble> with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200));
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _controller.stop();
+    } else if (!_controller.isAnimating) {
+      unawaited(_controller.repeat());
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  static double _dotPhase(double t, int index) {
+    final shifted = (t - index * 0.16) % 1.0;
+    const active = 0.5;
+    if (shifted >= active) return 0;
+    return math.sin((shifted / active) * math.pi);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final dotColor = Theme.of(context).colorScheme.onSurfaceVariant;
+    return Semantics(
+      label: '${widget.characterName} is typing',
+      liveRegion: true,
+      child: _Bubble(
+        mine: false,
+        leading: widget.characterRef == null ? null : CharacterAvatar(characterRef: widget.characterRef!, radius: 14),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+          child: AnimatedBuilder(
+            animation: _controller,
+            builder: (context, _) => Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < 3; i++) ...[
+                  if (i > 0) const SizedBox(width: 5),
+                  _buildDot(dotColor, reduceMotion ? 0.5 : _dotPhase(_controller.value, i)),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDot(Color color, double phase) => Transform.translate(
+        offset: Offset(0, -3.5 * phase),
+        child: Opacity(
+          opacity: 0.35 + 0.65 * phase,
+          child: Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+        ),
+      );
 }
 
 class PendingBubble extends StatelessWidget {

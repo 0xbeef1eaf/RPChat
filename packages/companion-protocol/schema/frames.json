@@ -21,6 +21,9 @@
       "$ref": "#/$defs/StreamDeltaFrame"
     },
     {
+      "$ref": "#/$defs/TypingFrame"
+    },
+    {
       "$ref": "#/$defs/SendFrame"
     },
     {
@@ -339,6 +342,36 @@
         "delta": {
           "type": "string",
           "maxLength": 16384
+        }
+      }
+    },
+    "TypingFrame": {
+      "description": "Whether a character is currently writing a reply in a session.",
+      "x-direction": "desktop-to-phone",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "sessionId",
+        "typing"
+      ],
+      "properties": {
+        "t": {
+          "const": "typing"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "sessionId": {
+          "$ref": "defs.json#/$defs/Id"
+        },
+        "typing": {
+          "type": "boolean"
         }
       }
     },

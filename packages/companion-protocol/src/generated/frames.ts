@@ -497,6 +497,15 @@ export interface StreamDeltaFrame {
   delta: string;
 }
 
+/** Whether a character is currently writing a reply in a session. */
+export interface TypingFrame {
+  t: 'typing';
+  seq: Seq;
+  ack?: Ack;
+  sessionId: Id;
+  typing: boolean;
+}
+
 /** A message the user wrote on the phone. */
 export interface SendFrame {
   t: 'send';
@@ -721,6 +730,7 @@ export type Frame =
   | SyncRequestFrame
   | SyncBatchFrame
   | StreamDeltaFrame
+  | TypingFrame
   | SendFrame
   | CallFrame
   | ResultFrame
@@ -743,7 +753,7 @@ export type FrameType = Frame['t'];
 export type FrameOf<T extends FrameType> = Extract<Frame, { t: T }>;
 export type FrameDirection = 'phone-to-desktop' | 'desktop-to-phone' | 'both';
 
-export const FRAME_TYPES: readonly FrameType[] = ['hello', 'welcome', 'sync.request', 'sync.batch', 'stream.delta', 'send', 'call', 'result', 'event', 'presence', 'ack', 'blob.request', 'blob.chunk', 'ping', 'pong', 'bye', 'upload.start', 'upload.chunk', 'upload.done', 'upload.ack', 'upload.error', 'send.media'];
+export const FRAME_TYPES: readonly FrameType[] = ['hello', 'welcome', 'sync.request', 'sync.batch', 'stream.delta', 'typing', 'send', 'call', 'result', 'event', 'presence', 'ack', 'blob.request', 'blob.chunk', 'ping', 'pong', 'bye', 'upload.start', 'upload.chunk', 'upload.done', 'upload.ack', 'upload.error', 'send.media'];
 
 /**
  * Per frame type: the schema definition, who may send it, and whether it is reliable (kept in the
@@ -755,6 +765,7 @@ export const FRAME_INFO: Readonly<Record<FrameType, { def: string; direction: Fr
   'sync.request': { def: 'SyncRequestFrame', direction: 'phone-to-desktop', reliable: false },
   'sync.batch': { def: 'SyncBatchFrame', direction: 'desktop-to-phone', reliable: false },
   'stream.delta': { def: 'StreamDeltaFrame', direction: 'desktop-to-phone', reliable: false },
+  'typing': { def: 'TypingFrame', direction: 'desktop-to-phone', reliable: false },
   'send': { def: 'SendFrame', direction: 'phone-to-desktop', reliable: true },
   'call': { def: 'CallFrame', direction: 'desktop-to-phone', reliable: false },
   'result': { def: 'ResultFrame', direction: 'phone-to-desktop', reliable: false },
@@ -2024,6 +2035,9 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
         $ref: "#/$defs/StreamDeltaFrame"
       },
       {
+        $ref: "#/$defs/TypingFrame"
+      },
+      {
         $ref: "#/$defs/SendFrame"
       },
       {
@@ -2342,6 +2356,36 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           delta: {
             type: "string",
             maxLength: 16384
+          }
+        }
+      },
+      TypingFrame: {
+        description: "Whether a character is currently writing a reply in a session.",
+        "x-direction": "desktop-to-phone",
+        "x-reliable": false,
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "t",
+          "seq",
+          "sessionId",
+          "typing"
+        ],
+        properties: {
+          t: {
+            const: "typing"
+          },
+          seq: {
+            $ref: "defs.json#/$defs/Seq"
+          },
+          ack: {
+            $ref: "defs.json#/$defs/Ack"
+          },
+          sessionId: {
+            $ref: "defs.json#/$defs/Id"
+          },
+          typing: {
+            type: "boolean"
           }
         }
       },

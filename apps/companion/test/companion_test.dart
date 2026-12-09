@@ -119,6 +119,47 @@ void main() {
       expect(h.core.chat.streams('s-1'), isEmpty);
     });
 
+    test('typing frames set and clear typing state, and clear on disconnect or session removal', () async {
+      h = await Harness.create();
+      serveDesktop(h.desktop);
+      await h.core.init();
+      await h.online();
+      await h.settle(100);
+      expect(h.core.chat.isTyping('s-1'), isFalse);
+      expect(h.core.chat.isCharacterTyping('p/luna'), isFalse);
+
+      await h.desktop.sendLive(const TypingFrame(seq: 0, sessionId: 's-1', typing: true));
+      await h.settle();
+      expect(h.core.chat.isTyping('s-1'), isTrue);
+      expect(h.core.chat.isCharacterTyping('p/luna'), isTrue);
+
+      await h.desktop.sendLive(const TypingFrame(seq: 0, sessionId: 's-1', typing: false));
+      await h.settle();
+      expect(h.core.chat.isTyping('s-1'), isFalse);
+      expect(h.core.chat.isCharacterTyping('p/luna'), isFalse);
+
+      // Dropping the connection clears typing state.
+      await h.desktop.sendLive(const TypingFrame(seq: 0, sessionId: 's-1', typing: true));
+      await h.settle();
+      expect(h.core.chat.isTyping('s-1'), isTrue);
+      h.desktop.up = false;
+      h.desktop.live!.closeFromDesktop(1006);
+      await h.settle(100);
+      expect(h.core.chat.isTyping('s-1'), isFalse);
+
+      // Reconnect and verify session removal also clears typing state.
+      h.desktop.up = true;
+      await h.core.reconnect();
+      await h.online();
+      await h.desktop.sendLive(const TypingFrame(seq: 0, sessionId: 's-1', typing: true));
+      await h.settle();
+      expect(h.core.chat.isTyping('s-1'), isTrue);
+      await h.desktop.sendLive(const SyncBatchFrame(seq: 0, requestId: null, sessions: [], messages: [], removedSessionIds: ['s-1'], cursor: 'c2', more: false));
+      await h.settle();
+      expect(h.core.chat.isTyping('s-1'), isFalse);
+      expect(h.core.chat.isCharacterTyping('p/luna'), isFalse);
+    });
+
     test('chats survive a restart (offline open)', () async {
       h = await Harness.create();
       serveDesktop(h.desktop, messages: [msg('m1')]);
