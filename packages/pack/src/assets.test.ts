@@ -61,7 +61,12 @@ describe('indexAssets', () => {
       'media/video/testcard.webm',
     ]);
     for (const a of assets) expect(a.bytes).toBeGreaterThan(0);
-    expect(assets.find((a) => a.path === 'media/audio/chime.wav')).toMatchObject({ kind: 'audio', mime: 'audio/wav' });
+    expect(assets.find((a) => a.path === 'media/audio/chime.wav')).toMatchObject({ kind: 'audio', mime: 'audio/wav', durationMs: 600 });
+    expect(assets.find((a) => a.path === 'media/audio/chime.wav')).not.toHaveProperty('width');
+    expect(assets.find((a) => a.path === 'media/audio/chime.wav')).not.toHaveProperty('height');
+    expect(assets.find((a) => a.path === 'media/images/luna-smile.png')).toMatchObject({ kind: 'image', mime: 'image/png', width: 32, height: 32 });
+    expect(assets.find((a) => a.path === 'media/images/luna-smile.png')).not.toHaveProperty('durationMs');
+    expect(assets.find((a) => a.path === 'media/video/testcard.webm')).toMatchObject({ kind: 'video', mime: 'video/webm', width: 320, height: 240, durationMs: 2000 });
     expect(assets.find((a) => a.path === 'characters/luna/avatar.png')).toMatchObject({ kind: 'image', mime: 'image/png', role: 'avatar' });
     // Media files carry no role; only the avatar and expression frames are marked.
     expect(assets.filter((a) => a.role !== undefined).map((a) => a.path)).toEqual(['characters/luna/avatar.png']);

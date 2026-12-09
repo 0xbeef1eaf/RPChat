@@ -4,6 +4,7 @@ import type { AssetEntry, AssetKind, MediaManifest, TagSummary } from '@rp/share
 import { CHARACTER_MANIFEST_FILENAME, MEDIA_MANIFEST_FILENAME, PACK_MANIFEST_FILENAME } from '@rp/shared';
 import { globToRegExp } from './glob.js';
 import { validateMediaManifest } from './media-manifest.js';
+import { readFileMediaMeta } from './media-meta.js';
 import { normalizeTag } from './tags.js';
 import { isSafeRelativePath, joinRelative, normalizeRelativePath, resolveAssetPath } from './paths.js';
 
@@ -92,9 +93,19 @@ export async function walkFiles(rootAbs: string, dirAbs: string, out: string[] =
 }
 
 async function entryFor(rootAbs: string, rel: string): Promise<AssetEntry | null> {
-  const st = await statOrNull(path.join(rootAbs, ...rel.split('/')));
+  const abs = path.join(rootAbs, ...rel.split('/'));
+  const st = await statOrNull(abs);
   if (!st || !st.isFile()) return null;
-  const entry: AssetEntry = { path: rel, kind: assetKindFor(rel), bytes: st.size, mime: mimeFor(rel), tags: [] };
+  const kind = assetKindFor(rel);
+  const entry: AssetEntry = { path: rel, kind, bytes: st.size, mime: mimeFor(rel), tags: [] };
+  if (kind === 'image' || kind === 'video' || kind === 'audio') {
+    const meta = await readFileMediaMeta(abs, kind);
+    if (meta.width !== undefined && meta.height !== undefined) {
+      entry.width = meta.width;
+      entry.height = meta.height;
+    }
+    if (meta.durationMs !== undefined) entry.durationMs = meta.durationMs;
+  }
   // Wherever an author keeps it — the character directory or the media root — a profile is a voice,
   // so it is marked here rather than only where `voice.reference` names it.
   if (isVoiceProfile(rel)) entry.role = 'voice';

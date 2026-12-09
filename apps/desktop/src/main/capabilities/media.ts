@@ -54,7 +54,7 @@ import type {
   ShowImageOptions,
 } from '@rp/shared';
 import { DEFAULT_MEDIA_SETTINGS, RpError, UNLIMITED, assetUrl, capOf, characterRef, parseAssetSource } from '@rp/shared';
-import { assetKindFor, resolveAssetPath } from '@rp/pack';
+import { assetKindFor, readFileMediaMeta, resolveAssetPath } from '@rp/pack';
 import type { Logger } from '@rp/core';
 import type { DisplayBackend, OverlayClosedDetail, OverlayHandle, OverlaySpec, OverlayWindowLike } from '../display/backend.js';
 import { clampOpacity, nearestLayer, resolveOverlayOptions } from '../display/backend.js';
@@ -121,6 +121,10 @@ export interface MediaAnalysis {
   durationMs: number | null;
   /** Beats per minute from the pack's media.json, null when the author set none. */
   bpm: number | null;
+  /** Pixel width of a video asset, when readable from the file. */
+  width?: number;
+  /** Pixel height of a video asset, when readable from the file. */
+  height?: number;
 }
 
 /** What `sdk.media.playPlaylist` returns. */
@@ -165,6 +169,27 @@ export function phoneCloseReason(r: AudioEndReason): MediaCloseReason {
 
 /** Longest a fade on the audio page may be. */
 const MAX_FADE_MS = 30_000;
+
+/** `ffprobe`'s view of a video's dimensions, null without ffprobe or when it does not know. */
+async function ffprobeVideoDimensions(file: string): Promise<{ width: number; height: number } | null> {
+  if (!hasExecutable('ffprobe')) return null;
+  try {
+    const r = await spawnCapture(
+      'ffprobe',
+      ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'json', file],
+      { timeoutMs: 10_000 },
+    );
+    if (r.code !== 0) return null;
+    const parsed = JSON.parse(r.stdout) as { streams?: Array<{ width?: unknown; height?: unknown }> };
+    const s = parsed.streams?.[0];
+    if (typeof s?.width === 'number' && typeof s?.height === 'number' && s.width > 0 && s.height > 0) {
+      return { width: Math.round(s.width), height: Math.round(s.height) };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 /** `ffprobe`'s view of a file's length, null without ffprobe or when it does not know. */
 export async function ffprobeDurationMs(file: string): Promise<number | null> {
@@ -861,17 +886,27 @@ export class MediaManager {
     return true;
   }
 
-  /** Length and tempo of an audio/video asset (normalised by the dispatcher). */
+  /** Length, video dimensions and tempo of an audio/video asset (normalised by the dispatcher). */
   async analyze(context: ActionContext, asset: string): Promise<MediaAnalysis> {
     if (typeof asset !== 'string' || asset.length === 0) throw new RpError('INVALID_ARGUMENT', 'Asset path must be a string');
-    const durationMs = await this.durationOf(context, asset);
+    const { file } = await this.locate(context, asset);
+    const kind: 'audio' | 'video' = assetKindFor(parseAssetSource(asset).path) === 'video' || assetKindFor(file) === 'video' ? 'video' : 'audio';
+    const meta = await readFileMediaMeta(file, kind);
+    const durationMs = meta.durationMs ?? (await (this.deps.probeDuration ?? ffprobeDurationMs)(file).catch(() => null));
     let bpm: number | null = null;
     if (parseAssetSource(asset).source === 'pack') {
       const entry = this.deps.packs.getLoaded(context.packId).assets.find((a) => a.path === asset);
       if (typeof entry?.bpm === 'number') bpm = entry.bpm;
     }
-    const kind = assetKindFor(parseAssetSource(asset).path);
-    return { asset, kind: kind === 'video' ? 'video' : 'audio', durationMs, bpm };
+    const result: MediaAnalysis = { asset, kind, durationMs, bpm };
+    if (kind === 'video') {
+      const dims = meta.width !== undefined && meta.height !== undefined ? { width: meta.width, height: meta.height } : await ffprobeVideoDimensions(file);
+      if (dims) {
+        result.width = dims.width;
+        result.height = dims.height;
+      }
+    }
+    return result;
   }
 
   private async durationOf(context: ActionContext, asset: string): Promise<number | null> {

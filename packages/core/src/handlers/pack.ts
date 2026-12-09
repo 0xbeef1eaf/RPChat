@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import type { ActionContext, AssetKind, CapabilityHandler, Json, LoadedPack } from '@rp/shared';
 import { RpError } from '@rp/shared';
-import { DEFAULT_MEDIA_ROOT, normalizeRelativePath, resolveAssetPath } from '@rp/pack';
+import { DEFAULT_MEDIA_ROOT, normalizeRelativePath, readFileMediaMeta, resolveAssetPath } from '@rp/pack';
 import { findAssets, resolvePackAsset, showableAssets, summariseTags, toAssetRef } from '../assets.js';
 import type { FindAssetsQuery } from '../assets.js';
 
@@ -19,7 +19,7 @@ export class PackHandler implements CapabilityHandler {
     const pack = this.packs.getLoaded(context.packId);
     switch (method) {
       case 'asset':
-        return resolvePackAsset(pack, args[0] as string) as unknown as Json;
+        return (await this.describeAsset(pack, args[0] as string)) as unknown as Json;
       case 'listAssets':
         return this.listAssets(pack, args[0], args[1]) as unknown as Json;
       case 'findAssets': {
@@ -46,6 +46,21 @@ export class PackHandler implements CapabilityHandler {
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.pack.${method}`);
     }
+  }
+
+  private async describeAsset(pack: LoadedPack, pathArg: string): Promise<ReturnType<typeof resolvePackAsset>> {
+    const ref = resolvePackAsset(pack, pathArg);
+    const needsDims = (ref.kind === 'image' || ref.kind === 'video') && (ref.width === undefined || ref.height === undefined);
+    const needsDuration = (ref.kind === 'video' || ref.kind === 'audio') && ref.durationMs === undefined;
+    if (!needsDims && !needsDuration) return ref;
+    // Unindexed pack files (outside mediaRoot) bypass indexAssets: read their headers on demand.
+    if (pack.assets.some((a) => a.path === ref.path)) return ref;
+    const meta = await readFileMediaMeta(resolveAssetPath(pack.root, ref.path), ref.kind);
+    return {
+      ...ref,
+      ...(meta.width !== undefined && meta.height !== undefined ? { width: meta.width, height: meta.height } : {}),
+      ...(meta.durationMs !== undefined ? { durationMs: meta.durationMs } : {}),
+    };
   }
 
   private listAssets(pack: LoadedPack, prefixArg: unknown, kindArg: unknown): unknown[] {
