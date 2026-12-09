@@ -206,4 +206,61 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Luna'), findsOneWidget);
   });
+
+  testWidgets('typing indicator shows in home list and conversation, yields to stream, and clears', (tester) async {
+    final h = await _harness(tester);
+    await tester.runAsync(() => h.core.chat.applyBatch(SyncBatchFrame(
+          seq: 3,
+          requestId: null,
+          sessions: const [thread1],
+          messages: const [],
+          cursor: 'c2',
+          more: false,
+        )));
+    await tester.pumpWidget(CompanionApp(core: h.core));
+    await tester.pump();
+
+    // Expand Luna so session and thread tiles are visible.
+    await tester.tap(find.text('Luna'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('character-typing-p/luna')), findsNothing);
+    expect(find.byKey(const Key('session-typing-s-1')), findsNothing);
+    expect(find.byKey(const Key('thread-typing-s-t1')), findsNothing);
+
+    // Typing in a thread marks both the character and the thread on HomeScreen.
+    h.core.chat.applyTyping(const TypingFrame(seq: 10, sessionId: 's-t1', typing: true));
+    await tester.pump();
+    expect(find.byKey(const Key('character-typing-p/luna')), findsOneWidget);
+    expect(find.byKey(const Key('thread-typing-s-t1')), findsOneWidget);
+    expect(find.byKey(const Key('session-typing-s-1')), findsNothing);
+
+    h.core.chat.applyTyping(const TypingFrame(seq: 11, sessionId: 's-t1', typing: false));
+    await tester.pump();
+    expect(find.byKey(const Key('character-typing-p/luna')), findsNothing);
+
+    // Open the main conversation and start typing there.
+    await tester.tap(find.text('Evening').last);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('typing-indicator')), findsNothing);
+    expect(find.byKey(const Key('typing-status')), findsNothing);
+
+    h.core.chat.applyTyping(const TypingFrame(seq: 12, sessionId: 's-1', typing: true));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byKey(const Key('typing-indicator')), findsOneWidget);
+    expect(find.byKey(const Key('typing-status')), findsOneWidget);
+
+    // Once text deltas arrive, the streaming bubble replaces the dots bubble while header stays.
+    h.core.chat.applyDelta(const StreamDeltaFrame(seq: 13, sessionId: 's-1', messageId: 'm-live', delta: 'Hi'));
+    await tester.pump();
+    expect(find.byKey(const Key('typing-indicator')), findsNothing);
+    expect(find.byKey(const ValueKey('stream-m-live')), findsOneWidget);
+    expect(find.byKey(const Key('typing-status')), findsOneWidget);
+
+    // When the turn finishes, typing status clears.
+    h.core.chat.applyTyping(const TypingFrame(seq: 14, sessionId: 's-1', typing: false));
+    await tester.pump();
+    expect(find.byKey(const Key('typing-status')), findsNothing);
+    expect(find.byKey(const Key('typing-indicator')), findsNothing);
+  });
 }

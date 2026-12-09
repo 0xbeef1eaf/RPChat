@@ -456,6 +456,58 @@ describe('chat sync', () => {
     expect((await phone.next('sync.batch', (f) => f.requestId === null)).removedMessageIds).toEqual(['live1']);
   });
 
+  it('pushes typing indicators on turn-started, turn-finished and session-removed', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+
+    r.chat({ type: 'turn-started', sessionId: 's1', turnId: 't1' });
+    expect(await phone.next('typing')).toMatchObject({ sessionId: 's1', typing: true });
+
+    // A second overlapping turn in the same session does not send a duplicate start, and typing stays on until both finish.
+    r.chat({ type: 'turn-started', sessionId: 's1', turnId: 't2' });
+    r.chat({ type: 'turn-finished', sessionId: 's1', turnId: 't1' });
+    r.chat({ type: 'turn-finished', sessionId: 's1', turnId: 't2' });
+    expect(await phone.next('typing')).toMatchObject({ sessionId: 's1', typing: false });
+    expect(phone.frames.filter((f) => f.t === 'typing')).toEqual([]);
+
+    // Deleting a session while a turn is running clears its typing indicator.
+    r.chat({ type: 'turn-started', sessionId: 's2', turnId: 't3' });
+    expect(await phone.next('typing')).toMatchObject({ sessionId: 's2', typing: true });
+    r.chat({ type: 'session-removed', sessionId: 's2' });
+    expect(await phone.next('typing')).toMatchObject({ sessionId: 's2', typing: false });
+  });
+
+  it('skips typing: true in the background and catches up on foreground resume or reconnect', async () => {
+    const r = await rig();
+    const phone = new FakePhone();
+    await phone.ready(r);
+
+    // Background phone does not receive typing: true while a turn starts, but catches up when foregrounded.
+    phone.send({ t: 'presence', foreground: false, chatVisible: null, screenOn: false });
+    await until(() => r.gw.presenceDevices().some((d) => d.foreground === false));
+    r.chat({ type: 'turn-started', sessionId: 's1', turnId: 't1' });
+    // Send a ping to flush the wire and verify no typing frame arrived while backgrounded.
+    phone.send({ t: 'ping', time: 1 });
+    await phone.next('pong');
+    expect(phone.frames.filter((f) => f.t === 'typing')).toEqual([]);
+
+    phone.send({ t: 'presence', foreground: true, chatVisible: 's1', screenOn: true });
+    expect(await phone.next('typing')).toMatchObject({ sessionId: 's1', typing: true });
+
+    // Reconnecting while a turn is still running immediately announces it.
+    phone.terminate();
+    await phone.closed();
+    await phone.reconnect(r);
+    expect(await phone.next('typing')).toMatchObject({ sessionId: 's1', typing: true });
+
+    // Going to the background still delivers typing: false when the turn finishes.
+    phone.send({ t: 'presence', foreground: false, chatVisible: null, screenOn: false });
+    await until(() => r.gw.presenceDevices().some((d) => d.foreground === false));
+    r.chat({ type: 'turn-finished', sessionId: 's1', turnId: 't1' });
+    expect(await phone.next('typing')).toMatchObject({ sessionId: 's1', typing: false });
+  });
+
   it('serves an avatar in chunks', async () => {
     const r = await rig();
     const phone = new FakePhone();

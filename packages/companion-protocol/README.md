@@ -121,6 +121,7 @@ Every frame has:
 | `sync.request` | phone → desktop | no | `requestId`, `cursor` (null = everything), `sessionId?`, `limit?` |
 | `sync.batch` | desktop → phone | no | `requestId` (null = unasked), `sessions`, `messages`, `removedMessageIds?`, `removedSessionIds?`, `cursor`, `more` |
 | `stream.delta` | desktop → phone | no | `sessionId`, `messageId`, `delta` |
+| `typing` | desktop → phone | no | `sessionId`, `typing` (whether a turn is running in that session) |
 | `send` | phone → desktop | **yes** | `sessionId`, `clientMessageId`, `text` |
 | `call` | desktop → phone | no | `id`, `ability`, `method`, `args`, `timeoutMs?` |
 | `result` | phone → desktop | no | `id`, `ok`, `value?`, `error?: { code, message, details? }` |

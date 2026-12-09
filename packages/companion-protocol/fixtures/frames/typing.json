@@ -1,0 +1,46 @@
+{
+  "type": "typing",
+  "valid": [
+    {
+      "t": "typing",
+      "seq": 5,
+      "sessionId": "s-1",
+      "typing": true
+    },
+    {
+      "t": "typing",
+      "seq": 6,
+      "ack": 2,
+      "sessionId": "s-1",
+      "typing": false
+    }
+  ],
+  "invalid": [
+    {
+      "why": "typing is missing",
+      "frame": {
+        "t": "typing",
+        "seq": 5,
+        "sessionId": "s-1"
+      }
+    },
+    {
+      "why": "typing must be a boolean",
+      "frame": {
+        "t": "typing",
+        "seq": 5,
+        "sessionId": "s-1",
+        "typing": "yes"
+      }
+    },
+    {
+      "why": "sessionId is empty",
+      "frame": {
+        "t": "typing",
+        "seq": 5,
+        "sessionId": "",
+        "typing": true
+      }
+    }
+  ]
+}

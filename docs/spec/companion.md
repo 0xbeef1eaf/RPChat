@@ -224,8 +224,10 @@ with no per-character opt-in (user decision, 2026-12-06).
 - **Sync** is incremental by message id with an `updatedAt` cursor. It carries the visible fields of
   `ChatMessage` (content, role, kind, origin, createdAt, turnId, `via` / `sentVia`, error). Actions
   are summarised the way the chat view does, never raw code results.
-- **Streaming.** While the phone is in the foreground, `text-delta` events are forwarded, so replies
-  stream there too.
+- **Streaming & typing indicators.** While the phone is in the foreground, `turn-started`/`turn-finished`
+  events are forwarded as `typing` frames (and active turns are sent on connect and foreground resume),
+  and `text-delta` events are forwarded as `stream.delta`, so the phone shows typing indicators while the
+  character thinks or runs actions and streams replies as tokens arrive.
 - **Sending.** A message from the phone enters `ChatService.send(sessionId, text, { via: { kind:
   'companion', channel: '<device name>' } })`. That is exactly the path Telegram replies take, so
   `onUserMessage` sees `source.kind === 'companion'`, and the reply goes back to the phone.
