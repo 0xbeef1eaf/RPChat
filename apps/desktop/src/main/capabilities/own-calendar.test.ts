@@ -181,4 +181,31 @@ describe('OwnCalendarStore and the reader', () => {
     expect(typeof created.id).toBe('string');
     expect(await handler.invoke('delete', [created.id], ctx)).toEqual({ deleted: true });
   });
+
+  it('deleteByUser returns the deleted visible event, skips hidden/missing ones, and notifies onChange', async () => {
+    const changes: Array<{ owner: { packId: string; characterId: string }; change: unknown }> = [];
+    const store = new OwnCalendarStore({ dir, now: () => NOW, onChange: (o, change) => changes.push({ owner: o, change }) });
+    const visible = await store.create(owner, { title: 'Date night', discreetTitle: 'Dinner', start: '2026-12-09T19:00:00Z' });
+    const hidden = await store.create(owner, { title: 'Secret countdown', start: '2026-12-10T12:00:00Z', hidden: true });
+    changes.length = 0;
+
+    // Hidden events belong to the character alone: deleteByUser leaves them alone.
+    expect(await store.deleteByUser(owner, hidden.id)).toBeUndefined();
+    expect(changes).toEqual([]);
+
+    // Visible event: returns the event with its real title (not discreetTitle) and notifies onChange.
+    const removed = await store.deleteByUser(owner, visible.id);
+    expect(removed).toMatchObject({ id: visible.id, title: 'Date night', discreetTitle: 'Dinner' });
+    expect(changes).toEqual([{ owner: { packId: 'velvet', characterId: 'v' }, change: { kind: 'events', upserted: [], removed: [visible.id] } }]);
+
+    // Deleting the same id again or an unknown id is a no-op.
+    changes.length = 0;
+    expect(await store.deleteByUser(owner, visible.id)).toBeUndefined();
+    expect(await store.deleteByUser(owner, 'missing')).toBeUndefined();
+    expect(changes).toEqual([]);
+
+    // The hidden event is still there and can still be deleted by the character via delete().
+    expect((await store.list(owner)).map((e) => e.id)).toEqual([hidden.id]);
+    expect(await store.delete(owner, hidden.id)).toEqual({ deleted: true });
+  });
 });

@@ -466,6 +466,8 @@ interface CalendarEvent {
  * data and call setWeek again; filter { kind?, id? });
  * 'calendar-answer' { characterRef, eventId, id, label, title, by: 'phone', device } (the user tapped one of the answers
  * you gave an event of your own calendar, on their phone; filter { id?, eventId? });
+ * 'calendar-deleted' { characterRef, eventId, title, by: 'phone' | 'desktop', device? } (the user deleted one of your
+ * own calendar events from sdk.calendar.create on their phone or desktop; only you get it; filter { eventId?, by? });
  * 'lock-changed' { characterRef, sessionId, change, reason?, deltaMs?, endsAt?, todoId?, device } (the lock session you
  * hold with sdk.lock changed on the phone: change 'started' | 'time' | 'frozen' | 'unfrozen' | 'hidden' | 'shown' |
  * 'hygiene-opened' | 'hygiene-closed' | 'hygiene-late' | 'task' | 'unlockable' | 'ended'; reason 'keyholder' | 'time-up' |
@@ -530,6 +532,7 @@ type HostEventName =
   | 'phone-driving-ended'
   | 'calendar-edit'
   | 'calendar-answer'
+  | 'calendar-deleted'
   | 'lock-changed'
   | 'lock-request'
   | 'lock-proposal'
