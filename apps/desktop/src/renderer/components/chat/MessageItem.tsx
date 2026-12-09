@@ -4,6 +4,7 @@ import { formatTime } from '../../lib/format';
 import { Avatar } from '../common/Avatar';
 import { Markdown } from '../common/Markdown';
 import { ActionCard } from './ActionCard';
+import { TypingDots } from './TypingDots';
 
 interface MessageItemProps {
   message: ChatMessage;
@@ -33,6 +34,13 @@ function originLabel(origin: ChatMessage['origin']): string | null {
     default:
       return null;
   }
+}
+
+/** True while a streaming assistant message is waiting for text (and not running an action). */
+export function isMessageTyping(message: ChatMessage, streaming: boolean): boolean {
+  if (!streaming || message.role !== 'assistant' || message.question || message.notification) return false;
+  if (message.content.trim().length > 0) return false;
+  return !(message.actions ?? []).some((a) => !a.result);
 }
 
 export const MessageItem = memo(function MessageItem({ message, characterName, avatarUrl, userName, streaming, onDelete, onRetry, onButton, onAnswerQuestion }: MessageItemProps) {
@@ -73,6 +81,7 @@ export const MessageItem = memo(function MessageItem({ message, characterName, a
   const actions = message.actions ?? [];
   const origin = originLabel(message.origin);
   const hasText = message.content.trim().length > 0;
+  const typing = isMessageTyping(message, streaming);
 
   return (
     <div className={`msg msg-${message.role}`}>
@@ -113,9 +122,13 @@ export const MessageItem = memo(function MessageItem({ message, characterName, a
           <QuestionBubble question={message.question} onAnswer={onAnswerQuestion} />
         ) : message.notification ? (
           <NotificationBubble notification={message.notification} />
-        ) : hasText || (streaming && actions.length === 0) ? (
+        ) : hasText ? (
           <div className={streaming ? 'bubble streaming-caret' : 'bubble'}>
             {isUser ? <div className="md" style={{ whiteSpace: 'pre-wrap' }}>{message.content}</div> : <Markdown source={message.content} />}
+          </div>
+        ) : typing ? (
+          <div className="bubble typing-bubble" role="status" aria-label={`${characterName} is typing`}>
+            <TypingDots />
           </div>
         ) : null}
         {message.buttons?.length && message.role === 'assistant' ? (
