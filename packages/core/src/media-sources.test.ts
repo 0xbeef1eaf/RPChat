@@ -52,6 +52,27 @@ describe('MediaSourceService', () => {
     expect(await service.search('com.test.photos/albums', { limit: 1 }, ctx)).toHaveLength(1);
   });
 
+  it('preserves valid media metadata by kind and drops invalid or mismatched fields', async () => {
+    const service = new MediaSourceService({ logger });
+    const allKinds = { ...ALBUMS, id: 'com.test.photos/all', kinds: ['image', 'video', 'audio'] as Array<'image' | 'video' | 'audio'> };
+    service.register(
+      allKinds,
+      provider([
+        { id: 'img', kind: 'image', width: 1920, height: 1080, durationMs: 5000 },
+        { id: 'vid', kind: 'video', width: 1280.4, height: 720.6, durationMs: 12_345.6 },
+        { id: 'aud', kind: 'audio', width: 100, height: 100, durationMs: 30_000 },
+        { id: 'bad', kind: 'video', width: 0, height: -5, durationMs: Number.NaN },
+      ]),
+    );
+    const results = await service.search(allKinds.id, {}, ctx);
+    expect(results).toEqual([
+      { source: 'remote', path: 'com.test.photos/all/img', kind: 'image', mime: 'image/*', bytes: 0, tags: [], width: 1920, height: 1080 },
+      { source: 'remote', path: 'com.test.photos/all/vid', kind: 'video', mime: 'video/*', bytes: 0, tags: [], width: 1280, height: 721, durationMs: 12_346 },
+      { source: 'remote', path: 'com.test.photos/all/aud', kind: 'audio', mime: 'audio/*', bytes: 0, tags: [], durationMs: 30_000 },
+      { source: 'remote', path: 'com.test.photos/all/bad', kind: 'video', mime: 'video/*', bytes: 0, tags: [] },
+    ]);
+  });
+
   it('refuses bad queries, unknown sources and bad locations', async () => {
     const service = new MediaSourceService({ logger });
     expect(() => normaliseQuery({ kind: 'audio' }, ALBUMS)).toThrow(/has no audio/);

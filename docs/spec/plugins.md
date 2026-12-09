@@ -90,7 +90,8 @@ pictures, video and sound. Contracts: `PluginMediaSourceManifest`, `MediaSourceP
   among the source's kinds, `limit` 1..50 default 20, `page` ≥ 1), bounds both provider calls to
   30 s (`CAPABILITY_FAILED`), drops malformed items, and turns the rest into `AssetRef`s
   `{ source: 'remote', path: '<sourceId>/<itemId>', kind, mime (or '<kind>/*'), bytes (or 0), tags,
-  description? }`. The last 2000 results are remembered so the dispatcher can type a
+  description?, width?, height?, durationMs? }` (dimensions kept on image/video, length on
+  video/audio). The last 2000 results are remembered so the dispatcher can type a
   `remote:<path>` string; a whole `source: 'remote'` ref is taken at its own `kind` after that.
   `locate` accepts only `{ url: http(s), headers?: Record<string, string> }` or
   `{ file: <absolute path> }`.

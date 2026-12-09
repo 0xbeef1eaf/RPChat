@@ -648,4 +648,18 @@ describe('MediaManager playlists and analyze', () => {
     await expect(media.analyze(ctx, 'media/one.wav')).resolves.toEqual({ asset: 'media/one.wav', kind: 'audio', durationMs: 2000, bpm: 128 });
     await expect(media.analyze(ctx, 'media/two.wav')).resolves.toMatchObject({ durationMs: 1000, bpm: null });
   });
+
+  it('analyze reports dimensions and length for video assets', async () => {
+    const { media } = make();
+    const realWebm = path.resolve(process.cwd(), '../../examples/packs/luna/media/video/testcard.webm');
+    fs.copyFileSync(realWebm, path.join(root, 'media', 'real.webm'));
+    await expect(media.analyze(ctx, 'media/real.webm')).resolves.toEqual({
+      asset: 'media/real.webm',
+      kind: 'video',
+      durationMs: 2000,
+      bpm: null,
+      width: 320,
+      height: 240,
+    });
+  });
 });

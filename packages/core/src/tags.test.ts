@@ -119,6 +119,15 @@ describe('prompt rendering with tags', () => {
     });
     expect(assetLine(ASSETS[0]!)).toBe('media/images/beach/sunset.png (image, 1000 B) [beach, images, summer, sunset] — Luna on the beach at sunset');
     expect(assetLine(ASSETS[5]!)).toBe('media/legacy.png (image, 5 B)');
+    expect(assetLine({ ...ASSETS[0]!, width: 1920, height: 1080 })).toBe(
+      'media/images/beach/sunset.png (image, 1000 B, 1920×1080) [beach, images, summer, sunset] — Luna on the beach at sunset',
+    );
+    expect(assetLine({ ...ASSETS[4]!, width: 1280, height: 720, durationMs: 4500 })).toBe(
+      'media/video/sunset-loop.mp4 (video, 1000 B, 1280×720, 4.5s) [video, sunset]',
+    );
+    expect(assetLine({ ...ASSETS[3]!, durationMs: 90_000 })).toBe(
+      'media/audio/waves.mp3 (audio, 1000 B, 1m30s) [audio, beach, ambient] — Gentle waves loop',
+    );
     // The prompt no longer lists assets or tags; the character discovers them through sdk.pack.
     expect(system).not.toContain('sunset.png');
     expect(system).not.toContain('Tags: beach');

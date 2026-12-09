@@ -19,6 +19,12 @@ export interface AssetRef {
   description?: string;
   /** Beats per minute from the pack's `media.json`, when the author gave one. */
   bpm?: number;
+  /** Pixel width of an image or video asset, when readable from its headers. */
+  width?: number;
+  /** Pixel height of an image or video asset, when readable from its headers. */
+  height?: number;
+  /** Length in milliseconds of a video or audio asset, when readable from its headers. */
+  durationMs?: number;
 }
 
 /** Tags of an entry (older indexes may lack the field). */
@@ -35,6 +41,13 @@ export function toAssetRef(entry: AssetEntry): AssetRef {
   const ref: AssetRef = { path: entry.path, kind: entry.kind, mime: entry.mime, bytes: entry.bytes, tags: tagsOf(entry) };
   if (entry.description !== undefined) ref.description = entry.description;
   if (typeof entry.bpm === 'number') ref.bpm = entry.bpm;
+  if ((entry.kind === 'image' || entry.kind === 'video') && typeof entry.width === 'number' && typeof entry.height === 'number') {
+    ref.width = entry.width;
+    ref.height = entry.height;
+  }
+  if ((entry.kind === 'video' || entry.kind === 'audio') && typeof entry.durationMs === 'number') {
+    ref.durationMs = entry.durationMs;
+  }
   return ref;
 }
 

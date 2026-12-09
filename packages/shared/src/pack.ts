@@ -155,6 +155,12 @@ export interface AssetEntry {
   description?: string;
   /** Tempo in beats per minute from `media.json`, if the author gave one (audio and video). */
   bpm?: number;
+  /** Pixel width of an image or video asset, when readable from its headers. */
+  width?: number;
+  /** Pixel height of an image or video asset, when readable from its headers. */
+  height?: number;
+  /** Length in milliseconds of a video or audio asset, when readable from its headers. */
+  durationMs?: number;
   /**
    * `avatar` for a character's card avatar and `avatarSet` expression frames; `voice` for a
    * `.qvoice` speaker profile (`voice.reference`). They stay resolvable by path (the avatar overlay,
