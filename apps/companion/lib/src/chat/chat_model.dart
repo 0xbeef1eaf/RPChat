@@ -64,6 +64,7 @@ class ChatModel extends ChangeNotifier {
   final Map<String, List<Message>> _messages = {};
   final Map<String, String> _streams = {}; // messageId → text so far
   final Map<String, String> _streamSession = {}; // messageId → sessionId
+  final Set<String> _typing = {}; // sessionIds with a running turn
   final List<PendingSend> _pending = [];
   String? _cursor;
   String? _desktopName;
@@ -130,6 +131,12 @@ class ChatModel extends ChangeNotifier {
   /// Streams in progress for a session: messageId → text so far.
   Map<String, String> streams(String sessionId) =>
       {for (final e in _streams.entries) if (_streamSession[e.key] == sessionId) e.key: e.value};
+
+  /// Whether the character is currently composing a reply in [sessionId].
+  bool isTyping(String sessionId) => _typing.contains(sessionId);
+
+  /// Whether any conversation or thread of [characterRef] is currently typing.
+  bool isCharacterTyping(String characterRef) => _typing.any((id) => _sessions[id]?.characterRef == characterRef);
 
   List<PendingSend> get allPending => List.unmodifiable(_pending);
 
@@ -201,6 +208,8 @@ class ChatModel extends ChangeNotifier {
     for (final id in b.removedSessionIds ?? const <String>[]) {
       _sessions.remove(id);
       _messages.remove(id);
+      _typing.remove(id);
+      _dropSessionStreams(id);
       _pending.removeWhere((p) => p.sessionId == id);
       await _store.delete(_msgDoc(id));
     }
@@ -249,6 +258,8 @@ class ChatModel extends ChangeNotifier {
       if (seen.contains(id)) continue;
       _sessions.remove(id);
       _messages.remove(id);
+      _typing.remove(id);
+      _dropSessionStreams(id);
       _pending.removeWhere((p) => p.sessionId == id);
       await _store.delete(_msgDoc(id));
     }
@@ -277,6 +288,26 @@ class ChatModel extends ChangeNotifier {
     if (_streams.isEmpty) return;
     _streams.clear();
     _streamSession.clear();
+    notifyListeners();
+  }
+
+  void _dropSessionStreams(String sessionId) {
+    final ids = [for (final e in _streamSession.entries) if (e.value == sessionId) e.key];
+    for (final id in ids) {
+      _streams.remove(id);
+      _streamSession.remove(id);
+    }
+  }
+
+  void applyTyping(TypingFrame f) {
+    final changed = f.typing ? _typing.add(f.sessionId) : _typing.remove(f.sessionId);
+    if (changed) notifyListeners();
+  }
+
+  /// Typing state dies with the connection; active turns are re-sent on reconnect.
+  void clearTyping() {
+    if (_typing.isEmpty) return;
+    _typing.clear();
     notifyListeners();
   }
 
@@ -315,6 +346,7 @@ class ChatModel extends ChangeNotifier {
     _messages.clear();
     _streams.clear();
     _streamSession.clear();
+    _typing.clear();
     _pending.clear();
     _cursor = null;
     _desktopName = null;

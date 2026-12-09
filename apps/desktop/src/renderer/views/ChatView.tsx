@@ -13,6 +13,7 @@ import { TodoPanel, useTodoList } from '../components/chat/TodoPanel';
 import { CalendarPanel, useCharacterCalendar } from '../components/chat/CalendarPanel';
 import { CharacterSettingsPanel } from '../components/chat/CharacterSettingsPanel';
 import { Avatar } from '../components/common/Avatar';
+import { TypingDots } from '../components/chat/TypingDots';
 import { ZoomControl } from '../components/chat/ZoomControl';
 import { abortTurn, tapButton, clearHistory, closeAllMedia, deleteMessage, deleteSession, navigate, openMemories, resetSessionState, respondUiPrompt, retryTurn, saveSession, sendMessage, setChatZoom, setDraft, unqueueMessage } from '../store/actions';
 import { runtimeFor } from '../store/state';
@@ -125,6 +126,7 @@ export function ChatView() {
               {character ? ` · ${character.packName}` : ' · pack not installed'}
               {session.model ? ` · ${session.model}` : ''}
             </span>
+            {running ? <span className="typing-label">typing…</span> : null}
             {character ? <CharacterStatus characterRef={session.characterRef} /> : null}
           </div>
         </div>
@@ -215,8 +217,17 @@ export function ChatView() {
         onAnswerQuestion={onAnswerQuestion}
       />
       <div className="status-line" aria-live="polite">
-        {running ? <span className="spinner" /> : null}
-        {runtime.status ? <span>{runtime.status}</span> : running ? <span>{characterName} is thinking…</span> : null}
+        {runtime.status ? (
+          <>
+            {running ? <span className="spinner" /> : null}
+            <span>{runtime.status}</span>
+          </>
+        ) : running ? (
+          <>
+            <TypingDots size="sm" />
+            <span>{characterName} is typing…</span>
+          </>
+        ) : null}
       </div>
       {!providersConfigured ? (
         <div className="callout callout-warning small" style={{ margin: '0 18px 8px' }}>

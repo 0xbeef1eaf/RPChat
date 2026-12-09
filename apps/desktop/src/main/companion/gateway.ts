@@ -391,6 +391,8 @@ export class CompanionGateway {
   private starting: Promise<void> = Promise.resolve();
   /** Assistant messages a push was already considered for (an edit or the end of a stream does not push again). */
   private readonly pushedMessages = new Set<string>();
+  /** Active turns per session, so reconnecting and resumed phones see typing indicators too. */
+  private readonly activeTurns = new Map<string, Set<string>>();
   /** Uploads, trusted captures, voice messages and photos. */
   private readonly media: CompanionMedia;
 
@@ -1165,6 +1167,9 @@ export class CompanionGateway {
     if (hello.battery) this.presence.set(device.id, { ...(this.presence.get(device.id) ?? { foreground: true, chatVisible: null, screenOn: true, at: 0 }), battery: hello.battery });
     conn.send({ t: 'welcome', name: clip(this.deps.desktopName() || 'rpchat', 100), protocol: PROTOCOL_VERSION, characters: this.deps.characters().slice(0, 1000), serverTime: this.now() });
     for (const f of conn.outbox.replay()) conn.sendFrame(f);
+    if (this.presence.get(device.id)?.foreground !== false) {
+      for (const sessionId of this.activeTurns.keys()) conn.send({ t: 'typing', sessionId, typing: true });
+    }
     this.persistOutbox(device.id);
     conn.every(this.timing.pingMs, () => conn.send({ t: 'ping', time: this.now() }));
     conn.every(Math.min(this.timing.idleMs, 5000), () => {
@@ -1267,6 +1272,12 @@ export class CompanionGateway {
     } else if (p.nowPlaying?.status === 'playing' && this.lastPlayingSong.get(device.id) !== song) {
       this.lastPlayingSong.set(device.id, song);
       this.deps.emit({ name: 'song-changed', data: { ...p.nowPlaying, device: device.name }, at: new Date(at).toISOString() });
+    }
+    if (old?.foreground === false && p.foreground) {
+      const conn = this.live.get(device.id);
+      if (conn?.state === 'ready') {
+        for (const sessionId of this.activeTurns.keys()) conn.send({ t: 'typing', sessionId, typing: true });
+      }
     }
     this.changed();
   }
@@ -1487,11 +1498,33 @@ export class CompanionGateway {
       case 'text-delta':
         this.pushDelta(event.sessionId, event.messageId, event.delta);
         return;
+      case 'turn-started': {
+        let turns = this.activeTurns.get(event.sessionId);
+        const wasTyping = (turns?.size ?? 0) > 0;
+        if (!turns) {
+          turns = new Set();
+          this.activeTurns.set(event.sessionId, turns);
+        }
+        turns.add(event.turnId);
+        if (!wasTyping) this.pushTyping(event.sessionId, true);
+        return;
+      }
+      case 'turn-finished': {
+        const turns = this.activeTurns.get(event.sessionId);
+        if (!turns) return;
+        turns.delete(event.turnId);
+        if (turns.size === 0) {
+          this.activeTurns.delete(event.sessionId);
+          this.pushTyping(event.sessionId, false);
+        }
+        return;
+      }
       // A thread was opened, renamed, archived or muted, or a session or thread deleted: the phone's list follows.
       case 'session-updated':
         this.pushSession(event.session, []);
         return;
       case 'session-removed':
+        if (this.activeTurns.delete(event.sessionId)) this.pushTyping(event.sessionId, false);
         this.journal.sessionRemoved(event.sessionId, now);
         this.pushSession(undefined, [event.sessionId]);
         return;
@@ -1561,6 +1594,14 @@ export class CompanionGateway {
       // Streaming is for a phone that is looking; a phone in the background gets the final text.
       if (this.presence.get(c.device!.id)?.foreground === false) continue;
       for (let i = 0; i < delta.length; i += DELTA_MAX) c.send({ t: 'stream.delta', sessionId, messageId, delta: delta.slice(i, i + DELTA_MAX) });
+    }
+  }
+
+  private pushTyping(sessionId: string, typing: boolean): void {
+    for (const c of this.readyConns()) {
+      // Typing indicators are for a phone that is looking; stopping still goes out so it never gets stuck.
+      if (typing && this.presence.get(c.device!.id)?.foreground === false) continue;
+      c.send({ t: 'typing', sessionId, typing });
     }
   }
 

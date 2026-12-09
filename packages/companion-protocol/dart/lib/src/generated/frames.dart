@@ -25,6 +25,7 @@ const Map<String, FrameInfo> frameInfo = <String, FrameInfo>{
   'sync.request': FrameInfo(FrameDirection.phoneToDesktop, false),
   'sync.batch': FrameInfo(FrameDirection.desktopToPhone, false),
   'stream.delta': FrameInfo(FrameDirection.desktopToPhone, false),
+  'typing': FrameInfo(FrameDirection.desktopToPhone, false),
   'send': FrameInfo(FrameDirection.phoneToDesktop, true),
   'call': FrameInfo(FrameDirection.desktopToPhone, false),
   'result': FrameInfo(FrameDirection.phoneToDesktop, false),
@@ -84,6 +85,8 @@ sealed class Frame {
         return SyncBatchFrame.fromJson(json, path);
       case 'stream.delta':
         return StreamDeltaFrame.fromJson(json, path);
+      case 'typing':
+        return TypingFrame.fromJson(json, path);
       case 'send':
         return SendFrame.fromJson(json, path);
       case 'call':
@@ -2109,6 +2112,53 @@ final class StreamDeltaFrame extends Frame {
         'sessionId': sessionId,
         'messageId': messageId,
         'delta': delta,
+      };
+}
+
+/// Whether a character is currently writing a reply in a session.
+final class TypingFrame extends Frame {
+  const TypingFrame({required this.seq, this.ack, required this.sessionId, required this.typing});
+
+  static const type = 'typing';
+
+  @override
+  String get t => type;
+
+  @override
+  final int seq;
+
+  @override
+  final int? ack;
+
+  final String sessionId;
+
+  final bool typing;
+
+  @override
+  TypingFrame withHeader({required int seq, int? ack}) =>
+      TypingFrame(seq: seq, ack: ack, sessionId: sessionId, typing: typing);
+
+  static const _keys = <String>{'t', 'seq', 'ack', 'sessionId', 'typing'};
+  static const _required = <String>{'t', 'seq', 'sessionId', 'typing'};
+
+  factory TypingFrame.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    checkConst(m['t'], '$path.t', 'typing');
+    return TypingFrame(
+      seq: checkInt(m['seq'], '$path.seq', minimum: 1, maximum: 9007199254740991),
+      ack: m.containsKey('ack') ? checkInt(m['ack'], '$path.ack', minimum: 0, maximum: 9007199254740991) : null,
+      sessionId: checkString(m['sessionId'], '$path.sessionId', minLength: 1, maxLength: 128),
+      typing: checkBool(m['typing'], '$path.typing'),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        't': t,
+        'seq': seq,
+        if (ack != null) 'ack': ack!,
+        'sessionId': sessionId,
+        'typing': typing,
       };
 }
 
