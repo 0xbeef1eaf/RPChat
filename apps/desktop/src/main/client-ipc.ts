@@ -23,10 +23,11 @@ import type {
   MediaWindowEvent,
   PermissionDecision,
   PermissionRequest,
+  ToysStatus,
   UiPromptAnswer,
   UiSnapshot,
 } from '@rp/shared';
-import { IPC_EVENT_CHANNELS, RpError } from '@rp/shared';
+import { IPC_EVENT_CHANNELS, RpError, globalToyCaps } from '@rp/shared';
 import type { Logger } from '@rp/core';
 import { parseAssetUrl, resolveAssetUrl } from './asset-protocol.js';
 import type { DesktopClientServices } from './client-app.js';
@@ -203,16 +204,35 @@ export function registerClientIpc(opts: RegisterClientIpcOptions): () => void {
       },
     },
     toys: {
-      status: async () =>
-        server.isConnected()
-          ? rpc('toys:status')
-          : ({ enabled: false, connected: false, maxStrength: 1, maxDurationMs: 0, serverUrl: '', devices: [], active: [] } as never),
+      status: async (): Promise<ToysStatus> => {
+        const caps = globalToyCaps(server.settings().toys);
+        const empty: ToysStatus = {
+          enabled: false,
+          connected: false,
+          maxStrength: caps.maxStrength,
+          maxDurationMs: caps.maxDurationMs,
+          devices: [],
+          playing: 0,
+          phones: [],
+        };
+        if (!server.isConnected()) return empty;
+        const raw = await rpc<Partial<ToysStatus> | null>('toys:status');
+        if (!raw || typeof raw !== 'object') return empty;
+        return {
+          ...empty,
+          ...raw,
+          devices: Array.isArray(raw.devices) ? raw.devices : [],
+          phones: Array.isArray(raw.phones) ? raw.phones : [],
+          playing: typeof raw.playing === 'number' && Number.isFinite(raw.playing) ? raw.playing : 0,
+        };
+      },
       stopAll: async () => {
-        if (server.isConnected()) {
-          await rpc('toys:stopAll');
-          return { stopped: 0, phones: 1 };
-        }
-        return { stopped: 0, phones: 0 };
+        if (!server.isConnected()) return { stopped: 0, phones: 0 };
+        const raw = await rpc<{ stopped?: number; phones?: number } | undefined>('toys:stopAll');
+        return {
+          stopped: typeof raw?.stopped === 'number' ? raw.stopped : 0,
+          phones: typeof raw?.phones === 'number' ? raw.phones : 1,
+        };
       },
     },
     sessions: {
