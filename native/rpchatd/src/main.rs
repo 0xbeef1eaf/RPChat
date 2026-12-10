@@ -3896,8 +3896,62 @@ fn guard_paths(args: &Args) -> GuardPaths {
 /// `--seal-status` / `--unseal <code>`: the way in from a root terminal when the app cannot be
 /// started. `--unseal` needs a valid code exactly like the app's button does — being root is not
 /// enough, which is the whole point of the seal.
+/// One request/response round trip with the running daemon (after `hello`).
+fn daemon_request(socket: &Path, request: &Value) -> Result<Value, String> {
+    let stream = UnixStream::connect(socket).map_err(|e| {
+        format!(
+            "cannot reach the daemon at {} ({e}); start it with: systemctl start rpchatd",
+            socket.display()
+        )
+    })?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .map_err(|e| e.to_string())?;
+    let mut writer = stream.try_clone().map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(stream);
+    let mut round_trip = |req: &Value| -> Result<Value, String> {
+        writer
+            .write_all(format!("{req}\n").as_bytes())
+            .map_err(|e| format!("cannot write to the daemon: {e}"))?;
+        let mut line = String::new();
+        reader
+            .read_line(&mut line)
+            .map_err(|e| format!("no answer from the daemon: {e}"))?;
+        serde_json::from_str(&line).map_err(|e| format!("bad answer from the daemon {line:?}: {e}"))
+    };
+    round_trip(&serde_json::json!({"op": "hello", "version": 1}))?;
+    round_trip(request)
+}
+
 fn run_seal_cli(args: &Args) -> ExitCode {
     let _ = &args.policy;
+    // `--unseal <code>`: the daemon owns the seal (it checks the code, counts failures and
+    // clears the immutable copies), so the code goes to it rather than being checked here.
+    if let Some(code) = &args.unseal {
+        let request = serde_json::json!({"op": "unseal-policy", "code": code});
+        match daemon_request(&args.socket, &request) {
+            Ok(answer) if answer["ok"] == Value::Bool(true) => {
+                println!(
+                    "rpchatd: policy unsealed ({})",
+                    answer["path"].as_str().unwrap_or("?")
+                );
+            }
+            Ok(answer) => {
+                eprintln!(
+                    "rpchatd: unseal refused: {}",
+                    answer["error"]
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| answer.to_string())
+                );
+                return ExitCode::from(1);
+            }
+            Err(e) => {
+                eprintln!("rpchatd: {e}");
+                return ExitCode::from(1);
+            }
+        }
+    }
     let store = SealStore::new(SealPaths::default());
     let seal = match store.load() {
         Ok(seal) => seal,
@@ -4243,6 +4297,26 @@ mod tests {
         let refused = c.send(json!({"op":"unseal-policy","code":"000000"}));
         assert_eq!(refused["code"], json!("CODE"), "{refused}");
         assert!(server.daemon.seal().is_some());
+    }
+
+    #[test]
+    fn the_unseal_cli_sends_the_code_to_the_daemon() {
+        let (server, _) = sealed_server(json!({"version":1,"managedBy":"Acme IT"}));
+        let wrong = daemon_request(
+            &server.socket,
+            &json!({"op":"unseal-policy","code":"000000"}),
+        )
+        .unwrap();
+        assert_eq!(wrong["ok"], json!(false), "{wrong}");
+        assert!(wrong["error"].as_str().is_some(), "{wrong}");
+        assert!(server.daemon.seal().is_some());
+        let ok = daemon_request(
+            &server.socket,
+            &json!({"op":"unseal-policy","code":current_code(&server)}),
+        )
+        .unwrap();
+        assert_eq!(ok["ok"], json!(true), "{ok}");
+        assert!(server.daemon.seal().is_none());
     }
 
     #[test]
