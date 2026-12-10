@@ -9,15 +9,14 @@ import 'package:companion/src/device/app_updater.dart';
 
 class _FakePlatform implements AppUpdatePlatform {
   _FakePlatform({
-    this.caps = const AppUpdateCapabilities(
-      supported: true,
-      canRequestInstalls: true,
-      isDeviceOwner: false,
-    ),
     this.installStatus = 'started',
   });
 
-  AppUpdateCapabilities caps;
+  final AppUpdateCapabilities caps = const AppUpdateCapabilities(
+    supported: true,
+    canRequestInstalls: true,
+    isDeviceOwner: false,
+  );
   String installStatus;
   final List<String> installedPaths = [];
   int openSettingsCalls = 0;
