@@ -70,6 +70,7 @@ const ALL_ROUTES: ReadonlyArray<{ route: RouteName; expectedText: RegExp }> = [
 
 const ALL_SETTINGS_TABS: ReadonlyArray<{ tab: SettingsTab; expectedText: RegExp }> = [
   { tab: 'server', expectedText: /Server & devices/i },
+  { tab: 'policy', expectedText: /Server policy/i },
   { tab: 'providers', expectedText: /LLM providers/i },
   { tab: 'engine', expectedText: /Conversation/i },
   { tab: 'permissions', expectedText: /Every SDK function/i },

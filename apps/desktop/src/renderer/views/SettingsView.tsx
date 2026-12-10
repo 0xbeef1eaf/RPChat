@@ -21,6 +21,7 @@ import { UpdatesSection } from '../components/settings/UpdatesSection';
 import { SensesSection } from '../components/settings/SensesSection';
 import { ToysSection } from '../components/settings/ToysSection';
 import { ServerSection } from '../components/settings/ServerSection';
+import { ServerPolicySection } from '../components/settings/ServerPolicySection';
 import { ProviderEditor } from '../components/settings/ProviderEditor';
 import { VisionFields } from '../components/settings/VisionFields';
 import { ConfirmDialog } from '../components/common/Modal';
@@ -301,6 +302,7 @@ const NAV_GROUPS: readonly SettingsNavGroup[] = [
     scope: 'server',
     items: [
       { id: 'server', label: 'Server & devices' },
+      { id: 'policy', label: 'Policy' },
       { id: 'providers', label: 'Models & providers' },
       { id: 'engine', label: 'Engine & memory' },
       { id: 'permissions', label: 'Permissions' },
@@ -420,6 +422,10 @@ export function SettingsView() {
 
           <div hidden={tab !== 'server'}>
             <ServerSection />
+          </div>
+
+          <div hidden={tab !== 'policy'}>
+            <ServerPolicySection />
           </div>
 
       <section className="section" hidden={tab !== 'providers'}>

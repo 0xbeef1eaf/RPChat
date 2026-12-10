@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { CompanionPairing, ConnectedClientInfo, ServerPolicyStatus, TailnetAdminStatus, TailnetDeviceInfo } from '@rp/shared';
-import { api, errorMessage } from '../../api';
-import { reportError, toast } from '../../store/actions';
+import { api } from '../../api';
+import { openSettings, reportError, toast } from '../../store/actions';
 import { useAppState } from '../../store/store';
 import { ConfirmDialog, Modal } from '../common/Modal';
 import { QrCode } from '../common/QrCode';
@@ -12,7 +12,6 @@ export function ServerSection() {
   const [busy, setBusy] = useState(false);
   const [clients, setClients] = useState<ConnectedClientInfo[]>([]);
   const [policyStatus, setPolicyStatus] = useState<ServerPolicyStatus | null>(null);
-  const [policyText, setPolicyText] = useState('');
   const [tailnetAdmin, setTailnetAdmin] = useState<TailnetAdminStatus | null>(null);
   const [tailnetDevices, setTailnetDevices] = useState<TailnetDeviceInfo[]>([]);
   const [invite, setInvite] = useState<CompanionPairing | null>(null);
@@ -38,7 +37,6 @@ export function ServerSection() {
       ]);
       setClients(c);
       setPolicyStatus(p);
-      setPolicyText(p.policy ? JSON.stringify(p.policy, null, 2) : '');
       setTailnetAdmin(tnAdmin);
       if (tnAdmin?.configured && isAdmin) {
         const devs = await api().server.tailnetDevices().catch(() => []);
@@ -182,42 +180,6 @@ export function ServerSection() {
       reportError('Could not unpair', err);
     } finally {
       setBusy(false);
-    }
-  };
-
-  const handleSavePolicy = async () => {
-    setBusy(true);
-    try {
-      const next = await api().server.setPolicy(policyText);
-      setPolicyStatus(next);
-      toast('success', 'Server policy updated and pushed to all connected clients');
-    } catch (err) {
-      reportError('Invalid server policy', err);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleClearPolicy = async () => {
-    setBusy(true);
-    try {
-      const next = await api().server.clearPolicy();
-      setPolicyStatus(next);
-      setPolicyText('');
-      toast('info', 'Server policy cleared');
-    } catch (err) {
-      reportError('Could not clear server policy', err);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const loadTemplate = async () => {
-    try {
-      const tpl = await api().system.policyTemplate();
-      setPolicyText(tpl);
-    } catch (err) {
-      toast('error', errorMessage(err));
     }
   };
 
@@ -476,36 +438,13 @@ export function ServerSection() {
 
           <h3 style={{ marginTop: 18, marginBottom: 8 }}>Server policy</h3>
           <p className="muted small" style={{ marginBottom: 8 }}>
-            Active policy revision: {policyStatus?.revision ?? 0}. Saving a policy here immediately pushes <code>config.sync</code> to every connected
-            desktop and phone client.
+            {policyStatus?.present ? `Revision ${policyStatus.revision} is in force on every client.` : 'No policy is set.'}{' '}
+            {isAdmin ? 'Edit it on the Policy page.' : 'You can read it on the Policy page; changing it needs Server Admin.'}
           </p>
-          <div className="field">
-            <textarea
-              rows={8}
-              value={policyText}
-              disabled={!isAdmin}
-              onChange={(e) => setPolicyText(e.target.value)}
-              placeholder="No active policy JSON on the server."
-              style={{ fontFamily: 'monospace', fontSize: 12 }}
-            />
-            <div className="row" style={{ gap: 8, marginTop: 8 }}>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={busy || !isAdmin || !policyText.trim()}
-                onClick={() => void handleSavePolicy()}
-              >
-                Apply policy
-              </button>
-              <button type="button" className="btn btn-sm" disabled={busy || !isAdmin} onClick={() => void loadTemplate()}>
-                Load template
-              </button>
-              {policyStatus?.present ? (
-                <button type="button" className="btn btn-danger btn-sm" disabled={busy || !isAdmin} onClick={() => void handleClearPolicy()}>
-                  Clear policy
-                </button>
-              ) : null}
-            </div>
+          <div className="row" style={{ marginBottom: 8 }}>
+            <button type="button" className="btn btn-sm" onClick={() => openSettings('policy')}>
+              {isAdmin ? 'Edit server policy' : 'View server policy'}
+            </button>
           </div>
         </>
       ) : null}

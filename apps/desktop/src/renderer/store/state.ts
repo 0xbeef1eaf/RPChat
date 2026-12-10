@@ -22,6 +22,7 @@ export type RouteName = 'chat' | 'packs' | 'settings' | 'log' | 'sdk' | 'editor'
 /** Tabs of the Settings view; `openSettings(tab)` jumps straight to one. */
 export type SettingsTab =
   | 'server'
+  | 'policy'
   | 'providers'
   | 'engine'
   | 'permissions'
