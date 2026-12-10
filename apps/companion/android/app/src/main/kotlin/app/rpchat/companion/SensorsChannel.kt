@@ -113,6 +113,7 @@ object SensorsChannel {
                 activityListener = { events.success(it) }
                 media.setListener { now -> events.success(mapOf("type" to "media", "nowPlaying" to now)) }
                 notif.setListener { n -> events.success(mapOf("type" to "notification", "notification" to n)) }
+                notif.setRemovedListener { n -> events.success(mapOf("type" to "notification-removed", "notification" to n)) }
                 val checkCall = {
                     val now = onCall(audio)
                     if (now != lastCall) {
@@ -151,6 +152,7 @@ object SensorsChannel {
                 activityListener = null
                 media.setListener(null)
                 notif.setListener(null)
+                notif.setRemovedListener(null)
                 deviceCallback?.let { audio.unregisterAudioDeviceCallback(it) }
                 deviceCallback = null
                 if (Build.VERSION.SDK_INT >= 31) modeListener?.let { audio.removeOnModeChangedListener(it) }
@@ -235,8 +237,8 @@ object SensorsChannel {
     }
 
     /** From [MediaNotificationListener], when a notification is dismissed or cleared. */
-    fun onNotificationRemoved(sbn: StatusBarNotification) {
-        notificationMonitor?.onRemoved(sbn)
+    fun onNotificationRemoved(sbn: StatusBarNotification, reason: Int) {
+        notificationMonitor?.onRemoved(sbn, reason)
     }
 
     /** From [ActivityTransitionReceiver], on the main thread. */
