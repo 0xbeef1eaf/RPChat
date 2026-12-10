@@ -16,10 +16,14 @@ import { ChatVisibility } from './chat-visibility.js';
 import { createDesktopClient } from './client-app.js';
 import type { DesktopClientServices } from './client-app.js';
 import { registerClientIpc } from './client-ipc.js';
+import { isBrowserSmokeRun, isSmokeRun, runBrowserSmoke, runSmokeTurn, smokeEnableModelTraffic, smokeLoadPlugin } from './dev-mode.js';
 import { detectWindowSystem, isHyprland } from './display/layers.js';
+import { createApp } from './engine.js';
+import type { AppServices } from './engine.js';
 import { applyDevGuard, refusalMessage } from './dev-guard.js';
 import { configureEsbuildBinary } from './esbuild-binary.js';
 import { CliNoticeQueue, InstallPackFlag, installPackFromSecondInstance, installPackLockData, parseInstallPackArg } from './install-pack-flag.js';
+import { registerIpc } from './ipc.js';
 import { refusalFor } from './system/restrictions.js';
 import { createLogger } from './logger.js';
 import { trayMenuTemplate } from './quit-guard.js';
@@ -214,6 +218,76 @@ async function main(): Promise<void> {
   installCsp(Boolean(env.ELECTRON_RENDERER_URL));
 
   const version = resolveAppVersion();
+
+  // CI / developer smoke runs (`RP_SMOKE=1` / `RP_SMOKE_BROWSER=1`) boot an embedded local engine
+  // so headful, browser-extension, and layer-shell smoke scripts run self-contained without a separate server.
+  if (isSmokeRun(env) || isBrowserSmokeRun(env)) {
+    let smokeApp: AppServices;
+    try {
+      smokeApp = await createApp({
+        userData: app.getPath('userData'),
+        appRoot: APP_ROOT,
+        appVersion: version,
+        windows,
+        logger,
+        env,
+        dev: devGuard.rules,
+        beforeUpdateRestart: async () => {
+          updateRestart = true;
+          await saveSession();
+        },
+      });
+    } catch (err) {
+      logger.error('[main] smoke engine failed to start', err);
+      app.exit(1);
+      return;
+    }
+    const { engine } = smokeApp;
+    protocol.handle(ASSET_PROTOCOL, (request) => handleAssetRequest(request, { packRootFor: (packId) => smokeApp.packRootFor(packId), logger }));
+    let visibleSession: string | null = null;
+    registerIpc({
+      services: smokeApp,
+      windows,
+      logger,
+      version,
+      setVisibleSession: (id) => (visibleSession = id),
+      uiState: {
+        get: () => uiSnapshot,
+        set: (snapshot) => {
+          uiSnapshot = snapshot;
+        },
+      },
+      takeCliNotices: () => cliNotices.take(),
+    });
+    if (isSmokeRun(env)) await smokeEnableModelTraffic(engine);
+    const win = windows.createMainWindow({ hidden: false });
+    win.once('ready-to-show', () => {
+      logger.info(`[main] smoke window opened (userData: ${app.getPath('userData')})`);
+    });
+    logger.info(`[main] rpchat ${version} smoke mode ready; ${engine.packs.characters().length} character(s) available (visible: ${String(visibleSession)})`);
+    if (isBrowserSmokeRun(env)) {
+      setTimeout(() => void runBrowserSmoke({ engine: smokeApp.engine, loopback: smokeApp.loopback, browser: smokeApp.browser, senses: smokeApp.senses, userData: app.getPath('userData') }, logger, env), 500);
+    } else if (isSmokeRun(env)) {
+      await smokeLoadPlugin(smokeApp.plugins, APP_ROOT, logger, env);
+      setTimeout(
+        () =>
+          void runSmokeTurn(
+            smokeApp.engine,
+            logger,
+            () => smokeApp.media.list(),
+            async () => {
+              const packs = await smokeApp.engine.packs.list();
+              const luna = packs.find((p) => p.packId === 'com.example.luna');
+              if (luna && !(await smokeApp.editor.listProjects()).some((p) => p.packId === luna.packId)) await smokeApp.editor.importInstalled(luna.packId);
+            },
+            () => smokeApp.backend(),
+          ),
+        1500,
+      );
+    }
+    return;
+  }
+
   try {
     services = await createDesktopClient({
       userData: app.getPath('userData'),

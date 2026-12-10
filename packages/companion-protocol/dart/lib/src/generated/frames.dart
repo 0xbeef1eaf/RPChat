@@ -1929,29 +1929,29 @@ final class PhoneNotificationRemovedEventData extends EventData {
 
 /// A generic host event reported by a desktop client (senses, browser, window, tray, vt, etc.).
 final class HostEventEventData extends EventData {
-  const HostEventEventData({required this.name, this.data});
+  const HostEventEventData({required this.eventName, this.data});
 
-  final String name;
+  final String eventName;
 
   final Map<String, Object?>? data;
 
   @override
   EventName get name => EventName.hostEvent;
 
-  static const _keys = <String>{'name', 'data'};
-  static const _required = <String>{'name'};
+  static const _keys = <String>{'eventName', 'data'};
+  static const _required = <String>{'eventName'};
 
   factory HostEventEventData.fromJson(Object? json, [String path = r'$']) {
     final m = checkObject(json, path, _keys, _required);
     return HostEventEventData(
-      name: checkString(m['name'], '$path.name', minLength: 1, maxLength: 128),
+      eventName: checkString(m['eventName'], '$path.eventName', minLength: 1, maxLength: 128),
       data: m.containsKey('data') ? checkMap(m['data'], '$path.data') : null,
     );
   }
 
   @override
   Map<String, Object?> toJson() => <String, Object?>{
-        'name': name,
+        'eventName': eventName,
         if (data != null) 'data': data!,
       };
 }

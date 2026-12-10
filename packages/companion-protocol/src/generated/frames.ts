@@ -457,7 +457,7 @@ export interface PhoneNotificationRemovedEventData {
 
 /** A generic host event reported by a desktop client (senses, browser, window, tray, vt, etc.). */
 export interface HostEventEventData {
-  name: string;
+  eventName: string;
   data?: Record<string, unknown>;
 }
 
@@ -2242,10 +2242,10 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
         type: "object",
         additionalProperties: false,
         required: [
-          "name"
+          "eventName"
         ],
         properties: {
-          name: {
+          eventName: {
             type: "string",
             minLength: 1,
             maxLength: 128

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { parseServerPairPayload } from '@rp/shared';
 import { sendControlRequest } from './control.js';
 import { createServer, type RpServer } from './server.js';
+import { runSetupWizard } from './setup-wizard.js';
 import { TailnetAdminClient, tailnetAdminConfigFromEnv } from './tailnet-api.js';
 
 interface RecordedCall {
@@ -216,5 +217,52 @@ describe('TailnetAdminClient (Tailscale OAuth + Headscale)', () => {
       const devices = await sendControlRequest<Array<{ hostname: string }>>(tmpDir, { cmd: 'tailnet:devices' });
       expect(devices[0]?.hostname).toBe('rpchat-desktop');
     }
+  });
+
+  it('runSetupWizard walks through Tailscale OAuth setup, verifies credentials, and writes 0600 env file', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-setup-wizard-test-'));
+    cleanups.push(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+    const envPath = path.join(tmpDir, 'env');
+    const answers = [
+      '1', // Tailscale Cloud OAuth
+      'My Home RP', // Server name
+      '47841', // Port
+      'my-home-rp', // Tailnet hostname
+      '', // Enter after MagicDNS
+      '', // Enter after tagOwners
+      'cid-oauth', // Client ID
+      'tskey-client-secret', // Client Secret
+      '-', // Tailnet
+      envPath, // Output env file
+    ];
+    let idx = 0;
+    const output: string[] = [];
+    const { fetchFn } = makeFakeFetch((call) => {
+      if (call.url.endsWith('/api/v2/oauth/token')) return { json: { access_token: 'tok', expires_in: 3600 } };
+      if (call.url.endsWith('/devices')) return { json: { devices: [] } };
+      return { status: 404 };
+    });
+
+    const result = await runSetupWizard({
+      envFile: envPath,
+      fetch: fetchFn,
+      io: {
+        ask: async () => answers[idx++] ?? '',
+        print: (line = '') => {
+          output.push(line);
+        },
+        close: () => undefined,
+      },
+    });
+
+    expect(result.mode).toBe('tailscale-oauth');
+    expect(result.verified).toBe(true);
+    expect(result.envFile).toBe(envPath);
+    const written = fs.readFileSync(envPath, 'utf8');
+    expect(written).toContain('RP_TAILNET=1');
+    expect(written).toContain('RP_TAILNET_HOSTNAME=my-home-rp');
+    expect(written).toContain('TS_OAUTH_CLIENT_ID=cid-oauth');
+    expect(written).toContain('TS_OAUTH_CLIENT_SECRET=tskey-client-secret');
+    expect(output.some((l) => l.includes('[OK] Connected to Tailscale API'))).toBe(true);
   });
 });

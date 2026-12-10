@@ -136,7 +136,7 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
 
   const handlers: Handlers = {
     server: {
-      status: async () => ({ state: 'unpaired', paired: false, endpoints: [] }),
+      status: async () => ({ state: 'connected', paired: true, serverName: 'Local (smoke)', endpoints: [] }),
     },
     app: {
       version: async () => opts.version,
