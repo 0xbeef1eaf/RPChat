@@ -56,6 +56,18 @@ describe('app restrictions — which channels they close', () => {
     expect(refusalFor('packs:list', off)).toBeNull();
   });
 
+  it('keeps a thin-client desktop paired and connected to its server', () => {
+    expect(refusalFor('server:unpair', withOff('allowServerUnpair'))).toMatch(/Unpairing this desktop from the server is disabled/);
+    expect(refusalFor('server:disconnect', withOff('allowServerUnpair'))).toBeNull();
+    expect(refusalFor('server:disconnect', withOff('allowServerDisconnect'))).toMatch(/Disconnecting from the server is disabled/);
+    expect(refusalFor('server:unpair', withOff('allowServerDisconnect'))).toBeNull();
+    // Connecting is never taken away, and pairing is checked by its handler (a revoked desktop may pair).
+    expect(isRestrictable('server:connect')).toBe(false);
+    expect(isRestrictable('server:pair')).toBe(false);
+    expect(appRestrictions(parsePolicy({ version: 1, app: { allowServerUnpair: false } }))).toEqual(withOff('allowServerUnpair'));
+    expect(() => parsePolicy({ version: 1, app: { allowServerDisconnect: 'no' } })).toThrow(/app\.allowServerDisconnect must be a boolean/);
+  });
+
   it('maps each guard to its own channels', () => {
     expect(refusalFor('packs:uninstall', withOff('allowPackRemove'))).toMatch(/Removing a pack/);
     expect(refusalFor('packs:install', withOff('allowPackInstall'))).toMatch(/Installing a pack/);

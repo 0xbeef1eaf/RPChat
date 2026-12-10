@@ -102,7 +102,8 @@ pub struct VtLockPolicy {
 ///
 /// The `allow*`/`require*` keys below are the app-enforced restrictions (the pack editor, pack
 /// installs and removals, deleting sessions/history/memories, resetting a session's runtime
-/// state, event handlers, the sandbox, the action log, and keeping a conversation open). The daemon does not act on them — the app refuses those
+/// state, event handlers, the sandbox, the action log, a thin-client desktop unpairing from or
+/// disconnecting from its server, and keeping a conversation open). The daemon does not act on them — the app refuses those
 /// operations on its own IPC boundary — but this struct denies unknown fields, so they are
 /// declared here to keep a policy that uses them loadable, and round-trip through `policy`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -136,6 +137,10 @@ pub struct AppPolicy {
     pub allow_sandbox: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_action_log: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_server_unpair: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_server_disconnect: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub require_character_session: Option<bool>,
 }
@@ -661,6 +666,73 @@ const SENSES_TIMINGS: [(&str, f64); 3] = [
     ("appIdleThresholdMs", 10_000.0),
 ];
 
+/// A Chromium extension id: 32 letters a–p.
+fn is_extension_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b))
+}
+
+/// `settings.browser.fetchOrigins`: `{ packId, origin }` entries. The app normalises and checks the
+/// site pattern itself (`normaliseFetchPattern`); here the shape, the pack id and an origin with no
+/// path, whitespace or quoting.
+fn validate_fetch_origins(value: &Value) -> Result<(), String> {
+    let what = "settings.browser.fetchOrigins";
+    let entries = value
+        .as_array()
+        .ok_or_else(|| format!("{what} must be an array of {{ packId, origin }}"))?;
+    for (i, entry) in entries.iter().enumerate() {
+        let entry = entry
+            .as_object()
+            .ok_or_else(|| format!("{what}[{i}] must be an object {{ packId, origin }}"))?;
+        for key in entry.keys() {
+            if !matches!(key.as_str(), "packId" | "origin" | "approvedAt") {
+                return Err(format!("{what}[{i}].{key} is not a known key"));
+            }
+        }
+        let pack_ok = entry
+            .get("packId")
+            .and_then(Value::as_str)
+            .is_some_and(|p| {
+                p == "*"
+                    || (!p.is_empty()
+                        && p.len() <= 64
+                        && p.bytes().all(|b| {
+                            b.is_ascii_lowercase()
+                                || b.is_ascii_digit()
+                                || matches!(b, b'.' | b'_' | b'-')
+                        }))
+            });
+        if !pack_ok {
+            return Err(format!(
+                "{what}[{i}].packId must be a pack id or \"*\" for every pack"
+            ));
+        }
+        let origin_ok = entry
+            .get("origin")
+            .and_then(Value::as_str)
+            .is_some_and(|o| {
+                let o = o.trim();
+                let host = o
+                    .strip_prefix("https://")
+                    .or_else(|| o.strip_prefix("http://"))
+                    .unwrap_or(o)
+                    .trim_end_matches('/');
+                !host.is_empty()
+                    && host.len() <= 253
+                    && !host.contains(['/', '?', '#', '@', '\\', '"'])
+                    && !host.chars().any(char::is_whitespace)
+            });
+        if !origin_ok {
+            return Err(format!(
+                "{what}[{i}].origin must be a site such as \"example.com\", a pattern such as \"*.example.com\", or \"*\""
+            ));
+        }
+        if entry.get("approvedAt").is_some_and(|v| !v.is_string()) {
+            return Err(format!("{what}[{i}].approvedAt must be a string"));
+        }
+    }
+    Ok(())
+}
+
 impl PolicyFile {
     /// Structural validation beyond what serde enforces.
     pub fn validate(&self) -> Result<(), String> {
@@ -745,6 +817,19 @@ impl PolicyFile {
                                 return Err(format!("settings.browser.{key} must be a boolean"));
                             }
                         }
+                        "trustedExtensionIds" => {
+                            let ids = value.as_array().ok_or(
+                                "settings.browser.trustedExtensionIds must be an array of extension ids",
+                            )?;
+                            for id in ids {
+                                if !id.as_str().is_some_and(is_extension_id) {
+                                    return Err(format!(
+                                        "settings.browser.trustedExtensionIds: {id} is not an extension id (32 letters a–p)"
+                                    ));
+                                }
+                            }
+                        }
+                        "fetchOrigins" => validate_fetch_origins(value)?,
                         // Was managed until the home page became a character's to set: say so,
                         // rather than leaving an administrator with a policy file that used to load.
                         "homePage" => {
@@ -1421,7 +1506,11 @@ mod tests {
                 "senses": {"includeInPrompt": false, "pollMs": 2000, "idleThresholdMs": 60000, "appIdleThresholdMs": 600000},
                 "displayBackend": "electron",
                 "updates": {"automatic": false, "enabled": true, "allowDowngrade": true, "checkIntervalHours": 24, "forceRestart": true, "restartCountdownSeconds": 120},
-                "browser": {"allowBlocking": false, "allowEval": true, "allowHistory": false, "autoLaunch": false},
+                "browser": {
+                    "allowBlocking": false, "allowEval": true, "allowHistory": false, "autoLaunch": false,
+                    "trustedExtensionIds": ["abcdefghijklmnopabcdefghijklmnop"],
+                    "fetchOrigins": [{"packId": "*", "origin": "example.com"}, {"packId": "my-pack", "origin": "https://*.example.org", "approvedAt": "2026-12-10T00:00:00Z"}]
+                },
                 "media": {"maxConcurrent": {"image": 3, "video": 1, "audio": 0}, "maxQueued": {"video": 4}},
                 "runLimits": {"timeoutMs": 5000, "memoryBytes": 33554432},
                 "debug": {"showModelTraffic": false},
@@ -1490,6 +1579,16 @@ mod tests {
             // The home page is a character's to set (sdk.browser.setHomePage), never the policy's.
             json!({"version": 1, "settings": {"browser": {"homePage": "https://example.com/"}}}),
             json!({"version": 1, "settings": {"browser": {"bridgePort": 1}}}),
+            json!({"version": 1, "settings": {"browser": {"trustedExtensionIds": "abcdefghijklmnopabcdefghijklmnop"}}}),
+            json!({"version": 1, "settings": {"browser": {"trustedExtensionIds": ["abcdefghijklmnopabcdefghijklmnoz"]}}}),
+            json!({"version": 1, "settings": {"browser": {"trustedExtensionIds": ["short"]}}}),
+            json!({"version": 1, "settings": {"browser": {"fetchOrigins": ["example.com"]}}}),
+            json!({"version": 1, "settings": {"browser": {"fetchOrigins": [{"origin": "example.com"}]}}}),
+            json!({"version": 1, "settings": {"browser": {"fetchOrigins": [{"packId": "My Pack", "origin": "example.com"}]}}}),
+            json!({"version": 1, "settings": {"browser": {"fetchOrigins": [{"packId": "*", "origin": "https://example.com/path"}]}}}),
+            json!({"version": 1, "settings": {"browser": {"fetchOrigins": [{"packId": "*", "origin": ""}]}}}),
+            json!({"version": 1, "settings": {"browser": {"fetchOrigins": [{"packId": "*", "origin": "example.com", "approvedAt": 1}]}}}),
+            json!({"version": 1, "settings": {"browser": {"fetchOrigins": [{"packId": "*", "origin": "example.com", "extra": 1}]}}}),
             json!({"version": 1, "settings": {"media": "x"}}),
             json!({"version": 1, "settings": {"media": {"maxOpen": {"image": 1}}}}),
             json!({"version": 1, "settings": {"media": {"maxConcurrent": 2}}}),
@@ -1710,6 +1809,8 @@ mod tests {
             "allowCloseMedia": false,
             "allowSandbox": false,
             "allowActionLog": false,
+            "allowServerUnpair": false,
+            "allowServerDisconnect": false,
             "requireCharacterSession": true
         }});
         let loaded = policy(doc.clone()).unwrap();
@@ -1722,6 +1823,8 @@ mod tests {
         assert_eq!(app.allow_close_media, Some(false));
         assert_eq!(app.allow_sandbox, Some(false));
         assert_eq!(app.allow_action_log, Some(false));
+        assert_eq!(app.allow_server_unpair, Some(false));
+        assert_eq!(app.allow_server_disconnect, Some(false));
         assert_eq!(app.require_character_session, Some(true));
         // Handed back to the app verbatim.
         assert_eq!(serde_json::to_value(&loaded).unwrap(), doc);

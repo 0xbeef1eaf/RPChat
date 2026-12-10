@@ -96,7 +96,7 @@ describe('BrowserHandler.fetchAs', () => {
   const ctx = { packId: 'p', characterId: 'c', sessionId: 's', packRoot: '/', trigger: { kind: 'llm', actionId: 'a', messageId: 'm' } as const };
   const commands = { resolve: async () => ({ command: 'x {url}' }), launchTemplate: async () => ({ code: 0, stdout: '', stderr: '', running: true }) } as unknown as CommandRunner;
 
-  function setup(answer: boolean | (() => Promise<boolean>), approved: string[] = []) {
+  function setup(answer: boolean | (() => Promise<boolean>), approved: string[] = [], pinned = false) {
     const calls: Array<{ op: string; args: Record<string, Json> }> = [];
     const bridge: BrowserBridgeLike = {
       connected: true,
@@ -114,7 +114,7 @@ describe('BrowserHandler.fetchAs', () => {
       allowlist: async () => [],
       characterName: () => 'Velvet',
       packName: () => 'Velvet pack',
-      fetchOrigins: { approved: async (packId, origin) => store.has(`${packId} ${origin}`), approve: async (packId, origin) => void store.add(`${packId} ${origin}`) },
+      fetchOrigins: { approved: async (packId, origin) => store.has(`${packId} ${origin}`), approve: async (packId, origin) => void store.add(`${packId} ${origin}`), pinned: async () => pinned },
       confirm: async (q) => {
         questions.push(q);
         return typeof answer === 'function' ? answer() : answer;
@@ -162,6 +162,15 @@ describe('BrowserHandler.fetchAs', () => {
     expect(questions).toHaveLength(0);
     const limited = new BrowserHandler({ commands, bridge: { connected: true, request: async () => null, status: async () => ({ connected: true }) }, allowlist: async () => ['other.test'], fetchOrigins: { approved: async () => true, approve: async () => undefined }, confirm: async () => true });
     await expect(limited.invoke('fetchAs', ['example.com', '/'], ctx)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  });
+
+  it('with the list pinned by policy, a listed site is read and any other refused without a question', async () => {
+    const { h, calls, store, questions } = setup(true, ['p https://example.com'], true);
+    await expect(h.invoke('fetchAs', ['example.com', '/'], ctx)).resolves.toMatchObject({ status: 200 });
+    await expect(h.invoke('fetchAs', ['other.test', '/'], ctx)).rejects.toMatchObject({ code: 'PERMISSION_DENIED', message: expect.stringContaining('system policy') });
+    expect(questions).toEqual([]);
+    expect(store.has('p https://other.test')).toBe(false);
+    expect(calls).toHaveLength(1);
   });
 
   it('without an approval store it is unavailable', async () => {

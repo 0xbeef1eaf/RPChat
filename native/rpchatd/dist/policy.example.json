@@ -35,7 +35,8 @@
     "browser": {
       "allowBlocking": true,
       "allowEval": true,
-      "allowHistory": true
+      "allowHistory": true,
+      "autoLaunch": true
     },
     "media": {
       "maxConcurrent": { "image": 0, "video": 0, "audio": 0 },
@@ -67,6 +68,8 @@
     "allowCloseMedia": true,
     "allowSandbox": true,
     "allowActionLog": true,
+    "allowServerUnpair": true,
+    "allowServerDisconnect": true,
     "requireCharacterSession": false
   },
   "dev": {
