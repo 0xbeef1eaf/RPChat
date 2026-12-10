@@ -216,6 +216,7 @@ export class DesktopServerClient {
       ...(this.cachedConfig.revision > 0 ? { policyRevision: this.cachedConfig.revision } : {}),
       ...(this.cachedConfig.managedBy ? { managedBy: this.cachedConfig.managedBy } : {}),
       ...(this.connConfig?.tlsFingerprint ? { tlsFingerprint: this.connConfig.tlsFingerprint } : {}),
+      isAdmin: this.cachedConfig.isAdmin === true,
     };
   }
 
@@ -768,6 +769,7 @@ export class DesktopServerClient {
       ...(frame.companionPolicy && typeof frame.companionPolicy === 'object'
         ? { companionPolicy: frame.companionPolicy as CompanionPolicy }
         : {}),
+      isAdmin: frame.isAdmin === true,
     };
     this.cachedConfig = push;
     try {

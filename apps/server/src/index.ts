@@ -47,4 +47,4 @@ export {
   readServerPackageVersion,
 } from './updates.js';
 export type { ServerUpdateManagerOptions, ParsedRelease, GitHubRelease } from './updates.js';
-export { createServerRpcRouter } from './rpc.js';
+export { ADMIN_ONLY_RPC_METHODS, createServerRpcRouter } from './rpc.js';

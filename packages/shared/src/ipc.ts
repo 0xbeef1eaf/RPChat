@@ -601,6 +601,8 @@ export interface IpcApi {
     unpair(): Promise<ServerConnectionStatus>;
     /** List all clients (desktops & phones) paired with the server. */
     clients(): Promise<ConnectedClientInfo[]>;
+    /** Grant or revoke server administrator permissions for a paired client (requires server admin). */
+    setClientAdmin(deviceId: string, isAdmin: boolean): Promise<boolean>;
     /** Read the server's active policy state. */
     getPolicy(): Promise<ServerPolicyStatus>;
     /** Replace the server's policy (JSON text); server validates, enforces, and pushes to all clients. */

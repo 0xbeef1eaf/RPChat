@@ -120,9 +120,11 @@ export interface RpServer {
   readonly updates: ServerUpdateManager;
   tailnetStatus(): TailnetStatus;
   tailnetAdminStatus(): TailnetAdminStatus;
-  pair(): CompanionPairing;
+  pair(opts?: { grantAdmin?: boolean }): CompanionPairing;
   /** Create a pairing invite, embedding a single-use pre-authorized tailnet key when Tailnet Admin API is configured. */
-  createPairingInvite(): Promise<CompanionPairing>;
+  createPairingInvite(opts?: { grantAdmin?: boolean }): Promise<CompanionPairing>;
+  /** Grant or revoke server administrator permissions for a paired client (takes effect immediately). */
+  setClientAdmin(deviceId: string, isAdmin: boolean): Promise<boolean>;
   stop(): Promise<void>;
 }
 
@@ -310,7 +312,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     updates.refreshSchedule();
   };
 
-  const createPairingInvite = async (): Promise<CompanionPairing> => {
+  const createPairingInvite = async (pairOpts: { grantAdmin?: boolean } = {}): Promise<CompanionPairing> => {
     let tailnetAuthKey: string | undefined;
     let tailnetControlUrl: string | undefined;
     const tnCfg = typeof opts.tailnet === 'object' ? opts.tailnet : undefined;
@@ -336,6 +338,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     return gateway!.pair({
       ...(tailnetAuthKey ? { tailnetAuthKey } : {}),
       ...(tailnetControlUrl ? { tailnetControlUrl } : {}),
+      ...(pairOpts.grantAdmin ? { grantAdmin: true } : {}),
     });
   };
 
@@ -626,7 +629,13 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     control = new ControlServer(controlSocketPath(opts.dataDir), async (req) => {
       switch (req.cmd) {
         case 'pair':
-          return createPairingInvite();
+          return createPairingInvite({ grantAdmin: req.args?.grantAdmin === true });
+        case 'admin:set': {
+          const id = typeof req.args?.deviceId === 'string' ? req.args.deviceId : '';
+          if (!id) throw new RpError('INVALID_ARGUMENT', 'deviceId is required');
+          const isAdmin = req.args?.isAdmin === true;
+          return { updated: await gateway!.setClientAdmin(id, isAdmin), deviceId: id, isAdmin };
+        }
         case 'status':
           return {
             serverName,
@@ -708,8 +717,9 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     updates,
     tailnetStatus,
     tailnetAdminStatus: () => tailnetAdmin.status(),
-    pair: () => gateway!.pair(),
+    pair: (pairOpts?: { grantAdmin?: boolean }) => gateway!.pair(pairOpts),
     createPairingInvite,
+    setClientAdmin: (deviceId: string, isAdmin: boolean) => gateway!.setClientAdmin(deviceId, isAdmin),
     stop: async () => {
       updates.stop();
       offPolicy();

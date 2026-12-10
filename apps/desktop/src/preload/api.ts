@@ -24,6 +24,7 @@ export const INVOKE_METHODS: { [K in Namespaces]: ReadonlyArray<keyof IpcApi[K] 
     'disconnect',
     'unpair',
     'clients',
+    'setClientAdmin',
     'getPolicy',
     'setPolicy',
     'clearPolicy',

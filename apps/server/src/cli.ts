@@ -21,7 +21,7 @@ import { findTsnetBinary, formatTailscaleSetupGuide, type TailnetStatus } from '
 import { UPDATE_RESTART_EXIT_CODE } from './updates.js';
 
 interface ParsedArgs {
-  subcommand: 'run' | 'init' | 'pair' | 'status' | 'revoke' | 'systemd' | 'tailscale' | 'update' | 'help';
+  subcommand: 'run' | 'init' | 'pair' | 'status' | 'revoke' | 'admin' | 'systemd' | 'tailscale' | 'update' | 'help';
   positional: string[];
   host: string;
   port: number;
@@ -37,6 +37,7 @@ interface ParsedArgs {
   tailnetControlUrl?: string;
   tailnetAuthKey?: string;
   printPair: boolean;
+  grantAdmin: boolean;
   jsonOnly: boolean;
   noQr: boolean;
   systemdUser: boolean;
@@ -53,6 +54,7 @@ function parseArgs(argv: string[]): ParsedArgs {
     first === 'pair' ||
     first === 'status' ||
     first === 'revoke' ||
+    first === 'admin' ||
     first === 'systemd' ||
     first === 'tailscale' ||
     first === 'update'
@@ -82,6 +84,7 @@ function parseArgs(argv: string[]): ParsedArgs {
   let tailnetControlUrl = process.env.TS_CONTROL_URL;
   let tailnetAuthKey = process.env.TS_AUTHKEY;
   let printPair = process.env.RP_SERVER_PAIR === '1';
+  let grantAdmin = false;
   let jsonOnly = false;
   let noQr = false;
   let systemdUser = false;
@@ -112,6 +115,7 @@ function parseArgs(argv: string[]): ParsedArgs {
       tailnet = true;
       tailnetAuthKey = argv[++i]!;
     } else if (a === '--pair') printPair = true;
+    else if (a === '--admin') grantAdmin = true;
     else if (a === '--json') jsonOnly = true;
     else if (a === '--no-qr') noQr = true;
     else if (a === '--user') systemdUser = true;
@@ -139,6 +143,7 @@ function parseArgs(argv: string[]): ParsedArgs {
     ...(tailnetControlUrl ? { tailnetControlUrl } : {}),
     ...(tailnetAuthKey ? { tailnetAuthKey } : {}),
     printPair,
+    grantAdmin,
     jsonOnly,
     noQr,
     systemdUser,
@@ -241,8 +246,11 @@ function printHelp(): void {
 Usage:
   rpchat-server init [--env <file>]    Interactive first-time Tailscale & server setup walkthrough
   rpchat-server [run] [options]        Start the server (app-local Tailnet enabled by default)
-  rpchat-server pair [--data <dir>]    Show a scannable pairing QR code from the running server
-  rpchat-server status [--data <dir>]  Show server, tailnet, and connected client status
+  rpchat-server pair [--admin] [--data <dir>]  Show a scannable pairing QR code (--admin grants desktop admin)
+  rpchat-server status [--data <dir>]          Show server, tailnet, and connected client status
+  rpchat-server admin list                     List paired clients and their admin status
+  rpchat-server admin grant <deviceId>         Grant server admin permissions to a paired client
+  rpchat-server admin revoke <deviceId>        Revoke server admin permissions from a paired client
   rpchat-server tailscale              Show step-by-step Tailscale network & API setup instructions
   rpchat-server tailscale provision    Auto-configure MagicDNS, tagOwners, and ACLs via Tailscale API
   rpchat-server tailscale devices      List devices in the server-owned tailnet (via Tailnet API)
@@ -363,9 +371,56 @@ async function main(): Promise<void> {
   }
 
   if (args.subcommand === 'pair') {
-    const pairing = await sendControlRequest<CompanionPairing>(args.dataDir, { cmd: 'pair' });
+    const pairing = await sendControlRequest<CompanionPairing>(args.dataDir, {
+      cmd: 'pair',
+      ...(args.grantAdmin ? { args: { grantAdmin: true } } : {}),
+    });
+    if (args.grantAdmin && !args.jsonOnly) {
+      console.log('NOTE: This single-use pairing code grants SERVER ADMIN permissions to a paired desktop client.\n');
+    }
     printPairingOutput(pairing, { jsonOnly: args.jsonOnly, noQr: args.noQr });
     return;
+  }
+
+  if (args.subcommand === 'admin') {
+    const action = (args.positional[0] ?? 'list').toLowerCase();
+    if (action === 'list') {
+      const clients = await sendControlRequest<ConnectedClientInfo[]>(args.dataDir, { cmd: 'clients' });
+      if (args.jsonOnly) {
+        console.log(JSON.stringify(clients, null, 2));
+        return;
+      }
+      if (clients.length === 0) {
+        console.log('No paired clients.');
+        return;
+      }
+      for (const c of clients) {
+        console.log(
+          `  - ${c.name} [${c.clientKind}/${c.platform}] (${c.deviceId}) ${c.isAdmin ? '[ADMIN]' : '[standard]'} ${c.online ? 'ONLINE' : 'offline'}`,
+        );
+      }
+      return;
+    }
+    if (action === 'grant' || action === 'revoke') {
+      const deviceId = args.positional[1];
+      if (!deviceId) {
+        console.error(`Usage: rpchat-server admin ${action} <deviceId> [--data <dir>]`);
+        process.exit(2);
+      }
+      const isAdmin = action === 'grant';
+      const res = await sendControlRequest<{ updated: boolean }>(args.dataDir, {
+        cmd: 'admin:set',
+        args: { deviceId, isAdmin },
+      });
+      if (!res.updated) {
+        console.error(`Client "${deviceId}" not found.`);
+        process.exit(1);
+      }
+      console.log(isAdmin ? `Granted server admin permissions to "${deviceId}".` : `Revoked server admin permissions from "${deviceId}".`);
+      return;
+    }
+    console.error('Usage: rpchat-server admin [list | grant <deviceId> | revoke <deviceId>] [--data <dir>]');
+    process.exit(2);
   }
 
   if (args.subcommand === 'status') {
@@ -403,7 +458,7 @@ async function main(): Promise<void> {
     }
     console.log(`Clients (${st.clients.length}):`);
     for (const c of st.clients) {
-      console.log(`  - ${c.name} [${c.clientKind}/${c.platform}] (${c.deviceId}) ${c.online ? 'ONLINE' : 'offline'}`);
+      console.log(`  - ${c.name} [${c.clientKind}/${c.platform}] (${c.deviceId}) ${c.isAdmin ? '[ADMIN] ' : ''}${c.online ? 'ONLINE' : 'offline'}`);
     }
     return;
   }
@@ -527,7 +582,7 @@ async function main(): Promise<void> {
   console.info('[rpchat-server] run `rpchat-server tailscale` for Tailscale network setup instructions.');
 
   if (args.printPair) {
-    printPairingOutput(await server.createPairingInvite(), { jsonOnly: args.jsonOnly, noQr: args.noQr });
+    printPairingOutput(await server.createPairingInvite({ grantAdmin: args.grantAdmin }), { jsonOnly: args.jsonOnly, noQr: args.noQr });
   }
 
   const shutdown = async (signal: string) => {

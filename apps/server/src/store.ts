@@ -67,6 +67,8 @@ export interface PairedClient {
   push?: PushToken;
   signingKey?: string;
   guard?: CompanionDeviceGuard;
+  /** Whether this client is authorized to perform server admin mutations (packs, settings, state, memories, policy). */
+  isAdmin?: boolean;
 }
 
 interface RegistryFile {
@@ -88,6 +90,7 @@ export class ClientRegistry {
       clients: list.filter(isClient).map((c) => ({
         ...c,
         clientKind: c.clientKind ?? (c.platform === 'android' || c.platform === 'ios' ? 'phone' : 'desktop'),
+        isAdmin: c.isAdmin === true,
       })),
       revoked: Array.isArray(raw?.revoked) ? raw.revoked.filter((r) => r && typeof r.tokenHash === 'string') : [],
     };

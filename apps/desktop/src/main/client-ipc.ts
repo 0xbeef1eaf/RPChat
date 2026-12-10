@@ -80,6 +80,7 @@ export function registerClientIpc(opts: RegisterClientIpcOptions): () => void {
         return server.status();
       },
       clients: async () => rpc('server:clients'),
+      setClientAdmin: async (_e, deviceId, isAdmin) => rpc('server:setClientAdmin', requireString(deviceId, 'deviceId'), Boolean(isAdmin)),
       getPolicy: async () => rpc('server:getPolicy'),
       setPolicy: async (_e, text) => rpc('server:setPolicy', requireString(text, 'policy text')),
       clearPolicy: async () => rpc('server:clearPolicy'),

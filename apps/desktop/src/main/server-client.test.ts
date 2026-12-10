@@ -51,6 +51,7 @@ describe('DesktopServerClient end-to-end with @rp/server', () => {
       host: '127.0.0.1',
       port: 0,
       serverName: 'RP-Home-Server',
+      updates: false,
       logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
     });
     const clientDir = path.join(tmpDir, 'desktop-user-data');
@@ -79,11 +80,12 @@ describe('DesktopServerClient end-to-end with @rp/server', () => {
       return null;
     });
 
-    // 1. Pair with server
-    const pairing = server.pair();
+    // 1. Pair with server (admin invite so desktop can install packs & mutate settings)
+    const pairing = server.pair({ grantAdmin: true });
     const status = await client.pair(pairing.qr);
     expect(status.state).toBe('connected');
     expect(status.paired).toBe(true);
+    expect(status.isAdmin).toBe(true);
     expect(status.serverName).toBe('RP-Home-Server');
     expect(status.activeEndpoint?.startsWith('wss://')).toBe(true);
     expect(status.tlsFingerprint).toBe(server.tlsFingerprint);

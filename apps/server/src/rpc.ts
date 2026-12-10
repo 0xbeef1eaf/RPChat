@@ -67,6 +67,54 @@ function requireString(v: unknown, what: string): string {
   return v;
 }
 
+/**
+ * RPC methods that require explicit server administrator permission (`client.isAdmin === true`).
+ * Covers mutations to packs, server settings, character/session state, memories, policy,
+ * paired client administration, tailnet admin, and server-managed updates.
+ */
+export const ADMIN_ONLY_RPC_METHODS: ReadonlySet<string> = new Set([
+  // Packs
+  'packs:install',
+  'packs:installUpload',
+  'packs:uninstall',
+  'packs:exportPack',
+  // Settings
+  'settings:update',
+  'settings:testProvider',
+  'settings:listModels',
+  'settings:revokeWebCallback',
+  // Character & session state mutations
+  'characters:resetState',
+  'sessions:remove',
+  'sessions:removeMessage',
+  'sessions:clearMessages',
+  'sessions:resetState',
+  'sandbox:run',
+  'sandbox:cancel',
+  // Memories
+  'memories:add',
+  'memories:update',
+  'memories:remove',
+  'memories:consolidate',
+  'memories:embeddingInstall',
+  // Server policy, client administration & tailnet
+  'server:pair',
+  'server:cancelPairing',
+  'server:revoke',
+  'server:setClientAdmin',
+  'server:setPolicy',
+  'server:clearPolicy',
+  'server:tailnetDevices',
+  'server:tailnetApprove',
+  'server:tailnetDelete',
+  'companion:pair',
+  'companion:cancelPairing',
+  'companion:revoke',
+  // Server-managed updates
+  'updates:serverCheck',
+  'updates:serverApply',
+]);
+
 export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, args: unknown[], client: PairedClient) => Promise<unknown> {
   const { engine, policy, presence, secrets, files, todo, calendars, permissionPrompts, logger } = deps;
 
@@ -399,6 +447,11 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
       if (deps.revokeClient) return deps.revokeClient(id);
       return deps.gateway().revoke(id);
     },
+    'server:setClientAdmin': async (args) => {
+      const id = requireString(args[0], 'deviceId');
+      const isAdmin = args[1] === true;
+      return deps.gateway().setClientAdmin(id, isAdmin);
+    },
     'server:getPolicy': async () => policy.status(),
     'server:setPolicy': async (args) => {
       policy.setPolicy(requireString(args[0], 'text'));
@@ -439,6 +492,13 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
     const handler = routes[method];
     if (!handler) {
       throw new RpError('NOT_FOUND', `Unknown server RPC method "${method}"`);
+    }
+
+    // 0. Server administrator authorization check
+    if (ADMIN_ONLY_RPC_METHODS.has(method) && client.isAdmin !== true) {
+      const msg = `Server admin permission is required for "${method}". Grant it on the server with: rpchat-server admin grant ${client.id}`;
+      logger.info(`[rpc] refused ${method} from non-admin client "${client.name}" (${client.id})`);
+      throw new RpError('PERMISSION_DENIED', msg);
     }
 
     // 1. Server-enforced policy restrictions

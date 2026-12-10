@@ -246,8 +246,8 @@ describe('@rp/server TLS (wss://) + Bearer Token architecture', () => {
       badClient.connect(badPair.endpoints[0]!, { pairCode: badPair.code, tlsFingerprint: '0'.repeat(64) }),
     ).rejects.toThrow(/fingerprint mismatch/i);
 
-    // 1. Pair desktop client over encrypted wss://
-    const desktopPair = parseServerPairPayload(server.pair().qr);
+    // 1. Pair desktop client over encrypted wss:// with admin invite
+    const desktopPair = parseServerPairPayload(server.pair({ grantAdmin: true }).qr);
     expect(desktopPair.v).toBe(2);
     expect(desktopPair.tlsFingerprint).toBe(server.tlsFingerprint);
 
@@ -271,6 +271,7 @@ describe('@rp/server TLS (wss://) + Bearer Token architecture', () => {
 
     const initialConfig = await initialConfigP;
     expect(initialConfig.revision).toBeGreaterThanOrEqual(1);
+    expect(initialConfig.isAdmin).toBe(true);
 
     // 2. Pair phone client over encrypted wss://
     const phonePair = parseServerPairPayload(server.pair().qr);
@@ -351,7 +352,7 @@ describe('@rp/server TLS (wss://) + Bearer Token architecture', () => {
     const packDir = createTempPack(tmpDir);
     await server.engine.packs.install(packDir);
 
-    const pair = parseServerPairPayload(server.pair().qr);
+    const pair = parseServerPairPayload(server.pair({ grantAdmin: true }).qr);
     const desktop = new TestTlsClient({
       deviceId: 'desk-cap',
       name: 'CapabilityDesktop',
@@ -414,13 +415,64 @@ describe('@rp/server TLS (wss://) + Bearer Token architecture', () => {
     expect(Buffer.from(String(chunk.data), 'base64').toString('utf8')).toBe('stored on server');
   });
 
+  it('enforces server admin permissions for packs, settings, character state, memories, and policy with live grant and revoke', async () => {
+    const { server, tmpDir } = await startTestServer();
+    const packDir = createTempPack(tmpDir);
+    await server.engine.packs.install(packDir);
+
+    // Pair desktop WITHOUT --admin -> defaults to standard (non-admin) client
+    const pair = parseServerPairPayload(server.pair().qr);
+    const desktop = new TestTlsClient({
+      deviceId: 'desk-std',
+      name: 'StandardDesktop',
+      platform: 'linux',
+      clientKind: 'desktop',
+      abilities: ['display'],
+    });
+    cleanups.push(() => desktop.close());
+
+    const initCfgP = desktop.waitFor((f) => f.t === 'config.sync');
+    await desktop.connect(pair.endpoints[0]!, { pairCode: pair.code, tlsFingerprint: pair.tlsFingerprint });
+    const initCfg = await initCfgP;
+    expect(initCfg.isAdmin).toBe(false);
+
+    // Non-admin can read & create sessions, but cannot mutate packs, settings, character state, memories, or policy
+    const packs = await desktop.rpc<Array<{ packId: string }>>('packs:list');
+    expect(packs).toHaveLength(1);
+    await expect(desktop.rpc('settings:update', { closeToTray: true })).rejects.toThrow(/admin permission/i);
+    await expect(desktop.rpc('memories:add', 'com.test.sample/aria', 'Should fail')).rejects.toThrow(/admin permission/i);
+    await expect(desktop.rpc('characters:resetState', 'com.test.sample/aria')).rejects.toThrow(/admin permission/i);
+    await expect(desktop.rpc('packs:uninstall', 'com.test.sample')).rejects.toThrow(/admin permission/i);
+    await expect(desktop.rpc('server:setPolicy', '{}')).rejects.toThrow(/admin permission/i);
+
+    // Grant admin on the server -> live config.sync pushes isAdmin: true and mutations immediately succeed
+    const grantedCfgP = desktop.waitFor((f) => f.t === 'config.sync' && f.isAdmin === true);
+    expect(await server.setClientAdmin('desk-std', true)).toBe(true);
+    await grantedCfgP;
+
+    const updated = await desktop.rpc<{ closeToTray: boolean }>('settings:update', { closeToTray: true });
+    expect(updated.closeToTray).toBe(true);
+    const mem = await desktop.rpc<{ id: string }>('memories:add', 'com.test.sample/aria', 'Allowed as admin');
+    expect(mem.id).toBeTruthy();
+    await desktop.rpc('characters:resetState', 'com.test.sample/aria');
+
+    // Revoke admin on the server -> live config.sync pushes isAdmin: false and mutations are immediately blocked again
+    const revokedCfgP = desktop.waitFor((f) => f.t === 'config.sync' && f.isAdmin === false);
+    expect(await server.setClientAdmin('desk-std', false)).toBe(true);
+    await revokedCfgP;
+
+    await expect(desktop.rpc('settings:update', { closeToTray: false })).rejects.toThrow(/admin permission/i);
+    await expect(desktop.rpc('memories:add', 'com.test.sample/aria', 'Blocked again')).rejects.toThrow(/admin permission/i);
+    await expect(desktop.rpc('packs:uninstall', 'com.test.sample')).rejects.toThrow(/admin permission/i);
+  });
+
   it('syncs sessions and messages with a phone client via sync.request over wss://', async () => {
     const { server, tmpDir } = await startTestServer();
     const packDir = createTempPack(tmpDir);
     await server.engine.packs.install(packDir);
     const session = await server.engine.sessions.create({ characterRef: 'com.test.sample/aria' });
 
-    const pair = parseServerPairPayload(server.pair().qr);
+    const pair = parseServerPairPayload(server.pair({ grantAdmin: true }).qr);
     const phone = new TestTlsClient({
       deviceId: 'phone-sync',
       name: 'Pixel Sync',
