@@ -32,6 +32,7 @@ import { ServerPolicyService } from './policy.js';
 import { renderTerminalQr } from './qr.js';
 import {
   ServerCalendarStore,
+  ServerFilesStore,
   ServerPresenceProvider,
   ServerTodoStore,
   buildServerHostHandlers,
@@ -161,6 +162,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
 
   const coreDataDir = path.join(opts.dataDir, 'data');
   const packsDir = path.join(opts.dataDir, 'packs');
+  const charactersDir = path.join(opts.dataDir, 'characters');
   const gatewayDir = path.join(opts.dataDir, 'gateway');
   const todoDir = path.join(opts.dataDir, 'todo');
   const calendarsDir = path.join(opts.dataDir, 'calendars');
@@ -194,6 +196,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
 
   const presence = new ServerPresenceProvider(() => gateway);
 
+  const files = new ServerFilesStore(charactersDir);
   const todo = new ServerTodoStore(todoDir, (event) => engine.hostEvents.emit(event));
   const calendars = new ServerCalendarStore(calendarsDir);
 
@@ -211,6 +214,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     gateway: () => gateway,
     presence,
     secrets,
+    files,
     todo,
     calendars,
     settings: () => engine.settings.get(),
@@ -325,6 +329,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     },
     presence,
     secrets,
+    files,
     todo,
     calendars,
     permissionPrompts,
@@ -368,6 +373,20 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
         const file = resolveAssetPath(root, relPath);
         const buf = await fs.promises.readFile(file);
         return { data: new Uint8Array(buf), mime: mimeFor(relPath) };
+      } catch {
+        return undefined;
+      }
+    }
+    if (blobId.startsWith('home:')) {
+      const rest = blobId.slice('home:'.length);
+      const slash = rest.indexOf('/');
+      if (slash <= 0) return undefined;
+      try {
+        const ref = decodeURIComponent(rest.slice(0, slash));
+        const relPath = rest.slice(slash + 1);
+        const data = await files.readBinary(ref, relPath);
+        if (!data) return undefined;
+        return { data, mime: mimeFor(relPath) };
       } catch {
         return undefined;
       }

@@ -30,7 +30,7 @@ import {
 } from '@rp/shared';
 import type { ClientGateway } from './gateway.js';
 import type { ServerPolicyService } from './policy.js';
-import type { ServerCalendarStore, ServerPresenceProvider, ServerTodoStore } from './remote-handlers.js';
+import type { ServerCalendarStore, ServerFilesStore, ServerPresenceProvider, ServerTodoStore } from './remote-handlers.js';
 import type { ServerSecretStore } from './secrets.js';
 import type { PairedClient } from './store.js';
 import type { TailnetAdminClient } from './tailnet-api.js';
@@ -45,6 +45,7 @@ export interface ServerRpcDeps {
   gateway: () => ClientGateway;
   presence: ServerPresenceProvider;
   secrets: ServerSecretStore;
+  files: ServerFilesStore;
   todo: ServerTodoStore;
   calendars: ServerCalendarStore;
   permissionPrompts: PendingPermissionStore;
@@ -64,7 +65,7 @@ function requireString(v: unknown, what: string): string {
 }
 
 export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, args: unknown[], client: PairedClient) => Promise<unknown> {
-  const { engine, policy, presence, secrets, todo, calendars, permissionPrompts, logger } = deps;
+  const { engine, policy, presence, secrets, files, todo, calendars, permissionPrompts, logger } = deps;
 
   const routes: Record<string, (args: unknown[], client: PairedClient) => Promise<unknown>> = {
     // ---- packs -------------------------------------------------------------
@@ -85,7 +86,14 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
         }
       }
     },
-    'packs:uninstall': async (args) => engine.packs.uninstall(requireString(args[0], 'packId')),
+    'packs:uninstall': async (args) => {
+      const packId = requireString(args[0], 'packId');
+      await engine.packs.uninstall(packId);
+      await secrets.clearPack(packId);
+      await files.clearPack(packId);
+      await todo.clearPack(packId);
+      await calendars.clearPack(packId);
+    },
     'packs:exportPack': async (args) => engine.packs.exportPack(requireString(args[0], 'packId'), requireString(args[1], 'destinationFile')),
 
     // ---- capabilities ------------------------------------------------------
@@ -113,8 +121,18 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
       }
       await engine.resetCharacter(ref);
       await secrets.clearOwner(ref);
+      await files.clearOwner(ref);
       await todo.clearOwner(ref);
       await calendars.clearOwner(ref);
+    },
+
+    // ---- character home files (server-owned) -------------------------------
+    'files:saveHome': async (args) => {
+      const ref = requireString(args[0], 'characterRef');
+      const relPath = requireString(args[1], 'path');
+      const base64 = requireString(args[2], 'base64');
+      const data = new Uint8Array(Buffer.from(base64, 'base64'));
+      return files.writeBinary(ref, relPath, data);
     },
 
     // ---- events ------------------------------------------------------------

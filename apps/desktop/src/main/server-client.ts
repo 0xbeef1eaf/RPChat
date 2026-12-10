@@ -421,6 +421,21 @@ export class DesktopServerClient {
     return target;
   }
 
+  /** Fetch a character's server-owned home file (`home:<ref>/<relPath>`) into a local cache root. */
+  async ensureCachedHomeAsset(characterRef: string, relPath: string, targetRoot: string): Promise<string | undefined> {
+    const cleanRel = relPath.replace(/^\/+/, '');
+    const root = path.resolve(targetRoot);
+    const target = path.resolve(root, cleanRel);
+    if (!target.startsWith(root + path.sep) && target !== root) return undefined;
+    const blob = await this.fetchBlob(`home:${encodeURIComponent(characterRef)}/${cleanRel}`).catch(() => undefined);
+    if (!blob) return undefined;
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const tmp = `${target}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, blob.data);
+    fs.renameSync(tmp, target);
+    return target;
+  }
+
   async uploadFile(filePath: string, purpose: UploadPurpose, mime = 'application/octet-stream'): Promise<string> {
     if (!this.isConnected()) throw new RpError('CAPABILITY_FAILED', 'Not connected to rpchat server');
     const data = await fs.promises.readFile(filePath);

@@ -389,6 +389,28 @@ describe('@rp/server TLS (wss://) + Bearer Token architecture', () => {
     const mem = await desktop.rpc<{ id: string; text: string }>('memories:add', 'com.test.sample/aria', 'User likes TLS', { importance: 4 });
     const list = await desktop.rpc<Array<{ id: string }>>('memories:list', 'com.test.sample/aria');
     expect(list.some((m) => m.id === mem.id)).toBe(true);
+
+    // Character home files (`sdk.files`) live authoritatively on the server under <dataDir>/characters/
+    const writeRun = await desktop.rpc<{ result: { ok: boolean; returnValue?: unknown } }>('sandbox:run', {
+      packId: 'com.test.sample',
+      characterId: 'aria',
+      sessionId: session.id,
+      code: `
+        await sdk.files.write('notes/hello.txt', 'stored on server');
+        const text = await sdk.files.read('notes/hello.txt');
+        const entries = await sdk.files.list('notes');
+        return { text, count: entries.length };
+      `,
+    });
+    expect(writeRun.result.ok).toBe(true);
+    expect(writeRun.result.returnValue).toEqual({ text: 'stored on server', count: 1 });
+
+    // Server serves character home files via `home:<encodedRef>/<relPath>` blobs
+    const blobId = `home:${encodeURIComponent('com.test.sample/aria')}/notes/hello.txt`;
+    const chunkP = desktop.waitFor((f) => f.t === 'blob.chunk' && f.id === blobId);
+    desktop.send({ t: 'blob.request', id: blobId, offset: 0 });
+    const chunk = await chunkP;
+    expect(Buffer.from(String(chunk.data), 'base64').toString('utf8')).toBe('stored on server');
   });
 
   it('syncs sessions and messages with a phone client via sync.request over wss://', async () => {

@@ -30,6 +30,8 @@ export type { CompletedUpload } from './uploads.js';
 export {
   DESKTOP_PROXY_MODULES,
   PHONE_PROXY_MODULES,
+  ServerFilesHandler,
+  ServerFilesStore,
   ServerPresenceProvider,
   ServerTodoStore,
   ServerCalendarStore,
