@@ -86,7 +86,11 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           # Same key as the CI workflow: this job runs on main, so what it saves
-          # is what pull requests restore.
+          # is what pull requests restore. The cache is only saved when its key is new
+          # (the key hashes the toolchain and the Cargo lockfiles, not what is built), so
+          # bump the prefix whenever what this job compiles changes, or PRs keep restoring
+          # the old contents.
+          prefix-key: v1-rust
           shared-key: native-linux
           workspaces: |
             native/media-gpui
@@ -121,6 +125,19 @@ jobs:
           RP_REQUIRE_NATIVE: '1'
       - run: pnpm typecheck
       - run: pnpm test
+      # Compile (without running) what the CI `native` job builds: the test binaries and clippy's
+      # check artifacts, in the debug profile the release build above does not touch. Nothing
+      # here gates the release; it is so the shared cache saved from main holds those
+      # dependencies and pull requests only rebuild the workspace crates (about five minutes of
+      # compiling per pull request otherwise).
+      - name: Warm the Rust test and clippy cache
+        env:
+          RP_REQUIRE_BPF: '1'
+        run: |
+          for m in native/overlay-wlr native/media-gpui native/rpchatd; do
+            cargo test --manifest-path "$m/Cargo.toml" --no-run
+            cargo clippy --manifest-path "$m/Cargo.toml" --all-targets
+          done
       - name: Package
         run: pnpm --filter @rp/desktop exec electron-builder --publish never
       - name: Package headless server bundle

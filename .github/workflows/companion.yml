@@ -74,17 +74,24 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Cache the Flutter SDK, pub and Gradle
+      # Two caches: the SDK only changes with FLUTTER_VERSION, so it is saved once per version
+      # instead of being re-uploaded (with pub and Gradle, the entry was ~3.4 GB) every time the
+      # lockfile or a Gradle script changes, which also pushed other caches out of the repo quota.
+      - name: Cache the Flutter SDK
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/flutter
+          key: ${{ runner.os }}-flutter-sdk-${{ env.FLUTTER_VERSION }}
+      - name: Cache pub and Gradle
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ${{ runner.temp }}/flutter
             ~/.pub-cache
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-companion-${{ env.FLUTTER_VERSION }}-${{ hashFiles('apps/companion/pubspec.lock', 'apps/companion/android/**/*.kts') }}
+          key: ${{ runner.os }}-companion-deps-${{ env.FLUTTER_VERSION }}-${{ hashFiles('apps/companion/pubspec.lock', 'apps/companion/android/**/*.kts') }}
           restore-keys: |
-            ${{ runner.os }}-companion-${{ env.FLUTTER_VERSION }}-
+            ${{ runner.os }}-companion-deps-${{ env.FLUTTER_VERSION }}-
       - name: Cache Go modules and gomobile for embedded Tailnet AAR
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -185,10 +192,14 @@ jobs:
             echo "keyAlias=$KEY_ALIAS"
           } > android/key.properties
           echo "signed=true" >> "$GITHUB_OUTPUT"
-      # One APK for phones (arm64 and 32-bit arm); x86 is only for emulators.
+      # One APK for phones (arm64 and 32-bit arm); x86 is only for emulators. Pull requests build
+      # arm64 only: their APK is debug-signed and only for trying the change on a phone, and each
+      # extra ABI is another AOT compile and native build. Releases always carry both.
       - name: Build the release APK
+        env:
+          TARGETS: ${{ github.event_name == 'pull_request' && 'android-arm64' || 'android-arm,android-arm64' }}
         run: >-
-          flutter build apk --release --target-platform android-arm,android-arm64
+          flutter build apk --release --target-platform "$TARGETS"
           --build-name=${{ steps.v.outputs.version }} --build-number=${{ steps.v.outputs.number }}
       - name: Remove the key
         if: always()
