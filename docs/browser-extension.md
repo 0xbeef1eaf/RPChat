@@ -234,6 +234,9 @@ truncated }`; the body is text, capped at `maxBytes` (default 256 KiB, max 1 MiB
   `normaliseFetchPattern` (`@rp/shared`): `*` alone covers every website (any scheme http/https and
   port, never this computer); otherwise no paths, no `*.com`, nothing on this
   computer. A pack never asks for a pattern; its question is always about the one site it reads.
+- **Policy.** A policy that sets `settings.browser.fetchOrigins` replaces the list outright: a pack
+  reads only the sites on it, a site not on it fails with `PERMISSION_DENIED` without a question,
+  and Settings → Browser shows the list as managed, with no Add or Remove.
 - When the site redirects to another site (a sign-in page, usually), the body is withheld:
   `body` is empty and `redirectedTo` names the other site.
 - An extension older than 0.4.0 has no `net.fetch`; the call fails with a message saying so.
@@ -416,6 +419,10 @@ refuses it for the rest of this app run without asking again; Settings → Brows
 refused ids and lets you allow them, or add any id by hand. *Remove* forgets an id and drops
 its live connection. One connection per id is kept — a newer one replaces the old — and
 requests go to the most recently connected extension.
+
+A policy that sets `settings.browser.trustedExtensionIds` makes that list exact: an id not on it is
+turned away without a question, and Settings → Browser shows the list as managed, with no Allow or
+Remove.
 
 ### Starting the browser
 

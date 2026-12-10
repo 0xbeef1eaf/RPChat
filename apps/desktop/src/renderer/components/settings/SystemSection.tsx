@@ -607,6 +607,8 @@ const RESTRICTION_LABELS: Record<keyof AppRestrictions, string> = {
   allowCloseMedia: 'media cannot be closed by hand',
   allowSandbox: 'sandbox disabled',
   allowActionLog: 'action log disabled',
+  allowServerUnpair: 'this desktop cannot unpair from its server',
+  allowServerDisconnect: 'this desktop cannot disconnect from its server',
   requireCharacterSession: 'a conversation stays open',
 };
 

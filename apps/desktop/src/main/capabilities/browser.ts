@@ -63,6 +63,8 @@ export interface BrowserHandlerDeps {
   fetchOrigins?: {
     approved(packId: string, origin: string): Promise<boolean>;
     approve(packId: string, origin: string): Promise<void>;
+    /** The system policy pins the list (`browser.fetchOrigins`): an origin not on it is refused without asking. */
+    pinned?(): Promise<boolean>;
   };
   /** Ask the user a yes/no question for the acting character (the `sdk.ui.confirm` prompt). */
   confirm?: (question: string, context: ActionContext) => Promise<boolean>;
@@ -484,6 +486,9 @@ export class BrowserHandler implements CapabilityHandler {
     const store = this.deps.fetchOrigins;
     if (!store || !this.deps.confirm) throw new RpError('CAPABILITY_FAILED', FETCH_AS_UNAVAILABLE_MESSAGE);
     if (await store.approved(context.packId, origin)) return;
+    if (await store.pinned?.()) {
+      throw new RpError('PERMISSION_DENIED', `The system policy does not allow reading ${origin} with the user's browser sign-in, and the user cannot change that.`, { origin });
+    }
     const key = `${context.packId}\n${origin}`;
     const denied = () => new RpError('PERMISSION_DENIED', `The user did not allow reading ${origin} with their browser sign-in. They can be asked again after rpchat restarts, or allow it when you ask next time.`, { origin });
     if (this.fetchDenied.has(key)) throw denied();

@@ -212,7 +212,9 @@ export function policyTemplate(settings: AppSettings, userName?: string): string
         forceRestart: settings.updates.forceRestart,
         restartCountdownSeconds: settings.updates.restartCountdownSeconds,
       },
-      browser: { allowBlocking: settings.browser.allowBlocking, allowEval: settings.browser.allowEval, allowHistory: settings.browser.allowHistory },
+      // The allowed extensions and sites stay out: pinning today's lists by default would turn a
+      // reinstalled extension (a new id) or a pack's next site into a refusal nobody asked for.
+      browser: { allowBlocking: settings.browser.allowBlocking, allowEval: settings.browser.allowEval, allowHistory: settings.browser.allowHistory, autoLaunch: settings.browser.autoLaunch },
       media: { maxConcurrent: { ...settings.media.maxConcurrent }, maxQueued: { ...settings.media.maxQueued } },
       runLimits: { ...settings.runLimits },
       debug: { showModelTraffic: settings.debug.showModelTraffic },

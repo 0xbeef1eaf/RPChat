@@ -37,6 +37,8 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
   const evalManaged = useManaged('browser.allowEval');
   const historyManaged = useManaged('browser.allowHistory');
   const autoLaunchManaged = useManaged('browser.autoLaunch');
+  const extensionsManaged = useManaged('browser.trustedExtensionIds');
+  const sitesManaged = useManaged('browser.fetchOrigins');
 
   const loadBlocks = useCallback(async () => {
     try {
@@ -319,10 +321,12 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
         <div className="card">
           <div className="row" style={{ marginBottom: 6 }}>
             <h3 className="grow">Allowed extensions</h3>
+            <ManagedBadge show={extensionsManaged} />
             <span className="badge">{status.trusted.length}</span>
           </div>
+          {extensionsManaged ? <p className="muted small">The system policy sets this list. Any other extension is turned away without asking.</p> : null}
           {status.trusted.length === 0 ? (
-            <p className="muted small">None yet. The first time an extension connects, rpchat asks you whether to allow it.</p>
+            <p className="muted small">{extensionsManaged ? 'The policy allows no extension.' : 'None yet. The first time an extension connects, rpchat asks you whether to allow it.'}</p>
           ) : (
             <ul className="plain-list" style={{ margin: 0, padding: 0, listStyle: 'none' }}>
               {status.trusted.map((id) => (
@@ -331,9 +335,11 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
                     {id}
                   </code>
                   {status.extensionId === id ? <span className="badge badge-success">connected</span> : null}
-                  <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={() => untrust(id)}>
-                    Remove
-                  </button>
+                  {extensionsManaged ? null : (
+                    <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={() => untrust(id)}>
+                      Remove
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>
@@ -343,22 +349,24 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
               Refused this session: {status.denied.map((id) => <code key={id}>{id}</code>)}. Allow one below to let it connect.
             </div>
           ) : null}
-          <div className="row" style={{ gap: 6, marginTop: 8 }}>
-            <input
-              type="text"
-              className="mono grow"
-              placeholder="extension id (32 letters a–p)"
-              value={trustText}
-              spellCheck={false}
-              disabled={busy}
-              onChange={(e) => setTrustText(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && trust(trustText)}
-              aria-label="Extension id to allow"
-            />
-            <button type="button" className="btn btn-sm" disabled={busy || trustText.trim().length !== 32} onClick={() => trust(trustText)}>
-              Allow
-            </button>
-          </div>
+          {extensionsManaged ? null : (
+            <div className="row" style={{ gap: 6, marginTop: 8 }}>
+              <input
+                type="text"
+                className="mono grow"
+                placeholder="extension id (32 letters a–p)"
+                value={trustText}
+                spellCheck={false}
+                disabled={busy}
+                onChange={(e) => setTrustText(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && trust(trustText)}
+                aria-label="Extension id to allow"
+              />
+              <button type="button" className="btn btn-sm" disabled={busy || trustText.trim().length !== 32} onClick={() => trust(trustText)}>
+                Allow
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -408,6 +416,7 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
         <div className="card">
           <div className="row" style={{ marginBottom: 6 }}>
             <h3 className="grow">Sites read with your sign-in</h3>
+            <ManagedBadge show={sitesManaged} />
             <span className="badge">{fetchOrigins.length}</span>
           </div>
           <p className="muted small" style={{ margin: '0 0 8px' }}>
@@ -416,30 +425,33 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
             example.com too for the site itself), and <code>*</code> on its own covers every website, though never this computer. Remove a site
             and the pack has to ask again.
           </p>
-          <div className="row" style={{ gap: 6, marginBottom: 8 }}>
-            <input
-              className="grow"
-              type="text"
-              placeholder="example.com, *.example.com or *"
-              value={siteText}
-              onChange={(e) => setSiteText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void addSite();
-              }}
-              aria-label="Site or pattern"
-            />
-            <select value={sitePack} onChange={(e) => setSitePack(e.target.value)} aria-label="For which pack">
-              <option value={ANY_PACK}>Every pack</option>
-              {packs.map((p) => (
-                <option key={p.manifest.id} value={p.manifest.id}>
-                  {p.manifest.name}
-                </option>
-              ))}
-            </select>
-            <button type="button" className="btn btn-sm" disabled={busy || siteText.trim().length === 0} onClick={() => void addSite()}>
-              Add
-            </button>
-          </div>
+          {sitesManaged ? <p className="muted small">The system policy sets this list. A pack asking for any other site is refused without a question.</p> : null}
+          {sitesManaged ? null : (
+            <div className="row" style={{ gap: 6, marginBottom: 8 }}>
+              <input
+                className="grow"
+                type="text"
+                placeholder="example.com, *.example.com or *"
+                value={siteText}
+                onChange={(e) => setSiteText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void addSite();
+                }}
+                aria-label="Site or pattern"
+              />
+              <select value={sitePack} onChange={(e) => setSitePack(e.target.value)} aria-label="For which pack">
+                <option value={ANY_PACK}>Every pack</option>
+                {packs.map((p) => (
+                  <option key={p.manifest.id} value={p.manifest.id}>
+                    {p.manifest.name}
+                  </option>
+                ))}
+              </select>
+              <button type="button" className="btn btn-sm" disabled={busy || siteText.trim().length === 0} onClick={() => void addSite()}>
+                Add
+              </button>
+            </div>
+          )}
           {fetchOrigins.length === 0 ? (
             <p className="muted small">No site allowed yet.</p>
           ) : (
@@ -453,14 +465,16 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
                       {f.approvedAt ? ` · since ${new Date(f.approvedAt).toLocaleDateString()}` : ''}
                     </span>
                   </span>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={busy}
-                    onClick={() => void patchBrowser({ fetchOrigins: fetchOrigins.filter((x) => !(x.packId === f.packId && x.origin === f.origin)) })}
-                  >
-                    Remove
-                  </button>
+                  {sitesManaged ? null : (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={busy}
+                      onClick={() => void patchBrowser({ fetchOrigins: fetchOrigins.filter((x) => !(x.packId === f.packId && x.origin === f.origin)) })}
+                    >
+                      Remove
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>

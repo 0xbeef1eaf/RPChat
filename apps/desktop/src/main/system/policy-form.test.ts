@@ -68,6 +68,16 @@ function drafts(): Array<[string, PolicyDraft]> {
   nothing.app.users = [];
   nothing.guard = { ...nothing.guard, shell: [], loginHelpers: [] };
 
+  const browserLists = policyDraftFrom(POLICY_TEMPLATE);
+  browserLists.forced['browser.trustedExtensionIds'] = true;
+  browserLists.values['browser.trustedExtensionIds'] = ['abcdefghijklmnopabcdefghijklmnop'];
+  browserLists.forced['browser.fetchOrigins'] = true;
+  browserLists.values['browser.fetchOrigins'] = [
+    { packId: '*', origin: 'https://example.com' },
+    { packId: 'my-pack', origin: '*' },
+  ];
+  browserLists.app.restrictions = { ...browserLists.app.restrictions, allowServerUnpair: false, allowServerDisconnect: false };
+
   const unlimited = policyDraftFrom(POLICY_TEMPLATE);
   for (const spec of POLICY_SETTINGS) {
     if (!spec.unlimited) continue;
@@ -83,6 +93,7 @@ function drafts(): Array<[string, PolicyDraft]> {
     ['every other key forced', partial],
     ['nothing forced and every optional list empty', nothing],
     ['every cap set to -1', unlimited],
+    ['the browser lists pinned and desktops held to their server', browserLists],
   ];
 }
 
