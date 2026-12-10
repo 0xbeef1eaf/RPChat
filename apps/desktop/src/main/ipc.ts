@@ -136,7 +136,8 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
 
   const handlers: Handlers = {
     server: {
-      status: async () => ({ state: 'connected', paired: true, serverName: 'Local (smoke)', endpoints: [] }),
+      status: async () => ({ state: 'connected', paired: true, serverName: 'Local (smoke)', endpoints: [], isAdmin: true }),
+      setClientAdmin: async () => false,
     },
     app: {
       version: async () => opts.version,
@@ -654,6 +655,15 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
       check: () => services.updates.check(),
       download: () => services.updates.download(),
       install: () => services.updates.install(),
+      serverStatus: async () => {
+        throw new RpError('CAPABILITY_FAILED', 'Server-managed updates require a connected rpchat server');
+      },
+      serverCheck: async () => {
+        throw new RpError('CAPABILITY_FAILED', 'Server-managed updates require a connected rpchat server');
+      },
+      serverApply: async () => {
+        throw new RpError('CAPABILITY_FAILED', 'Server-managed updates require a connected rpchat server');
+      },
     },
     plugins: {
       pluginsDir: async () => services.plugins.pluginsDir,

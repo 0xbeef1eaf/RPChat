@@ -15,7 +15,6 @@
     "build:native": "cargo build --release --manifest-path native/media-gpui/Cargo.toml && cargo build --release --manifest-path native/overlay-wlr/Cargo.toml",
     "build:tsnet": "cd native/rp-tsnet && go build -o ../../apps/server/bin/rp-tsnet .",
     "build:tsnet-android": "native/rp-tsnet-mobile/build-mobile.sh android",
-    "build:tsnet-ios": "native/rp-tsnet-mobile/build-mobile.sh ios",
     "build:daemon": "cargo build --release --manifest-path native/rpchatd/Cargo.toml",
     "typecheck": "pnpm -r run typecheck",
     "test": "pnpm -r run test",

@@ -15,6 +15,7 @@ export function ServerSection() {
   const [tailnetDevices, setTailnetDevices] = useState<TailnetDeviceInfo[]>([]);
 
   const connected = status?.state === 'connected';
+  const isAdmin = status?.isAdmin === true;
 
   const loadServerData = useCallback(async () => {
     if (!connected) {
@@ -71,9 +72,22 @@ export function ServerSection() {
     }
   };
 
+  const handleSetClientAdmin = async (deviceId: string, grant: boolean) => {
+    setBusy(true);
+    try {
+      await api().server.setClientAdmin(deviceId, grant);
+      toast('info', grant ? `Granted server admin to ${deviceId}` : `Revoked server admin from ${deviceId}`);
+      await loadServerData();
+    } catch (err) {
+      reportError(grant ? 'Could not grant admin permission' : 'Could not revoke admin permission', err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   useEffect(() => {
     void loadServerData();
-  }, [loadServerData, status?.policyRevision]);
+  }, [loadServerData, status?.policyRevision, status?.isAdmin]);
 
   const handlePair = async () => {
     if (!pairingInput.trim()) return;
@@ -204,7 +218,19 @@ export function ServerSection() {
           <strong>Status:</strong> {status?.state ?? 'unknown'}
           {status?.serverName ? ` · ${status.serverName}` : ''}
           {status?.activeEndpoint ? ` (${status.activeEndpoint})` : ''}
+          {connected ? (
+            <>
+              {' '}
+              <span className={isAdmin ? 'badge badge-accent' : 'badge'}>{isAdmin ? 'Server Admin' : 'Standard client'}</span>
+            </>
+          ) : null}
         </div>
+        {connected && !isAdmin ? (
+          <div className="small muted" style={{ marginTop: 6 }}>
+            This desktop does not have server admin permission, so changes to packs, server settings, character state, memories, and policy are blocked.
+            To grant admin on the server, run: <code>rpchat-server admin grant {status?.deviceId ?? '<deviceId>'}</code>
+          </div>
+        ) : null}
         {status?.managedBy ? (
           <div className="small muted" style={{ marginTop: 4 }}>
             Policy managed by: <strong>{status.managedBy}</strong> (revision {status.policyRevision ?? 0})
@@ -294,12 +320,36 @@ export function ServerSection() {
                   <div className="item-text">
                     <span className="item-title">
                       {c.name} <span className="badge">{c.clientKind}</span>{' '}
-                      <span className={c.online ? 'badge badge-accent' : 'badge'}>{c.online ? 'online' : 'offline'}</span>
+                      <span className={c.online ? 'badge badge-accent' : 'badge'}>{c.online ? 'online' : 'offline'}</span>{' '}
+                      {c.isAdmin ? <span className="badge badge-success">admin</span> : null}
                     </span>
                     <span className="item-sub">
                       {c.platform} · {c.deviceId} · abilities: {c.abilities.join(', ') || 'none'}
                     </span>
                   </div>
+                  {isAdmin && c.clientKind !== 'phone' ? (
+                    <div className="row" style={{ gap: 6 }}>
+                      {c.isAdmin ? (
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          disabled={busy}
+                          onClick={() => void handleSetClientAdmin(c.deviceId, false)}
+                        >
+                          Revoke admin
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={busy}
+                          onClick={() => void handleSetClientAdmin(c.deviceId, true)}
+                        >
+                          Grant admin
+                        </button>
+                      )}
+                    </div>
+                  ) : null}
                 </div>
               ))}
             </div>
@@ -383,14 +433,14 @@ export function ServerSection() {
               style={{ fontFamily: 'monospace', fontSize: 12 }}
             />
             <div className="row" style={{ gap: 8, marginTop: 8 }}>
-              <button type="button" className="btn btn-primary btn-sm" disabled={busy || !policyText.trim()} onClick={() => void handleSavePolicy()}>
+              <button type="button" className="btn btn-primary btn-sm" disabled={busy || !isAdmin || !policyText.trim()} onClick={() => void handleSavePolicy()}>
                 Apply policy
               </button>
-              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void loadTemplate()}>
+              <button type="button" className="btn btn-sm" disabled={busy || !isAdmin} onClick={() => void loadTemplate()}>
                 Load template
               </button>
               {policyStatus?.present ? (
-                <button type="button" className="btn btn-danger btn-sm" disabled={busy} onClick={() => void handleClearPolicy()}>
+                <button type="button" className="btn btn-danger btn-sm" disabled={busy || !isAdmin} onClick={() => void handleClearPolicy()}>
                   Clear policy
                 </button>
               ) : null}

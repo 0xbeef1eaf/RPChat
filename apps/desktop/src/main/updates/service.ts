@@ -125,6 +125,11 @@ export interface UpdateServiceDeps {
   isWritable?: (target: string) => Promise<boolean>;
   initialDelayMs?: number;
   /**
+   * When true (desktop paired with an `rpchat-server`), the server owns the update schedule and
+   * pushes `updates:apply` directives when updates should be downloaded and applied.
+   */
+  serverManaged?: () => boolean;
+  /**
    * Runs right before `quitAndInstall`: the restart is an authorised quit even when the policy
    * forbids quitting, and the daemon's keepalive registration is dropped so it does not relaunch
    * the old binary while the updater starts the new one. A failure is logged, not fatal.
@@ -312,11 +317,33 @@ export class UpdateService {
     this.timer = undefined;
   }
 
+  /**
+   * Triggered by a server `updates:apply` directive: checks for updates and downloads immediately
+   * when in-place updates are supported (so `RestartCountdown` can apply it per server settings).
+   */
+  async applyFromServer(): Promise<UpdateStatus> {
+    if (this.packaging === 'dev') return this.status();
+    if (await this.disabledByPolicy()) return this.status();
+    if (this.state === 'installing' || this.state === 'downloading') return this.status();
+    if (this.state === 'ready') {
+      this.emit();
+      return this.status();
+    }
+    if (this.state === 'available' && (await this.canInstallInPlace())) {
+      return this.download();
+    }
+    const status = await this.check({ forceDownload: true });
+    if (status.state === 'available' && status.canInstallInPlace) {
+      return this.download();
+    }
+    return status;
+  }
+
   /** Manual check. Throws when updates are unsupported or disabled by policy. */
-  async check(): Promise<UpdateStatus> {
+  async check(options: { forceDownload?: boolean } = {}): Promise<UpdateStatus> {
     await this.assertAllowed();
     if (this.inflightCheck) return this.inflightCheck;
-    this.inflightCheck = this.runCheck().finally(() => {
+    this.inflightCheck = this.runCheck(options).finally(() => {
       this.inflightCheck = undefined;
     });
     return this.inflightCheck;
@@ -431,9 +458,10 @@ export class UpdateService {
     this.feedSet = true;
   }
 
-  private async runCheck(): Promise<UpdateStatus> {
+  private async runCheck(options: { forceDownload?: boolean } = {}): Promise<UpdateStatus> {
     const [settings, canInstall] = await Promise.all([this.deps.settings.get(), this.canInstallInPlace()]);
-    this.deps.updater.autoDownload = Boolean(settings.updates.automatic) && canInstall;
+    const managedByServer = this.deps.serverManaged?.() === true;
+    this.deps.updater.autoDownload = (options.forceDownload === true || (!managedByServer && Boolean(settings.updates.automatic))) && canInstall;
     this.setState('checking', { error: undefined });
     try {
       const result = await this.deps.updater.checkForUpdates();
@@ -477,7 +505,8 @@ export class UpdateService {
       const hours = Number(settings.updates.checkIntervalHours);
       intervalMs = Math.max(MIN_INTERVAL_MS, (Number.isFinite(hours) && hours > 0 ? hours : 6) * 3_600_000);
       const policy = policyState.policy?.settings?.updates;
-      const automatic = policy?.enabled !== false && (policy?.automatic ?? settings.updates.automatic);
+      const managedByServer = this.deps.serverManaged?.() === true;
+      const automatic = !managedByServer && policy?.enabled !== false && (policy?.automatic ?? settings.updates.automatic);
       if (automatic && this.state !== 'downloading' && this.state !== 'ready' && this.state !== 'installing') {
         this.deps.logger.debug('[updates] scheduled check');
         await this.check();

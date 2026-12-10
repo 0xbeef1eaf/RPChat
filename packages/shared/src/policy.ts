@@ -31,8 +31,21 @@ const AUTONOMY_KEYS = ['maxSelfWakesPerHour', 'maxConsecutiveSelfWakes', 'maxTim
 const MEMORY_KEYS = ['enabled', 'semanticRanking', 'consolidateEveryTurns', 'maxEntriesPerCharacter', 'promptBudgetTokens'] as const;
 const SENSES_KEYS = ['includeInPrompt', 'watchDirs', 'calendarSources', 'pollMs', 'idleThresholdMs', 'appIdleThresholdMs'] as const;
 const SENSES_TIMINGS = { pollMs: 1000, idleThresholdMs: 10_000, appIdleThresholdMs: 10_000 } as const;
-const UPDATES_FLAGS = ['automatic', 'forceRestart', 'enabled', 'allowDowngrade'] as const;
-const UPDATES_MANAGED_KEYS = ['automatic', 'checkIntervalHours', 'forceRestart', 'restartCountdownSeconds', 'enabled'] as const;
+const UPDATES_FLAGS = ['automatic', 'forceRestart', 'enabled', 'allowDowngrade', 'updateServer', 'updateClients'] as const;
+const UPDATES_MANAGED_KEYS = [
+  'automatic',
+  'checkIntervalHours',
+  'forceRestart',
+  'restartCountdownSeconds',
+  'applyMode',
+  'windowStart',
+  'windowEnd',
+  'updateServer',
+  'updateClients',
+  'enabled',
+] as const;
+const UPDATES_APPLY_MODES = new Set(['immediate', 'window', 'manual']);
+const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const RUN_LIMITS = { timeoutMs: 100, cpuMs: 50, memoryBytes: 8 * 1024 * 1024, maxHostCalls: 1, maxLogBytes: 1024, maxResultBytes: 1024 } as const;
 const RUN_LIMIT_KEYS = Object.keys(RUN_LIMITS) as Array<keyof typeof RUN_LIMITS>;
 const DEBUG_KEYS = ['showModelTraffic'] as const;
@@ -160,6 +173,17 @@ export function parsePolicy(json: unknown): PolicyFile {
       if (countdown !== undefined) {
         if (isNumber(countdown) && countdown >= RESTART_COUNTDOWN_MIN_SECONDS && countdown <= RESTART_COUNTDOWN_MAX_SECONDS) u.restartCountdownSeconds = Math.round(countdown);
         else problems.push(`settings.updates.restartCountdownSeconds must be a number from ${RESTART_COUNTDOWN_MIN_SECONDS} to ${RESTART_COUNTDOWN_MAX_SECONDS}`);
+      }
+      const applyMode = (s.updates as Record<string, unknown>).applyMode;
+      if (applyMode !== undefined) {
+        if (typeof applyMode === 'string' && UPDATES_APPLY_MODES.has(applyMode)) u.applyMode = applyMode as 'immediate' | 'window' | 'manual';
+        else problems.push('settings.updates.applyMode must be immediate, window or manual');
+      }
+      for (const wk of ['windowStart', 'windowEnd'] as const) {
+        const wv = (s.updates as Record<string, unknown>)[wk];
+        if (wv === undefined) continue;
+        if (typeof wv === 'string' && HHMM_RE.test(wv)) u[wk] = wv;
+        else problems.push(`settings.updates.${wk} must be HH:MM (00:00–23:59)`);
       }
       settings.updates = u;
     }
@@ -622,6 +646,11 @@ export function applyPolicy(settings: AppSettings, policy: PolicyFile | null | u
   if (s.updates?.checkIntervalHours !== undefined) next.updates = { ...next.updates, checkIntervalHours: s.updates.checkIntervalHours };
   if (s.updates?.forceRestart !== undefined) next.updates = { ...next.updates, forceRestart: s.updates.forceRestart };
   if (s.updates?.restartCountdownSeconds !== undefined) next.updates = { ...next.updates, restartCountdownSeconds: s.updates.restartCountdownSeconds };
+  if (s.updates?.applyMode !== undefined) next.updates = { ...next.updates, applyMode: s.updates.applyMode };
+  if (s.updates?.windowStart !== undefined) next.updates = { ...next.updates, windowStart: s.updates.windowStart };
+  if (s.updates?.windowEnd !== undefined) next.updates = { ...next.updates, windowEnd: s.updates.windowEnd };
+  if (s.updates?.updateServer !== undefined) next.updates = { ...next.updates, updateServer: s.updates.updateServer };
+  if (s.updates?.updateClients !== undefined) next.updates = { ...next.updates, updateClients: s.updates.updateClients };
   if (s.updates?.enabled === false) next.updates = { ...next.updates, automatic: false };
   if (s.browser) next.browser = { ...settings.browser, ...definedOnly(s.browser) };
   if (s.media) {

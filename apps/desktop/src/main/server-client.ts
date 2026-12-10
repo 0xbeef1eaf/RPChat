@@ -216,6 +216,7 @@ export class DesktopServerClient {
       ...(this.cachedConfig.revision > 0 ? { policyRevision: this.cachedConfig.revision } : {}),
       ...(this.cachedConfig.managedBy ? { managedBy: this.cachedConfig.managedBy } : {}),
       ...(this.connConfig?.tlsFingerprint ? { tlsFingerprint: this.connConfig.tlsFingerprint } : {}),
+      isAdmin: this.cachedConfig.isAdmin === true,
     };
   }
 
@@ -421,6 +422,21 @@ export class DesktopServerClient {
     return target;
   }
 
+  /** Fetch a character's server-owned home file (`home:<ref>/<relPath>`) into a local cache root. */
+  async ensureCachedHomeAsset(characterRef: string, relPath: string, targetRoot: string): Promise<string | undefined> {
+    const cleanRel = relPath.replace(/^\/+/, '');
+    const root = path.resolve(targetRoot);
+    const target = path.resolve(root, cleanRel);
+    if (!target.startsWith(root + path.sep) && target !== root) return undefined;
+    const blob = await this.fetchBlob(`home:${encodeURIComponent(characterRef)}/${cleanRel}`).catch(() => undefined);
+    if (!blob) return undefined;
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const tmp = `${target}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, blob.data);
+    fs.renameSync(tmp, target);
+    return target;
+  }
+
   async uploadFile(filePath: string, purpose: UploadPurpose, mime = 'application/octet-stream'): Promise<string> {
     if (!this.isConnected()) throw new RpError('CAPABILITY_FAILED', 'Not connected to rpchat server');
     const data = await fs.promises.readFile(filePath);
@@ -478,6 +494,7 @@ export class DesktopServerClient {
     tailnetAuthKey?: string,
   ): Promise<string | undefined> {
     let lastErr: Error | undefined;
+    const errors: string[] = [];
     // App-local userspace Tailnet (`rp-tsnet dial`) is the default transport for tailnet endpoints
     // whenever `rp-tsnet` is available (disable with RP_TAILNET=0).
     const allowEmbeddedTailnet = process.env.RP_TAILNET !== '0' && process.env.RP_TAILNET !== 'false';
@@ -517,8 +534,11 @@ export class DesktopServerClient {
         } catch (err) {
           await this.closeTailnetTunnel();
           lastErr = err instanceof Error ? err : new Error(String(err));
+          errors.push(`${endpoint} (tailnet): ${lastErr.message}`);
           this.logger.warn(`[server-client] userspace tailnet connect to ${endpoint} failed: ${lastErr.message}`);
         }
+      } else if (isTailnet && allowEmbeddedTailnet) {
+        errors.push(`${endpoint}: embedded rp-tsnet binary not found in this build`);
       }
 
       // 2. Direct TLS dial (non-tailnet endpoints, local loopback, or fallback when rp-tsnet is absent).
@@ -526,8 +546,12 @@ export class DesktopServerClient {
         return await this.connectEndpoint(endpoint, config, pairCode);
       } catch (err) {
         lastErr = err instanceof Error ? err : new Error(String(err));
+        errors.push(`${endpoint}: ${lastErr.message}`);
         this.logger.warn(`[server-client] direct connect to ${endpoint} failed: ${lastErr.message}`);
       }
+    }
+    if (errors.length > 0) {
+      throw new Error(errors.join('; '));
     }
     throw lastErr ?? new Error('No server endpoints available');
   }
@@ -745,6 +769,7 @@ export class DesktopServerClient {
       ...(frame.companionPolicy && typeof frame.companionPolicy === 'object'
         ? { companionPolicy: frame.companionPolicy as CompanionPolicy }
         : {}),
+      isAdmin: frame.isAdmin === true,
     };
     this.cachedConfig = push;
     try {

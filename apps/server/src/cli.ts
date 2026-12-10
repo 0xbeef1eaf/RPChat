@@ -12,15 +12,16 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { CompanionPairing, ConnectedClientInfo, TailnetAdminStatus, TailnetDeviceInfo } from '@rp/shared';
+import type { CompanionPairing, ConnectedClientInfo, ServerUpdateStatus, TailnetAdminStatus, TailnetDeviceInfo } from '@rp/shared';
 import { sendControlRequest } from './control.js';
 import { renderTerminalQr } from './qr.js';
 import { createServer } from './server.js';
 import { runSetupWizard } from './setup-wizard.js';
 import { findTsnetBinary, formatTailscaleSetupGuide, type TailnetStatus } from './tailnet.js';
+import { UPDATE_RESTART_EXIT_CODE } from './updates.js';
 
 interface ParsedArgs {
-  subcommand: 'run' | 'init' | 'pair' | 'status' | 'revoke' | 'systemd' | 'tailscale' | 'help';
+  subcommand: 'run' | 'init' | 'pair' | 'status' | 'revoke' | 'admin' | 'systemd' | 'tailscale' | 'update' | 'help';
   positional: string[];
   host: string;
   port: number;
@@ -36,16 +37,28 @@ interface ParsedArgs {
   tailnetControlUrl?: string;
   tailnetAuthKey?: string;
   printPair: boolean;
+  grantAdmin: boolean;
   jsonOnly: boolean;
   noQr: boolean;
   systemdUser: boolean;
+  serverOnly: boolean;
+  clientsOnly: boolean;
 }
 
 function parseArgs(argv: string[]): ParsedArgs {
   let subcommand: ParsedArgs['subcommand'] = 'run';
   let idx = 0;
   const first = argv[0];
-  if (first === 'run' || first === 'pair' || first === 'status' || first === 'revoke' || first === 'systemd' || first === 'tailscale') {
+  if (
+    first === 'run' ||
+    first === 'pair' ||
+    first === 'status' ||
+    first === 'revoke' ||
+    first === 'admin' ||
+    first === 'systemd' ||
+    first === 'tailscale' ||
+    first === 'update'
+  ) {
     subcommand = first;
     idx = 1;
   } else if (first === 'init' || first === 'setup') {
@@ -71,9 +84,12 @@ function parseArgs(argv: string[]): ParsedArgs {
   let tailnetControlUrl = process.env.TS_CONTROL_URL;
   let tailnetAuthKey = process.env.TS_AUTHKEY;
   let printPair = process.env.RP_SERVER_PAIR === '1';
+  let grantAdmin = false;
   let jsonOnly = false;
   let noQr = false;
   let systemdUser = false;
+  let serverOnly = false;
+  let clientsOnly = false;
   const positional: string[] = [];
 
   for (let i = idx; i < argv.length; i++) {
@@ -99,10 +115,13 @@ function parseArgs(argv: string[]): ParsedArgs {
       tailnet = true;
       tailnetAuthKey = argv[++i]!;
     } else if (a === '--pair') printPair = true;
+    else if (a === '--admin') grantAdmin = true;
     else if (a === '--json') jsonOnly = true;
     else if (a === '--no-qr') noQr = true;
     else if (a === '--user') systemdUser = true;
     else if (a === '--system') systemdUser = false;
+    else if (a === '--server-only') serverOnly = true;
+    else if (a === '--clients-only') clientsOnly = true;
     else if (a === '--help' || a === '-h') subcommand = 'help';
     else positional.push(a);
   }
@@ -124,9 +143,12 @@ function parseArgs(argv: string[]): ParsedArgs {
     ...(tailnetControlUrl ? { tailnetControlUrl } : {}),
     ...(tailnetAuthKey ? { tailnetAuthKey } : {}),
     printPair,
+    grantAdmin,
     jsonOnly,
     noQr,
     systemdUser,
+    serverOnly,
+    clientsOnly,
   };
 }
 
@@ -183,7 +205,7 @@ Wants=network-online.target
 Type=simple
 EnvironmentFile=-%h/.config/rpchat-server/env
 ExecStart=${execArgs}
-Restart=on-failure
+Restart=always
 RestartSec=3
 NoNewPrivileges=true
 
@@ -205,7 +227,7 @@ StateDirectory=rpchat-server
 StateDirectoryMode=0700
 EnvironmentFile=-/etc/rpchat-server/env
 ExecStart=${execArgs}
-Restart=on-failure
+Restart=always
 RestartSec=3
 NoNewPrivileges=true
 PrivateTmp=true
@@ -224,12 +246,17 @@ function printHelp(): void {
 Usage:
   rpchat-server init [--env <file>]    Interactive first-time Tailscale & server setup walkthrough
   rpchat-server [run] [options]        Start the server (app-local Tailnet enabled by default)
-  rpchat-server pair [--data <dir>]    Show a scannable pairing QR code from the running server
-  rpchat-server status [--data <dir>]  Show server, tailnet, and connected client status
+  rpchat-server pair [--admin] [--data <dir>]  Show a scannable pairing QR code (--admin grants desktop admin)
+  rpchat-server status [--data <dir>]          Show server, tailnet, and connected client status
+  rpchat-server admin list                     List paired clients and their admin status
+  rpchat-server admin grant <deviceId>         Grant server admin permissions to a paired client
+  rpchat-server admin revoke <deviceId>        Revoke server admin permissions from a paired client
   rpchat-server tailscale              Show step-by-step Tailscale network & API setup instructions
+  rpchat-server tailscale provision    Auto-configure MagicDNS, tagOwners, and ACLs via Tailscale API
   rpchat-server tailscale devices      List devices in the server-owned tailnet (via Tailnet API)
   rpchat-server tailscale approve <id> Approve a pending tailnet node (by device ID or hostname)
   rpchat-server tailscale delete <id>  Remove a node from the tailnet (by device ID or hostname)
+  rpchat-server update [status|check|apply]  Check or apply updates across server and connected clients
   rpchat-server revoke <id>            Revoke a paired client on the running server
   rpchat-server systemd [--user]       Print a systemd service unit file
 
@@ -274,6 +301,22 @@ async function main(): Promise<void> {
     const action = args.positional[0];
     if (!action || action === 'setup' || action === 'help') {
       console.log(formatTailscaleSetupGuide({ dataDir: args.dataDir }));
+      return;
+    }
+    if (action === 'provision') {
+      const res = await sendControlRequest<{
+        magicDns: string;
+        acl: string;
+        tagsConfigured: string[];
+        notes: string[];
+      }>(args.dataDir, { cmd: 'tailnet:provision', args: { port: args.port } });
+      if (args.jsonOnly) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      console.log(`MagicDNS: ${res.magicDns}`);
+      console.log(`ACL/tags: ${res.acl} (${res.tagsConfigured.join(', ')})`);
+      for (const note of res.notes) console.log(`  - ${note}`);
       return;
     }
     if (action === 'devices' || action === 'list') {
@@ -328,9 +371,56 @@ async function main(): Promise<void> {
   }
 
   if (args.subcommand === 'pair') {
-    const pairing = await sendControlRequest<CompanionPairing>(args.dataDir, { cmd: 'pair' });
+    const pairing = await sendControlRequest<CompanionPairing>(args.dataDir, {
+      cmd: 'pair',
+      ...(args.grantAdmin ? { args: { grantAdmin: true } } : {}),
+    });
+    if (args.grantAdmin && !args.jsonOnly) {
+      console.log('NOTE: This single-use pairing code grants SERVER ADMIN permissions to a paired desktop client.\n');
+    }
     printPairingOutput(pairing, { jsonOnly: args.jsonOnly, noQr: args.noQr });
     return;
+  }
+
+  if (args.subcommand === 'admin') {
+    const action = (args.positional[0] ?? 'list').toLowerCase();
+    if (action === 'list') {
+      const clients = await sendControlRequest<ConnectedClientInfo[]>(args.dataDir, { cmd: 'clients' });
+      if (args.jsonOnly) {
+        console.log(JSON.stringify(clients, null, 2));
+        return;
+      }
+      if (clients.length === 0) {
+        console.log('No paired clients.');
+        return;
+      }
+      for (const c of clients) {
+        console.log(
+          `  - ${c.name} [${c.clientKind}/${c.platform}] (${c.deviceId}) ${c.isAdmin ? '[ADMIN]' : '[standard]'} ${c.online ? 'ONLINE' : 'offline'}`,
+        );
+      }
+      return;
+    }
+    if (action === 'grant' || action === 'revoke') {
+      const deviceId = args.positional[1];
+      if (!deviceId) {
+        console.error(`Usage: rpchat-server admin ${action} <deviceId> [--data <dir>]`);
+        process.exit(2);
+      }
+      const isAdmin = action === 'grant';
+      const res = await sendControlRequest<{ updated: boolean }>(args.dataDir, {
+        cmd: 'admin:set',
+        args: { deviceId, isAdmin },
+      });
+      if (!res.updated) {
+        console.error(`Client "${deviceId}" not found.`);
+        process.exit(1);
+      }
+      console.log(isAdmin ? `Granted server admin permissions to "${deviceId}".` : `Revoked server admin permissions from "${deviceId}".`);
+      return;
+    }
+    console.error('Usage: rpchat-server admin [list | grant <deviceId> | revoke <deviceId>] [--data <dir>]');
+    process.exit(2);
   }
 
   if (args.subcommand === 'status') {
@@ -368,9 +458,60 @@ async function main(): Promise<void> {
     }
     console.log(`Clients (${st.clients.length}):`);
     for (const c of st.clients) {
-      console.log(`  - ${c.name} [${c.clientKind}/${c.platform}] (${c.deviceId}) ${c.online ? 'ONLINE' : 'offline'}`);
+      console.log(`  - ${c.name} [${c.clientKind}/${c.platform}] (${c.deviceId}) ${c.isAdmin ? '[ADMIN] ' : ''}${c.online ? 'ONLINE' : 'offline'}`);
     }
     return;
+  }
+
+  if (args.subcommand === 'update') {
+    const action = (args.positional[0] ?? 'status').toLowerCase();
+    const printUpdateStatus = (st: ServerUpdateStatus): void => {
+      if (args.jsonOnly) {
+        console.log(JSON.stringify(st, null, 2));
+        return;
+      }
+      console.log(`Server version:  ${st.currentVersion}`);
+      console.log(`Update state:    ${st.state}${st.latestVersion ? ` (latest: ${st.latestVersion})` : ''}`);
+      console.log(`Apply schedule:  ${st.applyMode}${st.applyMode === 'window' ? ` (${st.windowStart}–${st.windowEnd})` : ''}`);
+      console.log(`Targets:         server=${st.updateServer ? (st.canSelfUpdate ? 'on' : 'unsupported') : 'off'}, clients=${st.updateClients ? 'on' : 'off'}`);
+      if (st.approvedVersion) console.log(`Approved:        v${st.approvedVersion}${st.lastAppliedAt ? ` (${st.lastAppliedAt})` : ''}`);
+      if (st.serverAsset) console.log(`Server bundle:   ${st.serverAsset.name}`);
+      if (st.apkAsset) console.log(`Android APK:     ${st.apkAsset.name}`);
+      if (st.reason) console.log(`Note:            ${st.reason}`);
+      if (st.error) console.log(`Error:           ${st.error}`);
+      if (st.clients && st.clients.length > 0) {
+        console.log(`Clients (${st.clients.length}):`);
+        for (const c of st.clients) {
+          console.log(`  - ${c.name} [${c.clientKind}/${c.platform}] v${c.appVersion ?? '?'} ${c.online ? 'ONLINE' : 'offline'}`);
+        }
+      }
+    };
+
+    if (action === 'status') {
+      const st = await sendControlRequest<ServerUpdateStatus>(args.dataDir, { cmd: 'update:status' }, 15_000);
+      printUpdateStatus(st);
+      return;
+    }
+    if (action === 'check') {
+      const st = await sendControlRequest<ServerUpdateStatus>(args.dataDir, { cmd: 'update:check' }, 30_000);
+      printUpdateStatus(st);
+      return;
+    }
+    if (action === 'apply') {
+      const applyArgs: Record<string, unknown> = {};
+      if (args.serverOnly) {
+        applyArgs.server = true;
+        applyArgs.clients = false;
+      } else if (args.clientsOnly) {
+        applyArgs.server = false;
+        applyArgs.clients = true;
+      }
+      const st = await sendControlRequest<ServerUpdateStatus>(args.dataDir, { cmd: 'update:apply', args: applyArgs }, 180_000);
+      printUpdateStatus(st);
+      return;
+    }
+    console.error('Usage: rpchat-server update [status|check|apply] [--server-only|--clients-only] [--data <dir>]');
+    process.exit(2);
   }
 
   if (args.subcommand === 'revoke') {
@@ -405,6 +546,7 @@ async function main(): Promise<void> {
     }
   }
 
+  let serverRef: Awaited<ReturnType<typeof createServer>> | undefined;
   const server = await createServer({
     host: args.host,
     port: args.port,
@@ -413,7 +555,23 @@ async function main(): Promise<void> {
     tls: tlsOption,
     tailnet: tailnetOption,
     ...(args.advertiseUrls.length > 0 ? { advertiseUrls: args.advertiseUrls } : {}),
+    updates: {
+      onRestart: async (newVersion) => {
+        console.info(`[rpchat-server] updated to v${newVersion}; exiting for systemd restart...`);
+        setTimeout(() => {
+          void (async () => {
+            try {
+              await serverRef?.stop();
+            } catch {
+              /* ignore */
+            }
+            process.exit(UPDATE_RESTART_EXIT_CODE);
+          })();
+        }, 1_500);
+      },
+    },
   });
+  serverRef = server;
 
   console.info(`[rpchat-server] ready at ${server.wsUrl}`);
   console.info(`[rpchat-server] data directory: ${server.dataDir}`);
@@ -424,7 +582,7 @@ async function main(): Promise<void> {
   console.info('[rpchat-server] run `rpchat-server tailscale` for Tailscale network setup instructions.');
 
   if (args.printPair) {
-    printPairingOutput(await server.createPairingInvite(), { jsonOnly: args.jsonOnly, noQr: args.noQr });
+    printPairingOutput(await server.createPairingInvite({ grantAdmin: args.grantAdmin }), { jsonOnly: args.jsonOnly, noQr: args.noQr });
   }
 
   const shutdown = async (signal: string) => {

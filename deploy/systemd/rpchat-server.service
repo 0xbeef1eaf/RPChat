@@ -12,7 +12,7 @@ StateDirectory=rpchat-server
 StateDirectoryMode=0700
 EnvironmentFile=-/etc/rpchat-server/env
 ExecStart=/usr/local/bin/rpchat-server run --data /var/lib/rpchat-server
-Restart=on-failure
+Restart=always
 RestartSec=3
 
 # Hardening

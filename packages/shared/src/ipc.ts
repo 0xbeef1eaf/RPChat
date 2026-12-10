@@ -13,7 +13,7 @@ import type { PluginInfo } from './plugin.js';
 import type { AppRestrictions, ChainAuthorStatus, ChainLink, GuardAttemptRecord, ManagedSettingsPaths, PolicyChain, PolicyFile, PolicySnapshot, RemoteLink, SealMode, SystemIntegrationStatus } from './system.js';
 import type { CryptoStatus } from './crypto.js';
 import type { BrowserBlock, BrowserBridgeStatus, BrowserExtensionUpdate } from './browser.js';
-import type { UpdatePackaging, UpdateStatus } from './updates.js';
+import type { ServerUpdateStatus, UpdatePackaging, UpdateStatus } from './updates.js';
 import type { SandboxRunRequest, SandboxRunResult } from './sandbox.js';
 import type { WebCallbackStatus } from './web-callbacks.js';
 import type { CompanionPairing, CompanionPushInput, CompanionStatus } from './companion.js';
@@ -557,7 +557,7 @@ export interface IpcApi {
     clearBlocks(): Promise<{ removed: number }>;
     onStatus(listener: (status: BrowserBridgeStatus) => void): Unsubscribe;
   };
-  /** In-place app updates from the private GitHub releases (see `UpdateStatus`). */
+  /** In-place app updates and server-managed update orchestration (see `UpdateStatus`, `ServerUpdateStatus`). */
   updates: {
     status(): Promise<UpdateStatus>;
     /** Manual check; allowed unless policy has disabled updates. */
@@ -567,6 +567,13 @@ export interface IpcApi {
     /** Quit and relaunch into the downloaded update (system install: the daemon applies it first, then the app relaunches). */
     install(): Promise<void>;
     onStatus(listener: (status: UpdateStatus) => void): Unsubscribe;
+    /** Current server update orchestrator status (latest release, schedule window, connected clients). */
+    serverStatus(): Promise<ServerUpdateStatus>;
+    /** Ask the server to check GitHub Releases right now. */
+    serverCheck(): Promise<ServerUpdateStatus>;
+    /** Approve & apply pending updates across server and/or connected clients right now. */
+    serverApply(options?: { server?: boolean; clients?: boolean }): Promise<ServerUpdateStatus>;
+    onServerStatus(listener: (status: ServerUpdateStatus) => void): Unsubscribe;
   };
   /** SDK plugins: folders under the app's plugins dir adding capability modules. */
   plugins: {
@@ -594,6 +601,8 @@ export interface IpcApi {
     unpair(): Promise<ServerConnectionStatus>;
     /** List all clients (desktops & phones) paired with the server. */
     clients(): Promise<ConnectedClientInfo[]>;
+    /** Grant or revoke server administrator permissions for a paired client (requires server admin). */
+    setClientAdmin(deviceId: string, isAdmin: boolean): Promise<boolean>;
     /** Read the server's active policy state. */
     getPolicy(): Promise<ServerPolicyStatus>;
     /** Replace the server's policy (JSON text); server validates, enforces, and pushes to all clients. */
@@ -707,6 +716,7 @@ export const IPC_EVENT_CHANNELS = {
   packsChanged: 'packs:changed',
   cliInstall: 'packs:cliInstall',
   updateStatus: 'updates:status',
+  serverUpdateStatus: 'updates:serverStatus',
   browserStatus: 'browser:status',
   todoChanged: 'todo:changed',
   calendarChanged: 'calendar:changed',

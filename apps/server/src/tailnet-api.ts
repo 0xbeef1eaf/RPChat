@@ -59,6 +59,22 @@ export interface MintedAuthKey {
   expiresAt?: string;
 }
 
+export interface ProvisionTailnetOptions {
+  /** Server WebSocket port to allow from client tags to server tags (default 47841). */
+  port?: number;
+  /** Ensure MagicDNS is enabled via `/dns/preferences` (default true). */
+  enableMagicDns?: boolean;
+  /** Ensure `tagOwners` and client->server access rules exist via `/acl` (default true). */
+  configureAcl?: boolean;
+}
+
+export interface ProvisionTailnetResult {
+  magicDns: 'enabled' | 'already-enabled' | 'skipped' | 'error';
+  acl: 'updated' | 'already-configured' | 'skipped' | 'error';
+  tagsConfigured: string[];
+  notes: string[];
+}
+
 function parseTags(raw: string | undefined): string[] | undefined {
   if (!raw) return undefined;
   const tags = raw
@@ -182,26 +198,57 @@ export class TailnetAdminClient {
       return this.headscaleCreateAuthKey({ expirySeconds, reusable, ephemeral, tags });
     }
 
-    const body: Record<string, unknown> = {
+    // Tailscale API rejects punctuation like parentheses in key descriptions (alphanumeric, spaces, hyphens, <=50 chars).
+    const rawDescription = opts.description ?? (opts.role === 'server' ? 'rpchat server' : 'rpchat client pairing');
+    const safeDescription = rawDescription
+      .replace(/[^a-zA-Z0-9 -]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 50) || 'rpchat';
+
+    const makeBody = (reqTags: string[]): Record<string, unknown> => ({
       capabilities: {
         devices: {
           create: {
             reusable,
             ephemeral,
             preauthorized,
-            ...(tags.length > 0 ? { tags } : {}),
+            ...(reqTags.length > 0 ? { tags: reqTags } : {}),
           },
         },
       },
       expirySeconds,
-      description: opts.description ?? (opts.role === 'server' ? 'rpchat server' : 'rpchat client pairing'),
-    };
+      description: safeDescription,
+    });
 
-    const res = await this.tailscaleJson<{ id?: string; key?: string; expires?: string }>(
-      'POST',
-      `/api/v2/tailnet/${encodeURIComponent(this.tailnet)}/keys`,
-      body,
-    );
+    let res: { id?: string; key?: string; expires?: string };
+    try {
+      res = await this.tailscaleJson<{ id?: string; key?: string; expires?: string }>(
+        'POST',
+        `/api/v2/tailnet/${encodeURIComponent(this.tailnet)}/keys`,
+        makeBody(tags),
+      );
+    } catch (err) {
+      // Tailscale OAuth clients with multiple direct tags require requesting either a tag owned
+      // by those tags OR all of the OAuth client's tags together. If a single-role tag list was
+      // rejected, automatically retry with the union of serverTags + clientTags.
+      const combined = [...new Set([...this.serverTags, ...this.clientTags])];
+      const msg = (err as Error).message ?? '';
+      if (
+        this.provider === 'tailscale-oauth' &&
+        msg.includes('requested tags') &&
+        combined.length > tags.length
+      ) {
+        this.logger?.info(`[tailnet-api] retrying auth key creation with combined OAuth tags [${combined.join(', ')}]`);
+        res = await this.tailscaleJson<{ id?: string; key?: string; expires?: string }>(
+          'POST',
+          `/api/v2/tailnet/${encodeURIComponent(this.tailnet)}/keys`,
+          makeBody(combined),
+        );
+      } else {
+        throw err;
+      }
+    }
     if (!res.key) {
       throw new Error('Tailscale API did not return an auth key');
     }
@@ -279,6 +326,190 @@ export class TailnetAdminClient {
     }
     this.logger?.info(`[tailnet-api] deleted device ${device.hostname} (${device.id})`);
     return { deleted: true, id: device.id, hostname: device.hostname };
+  }
+
+  /**
+   * Automatically provision MagicDNS, `tagOwners` (`tag:rpchat-server`, `tag:rpchat-client`),
+   * and client->server access rules via the Tailscale API v2 (`POST /dns/preferences` and
+   * `GET`/`POST /acl` with `If-Match` optimistic concurrency).
+   *
+   * Safe and idempotent: preserves all existing groups, grants, ACLs, SSH rules, and tag owners.
+   * Requires `TS_API_KEY` or an OAuth client with `policy_file` + `dns` write scopes.
+   */
+  async provisionTailnet(opts: ProvisionTailnetOptions = {}): Promise<ProvisionTailnetResult> {
+    this.assertConfigured();
+    const port = opts.port ?? 47841;
+    const serverTags = this.serverTags.length > 0 ? this.serverTags : ['tag:rpchat-server'];
+    const clientTags = this.clientTags.length > 0 ? this.clientTags : ['tag:rpchat-client'];
+    const allTags = [...new Set([...serverTags, ...clientTags])];
+    const notes: string[] = [];
+
+    if (this.provider === 'headscale') {
+      return {
+        magicDns: 'skipped',
+        acl: 'skipped',
+        tagsConfigured: allTags,
+        notes: ['Headscale MagicDNS and ACL policies are configured directly in Headscale config.yaml.'],
+      };
+    }
+
+    let magicDns: ProvisionTailnetResult['magicDns'] = 'skipped';
+    if (opts.enableMagicDns !== false) {
+      try {
+        const prefs = await this.tailscaleJson<{ magicDNS?: boolean }>(
+          'GET',
+          `/api/v2/tailnet/${encodeURIComponent(this.tailnet)}/dns/preferences`,
+        );
+        if (prefs.magicDNS === true) {
+          magicDns = 'already-enabled';
+        } else {
+          await this.tailscaleJson<unknown>(
+            'POST',
+            `/api/v2/tailnet/${encodeURIComponent(this.tailnet)}/dns/preferences`,
+            { magicDNS: true },
+          );
+          magicDns = 'enabled';
+          notes.push('Enabled MagicDNS on tailnet.');
+        }
+      } catch (err) {
+        magicDns = 'error';
+        notes.push(`MagicDNS: ${(err as Error).message}`);
+      }
+    }
+
+    let acl: ProvisionTailnetResult['acl'] = 'skipped';
+    if (opts.configureAcl !== false) {
+      try {
+        const token = await this.getTailscaleBearerToken();
+        const aclPath = `/api/v2/tailnet/${encodeURIComponent(this.tailnet)}/acl`;
+        const getResp = await this.fetchFn(`${this.apiBaseUrl}${aclPath}`, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/json',
+          },
+        });
+        if (!getResp.ok) {
+          const text = await getResp.text().catch(() => '');
+          throw new Error(`GET ${aclPath} failed (${getResp.status}): ${text || getResp.statusText}`);
+        }
+        const etag = getResp.headers.get('etag');
+        const policy = (await getResp.json()) as Record<string, unknown>;
+        let changed = false;
+
+        // 1. Ensure tagOwners contains every configured server & client tag.
+        const rawOwners =
+          policy.tagOwners && typeof policy.tagOwners === 'object' && !Array.isArray(policy.tagOwners)
+            ? { ...(policy.tagOwners as Record<string, unknown>) }
+            : {};
+        for (const tag of allTags) {
+          const existing = Array.isArray(rawOwners[tag])
+            ? (rawOwners[tag] as unknown[]).filter((x): x is string => typeof x === 'string')
+            : [];
+          if (!existing.includes('autogroup:admin')) {
+            rawOwners[tag] = [...existing, 'autogroup:admin'];
+            changed = true;
+          }
+        }
+        if (changed) {
+          policy.tagOwners = rawOwners;
+        }
+
+        // 2. Ensure clients can reach the server port unless a wildcard allow-all rule already exists.
+        const grants = Array.isArray(policy.grants) ? (policy.grants as Array<Record<string, unknown>>) : undefined;
+        const acls = Array.isArray(policy.acls) ? (policy.acls as Array<Record<string, unknown>>) : undefined;
+
+        const hasWildcardGrant = Boolean(
+          grants?.some(
+            (g) =>
+              Array.isArray(g.src) &&
+              g.src.includes('*') &&
+              Array.isArray(g.dst) &&
+              g.dst.includes('*') &&
+              Array.isArray(g.ip) &&
+              g.ip.includes('*'),
+          ),
+        );
+        const hasWildcardAcl = Boolean(
+          acls?.some(
+            (a) =>
+              a.action === 'accept' &&
+              Array.isArray(a.src) &&
+              a.src.includes('*') &&
+              Array.isArray(a.dst) &&
+              a.dst.includes('*:*'),
+          ),
+        );
+
+        if (!hasWildcardGrant && !hasWildcardAcl) {
+          if (grants || !acls) {
+            const list = grants ? [...grants] : [];
+            const already = list.some(
+              (g) =>
+                Array.isArray(g.src) &&
+                clientTags.every((t) => (g.src as unknown[]).includes(t)) &&
+                Array.isArray(g.dst) &&
+                serverTags.every((t) => (g.dst as unknown[]).includes(t)),
+            );
+            if (!already) {
+              list.push({
+                src: clientTags,
+                dst: serverTags,
+                ip: [`tcp:${port}`],
+              });
+              policy.grants = list;
+              changed = true;
+            }
+          } else {
+            const list = [...acls];
+            const dstPorts = serverTags.map((t) => `${t}:${port}`);
+            const already = list.some(
+              (a) =>
+                a.action === 'accept' &&
+                Array.isArray(a.src) &&
+                clientTags.every((t) => (a.src as unknown[]).includes(t)) &&
+                Array.isArray(a.dst) &&
+                dstPorts.every((d) => (a.dst as unknown[]).includes(d)),
+            );
+            if (!already) {
+              list.push({
+                action: 'accept',
+                src: clientTags,
+                dst: dstPorts,
+              });
+              policy.acls = list;
+              changed = true;
+            }
+          }
+        }
+
+        if (changed) {
+          const postResp = await this.fetchFn(`${this.apiBaseUrl}${aclPath}`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+              ...(etag ? { 'If-Match': etag } : {}),
+            },
+            body: JSON.stringify(policy),
+          });
+          if (!postResp.ok) {
+            const text = await postResp.text().catch(() => '');
+            throw new Error(`POST ${aclPath} failed (${postResp.status}): ${text || postResp.statusText}`);
+          }
+          acl = 'updated';
+          notes.push(`Updated Tailscale ACL policy (tagOwners: ${allTags.join(', ')}).`);
+        } else {
+          acl = 'already-configured';
+        }
+      } catch (err) {
+        acl = 'error';
+        notes.push(`ACL: ${(err as Error).message}`);
+      }
+    }
+
+    return { magicDns, acl, tagsConfigured: allTags, notes };
   }
 
   private async resolveDevice(idOrName: string): Promise<TailnetDeviceInfo | undefined> {
