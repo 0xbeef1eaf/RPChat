@@ -61,6 +61,8 @@ interface PhoneCapture {
 
 /** One notification currently shown on the paired phone (from sdk.phone.notifications()). */
 interface PhoneNotification {
+  /** Stable identifier matching phone-notification and phone-notification-removed events. */
+  id?: string;
   /** Android package name of the app that posted it, e.g. "com.whatsapp". */
   packageName: string;
   /** Human-readable app name, e.g. "WhatsApp". */
@@ -167,7 +169,7 @@ interface PhoneApi {
 - Every method fails fast when the phone is offline (\`CAPABILITY_FAILED\`, \`details.reason: "device-offline"\`). Nothing is queued.
 - Each ability is switched on in the app by the user. Off, it fails with \`PERMISSION_DENIED\`.
 - \`health\` reads steps and workouts only. It is private: use it for what the user agreed to (a step goal, a workout check-in), and do not repeat the numbers to anyone else.
-- \`notifications\` reads the active notifications currently on the phone (opt-in on Android; newest first, at most 50). Live incoming notifications also fire the \`phone-notification\` host event (subscribe with \`sdk.events.on("phone-notification", ...)\`). They are private: respect the user's trust and do not repeat sensitive codes or private messages to anyone else.
+- \`notifications\` reads the active notifications currently on the phone (opt-in on Android; newest first, at most 50). Live incoming notifications fire \`phone-notification\`, and tapped/dismissed/cleared ones fire \`phone-notification-removed\` with matching \`id\` and \`reason\`. They are private: respect the user's trust and do not repeat sensitive codes or private messages to anyone else.
 - \`capture\` asks the user to take a photo or clip now, with the app's own camera. It cannot come from the gallery. The phone signs it and this app checks the signature before saving it under \`companion/\` in your home. \`sdk.vision.meta(asset)\` shows the signed time, place and phone again later (\`capture\`). The signature proves which phone made these bytes and when, not what was in front of the camera: use \`overlay\` for a fresh code word or gesture, and check it with \`sdk.vision.look\`. The user may cancel (\`details.reason: "cancelled"\`): ask once, do not loop.
 - **Safety lives on the phone.** It refuses everything while the user is driving (\`details.reason: "driving"\`), caps vibration time itself, and its Stop button stops vibration, takes overlays down, ends Do Not Disturb and puts the wallpaper back.
 - **After Stop** the host keeps you quiet for 15 minutes: \`vibrate\`, \`alarm\` and \`flash\` return \`{ hushed: true }\` and do nothing.

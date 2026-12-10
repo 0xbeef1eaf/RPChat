@@ -95,7 +95,9 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _core.setVisibleChat(null);
+    if (_core.presence.visibleSession == widget.sessionId) {
+      _core.setVisibleChat(null);
+    }
     _composerFocus.dispose();
     _text.dispose();
     _recordTick?.cancel();

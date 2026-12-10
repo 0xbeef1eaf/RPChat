@@ -5,7 +5,7 @@ library;
 
 import 'dart:async';
 
-import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart' show DrivingSource, NowPlaying, PhoneNotificationEventData;
+import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart' show DrivingSource, NowPlaying, PhoneNotificationEventData, PhoneNotificationRemovedEventData;
 
 import '../core/driving_guard.dart';
 import 'driving_detector.dart';
@@ -133,6 +133,7 @@ class PhoneSensors {
 
   final _changes = StreamController<SensorState>.broadcast();
   final _notifications = StreamController<PhoneNotificationEventData>.broadcast();
+  final _notificationsRemoved = StreamController<PhoneNotificationRemovedEventData>.broadcast();
   SensorState _raw = const SensorState();
   SensorState _sent = const SensorState();
   DrivingMode _mode = DrivingMode.off;
@@ -159,6 +160,9 @@ class PhoneSensors {
 
   /// Incoming phone notifications from other apps (not debounced).
   Stream<PhoneNotificationEventData> get notifications => _notifications.stream;
+
+  /// Disappeared phone notifications (tapped, dismissed, or cleared by their app).
+  Stream<PhoneNotificationRemovedEventData> get notificationsRemoved => _notificationsRemoved.stream;
 
   Future<void> start({required bool drivingDetection, bool mediaPlayback = false, bool phoneNotifications = false}) async {
     if (_started) return;
@@ -313,6 +317,8 @@ class PhoneSensors {
         if (_mediaMode == MediaMode.active) _set(_raw.copyWith(nowPlaying: () => nowPlaying));
       case NotificationReceived(:final notification):
         if (_notificationMode == NotificationForwardMode.active) _notifications.add(notification);
+      case NotificationRemoved(:final notification):
+        if (_notificationMode == NotificationForwardMode.active) _notificationsRemoved.add(notification);
     }
   }
 
@@ -345,5 +351,6 @@ class PhoneSensors {
     await _events?.cancel();
     await _changes.close();
     await _notifications.close();
+    await _notificationsRemoved.close();
   }
 }
