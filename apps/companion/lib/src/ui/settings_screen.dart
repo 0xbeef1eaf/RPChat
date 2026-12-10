@@ -1,6 +1,7 @@
 import 'package:local_auth/local_auth.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../device/app_updater.dart';
 import '../sensors/phone_sensors.dart';
 import 'common.dart';
 import 'location_settings.dart';
@@ -49,7 +50,7 @@ class SettingsScreen extends StatelessWidget {
     return Scaffold(
       appBar: companionAppBar(context, title: const Text('Settings')),
       body: ListenableBuilder(
-        listenable: Listenable.merge([core, core.settings]),
+        listenable: Listenable.merge([core, core.settings, core.updater]),
         builder: (context, _) {
           final s = core.settings;
           return ListView(children: [
@@ -220,8 +221,9 @@ class SettingsScreen extends StatelessWidget {
               onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const LockScreen())),
             ),
             const Divider(),
+            if (!core.isIos) _AppUpdateTile(updater: core.updater),
             ListTile(
-              title: const Text('Desktop'),
+              title: const Text('Server'),
               subtitle: Text(core.pairing?.name ?? 'Not paired'),
             ),
             ListTile(
@@ -268,6 +270,72 @@ class SettingsScreen extends StatelessWidget {
           ]);
         },
       ),
+    );
+  }
+}
+
+class _AppUpdateTile extends StatelessWidget {
+  const _AppUpdateTile({required this.updater});
+  final AppUpdater updater;
+
+  @override
+  Widget build(BuildContext context) {
+    final st = updater.status;
+    final subtitle = switch (st.state) {
+      AppUpdateState.unsupported => 'Installed v${st.currentVersion}',
+      AppUpdateState.idle => 'Installed v${st.currentVersion} · managed by server',
+      AppUpdateState.checking => 'Checking for updates…',
+      AppUpdateState.upToDate => 'Up to date (v${st.currentVersion})',
+      AppUpdateState.available => 'v${st.latestVersion ?? '?'} available (installed v${st.currentVersion})',
+      AppUpdateState.downloading =>
+        'Downloading v${st.latestVersion ?? ''}… ${((st.progress ?? 0) * 100).round()}%',
+      AppUpdateState.verifying => 'Verifying SHA-256 checksum…',
+      AppUpdateState.installing => st.capabilities.isDeviceOwner
+          ? 'Installing update silently…'
+          : 'Opening Android installer…',
+      AppUpdateState.needsPermission =>
+        st.error ?? 'Allow "Install unknown apps" to install updates.',
+      AppUpdateState.error => st.error ?? 'Update failed',
+    };
+
+    Widget? trailing;
+    if (st.state == AppUpdateState.needsPermission) {
+      trailing = TextButton(
+        onPressed: () async {
+          await updater.openInstallSettings();
+        },
+        child: const Text('Allow'),
+      );
+    } else if (st.state == AppUpdateState.available) {
+      trailing = TextButton(
+        onPressed: () => updater.downloadAndInstall(),
+        child: const Text('Install'),
+      );
+    } else if (st.state == AppUpdateState.idle ||
+        st.state == AppUpdateState.upToDate ||
+        st.state == AppUpdateState.error) {
+      trailing = TextButton(
+        onPressed: () => updater.checkNow(),
+        child: const Text('Check'),
+      );
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ListTile(
+          key: const Key('setting-app-update'),
+          leading: const Icon(Icons.system_update_outlined),
+          title: const Text('App updates'),
+          subtitle: Text(subtitle),
+          trailing: trailing,
+        ),
+        if (st.state == AppUpdateState.downloading && st.progress != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: LinearProgressIndicator(value: st.progress),
+          ),
+      ],
     );
   }
 }

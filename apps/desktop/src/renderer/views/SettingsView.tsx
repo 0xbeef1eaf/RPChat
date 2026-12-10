@@ -16,14 +16,10 @@ import { CommandsSection } from '../components/settings/CommandsSection';
 import { DisplayInfo } from '../components/settings/DisplayInfo';
 import { IntegrationsSection } from '../components/settings/IntegrationsSection';
 import { PermissionsSection } from '../components/settings/PermissionsSection';
-import { PluginsSection } from '../components/settings/PluginsSection';
 import { ManagedBadge, useManaged } from '../components/settings/Managed';
-import { EncryptionSection } from '../components/settings/EncryptionSection';
-import { SystemSection } from '../components/settings/SystemSection';
 import { UpdatesSection } from '../components/settings/UpdatesSection';
 import { SensesSection } from '../components/settings/SensesSection';
 import { ToysSection } from '../components/settings/ToysSection';
-import { CompanionSection } from '../components/settings/CompanionSection';
 import { ServerSection } from '../components/settings/ServerSection';
 import { ProviderEditor } from '../components/settings/ProviderEditor';
 import { VisionFields } from '../components/settings/VisionFields';
@@ -292,27 +288,43 @@ function SemanticMemoryFields({ settings }: { settings: AppSettings }) {
   );
 }
 
-const TABS: Array<{ id: SettingsTab; label: string }> = [
-  { id: 'server', label: 'Server' },
-  { id: 'providers', label: 'Providers' },
-  { id: 'general', label: 'General' },
-  { id: 'permissions', label: 'Permissions' },
-  { id: 'senses', label: 'Senses' },
-  { id: 'integrations', label: 'Integrations' },
-  { id: 'toys', label: 'Toys' },
-  { id: 'companion', label: 'Companion' },
-  { id: 'commands', label: 'Commands' },
-  { id: 'plugins', label: 'Plugins' },
-  { id: 'browser', label: 'Browser' },
-  { id: 'system', label: 'System' },
-  { id: 'updates', label: 'Updates' },
-  { id: 'display', label: 'Display' },
+interface SettingsNavGroup {
+  heading: string;
+  scope: 'server' | 'desktop';
+  items: Array<{ id: SettingsTab; label: string }>;
+}
+
+const NAV_GROUPS: readonly SettingsNavGroup[] = [
+  {
+    heading: 'Server',
+    scope: 'server',
+    items: [
+      { id: 'server', label: 'Server & devices' },
+      { id: 'providers', label: 'Models & providers' },
+      { id: 'engine', label: 'Engine & memory' },
+      { id: 'permissions', label: 'Permissions' },
+      { id: 'integrations', label: 'Integrations' },
+      { id: 'updates', label: 'Updates' },
+    ],
+  },
+  {
+    heading: 'This desktop',
+    scope: 'desktop',
+    items: [
+      { id: 'appearance', label: 'Appearance & display' },
+      { id: 'browser', label: 'Browser' },
+      { id: 'desktop-host', label: 'Senses & commands' },
+    ],
+  },
 ];
+
+const SERVER_SCOPED_TABS: ReadonlySet<SettingsTab> = new Set(['providers', 'engine', 'permissions', 'integrations', 'updates']);
 
 export function SettingsView() {
   const settings = useAppState((s) => s.settings);
+  const serverStatus = useAppState((s) => s.serverStatus);
   const requestedTab = useAppState((s) => s.settingsTab);
-  const [tab, setTabState] = useState<SettingsTab>(() => appStore.getState().settingsTabShown ?? 'providers');
+  const [tab, setTabState] = useState<SettingsTab>(() => appStore.getState().settingsTabShown ?? 'server');
   const setTab = (next: SettingsTab): void => {
     setTabState(next);
     setSettingsTabShown(next);
@@ -365,22 +377,48 @@ export function SettingsView() {
 
   const newProvider = (): ProviderConfig => ({ id: newId('prov'), kind: 'anthropic', label: '', model: '' });
 
+  const isConnected = serverStatus?.state === 'connected';
+  const isServerAdmin = serverStatus?.isAdmin === true;
+  const showReadOnlyBanner = isConnected && !isServerAdmin && SERVER_SCOPED_TABS.has(tab);
+
   return (
     <div className="view">
       <div className="view-header">
         <h1>Settings</h1>
       </div>
-      <div className="tabs" role="tablist" aria-label="Settings sections">
-        {TABS.map((t) => (
-          <button key={t.id} type="button" role="tab" className="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)}>
-            {t.label}
-          </button>
-        ))}
-      </div>
+      <div className="settings-layout">
+        <nav className="settings-nav" role="tablist" aria-label="Settings sections">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.heading} className="settings-nav-group">
+              <div className="settings-nav-heading">{group.heading}</div>
+              {group.items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  className="settings-nav-item"
+                  aria-selected={tab === item.id}
+                  onClick={() => setTab(item.id)}
+                >
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          ))}
+        </nav>
 
-      <div hidden={tab !== 'server'}>
-        <ServerSection />
-      </div>
+        <div className="settings-content">
+          {showReadOnlyBanner ? (
+            <div className="callout small" style={{ marginBottom: 14 }}>
+              <strong>Standard client:</strong> these settings live on{' '}
+              <strong>{serverStatus?.serverName ?? 'the server'}</strong> and require Server Admin permission to change. Grant admin on the server
+              with <code>rpchat-server admin grant {serverStatus?.deviceId ?? '<deviceId>'}</code>.
+            </div>
+          ) : null}
+
+          <div hidden={tab !== 'server'}>
+            <ServerSection />
+          </div>
 
       <section className="section" hidden={tab !== 'providers'}>
         <div className="row" style={{ marginBottom: 10 }}>
@@ -438,7 +476,7 @@ export function SettingsView() {
         {settings.providers.length > 0 ? <VisionFields settings={settings} patch={patchSettings} /> : null}
       </section>
 
-      <section className="section" hidden={tab !== 'general'}>
+      <section className="section" hidden={tab !== 'engine'}>
         <h2>Conversation</h2>
         <div className="field-grid">
           <div className="field">
@@ -509,7 +547,7 @@ export function SettingsView() {
         </div>
       </section>
 
-      <section className="section" hidden={tab !== 'general'}>
+      <section className="section" hidden={tab !== 'engine'}>
         <h2>Sandbox limits</h2>
         <p className="muted small" style={{ marginBottom: 10 }}>
           Apply to every code run by a character. Defaults are sensible; raise them only for packs you trust.
@@ -545,7 +583,7 @@ export function SettingsView() {
         </div>
       </section>
 
-      <section className="section" hidden={tab !== 'general'}>
+      <section className="section" hidden={tab !== 'engine'}>
         <h2>Autonomy</h2>
         <p className="muted small" style={{ marginBottom: 10 }}>
           Caps on self-triggered activity (timers, self-wakes, routines) so a character cannot run away.
@@ -559,7 +597,7 @@ export function SettingsView() {
         </div>
       </section>
 
-      <section className="section" hidden={tab !== 'general'}>
+      <section className="section" hidden={tab !== 'engine'}>
         <h2>Memory</h2>
         <div className="field-grid">
           <div className="field">
@@ -579,7 +617,7 @@ export function SettingsView() {
         </div>
       </section>
 
-      <section className="section" hidden={tab !== 'general'}>
+      <section className="section" hidden={tab !== 'engine'}>
         <h2>Conversation history</h2>
         <p className="muted small" style={{ marginBottom: 10 }}>
           How a long conversation is kept inside the context window. Nothing is deleted: the chat view and storage always keep every
@@ -638,8 +676,8 @@ export function SettingsView() {
         </div>
       </section>
 
-      <section className="section" hidden={tab !== 'general'}>
-        <h2>Appearance & media</h2>
+      <section className="section" hidden={tab !== 'appearance'}>
+        <h2>Appearance &amp; media</h2>
         <div className="field-grid">
           <div className="field">
             <label htmlFor="theme">Theme</label>
@@ -700,24 +738,17 @@ export function SettingsView() {
         </div>
       </section>
 
+      {tab === 'appearance' ? (
+        <section className="section">
+          <h2>Connected displays</h2>
+          <DisplayInfo />
+        </section>
+      ) : null}
+
       {tab === 'browser' ? (
         <section className="section">
           <h2>Browser extension</h2>
           <BrowserSection settings={settings} onPatch={patchSettings} />
-        </section>
-      ) : null}
-
-      {tab === 'system' ? (
-        <section className="section">
-          <h2>System integration</h2>
-          <SystemSection />
-        </section>
-      ) : null}
-
-      {tab === 'system' ? (
-        <section className="section">
-          <h2>Encryption</h2>
-          <EncryptionSection />
         </section>
       ) : null}
 
@@ -728,45 +759,10 @@ export function SettingsView() {
         </section>
       ) : null}
 
-      {tab === 'plugins' ? (
-        <section className="section">
-          <h2>Plugins</h2>
-          <PluginsSection />
-        </section>
-      ) : null}
-
-      {tab === 'display' ? (
-        <section className="section">
-          <h2>Display</h2>
-          <DisplayInfo />
-        </section>
-      ) : null}
-
       {tab === 'permissions' ? (
         <section className="section">
           <h2>Permissions</h2>
           <PermissionsSection settings={settings} onPatch={patchSettings} />
-        </section>
-      ) : null}
-
-      {tab === 'senses' ? (
-        <section className="section">
-          <h2>Senses</h2>
-          <SensesSection settings={settings} onPatch={patchSettings} NumberField={NumberField} />
-        </section>
-      ) : null}
-
-      {tab === 'toys' ? (
-        <section className="section">
-          <h2>Toys</h2>
-          <ToysSection settings={settings} onPatch={patchSettings} />
-        </section>
-      ) : null}
-
-      {tab === 'companion' ? (
-        <section className="section">
-          <h2>Companion</h2>
-          <CompanionSection settings={settings} onPatch={patchSettings} />
         </section>
       ) : null}
 
@@ -777,8 +773,15 @@ export function SettingsView() {
         </section>
       ) : null}
 
-      <section className="section" hidden={tab !== 'commands'}>
-        <h2>Commands</h2>
+      {tab === 'desktop-host' ? (
+        <section className="section">
+          <h2>Desktop senses</h2>
+          <SensesSection settings={settings} onPatch={patchSettings} NumberField={NumberField} />
+        </section>
+      ) : null}
+
+      <section className="section" hidden={tab !== 'desktop-host'}>
+        <h2>Local commands</h2>
         <CommandsSection settings={settings} onPatch={patchSettings} />
         <div className="field-grid" style={{ marginTop: 14 }}>
           <NumberField
@@ -811,6 +814,15 @@ export function SettingsView() {
           </div>
         </div>
       </section>
+
+      {tab === 'desktop-host' ? (
+        <section className="section">
+          <h2>Toys</h2>
+          <ToysSection settings={settings} onPatch={patchSettings} />
+        </section>
+      ) : null}
+        </div>
+      </div>
 
       {removing ? (
         <ConfirmDialog

@@ -80,6 +80,7 @@ export function registerClientIpc(opts: RegisterClientIpcOptions): () => void {
         return server.status();
       },
       clients: async () => rpc('server:clients'),
+      setClientAdmin: async (_e, deviceId, isAdmin) => rpc('server:setClientAdmin', requireString(deviceId, 'deviceId'), Boolean(isAdmin)),
       getPolicy: async () => rpc('server:getPolicy'),
       setPolicy: async (_e, text) => rpc('server:setPolicy', requireString(text, 'policy text')),
       clearPolicy: async () => rpc('server:clearPolicy'),
@@ -459,6 +460,9 @@ export function registerClientIpc(opts: RegisterClientIpcOptions): () => void {
       check: () => services.updates.check(),
       download: () => services.updates.download(),
       install: () => services.updates.install(),
+      serverStatus: () => rpc('updates:serverStatus'),
+      serverCheck: () => rpc('updates:serverCheck'),
+      serverApply: (_e, opts) => rpc('updates:serverApply', opts ?? {}),
     },
     plugins: {
       pluginsDir: async () => '',

@@ -30,10 +30,11 @@ import {
 } from '@rp/shared';
 import type { ClientGateway } from './gateway.js';
 import type { ServerPolicyService } from './policy.js';
-import type { ServerCalendarStore, ServerPresenceProvider, ServerTodoStore } from './remote-handlers.js';
+import type { ServerCalendarStore, ServerFilesStore, ServerPresenceProvider, ServerTodoStore } from './remote-handlers.js';
 import type { ServerSecretStore } from './secrets.js';
 import type { PairedClient } from './store.js';
 import type { TailnetAdminClient } from './tailnet-api.js';
+import type { ServerUpdateManager } from './updates.js';
 
 export interface PendingPermissionStore {
   respond(requestId: string, decision: PermissionDecision): boolean;
@@ -45,6 +46,7 @@ export interface ServerRpcDeps {
   gateway: () => ClientGateway;
   presence: ServerPresenceProvider;
   secrets: ServerSecretStore;
+  files: ServerFilesStore;
   todo: ServerTodoStore;
   calendars: ServerCalendarStore;
   permissionPrompts: PendingPermissionStore;
@@ -56,6 +58,8 @@ export interface ServerRpcDeps {
   revokeClient?: (deviceId: string) => Promise<boolean>;
   /** Optional Tailnet Admin API client for listing/approving/deleting tailnet nodes. */
   tailnetAdmin?: () => TailnetAdminClient;
+  /** Server-managed update orchestrator. */
+  updates?: ServerUpdateManager;
 }
 
 function requireString(v: unknown, what: string): string {
@@ -63,8 +67,56 @@ function requireString(v: unknown, what: string): string {
   return v;
 }
 
+/**
+ * RPC methods that require explicit server administrator permission (`client.isAdmin === true`).
+ * Covers mutations to packs, server settings, character/session state, memories, policy,
+ * paired client administration, tailnet admin, and server-managed updates.
+ */
+export const ADMIN_ONLY_RPC_METHODS: ReadonlySet<string> = new Set([
+  // Packs
+  'packs:install',
+  'packs:installUpload',
+  'packs:uninstall',
+  'packs:exportPack',
+  // Settings
+  'settings:update',
+  'settings:testProvider',
+  'settings:listModels',
+  'settings:revokeWebCallback',
+  // Character & session state mutations
+  'characters:resetState',
+  'sessions:remove',
+  'sessions:removeMessage',
+  'sessions:clearMessages',
+  'sessions:resetState',
+  'sandbox:run',
+  'sandbox:cancel',
+  // Memories
+  'memories:add',
+  'memories:update',
+  'memories:remove',
+  'memories:consolidate',
+  'memories:embeddingInstall',
+  // Server policy, client administration & tailnet
+  'server:pair',
+  'server:cancelPairing',
+  'server:revoke',
+  'server:setClientAdmin',
+  'server:setPolicy',
+  'server:clearPolicy',
+  'server:tailnetDevices',
+  'server:tailnetApprove',
+  'server:tailnetDelete',
+  'companion:pair',
+  'companion:cancelPairing',
+  'companion:revoke',
+  // Server-managed updates
+  'updates:serverCheck',
+  'updates:serverApply',
+]);
+
 export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, args: unknown[], client: PairedClient) => Promise<unknown> {
-  const { engine, policy, presence, secrets, todo, calendars, permissionPrompts, logger } = deps;
+  const { engine, policy, presence, secrets, files, todo, calendars, permissionPrompts, logger } = deps;
 
   const routes: Record<string, (args: unknown[], client: PairedClient) => Promise<unknown>> = {
     // ---- packs -------------------------------------------------------------
@@ -85,7 +137,14 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
         }
       }
     },
-    'packs:uninstall': async (args) => engine.packs.uninstall(requireString(args[0], 'packId')),
+    'packs:uninstall': async (args) => {
+      const packId = requireString(args[0], 'packId');
+      await engine.packs.uninstall(packId);
+      await secrets.clearPack(packId);
+      await files.clearPack(packId);
+      await todo.clearPack(packId);
+      await calendars.clearPack(packId);
+    },
     'packs:exportPack': async (args) => engine.packs.exportPack(requireString(args[0], 'packId'), requireString(args[1], 'destinationFile')),
 
     // ---- capabilities ------------------------------------------------------
@@ -113,8 +172,33 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
       }
       await engine.resetCharacter(ref);
       await secrets.clearOwner(ref);
+      await files.clearOwner(ref);
       await todo.clearOwner(ref);
       await calendars.clearOwner(ref);
+    },
+
+    // ---- character home files (server-owned) -------------------------------
+    'files:saveHome': async (args) => {
+      const ref = requireString(args[0], 'characterRef');
+      const relPath = requireString(args[1], 'path');
+      const base64 = requireString(args[2], 'base64');
+      const data = new Uint8Array(Buffer.from(base64, 'base64'));
+      return files.writeBinary(ref, relPath, data);
+    },
+
+    // ---- server-managed updates --------------------------------------------
+    'updates:serverStatus': async () => {
+      if (!deps.updates) throw new RpError('CAPABILITY_FAILED', 'Server update manager is not initialized');
+      return deps.updates.status();
+    },
+    'updates:serverCheck': async () => {
+      if (!deps.updates) throw new RpError('CAPABILITY_FAILED', 'Server update manager is not initialized');
+      return deps.updates.check({ autoTrigger: false });
+    },
+    'updates:serverApply': async (args) => {
+      if (!deps.updates) throw new RpError('CAPABILITY_FAILED', 'Server update manager is not initialized');
+      const opts = args[0] && typeof args[0] === 'object' ? (args[0] as { server?: boolean; clients?: boolean }) : {};
+      return deps.updates.apply(opts);
     },
 
     // ---- events ------------------------------------------------------------
@@ -363,6 +447,11 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
       if (deps.revokeClient) return deps.revokeClient(id);
       return deps.gateway().revoke(id);
     },
+    'server:setClientAdmin': async (args) => {
+      const id = requireString(args[0], 'deviceId');
+      const isAdmin = args[1] === true;
+      return deps.gateway().setClientAdmin(id, isAdmin);
+    },
     'server:getPolicy': async () => policy.status(),
     'server:setPolicy': async (args) => {
       policy.setPolicy(requireString(args[0], 'text'));
@@ -403,6 +492,13 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
     const handler = routes[method];
     if (!handler) {
       throw new RpError('NOT_FOUND', `Unknown server RPC method "${method}"`);
+    }
+
+    // 0. Server administrator authorization check
+    if (ADMIN_ONLY_RPC_METHODS.has(method) && client.isAdmin !== true) {
+      const msg = `Server admin permission is required for "${method}". Grant it on the server with: rpchat-server admin grant ${client.id}`;
+      logger.info(`[rpc] refused ${method} from non-admin client "${client.name}" (${client.id})`);
+      throw new RpError('PERMISSION_DENIED', msg);
     }
 
     // 1. Server-enforced policy restrictions

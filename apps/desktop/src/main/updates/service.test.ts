@@ -286,8 +286,28 @@ describe('UpdateService', () => {
     expect(plainReleaseNotes(null)).toBeUndefined();
     expect(plainReleaseNotes('')).toBeUndefined();
     expect(plainReleaseNotes([{ version: '1.2.0', note: 'a<br>b' }, { version: '1.1.0', note: null }])).toBe('1.2.0: a\nb\n1.1.0:');
-    expect(mergeSettings({ providers: [] }).updates).toEqual({ automatic: true, checkIntervalHours: 6, forceRestart: false, restartCountdownSeconds: 60 });
-    expect(mergeSettings({ updates: { automatic: false } } as Partial<AppSettings>).updates).toEqual({ automatic: false, checkIntervalHours: 6, forceRestart: false, restartCountdownSeconds: 60 });
+    expect(mergeSettings({ providers: [] }).updates).toEqual({
+      automatic: true,
+      checkIntervalHours: 6,
+      forceRestart: false,
+      restartCountdownSeconds: 60,
+      applyMode: 'immediate',
+      windowStart: '03:00',
+      windowEnd: '05:00',
+      updateServer: true,
+      updateClients: true,
+    });
+    expect(mergeSettings({ updates: { automatic: false } } as Partial<AppSettings>).updates).toEqual({
+      automatic: false,
+      checkIntervalHours: 6,
+      forceRestart: false,
+      restartCountdownSeconds: 60,
+      applyMode: 'immediate',
+      windowStart: '03:00',
+      windowEnd: '05:00',
+      updateServer: true,
+      updateClients: true,
+    });
   });
 });
 

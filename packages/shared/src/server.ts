@@ -30,6 +30,8 @@ export interface ClientConfigPush {
   managedBy?: string;
   /** Phone-specific companion policy block from `policy.companion`. */
   companionPolicy?: CompanionPolicy | null;
+  /** Whether the receiving client currently holds server administrator permissions. */
+  isAdmin?: boolean;
 }
 
 /** A paired/connected client as known to the server (desktop or phone). */
@@ -43,6 +45,8 @@ export interface ConnectedClientInfo {
   pairedAt: string;
   lastSeen: string;
   online: boolean;
+  /** Whether this client is authorized to administer server packs, settings, character state, memories, and policy. */
+  isAdmin?: boolean;
   policyRevision?: number;
   guard?: CompanionDeviceGuard;
 }
@@ -129,6 +133,8 @@ export interface ServerConnectionStatus {
   policyRevision?: number;
   managedBy?: string;
   tlsFingerprint?: string;
+  /** Whether this client currently has server admin permissions. */
+  isAdmin?: boolean;
 }
 
 /** Parse and validate a JSON pairing invite payload produced by `rpchat-server --pair`. */

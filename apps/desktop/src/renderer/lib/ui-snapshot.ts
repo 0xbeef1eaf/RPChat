@@ -11,7 +11,28 @@ import type { AppState, EditorSection, RouteName, SettingsTab } from '../store/s
 export const ROUTE_NEEDS: Partial<Record<RouteName, keyof AppRestrictions>> = { editor: 'allowPackEditor', sandbox: 'allowSandbox', log: 'allowActionLog' };
 
 const ROUTES: readonly RouteName[] = ['chat', 'packs', 'settings', 'log', 'sdk', 'editor', 'sandbox'];
-const SETTINGS_TABS: readonly SettingsTab[] = ['general', 'providers', 'permissions', 'senses', 'integrations', 'toys', 'companion', 'commands', 'plugins', 'browser', 'system', 'updates', 'display'];
+const SETTINGS_TABS: readonly SettingsTab[] = [
+  'server',
+  'providers',
+  'engine',
+  'permissions',
+  'integrations',
+  'updates',
+  'appearance',
+  'browser',
+  'desktop-host',
+];
+/** Legacy SettingsTab names from pre-server-client snapshots mapped onto the reworked tabs. */
+const LEGACY_SETTINGS_TABS: Readonly<Record<string, SettingsTab>> = {
+  companion: 'server',
+  system: 'server',
+  plugins: 'server',
+  general: 'engine',
+  display: 'appearance',
+  senses: 'desktop-host',
+  commands: 'desktop-host',
+  toys: 'desktop-host',
+};
 const EDITOR_SECTIONS: readonly EditorSection[] = ['pack', 'character', 'scripts', 'media', 'readme', 'publish'];
 
 /** Whether `route` may be shown under `restrictions`. */
@@ -43,7 +64,13 @@ export function applyUiSnapshot(state: AppState, snapshot: UiSnapshot): AppState
   const sessionIds = new Set(state.sessions.map((s) => s.id));
   const route = (ROUTES as readonly string[]).includes(snapshot.route) && routeAllowed(snapshot.route as RouteName, state.restrictions) ? (snapshot.route as RouteName) : state.route;
   const activeSessionId = snapshot.activeSessionId && sessionIds.has(snapshot.activeSessionId) ? snapshot.activeSessionId : state.activeSessionId;
-  const settingsTab = snapshot.settingsTab && (SETTINGS_TABS as readonly string[]).includes(snapshot.settingsTab) ? (snapshot.settingsTab as SettingsTab) : state.settingsTab;
+  const rawTab = snapshot.settingsTab;
+  const resolvedTab = rawTab
+    ? (SETTINGS_TABS as readonly string[]).includes(rawTab)
+      ? (rawTab as SettingsTab)
+      : LEGACY_SETTINGS_TABS[rawTab] ?? null
+    : null;
+  const settingsTab = resolvedTab ?? state.settingsTab;
   const section = (EDITOR_SECTIONS as readonly string[]).includes(snapshot.editor.section) ? (snapshot.editor.section as EditorSection) : state.editor.section;
   const editor = { ...state.editor, projectKey: snapshot.editor.projectKey, section, characterDir: snapshot.editor.characterDir, visited: state.editor.visited || route === 'editor' };
   const panel = snapshot.memoriesPanel;
