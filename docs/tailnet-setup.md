@@ -145,6 +145,10 @@ When the Tailnet Admin API (Mode 1 or Mode 2) is configured, you can manage tail
 # Check server status, tailnet DNS name, and Tailnet API status
 rpchat-server status
 
+# Automatically enable MagicDNS and add tagOwners + ACL grants via Tailscale API
+# (requires TS_API_KEY or an OAuth client with `policy_file` + `dns` write scopes)
+rpchat-server tailscale provision
+
 # List all devices in the tailnet with APPROVED / PENDING APPROVAL state
 rpchat-server tailscale devices
 

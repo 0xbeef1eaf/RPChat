@@ -257,8 +257,8 @@ describe('TailnetAdminClient (Tailscale OAuth + Headscale)', () => {
       'My Home RP', // Server name
       '47841', // Port
       'my-home-rp', // Tailnet hostname
-      '', // Enter after MagicDNS
-      '', // Enter after tagOwners
+      '', // Skip bootstrap TS_API_KEY (manual)
+      '', // Enter after manual MagicDNS/tagOwners
       'cid-oauth', // Client ID
       'tskey-client-secret', // Client Secret
       '-', // Tailnet
@@ -269,6 +269,8 @@ describe('TailnetAdminClient (Tailscale OAuth + Headscale)', () => {
     const { fetchFn } = makeFakeFetch((call) => {
       if (call.url.endsWith('/api/v2/oauth/token')) return { json: { access_token: 'tok', expires_in: 3600 } };
       if (call.url.endsWith('/devices')) return { json: { devices: [] } };
+      if (call.url.endsWith('/dns/preferences')) return { json: { magicDNS: true } };
+      if (call.url.endsWith('/acl')) return { json: { tagOwners: { 'tag:rpchat-server': ['autogroup:admin'], 'tag:rpchat-client': ['autogroup:admin'] }, grants: [{ src: ['*'], dst: ['*'], ip: ['*'] }] } };
       return { status: 404 };
     });
 
@@ -293,5 +295,60 @@ describe('TailnetAdminClient (Tailscale OAuth + Headscale)', () => {
     expect(written).toContain('TS_OAUTH_CLIENT_ID=cid-oauth');
     expect(written).toContain('TS_OAUTH_CLIENT_SECRET=tskey-client-secret');
     expect(output.some((l) => l.includes('[OK] Connected to Tailscale API'))).toBe(true);
+  });
+
+  it('provisionTailnet enables MagicDNS, merges tagOwners, and adds a grant rule via Tailscale API with If-Match', async () => {
+    let savedPolicy: Record<string, unknown> | undefined;
+    let ifMatchHeader: string | undefined;
+    let magicDnsPosted = false;
+
+    const fetchFn: typeof globalThis.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith('/dns/preferences') && method === 'GET') {
+        return new Response(JSON.stringify({ magicDNS: false }), { status: 200 });
+      }
+      if (url.endsWith('/dns/preferences') && method === 'POST') {
+        magicDnsPosted = true;
+        return new Response(JSON.stringify({ magicDNS: true }), { status: 200 });
+      }
+      if (url.endsWith('/acl') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            groups: { 'group:ops': ['alice@example.com'] },
+            tagOwners: { 'tag:existing': ['group:ops'] },
+            grants: [{ src: ['group:ops'], dst: ['tag:existing'], ip: ['*'] }],
+          }),
+          { status: 200, headers: { ETag: '"etag-42"' } },
+        );
+      }
+      if (url.endsWith('/acl') && method === 'POST') {
+        const hdrs = (init?.headers ?? {}) as Record<string, string>;
+        ifMatchHeader = hdrs['If-Match'];
+        savedPolicy = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        return new Response(JSON.stringify(savedPolicy), { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const admin = new TailnetAdminClient({
+      apiKey: 'tskey-api-test',
+      fetch: fetchFn,
+    });
+    const res = await admin.provisionTailnet({ port: 47841 });
+    expect(res.magicDns).toBe('enabled');
+    expect(res.acl).toBe('updated');
+    expect(magicDnsPosted).toBe(true);
+    expect(ifMatchHeader).toBe('"etag-42"');
+    expect(savedPolicy?.groups).toEqual({ 'group:ops': ['alice@example.com'] });
+    expect(savedPolicy?.tagOwners).toEqual({
+      'tag:existing': ['group:ops'],
+      'tag:rpchat-server': ['autogroup:admin'],
+      'tag:rpchat-client': ['autogroup:admin'],
+    });
+    expect(savedPolicy?.grants).toEqual([
+      { src: ['group:ops'], dst: ['tag:existing'], ip: ['*'] },
+      { src: ['tag:rpchat-client'], dst: ['tag:rpchat-server'], ip: ['tcp:47841'] },
+    ]);
   });
 });

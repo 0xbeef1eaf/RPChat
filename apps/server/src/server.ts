@@ -542,6 +542,12 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
 
     let initialAuthKey = tnCfg.authKey;
     const hasExistingState = fs.existsSync(path.join(tnStateDir, 'tailscaled.state'));
+    if (tailnetAdmin.configured && tailnetAdmin.provider !== 'headscale') {
+      const prov = await tailnetAdmin.provisionTailnet({ port: tnCfg.port ?? started.port }).catch(() => undefined);
+      if (prov && (prov.magicDns === 'enabled' || prov.acl === 'updated')) {
+        logger.info(`[tailnet-api] auto-provisioned tailnet: ${prov.notes.join(' ')}`);
+      }
+    }
     if (!initialAuthKey && !hasExistingState && tailnetAdmin.configured) {
       initialAuthKey = await mintServerEnrollmentKey();
     }
@@ -595,6 +601,10 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
           const id = typeof req.args?.id === 'string' ? req.args.id : '';
           if (!id) throw new RpError('INVALID_ARGUMENT', 'device id or hostname is required');
           return tailnetAdmin.deleteDevice(id);
+        }
+        case 'tailnet:provision': {
+          const p = typeof req.args?.port === 'number' ? req.args.port : started.port;
+          return tailnetAdmin.provisionTailnet({ port: p });
         }
         case 'policy:get':
           return policy.status();

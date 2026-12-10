@@ -227,6 +227,7 @@ Usage:
   rpchat-server pair [--data <dir>]    Show a scannable pairing QR code from the running server
   rpchat-server status [--data <dir>]  Show server, tailnet, and connected client status
   rpchat-server tailscale              Show step-by-step Tailscale network & API setup instructions
+  rpchat-server tailscale provision    Auto-configure MagicDNS, tagOwners, and ACLs via Tailscale API
   rpchat-server tailscale devices      List devices in the server-owned tailnet (via Tailnet API)
   rpchat-server tailscale approve <id> Approve a pending tailnet node (by device ID or hostname)
   rpchat-server tailscale delete <id>  Remove a node from the tailnet (by device ID or hostname)
@@ -274,6 +275,22 @@ async function main(): Promise<void> {
     const action = args.positional[0];
     if (!action || action === 'setup' || action === 'help') {
       console.log(formatTailscaleSetupGuide({ dataDir: args.dataDir }));
+      return;
+    }
+    if (action === 'provision') {
+      const res = await sendControlRequest<{
+        magicDns: string;
+        acl: string;
+        tagsConfigured: string[];
+        notes: string[];
+      }>(args.dataDir, { cmd: 'tailnet:provision', args: { port: args.port } });
+      if (args.jsonOnly) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      console.log(`MagicDNS: ${res.magicDns}`);
+      console.log(`ACL/tags: ${res.acl} (${res.tagsConfigured.join(', ')})`);
+      for (const note of res.notes) console.log(`  - ${note}`);
       return;
     }
     if (action === 'devices' || action === 'list') {
