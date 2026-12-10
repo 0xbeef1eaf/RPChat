@@ -165,7 +165,10 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
     [REMOTE_MEDIA_PACK_ID]: remoteMediaDir,
   };
   const projectRegistry = new ProjectRegistry(path.join(dataDir, 'editor-projects.json'));
-  const homes = new HomeAssetRoots(opts.userData);
+  // Character home directories live authoritatively on the server (`<serverDataDir>/characters/...`);
+  // desktop only keeps a local read-through cache for `sdk.media`, `sdk.files.open`, and `sdk.webcam`.
+  const homeCacheRoot = path.join(server.assetCacheDir, '_home');
+  const homes = new HomeAssetRoots(homeCacheRoot);
 
   const packRootFor = (packId: string): string | undefined => {
     const editorKey = keyFromAssetHost(packId);
@@ -450,8 +453,8 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
     logger,
   });
   const desktopHandler = new DesktopHandler({ commands, ...(hypr ? { hypr } : {}), launchAllowlist: async () => (await settingsOf()).desktop.launchAllowlist, logger });
-  const filesHandler = new FilesHandler({ userData: opts.userData, openPath: (p) => shell.openPath(p) });
-  const webcamHandler = new WebcamHandler({ commands, userData: opts.userData });
+  const filesHandler = new FilesHandler({ userData: homeCacheRoot, openPath: (p) => shell.openPath(p) });
+  const webcamHandler = new WebcamHandler({ commands, userData: homeCacheRoot });
   const systemHandler = new SystemHandler({ home: os.homedir(), logger, ...(process.platform === 'linux' ? { daemon } : {}) });
 
   // Register every local desktop capability on `DesktopServerClient` so server character scripts can invoke them!
@@ -476,14 +479,51 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
       const args = Array.isArray(payload.args) ? (payload.args as Json[]) : [];
       const rawCtx = payload.context && typeof payload.context === 'object' ? (payload.context as Record<string, unknown>) : undefined;
       const packId = typeof rawCtx?.packId === 'string' ? rawCtx.packId : 'server';
+      const characterId = typeof rawCtx?.characterId === 'string' ? rawCtx.characterId : 'default';
+      const charRef = `${packId}/${characterId}`;
       const root = packRootFor(packId) ?? path.join(server.assetCacheDir, packId);
       const context = defaultActionContext(rawCtx, root);
 
-      // Ensure referenced pack assets are cached locally before invoking asset-reading desktop handlers
-      if ((handler.moduleId === 'media' || handler.moduleId === 'wallpaper' || handler.moduleId === 'avatar' || handler.moduleId === 'widgets') && typeof args[0] === 'string') {
-        await ensurePackAsset(packId, args[0]).catch(() => undefined);
+      // Ensure referenced server pack or character-home assets are cached locally before invoking desktop handlers
+      if (handler.moduleId === 'files' && method === 'open' && typeof args[0] === 'string') {
+        await server.ensureCachedHomeAsset(charRef, args[0], homes.dirFor(charRef)).catch(() => undefined);
+      } else if (handler.moduleId === 'media' || handler.moduleId === 'wallpaper' || handler.moduleId === 'avatar' || handler.moduleId === 'widgets') {
+        const first = args[0];
+        const firstPath = typeof first === 'string' ? first : first && typeof first === 'object' ? (first as { path?: unknown }).path : undefined;
+        const firstSource = first && typeof first === 'object' ? (first as { source?: unknown }).source : undefined;
+        if (typeof firstPath === 'string') {
+          if (firstSource === 'home' || firstPath.startsWith('home:')) {
+            const rel = firstPath.startsWith('home:') ? firstPath.slice('home:'.length) : firstPath;
+            await server.ensureCachedHomeAsset(charRef, rel, homes.dirFor(charRef)).catch(() => undefined);
+          } else {
+            await ensurePackAsset(packId, firstPath).catch(() => undefined);
+          }
+        }
       }
-      return handler.invoke(method, args, context);
+
+      const result = await handler.invoke(method, args, context);
+
+      // Sync webcam captures written into the local home cache back up to the server's character home
+      if (handler.moduleId === 'webcam' && result && typeof result === 'object' && !Array.isArray(result)) {
+        const rec = result as Record<string, unknown>;
+        const captured =
+          rec.source === 'home' && typeof rec.path === 'string'
+            ? rec.path
+            : rec.clip && typeof rec.clip === 'object' && (rec.clip as Record<string, unknown>).source === 'home' && typeof (rec.clip as Record<string, unknown>).path === 'string'
+              ? ((rec.clip as Record<string, unknown>).path as string)
+              : undefined;
+        if (captured) {
+          const localFile = path.join(homes.dirFor(charRef), captured);
+          try {
+            const bytes = await fs.promises.readFile(localFile);
+            await server.rpc('files:saveHome', charRef, captured, bytes.toString('base64'));
+          } catch (err) {
+            logger.warn(`[webcam] failed to upload captured file "${captured}" to server home: ${(err as Error).message}`);
+          }
+        }
+      }
+
+      return result;
     });
   }
 
@@ -552,6 +592,7 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
     isPackaged: app.isPackaged,
     ...(env.APPIMAGE ? { appImagePath: env.APPIMAGE } : {}),
     execPath: process.execPath,
+    serverManaged: () => server.isPaired(),
     settings: { get: settingsOf },
     policy: {
       current: async () => {
@@ -616,6 +657,16 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
 
   const offConfig = server.onConfigSync((push) => {
     void applyConfigPush(push);
+  });
+
+  const offUpdateDirectives = server.onServerEvent((channel, payload) => {
+    if (channel === 'updates:apply') {
+      const version = payload && typeof payload === 'object' ? (payload as { version?: string }).version : undefined;
+      logger.info(`[updates] server triggered update apply${version ? ` for v${version}` : ''}`);
+      void updates.applyFromServer().catch((err) => logger.warn('[updates] server-triggered apply failed', err));
+    } else if (channel === 'updates:status') {
+      windows.sendToMain(IPC_EVENT_CHANNELS.serverUpdateStatus, payload);
+    }
   });
 
   // Auto-pair from RP_SERVER_PAIR env var (if set) or auto-connect if already paired
@@ -695,6 +746,7 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
       clearInterval(presenceTimer);
       offSenses();
       offConfig();
+      offUpdateDirectives();
       await server.stop();
       await media.closeAll().catch(() => undefined);
       await senses.dispose().catch(() => undefined);

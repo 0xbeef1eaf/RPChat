@@ -16,7 +16,13 @@ export type { ControlRequest, ControlResponse } from './control.js';
 export { ServerTailnet, findTsnetBinary, formatTailscaleSetupGuide } from './tailnet.js';
 export type { ServerTailnetOptions, TailnetStatus } from './tailnet.js';
 export { TailnetAdminClient, tailnetAdminConfigFromEnv } from './tailnet-api.js';
-export type { CreateAuthKeyOptions, MintedAuthKey, TailnetAdminConfig } from './tailnet-api.js';
+export type {
+  CreateAuthKeyOptions,
+  MintedAuthKey,
+  ProvisionTailnetOptions,
+  ProvisionTailnetResult,
+  TailnetAdminConfig,
+} from './tailnet-api.js';
 export { runSetupWizard } from './setup-wizard.js';
 export type { SetupWizardIo, SetupWizardOptions, SetupWizardResult } from './setup-wizard.js';
 export { ServerUploadStore } from './uploads.js';
@@ -24,8 +30,21 @@ export type { CompletedUpload } from './uploads.js';
 export {
   DESKTOP_PROXY_MODULES,
   PHONE_PROXY_MODULES,
+  ServerFilesHandler,
+  ServerFilesStore,
   ServerPresenceProvider,
   ServerTodoStore,
   ServerCalendarStore,
 } from './remote-handlers.js';
-export { createServerRpcRouter } from './rpc.js';
+export {
+  ServerUpdateManager,
+  UPDATE_RESTART_EXIT_CODE,
+  compareVersions,
+  detectServerInstall,
+  isWithinMaintenanceWindow,
+  parseGitHubRelease,
+  parseSha256Text,
+  readServerPackageVersion,
+} from './updates.js';
+export type { ServerUpdateManagerOptions, ParsedRelease, GitHubRelease } from './updates.js';
+export { ADMIN_ONLY_RPC_METHODS, createServerRpcRouter } from './rpc.js';

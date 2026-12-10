@@ -33,7 +33,19 @@ export interface PolicyFile {
      * `restartCountdownSeconds` instead of asking. `enabled`/`allowDowngrade` are daemon/updater
      * rules rather than user settings, so they are not reported as managed paths; the rest are.
      */
-    updates?: { automatic?: boolean; checkIntervalHours?: number; forceRestart?: boolean; restartCountdownSeconds?: number; enabled?: boolean; allowDowngrade?: boolean };
+    updates?: {
+      automatic?: boolean;
+      checkIntervalHours?: number;
+      forceRestart?: boolean;
+      restartCountdownSeconds?: number;
+      applyMode?: 'immediate' | 'window' | 'manual';
+      windowStart?: string;
+      windowEnd?: string;
+      updateServer?: boolean;
+      updateClients?: boolean;
+      enabled?: boolean;
+      allowDowngrade?: boolean;
+    };
     /**
      * Browser extension limits: what characters may do in the browser. The home page is not one of
      * them — only a character sets it, through `sdk.browser.setHomePage`.

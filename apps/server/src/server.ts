@@ -32,6 +32,7 @@ import { ServerPolicyService } from './policy.js';
 import { renderTerminalQr } from './qr.js';
 import {
   ServerCalendarStore,
+  ServerFilesStore,
   ServerPresenceProvider,
   ServerTodoStore,
   buildServerHostHandlers,
@@ -41,6 +42,11 @@ import { ServerSecretStore } from './secrets.js';
 import { ServerTailnet, formatTailscaleSetupGuide, type TailnetStatus } from './tailnet.js';
 import { TailnetAdminClient, tailnetAdminConfigFromEnv, type TailnetAdminConfig } from './tailnet-api.js';
 import { loadOrCreateTls, type TlsMaterial } from './tls.js';
+import {
+  readServerPackageVersion,
+  ServerUpdateManager,
+  type ServerUpdateManagerOptions,
+} from './updates.js';
 
 export interface CreateServerOptions {
   /** Directory for server data (`data/`, `packs/`, `gateway/`, `policy.json`, `secrets.json`, ...). */
@@ -94,6 +100,8 @@ export interface CreateServerOptions {
   /** Permission prompt timeout in ms (default 60s). */
   permissionTimeoutMs?: number;
   timing?: Partial<GatewayTiming>;
+  /** Server-managed update orchestrator options; pass `false` to disable background polling (e.g. in tests). */
+  updates?: false | Partial<Pick<ServerUpdateManagerOptions, 'installDir' | 'initialDelayMs' | 'fetchImpl' | 'canSelfUpdate' | 'onRestart'>>;
 }
 
 export interface RpServer {
@@ -109,11 +117,14 @@ export interface RpServer {
   readonly todo: ServerTodoStore;
   readonly calendars: ServerCalendarStore;
   readonly tailnetAdmin: TailnetAdminClient;
+  readonly updates: ServerUpdateManager;
   tailnetStatus(): TailnetStatus;
   tailnetAdminStatus(): TailnetAdminStatus;
-  pair(): CompanionPairing;
+  pair(opts?: { grantAdmin?: boolean }): CompanionPairing;
   /** Create a pairing invite, embedding a single-use pre-authorized tailnet key when Tailnet Admin API is configured. */
-  createPairingInvite(): Promise<CompanionPairing>;
+  createPairingInvite(opts?: { grantAdmin?: boolean }): Promise<CompanionPairing>;
+  /** Grant or revoke server administrator permissions for a paired client (takes effect immediately). */
+  setClientAdmin(deviceId: string, isAdmin: boolean): Promise<boolean>;
   stop(): Promise<void>;
 }
 
@@ -157,10 +168,11 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
   const host = opts.host ?? '127.0.0.1';
   const port = opts.port ?? DEFAULT_SERVER_PORT;
   const serverName = opts.serverName ?? os.hostname() ?? 'rpchat-server';
-  const appVersion = opts.appVersion ?? '0.1.0';
+  const appVersion = opts.appVersion ?? readServerPackageVersion(typeof opts.updates === 'object' ? opts.updates.installDir : undefined);
 
   const coreDataDir = path.join(opts.dataDir, 'data');
   const packsDir = path.join(opts.dataDir, 'packs');
+  const charactersDir = path.join(opts.dataDir, 'characters');
   const gatewayDir = path.join(opts.dataDir, 'gateway');
   const todoDir = path.join(opts.dataDir, 'todo');
   const calendarsDir = path.join(opts.dataDir, 'calendars');
@@ -194,6 +206,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
 
   const presence = new ServerPresenceProvider(() => gateway);
 
+  const files = new ServerFilesStore(charactersDir);
   const todo = new ServerTodoStore(todoDir, (event) => engine.hostEvents.emit(event));
   const calendars = new ServerCalendarStore(calendarsDir);
 
@@ -211,6 +224,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     gateway: () => gateway,
     presence,
     secrets,
+    files,
     todo,
     calendars,
     settings: () => engine.settings.get(),
@@ -265,15 +279,40 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     return engine.settings.get();
   };
 
+  const updates = new ServerUpdateManager({
+    dataDir: opts.dataDir,
+    currentVersion: appVersion,
+    settings: () => engine.settings.get(),
+    policy: () => policy.current().policy,
+    clients: () =>
+      (gateway?.clients() ?? []).map((c) => ({
+        deviceId: c.deviceId,
+        name: c.name,
+        clientKind: c.clientKind,
+        platform: c.platform,
+        ...(c.appVersion ? { appVersion: c.appVersion } : {}),
+        online: c.online,
+      })),
+    broadcastEvent: (event, data) => {
+      gateway?.broadcastEvent(event, data, () => true);
+    },
+    sendEventToClient: (clientId, event, data) => {
+      gateway?.sendEventToClient(clientId, event, data);
+    },
+    logger,
+    ...(typeof opts.updates === 'object' ? opts.updates : {}),
+  });
+
   const pushConfigToClients = async (): Promise<void> => {
     if (!gateway) return;
     const raw = await rawGet();
     const push = policy.configPush(raw);
     await gateway.broadcastConfigSync(push);
     gateway.broadcastEvent(IPC_EVENT_CHANNELS.settingsChanged, push.settings);
+    updates.refreshSchedule();
   };
 
-  const createPairingInvite = async (): Promise<CompanionPairing> => {
+  const createPairingInvite = async (pairOpts: { grantAdmin?: boolean } = {}): Promise<CompanionPairing> => {
     let tailnetAuthKey: string | undefined;
     let tailnetControlUrl: string | undefined;
     const tnCfg = typeof opts.tailnet === 'object' ? opts.tailnet : undefined;
@@ -299,6 +338,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     return gateway!.pair({
       ...(tailnetAuthKey ? { tailnetAuthKey } : {}),
       ...(tailnetControlUrl ? { tailnetControlUrl } : {}),
+      ...(pairOpts.grantAdmin ? { grantAdmin: true } : {}),
     });
   };
 
@@ -325,6 +365,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     },
     presence,
     secrets,
+    files,
     todo,
     calendars,
     permissionPrompts,
@@ -333,6 +374,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     createPairingInvite,
     revokeClient,
     tailnetAdmin: () => tailnetAdmin,
+    updates,
   });
 
   const listWireCharacters = (): Character[] =>
@@ -368,6 +410,20 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
         const file = resolveAssetPath(root, relPath);
         const buf = await fs.promises.readFile(file);
         return { data: new Uint8Array(buf), mime: mimeFor(relPath) };
+      } catch {
+        return undefined;
+      }
+    }
+    if (blobId.startsWith('home:')) {
+      const rest = blobId.slice('home:'.length);
+      const slash = rest.indexOf('/');
+      if (slash <= 0) return undefined;
+      try {
+        const ref = decodeURIComponent(rest.slice(0, slash));
+        const relPath = rest.slice(slash + 1);
+        const data = await files.readBinary(ref, relPath);
+        if (!data) return undefined;
+        return { data, mime: mimeFor(relPath) };
       } catch {
         return undefined;
       }
@@ -418,6 +474,9 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
       presence.updateDesktopSnapshot(snapshot as Partial<import('@rp/shared').PresenceSnapshot>);
     },
     onRpc: rpcHandler,
+    onClientReady: (client) => {
+      void updates.notifyClientIfOutdated(client.id, client.appVersion);
+    },
     ...(opts.confirmPairing ? { confirmPairing: opts.confirmPairing } : {}),
     safeStop: async (info) => {
       engine.hush.start(info.device);
@@ -476,9 +535,12 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     const tnCfg = typeof opts.tailnet === 'object' ? opts.tailnet : {};
     const tnHostname = tnCfg.hostname || serverName.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-').slice(0, 48) || 'rpchat-server';
     const tnStateDir = path.join(opts.dataDir, 'tsnet');
-    let authKey = tnCfg.authKey;
-    const hasExistingState = fs.existsSync(path.join(tnStateDir, 'tailscaled.state'));
-    if (!authKey && !hasExistingState && tailnetAdmin.configured) {
+    const controlUrl = tnCfg.controlUrl ?? tailnetAdmin.controlUrl;
+    let autoEnrollAttempted = false;
+
+    const mintServerEnrollmentKey = async (): Promise<string | undefined> => {
+      if (!tailnetAdmin.configured) return undefined;
+      autoEnrollAttempted = true;
       try {
         const minted = await tailnetAdmin.createAuthKey({
           role: 'server',
@@ -487,34 +549,68 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
           preauthorized: true,
           description: `rpchat server enrollment (${tnHostname})`,
         });
-        authKey = minted.key;
         logger.info(`[tailnet-api] minted pre-authorized server enrollment key via ${tailnetAdmin.provider}`);
+        return minted.key;
       } catch (err) {
         logger.warn(`[tailnet-api] could not mint server enrollment key (falling back to interactive Tailscale login): ${(err as Error).message}`);
+        return undefined;
+      }
+    };
+
+    const launchTailnet = async (authKey?: string): Promise<void> => {
+      const instance = new ServerTailnet({
+        stateDir: tnStateDir,
+        hostname: tnHostname,
+        targetHost: started.host === '0.0.0.0' || started.host === '::' ? '127.0.0.1' : started.host,
+        targetPort: started.port,
+        ...(tnCfg.port ? { tailnetPort: tnCfg.port } : {}),
+        tls: opts.tls !== false,
+        ...(controlUrl ? { controlUrl } : {}),
+        ...(authKey ? { authKey } : {}),
+        ...(tnCfg.binaryPath ? { binaryPath: tnCfg.binaryPath } : {}),
+        logger,
+        onAuthUrl: (url) => {
+          // If the tsnet state file existed from an earlier unauthenticated run (or expired),
+          // automatically mint a pre-authorized enrollment key via Tailnet Admin API and re-authenticate.
+          if (tailnetAdmin.configured && !autoEnrollAttempted) {
+            logger.info(`[tailnet-api] tailnet node "${tnHostname}" needs auth; auto-enrolling via ${tailnetAdmin.provider}...`);
+            void (async () => {
+              const key = await mintServerEnrollmentKey();
+              if (!key) {
+                logger.info(
+                  `\n[tailnet] Server node needs one-time Tailscale authorization.\n${formatTailscaleSetupGuide({ authUrl: url, dataDir: opts.dataDir })}\n\n${renderTerminalQr(url)}\n`,
+                );
+                return;
+              }
+              await instance.stop();
+              await launchTailnet(key);
+            })();
+            return;
+          }
+          logger.info(
+            `\n[tailnet] Server node needs one-time Tailscale authorization.\n${formatTailscaleSetupGuide({ authUrl: url, dataDir: opts.dataDir })}\n\n${renderTerminalQr(url)}\n`,
+          );
+        },
+        onReady: (st) => {
+          gateway?.setExtraEndpoints(st.endpoints);
+        },
+      });
+      tailnet = instance;
+      await instance.start();
+    };
+
+    let initialAuthKey = tnCfg.authKey;
+    const hasExistingState = fs.existsSync(path.join(tnStateDir, 'tailscaled.state'));
+    if (tailnetAdmin.configured && tailnetAdmin.provider !== 'headscale') {
+      const prov = await tailnetAdmin.provisionTailnet({ port: tnCfg.port ?? started.port }).catch(() => undefined);
+      if (prov && (prov.magicDns === 'enabled' || prov.acl === 'updated')) {
+        logger.info(`[tailnet-api] auto-provisioned tailnet: ${prov.notes.join(' ')}`);
       }
     }
-    const controlUrl = tnCfg.controlUrl ?? tailnetAdmin.controlUrl;
-    tailnet = new ServerTailnet({
-      stateDir: tnStateDir,
-      hostname: tnHostname,
-      targetHost: started.host === '0.0.0.0' || started.host === '::' ? '127.0.0.1' : started.host,
-      targetPort: started.port,
-      ...(tnCfg.port ? { tailnetPort: tnCfg.port } : {}),
-      tls: opts.tls !== false,
-      ...(controlUrl ? { controlUrl } : {}),
-      ...(authKey ? { authKey } : {}),
-      ...(tnCfg.binaryPath ? { binaryPath: tnCfg.binaryPath } : {}),
-      logger,
-      onAuthUrl: (url) => {
-        logger.info(
-          `\n[tailnet] Server node needs one-time Tailscale authorization.\n${formatTailscaleSetupGuide({ authUrl: url, dataDir: opts.dataDir })}\n\n${renderTerminalQr(url)}\n`,
-        );
-      },
-      onReady: (st) => {
-        gateway?.setExtraEndpoints(st.endpoints);
-      },
-    });
-    await tailnet.start();
+    if (!initialAuthKey && !hasExistingState && tailnetAdmin.configured) {
+      initialAuthKey = await mintServerEnrollmentKey();
+    }
+    await launchTailnet(initialAuthKey);
   }
 
   const tailnetStatus = (): TailnetStatus =>
@@ -533,7 +629,13 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     control = new ControlServer(controlSocketPath(opts.dataDir), async (req) => {
       switch (req.cmd) {
         case 'pair':
-          return createPairingInvite();
+          return createPairingInvite({ grantAdmin: req.args?.grantAdmin === true });
+        case 'admin:set': {
+          const id = typeof req.args?.deviceId === 'string' ? req.args.deviceId : '';
+          if (!id) throw new RpError('INVALID_ARGUMENT', 'deviceId is required');
+          const isAdmin = req.args?.isAdmin === true;
+          return { updated: await gateway!.setClientAdmin(id, isAdmin), deviceId: id, isAdmin };
+        }
         case 'status':
           return {
             serverName,
@@ -565,6 +667,10 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
           if (!id) throw new RpError('INVALID_ARGUMENT', 'device id or hostname is required');
           return tailnetAdmin.deleteDevice(id);
         }
+        case 'tailnet:provision': {
+          const p = typeof req.args?.port === 'number' ? req.args.port : started.port;
+          return tailnetAdmin.provisionTailnet({ port: p });
+        }
         case 'policy:get':
           return policy.status();
         case 'policy:set': {
@@ -575,11 +681,24 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
         case 'policy:clear':
           policy.clearPolicy();
           return policy.status();
+        case 'update:status':
+          return updates.status();
+        case 'update:check':
+          return updates.check({ autoTrigger: false });
+        case 'update:apply':
+          return updates.apply({
+            ...(typeof req.args?.server === 'boolean' ? { server: req.args.server } : {}),
+            ...(typeof req.args?.clients === 'boolean' ? { clients: req.args.clients } : {}),
+          });
         default:
           throw new RpError('NOT_FOUND', `Unknown control command "${req.cmd}"`);
       }
     });
     await control.start();
+  }
+
+  if (opts.updates !== false) {
+    updates.start();
   }
 
   return {
@@ -595,11 +714,14 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     todo,
     calendars,
     tailnetAdmin,
+    updates,
     tailnetStatus,
     tailnetAdminStatus: () => tailnetAdmin.status(),
-    pair: () => gateway!.pair(),
+    pair: (pairOpts?: { grantAdmin?: boolean }) => gateway!.pair(pairOpts),
     createPairingInvite,
+    setClientAdmin: (deviceId: string, isAdmin: boolean) => gateway!.setClientAdmin(deviceId, isAdmin),
     stop: async () => {
+      updates.stop();
       offPolicy();
       offPacks();
       offTodo();

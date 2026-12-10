@@ -118,6 +118,7 @@ export interface ClientGatewayDeps {
   safeStop?(info: { at: string; source: string; device: string }): Promise<void>;
   todoAction?(action: { characterRef: string; id: string; action: 'done' | 'snooze' | 'decline' | 'open'; device: string; deviceId: string }): Promise<void>;
   onUploadComplete?(upload: CompletedUpload, client: PairedClient): Promise<void> | void;
+  onClientReady?(client: PairedClient): void;
   onClientsChange?(): void;
   logger: GatewayLogger;
   now?: () => number;
@@ -127,6 +128,7 @@ export interface ClientGatewayDeps {
 interface PairingCode {
   code: string;
   expiresAt: number;
+  grantAdmin?: boolean;
 }
 
 interface ClientPresence {
@@ -379,13 +381,13 @@ export class ClientGateway {
   }
 
   /** Create a single-use pairing invite payload (`v: 2`, `wss://` + optional self-signed `tlsFingerprint` & pre-authorized tailnet key). */
-  pair(extra: { tailnetAuthKey?: string; tailnetControlUrl?: string } = {}): CompanionPairing {
+  pair(extra: { tailnetAuthKey?: string; tailnetControlUrl?: string; grantAdmin?: boolean } = {}): CompanionPairing {
     if (this.listeningPort === null) {
       throw new RpError('INTERNAL', 'Server gateway is not listening');
     }
     const code = generatePairCode();
     const expiresAt = this.now() + PAIRING_CODE_TTL_MS;
-    this.pairingCode = { code, expiresAt };
+    this.pairingCode = { code, expiresAt, ...(extra.grantAdmin ? { grantAdmin: true } : {}) };
     const endpoints = this.endpoints();
     const payload: ServerPairPayload = {
       v: 2,
@@ -420,6 +422,7 @@ export class ClientGateway {
         online: Boolean(live && live.state === 'ready'),
         lastSeen: c.lastSeen ?? c.pairedAt,
         pairedAt: c.pairedAt,
+        isAdmin: c.isAdmin === true,
         ...(c.guard ? { guard: c.guard } : {}),
       };
     });
@@ -469,11 +472,45 @@ export class ClientGateway {
     return Boolean(removed);
   }
 
+  /**
+   * Grant or revoke server administrator permissions for a paired client.
+   * Takes effect immediately on live connections and pushes a fresh `config.sync` frame.
+   */
+  async setClientAdmin(deviceId: string, isAdmin: boolean): Promise<boolean> {
+    const updated = this.registry.update(deviceId, { isAdmin });
+    if (!updated) return false;
+    const conn = this.live.get(deviceId);
+    if (conn?.client) {
+      conn.client.isAdmin = isAdmin;
+      try {
+        const push = await this.deps.configPush();
+        this.sendConfigSyncTo(conn, push);
+      } catch (err) {
+        this.deps.logger.warn(`[gateway] failed to push config.sync after admin change for ${deviceId}`, err);
+      }
+    }
+    this.deps.logger.info(`[gateway] ${isAdmin ? 'granted' : 'revoked'} server admin for "${updated.name}" (${deviceId})`);
+    this.deps.onClientsChange?.();
+    return true;
+  }
+
   async broadcastConfigSync(push?: ClientConfigPush): Promise<void> {
     const payload = push ?? (await this.deps.configPush());
     for (const conn of this.live.values()) {
       if (conn.state !== 'ready' || !conn.client) continue;
       this.sendConfigSyncTo(conn, payload);
+    }
+  }
+
+  sendEventToClient(clientId: string, channel: string, payload: unknown): boolean {
+    const conn = this.live.get(clientId);
+    if (!conn || conn.state !== 'ready' || !conn.client) return false;
+    try {
+      conn.send({ t: 'server.event', channel, payload });
+      return true;
+    } catch (err) {
+      this.deps.logger.warn(`[gateway] failed to send server.event ${channel} to ${clientId}`, err);
+      return false;
     }
   }
 
@@ -762,6 +799,7 @@ export class ClientGateway {
         conn.close(CLOSE_CODES.badPairing, 'invalid-or-expired-pair-code');
         return;
       }
+      const grantAdmin = this.pairingCode.grantAdmin === true && inferredKind !== 'phone';
       this.pairingCode = undefined;
       conn.state = 'confirm';
 
@@ -785,6 +823,7 @@ export class ClientGateway {
         appVersion,
         pairedAt: nowIso,
         lastSeen: nowIso,
+        isAdmin: grantAdmin,
         ...(msg.push && typeof msg.push === 'object' ? { push: msg.push as PushToken } : {}),
         ...(typeof msg.signingKey === 'string' ? { signingKey: msg.signingKey } : {}),
       };
@@ -843,6 +882,7 @@ export class ClientGateway {
     });
 
     this.deps.logger.info(`[gateway] ${client.clientKind} client "${client.name}" (${client.id}, ${client.platform}) connected over ${this.tlsEnabled ? 'TLS wss' : 'ws'}`);
+    this.deps.onClientReady?.(client);
     this.deps.onClientsChange?.();
   }
 
@@ -858,6 +898,7 @@ export class ClientGateway {
       managed: [...push.managed],
       ...(push.managedBy ? { managedBy: push.managedBy } : {}),
       ...(push.companionPolicy ? { companionPolicy: push.companionPolicy } : {}),
+      isAdmin: conn.client.isAdmin === true,
     });
 
     if (conn.client.clientKind === 'phone' && conn.client.abilities.includes('policy')) {

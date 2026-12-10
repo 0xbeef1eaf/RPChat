@@ -546,6 +546,21 @@ export interface AppSettings {
     forceRestart: boolean;
     /** Seconds the forced-restart countdown runs before the app restarts. Default 60, 10..3600. */
     restartCountdownSeconds: number;
+    /**
+     * Server-managed rollout timing:
+     * - `immediate`: apply updates to server & clients as soon as a newer release is discovered.
+     * - `window`: hold updates until the server's daily maintenance window (`windowStart`..`windowEnd`).
+     * - `manual`: hold updates as pending until explicitly applied via CLI or Settings → Updates.
+     */
+    applyMode?: 'immediate' | 'window' | 'manual';
+    /** Daily maintenance window start (`HH:MM`, server local time). Default `"03:00"`. */
+    windowStart?: string;
+    /** Daily maintenance window end (`HH:MM`, server local time). Default `"05:00"`. */
+    windowEnd?: string;
+    /** Whether the server self-updates when updates are applied. Default true. */
+    updateServer?: boolean;
+    /** Whether the server pushes update-apply triggers to desktop & phone clients. Default true. */
+    updateClients?: boolean;
   };
   /**
    * Limits on autonomous activity (self-wakes, code timers, prompt timers) so a character
@@ -624,7 +639,17 @@ export const DEFAULT_SETTINGS: Omit<AppSettings, 'runLimits'> & { runLimits?: Ru
   companion: DEFAULT_COMPANION_SETTINGS,
   memory: DEFAULT_MEMORY_SETTINGS,
   history: DEFAULT_HISTORY_SETTINGS,
-  updates: { automatic: true, checkIntervalHours: 6, forceRestart: false, restartCountdownSeconds: 60 },
+  updates: {
+    automatic: true,
+    checkIntervalHours: 6,
+    forceRestart: false,
+    restartCountdownSeconds: 60,
+    applyMode: 'immediate',
+    windowStart: '03:00',
+    windowEnd: '05:00',
+    updateServer: true,
+    updateClients: true,
+  },
   autonomy: {
     maxSelfWakesPerHour: 30,
     maxConsecutiveSelfWakes: 10,
