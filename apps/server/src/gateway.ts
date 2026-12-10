@@ -118,6 +118,7 @@ export interface ClientGatewayDeps {
   safeStop?(info: { at: string; source: string; device: string }): Promise<void>;
   todoAction?(action: { characterRef: string; id: string; action: 'done' | 'snooze' | 'decline' | 'open'; device: string; deviceId: string }): Promise<void>;
   onUploadComplete?(upload: CompletedUpload, client: PairedClient): Promise<void> | void;
+  onClientReady?(client: PairedClient): void;
   onClientsChange?(): void;
   logger: GatewayLogger;
   now?: () => number;
@@ -474,6 +475,18 @@ export class ClientGateway {
     for (const conn of this.live.values()) {
       if (conn.state !== 'ready' || !conn.client) continue;
       this.sendConfigSyncTo(conn, payload);
+    }
+  }
+
+  sendEventToClient(clientId: string, channel: string, payload: unknown): boolean {
+    const conn = this.live.get(clientId);
+    if (!conn || conn.state !== 'ready' || !conn.client) return false;
+    try {
+      conn.send({ t: 'server.event', channel, payload });
+      return true;
+    } catch (err) {
+      this.deps.logger.warn(`[gateway] failed to send server.event ${channel} to ${clientId}`, err);
+      return false;
     }
   }
 
@@ -843,6 +856,7 @@ export class ClientGateway {
     });
 
     this.deps.logger.info(`[gateway] ${client.clientKind} client "${client.name}" (${client.id}, ${client.platform}) connected over ${this.tlsEnabled ? 'TLS wss' : 'ws'}`);
+    this.deps.onClientReady?.(client);
     this.deps.onClientsChange?.();
   }
 

@@ -36,4 +36,15 @@ export {
   ServerTodoStore,
   ServerCalendarStore,
 } from './remote-handlers.js';
+export {
+  ServerUpdateManager,
+  UPDATE_RESTART_EXIT_CODE,
+  compareVersions,
+  detectServerInstall,
+  isWithinMaintenanceWindow,
+  parseGitHubRelease,
+  parseSha256Text,
+  readServerPackageVersion,
+} from './updates.js';
+export type { ServerUpdateManagerOptions, ParsedRelease, GitHubRelease } from './updates.js';
 export { createServerRpcRouter } from './rpc.js';

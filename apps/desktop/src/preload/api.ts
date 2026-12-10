@@ -59,7 +59,7 @@ export const INVOKE_METHODS: { [K in Namespaces]: ReadonlyArray<keyof IpcApi[K] 
   ],
   crypto: ['status', 'rotateKey'],
   browser: ['status', 'setPort', 'trust', 'untrust', 'updateExtension', 'installPolicy', 'removePolicy', 'extensionDir', 'blocks', 'clearBlocks'],
-  updates: ['status', 'check', 'download', 'install'],
+  updates: ['status', 'check', 'download', 'install', 'serverStatus', 'serverCheck', 'serverApply'],
   plugins: ['pluginsDir', 'list', 'install', 'remove', 'setEnabled', 'reload', 'openFolder'],
   editor: [
     'workspaceDir', 'listProjects', 'create', 'open', 'importInstalled', 'forget', 'read', 'saveManifest', 'saveCharacter', 'saveLibraryFile', 'removeLibraryFile', 'libraryFileTemplate',
@@ -79,7 +79,7 @@ export const EVENT_METHODS: { [K in Namespaces]?: Partial<Record<keyof IpcApi[K]
   permissions: { onRequest: IPC_EVENT_CHANNELS.permissionRequest },
   ui: { onPrompt: IPC_EVENT_CHANNELS.uiPrompt },
   media: { onCommand: IPC_EVENT_CHANNELS.mediaCommand },
-  updates: { onStatus: IPC_EVENT_CHANNELS.updateStatus },
+  updates: { onStatus: IPC_EVENT_CHANNELS.updateStatus, onServerStatus: IPC_EVENT_CHANNELS.serverUpdateStatus },
   browser: { onStatus: IPC_EVENT_CHANNELS.browserStatus },
   todo: { onChanged: IPC_EVENT_CHANNELS.todoChanged },
   calendar: { onChanged: IPC_EVENT_CHANNELS.calendarChanged },

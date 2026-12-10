@@ -113,8 +113,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Stamp version
         run: |
-          cd apps/desktop
-          npm pkg set version="${{ needs.version.outputs.version }}"
+          (cd apps/desktop && npm pkg set version="${{ needs.version.outputs.version }}")
+          (cd apps/server && npm pkg set version="${{ needs.version.outputs.version }}")
       - name: Build
         run: pnpm build
         env:
@@ -123,6 +123,17 @@ jobs:
       - run: pnpm test
       - name: Package
         run: pnpm --filter @rp/desktop exec electron-builder --publish never
+      - name: Package headless server bundle
+        run: |
+          rm -rf server-bundle
+          pnpm --filter @rp/server deploy --prod --legacy server-bundle
+          cp -r apps/server/dist server-bundle/dist
+          mkdir -p server-bundle/bin
+          (cd native/rp-tsnet && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o ../../server-bundle/bin/rp-tsnet .)
+          chmod 755 server-bundle/bin/rp-tsnet
+          mkdir -p dist-out
+          tar -czf "dist-out/rpchat-server-${{ needs.version.outputs.version }}-linux-x64.tar.gz" -C server-bundle dist node_modules package.json bin
+          (cd dist-out && sha256sum "rpchat-server-${{ needs.version.outputs.version }}-linux-x64.tar.gz" > "rpchat-server-${{ needs.version.outputs.version }}-linux-x64.tar.gz.sha256")
       - name: Collect installers and update manifest
         run: |
           mkdir -p dist-out
@@ -148,7 +159,8 @@ jobs:
 
             - **Linux**: AppImage or `.deb` (image and video overlays run natively via the bundled GPUI + GStreamer helper `rp-media-gpui`, and Wayland layer-shell widget overlays on Hyprland/Sway use `rp-overlay-wlr`; the `.deb` declares the GStreamer, Vulkan and xkbcommon runtime dependencies, while Wayland widget overlays also use `gtk3`, `gtk-layer-shell` and `webkit2gtk-4.1`).
             - `latest-linux.yml` is the update manifest read by the app's in-place updater (Settings → Updates); leave it attached.
-            - **Android phone companion**: `companion-${{ needs.version.outputs.version }}.apk` (sideload, or follow this repository in Obtainium and pick the `companion-*.apk` asset). It is signed with the companion release key, so it installs over earlier builds; its checksum is in the `.apk.sha256` file.
+            - **Headless server**: `rpchat-server-${{ needs.version.outputs.version }}-linux-x64.tar.gz` (plus `.sha256`) — standalone Node + static `rp-tsnet` bundle used by `rpchat-server` in-place self-updates.
+            - **Android phone companion**: `companion-${{ needs.version.outputs.version }}.apk` (in-app self-update managed by the server, or sideload / Obtainium). It is signed with the companion release key, so it installs over earlier builds; its checksum is in the `.apk.sha256` file.
             - Windows and macOS builds are not produced yet.
 
   # The phone companion for the same commit, at the same version, attached to this release.

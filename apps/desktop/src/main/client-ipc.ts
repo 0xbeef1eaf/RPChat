@@ -459,6 +459,9 @@ export function registerClientIpc(opts: RegisterClientIpcOptions): () => void {
       check: () => services.updates.check(),
       download: () => services.updates.download(),
       install: () => services.updates.install(),
+      serverStatus: () => rpc('updates:serverStatus'),
+      serverCheck: () => rpc('updates:serverCheck'),
+      serverApply: (_e, opts) => rpc('updates:serverApply', opts ?? {}),
     },
     plugins: {
       pluginsDir: async () => '',

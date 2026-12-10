@@ -42,6 +42,11 @@ import { ServerSecretStore } from './secrets.js';
 import { ServerTailnet, formatTailscaleSetupGuide, type TailnetStatus } from './tailnet.js';
 import { TailnetAdminClient, tailnetAdminConfigFromEnv, type TailnetAdminConfig } from './tailnet-api.js';
 import { loadOrCreateTls, type TlsMaterial } from './tls.js';
+import {
+  readServerPackageVersion,
+  ServerUpdateManager,
+  type ServerUpdateManagerOptions,
+} from './updates.js';
 
 export interface CreateServerOptions {
   /** Directory for server data (`data/`, `packs/`, `gateway/`, `policy.json`, `secrets.json`, ...). */
@@ -95,6 +100,8 @@ export interface CreateServerOptions {
   /** Permission prompt timeout in ms (default 60s). */
   permissionTimeoutMs?: number;
   timing?: Partial<GatewayTiming>;
+  /** Server-managed update orchestrator options; pass `false` to disable background polling (e.g. in tests). */
+  updates?: false | Partial<Pick<ServerUpdateManagerOptions, 'installDir' | 'initialDelayMs' | 'fetchImpl' | 'canSelfUpdate' | 'onRestart'>>;
 }
 
 export interface RpServer {
@@ -110,6 +117,7 @@ export interface RpServer {
   readonly todo: ServerTodoStore;
   readonly calendars: ServerCalendarStore;
   readonly tailnetAdmin: TailnetAdminClient;
+  readonly updates: ServerUpdateManager;
   tailnetStatus(): TailnetStatus;
   tailnetAdminStatus(): TailnetAdminStatus;
   pair(): CompanionPairing;
@@ -158,7 +166,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
   const host = opts.host ?? '127.0.0.1';
   const port = opts.port ?? DEFAULT_SERVER_PORT;
   const serverName = opts.serverName ?? os.hostname() ?? 'rpchat-server';
-  const appVersion = opts.appVersion ?? '0.1.0';
+  const appVersion = opts.appVersion ?? readServerPackageVersion(typeof opts.updates === 'object' ? opts.updates.installDir : undefined);
 
   const coreDataDir = path.join(opts.dataDir, 'data');
   const packsDir = path.join(opts.dataDir, 'packs');
@@ -269,12 +277,37 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     return engine.settings.get();
   };
 
+  const updates = new ServerUpdateManager({
+    dataDir: opts.dataDir,
+    currentVersion: appVersion,
+    settings: () => engine.settings.get(),
+    policy: () => policy.current().policy,
+    clients: () =>
+      (gateway?.clients() ?? []).map((c) => ({
+        deviceId: c.deviceId,
+        name: c.name,
+        clientKind: c.clientKind,
+        platform: c.platform,
+        ...(c.appVersion ? { appVersion: c.appVersion } : {}),
+        online: c.online,
+      })),
+    broadcastEvent: (event, data) => {
+      gateway?.broadcastEvent(event, data, () => true);
+    },
+    sendEventToClient: (clientId, event, data) => {
+      gateway?.sendEventToClient(clientId, event, data);
+    },
+    logger,
+    ...(typeof opts.updates === 'object' ? opts.updates : {}),
+  });
+
   const pushConfigToClients = async (): Promise<void> => {
     if (!gateway) return;
     const raw = await rawGet();
     const push = policy.configPush(raw);
     await gateway.broadcastConfigSync(push);
     gateway.broadcastEvent(IPC_EVENT_CHANNELS.settingsChanged, push.settings);
+    updates.refreshSchedule();
   };
 
   const createPairingInvite = async (): Promise<CompanionPairing> => {
@@ -338,6 +371,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     createPairingInvite,
     revokeClient,
     tailnetAdmin: () => tailnetAdmin,
+    updates,
   });
 
   const listWireCharacters = (): Character[] =>
@@ -437,6 +471,9 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
       presence.updateDesktopSnapshot(snapshot as Partial<import('@rp/shared').PresenceSnapshot>);
     },
     onRpc: rpcHandler,
+    onClientReady: (client) => {
+      void updates.notifyClientIfOutdated(client.id, client.appVersion);
+    },
     ...(opts.confirmPairing ? { confirmPairing: opts.confirmPairing } : {}),
     safeStop: async (info) => {
       engine.hush.start(info.device);
@@ -635,11 +672,24 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
         case 'policy:clear':
           policy.clearPolicy();
           return policy.status();
+        case 'update:status':
+          return updates.status();
+        case 'update:check':
+          return updates.check({ autoTrigger: false });
+        case 'update:apply':
+          return updates.apply({
+            ...(typeof req.args?.server === 'boolean' ? { server: req.args.server } : {}),
+            ...(typeof req.args?.clients === 'boolean' ? { clients: req.args.clients } : {}),
+          });
         default:
           throw new RpError('NOT_FOUND', `Unknown control command "${req.cmd}"`);
       }
     });
     await control.start();
+  }
+
+  if (opts.updates !== false) {
+    updates.start();
   }
 
   return {
@@ -655,11 +705,13 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     todo,
     calendars,
     tailnetAdmin,
+    updates,
     tailnetStatus,
     tailnetAdminStatus: () => tailnetAdmin.status(),
     pair: () => gateway!.pair(),
     createPairingInvite,
     stop: async () => {
+      updates.stop();
       offPolicy();
       offPacks();
       offTodo();

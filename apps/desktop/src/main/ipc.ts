@@ -654,6 +654,15 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
       check: () => services.updates.check(),
       download: () => services.updates.download(),
       install: () => services.updates.install(),
+      serverStatus: async () => {
+        throw new RpError('CAPABILITY_FAILED', 'Server-managed updates require a connected rpchat server');
+      },
+      serverCheck: async () => {
+        throw new RpError('CAPABILITY_FAILED', 'Server-managed updates require a connected rpchat server');
+      },
+      serverApply: async () => {
+        throw new RpError('CAPABILITY_FAILED', 'Server-managed updates require a connected rpchat server');
+      },
     },
     plugins: {
       pluginsDir: async () => services.plugins.pluginsDir,

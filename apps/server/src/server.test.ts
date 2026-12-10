@@ -220,6 +220,7 @@ describe('@rp/server TLS (wss://) + Bearer Token architecture', () => {
       host: '127.0.0.1',
       port: 0,
       serverName: 'Test-RP-Server',
+      updates: false,
       providerFactory: mockProviderFactory(),
       logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
     });

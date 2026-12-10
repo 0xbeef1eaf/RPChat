@@ -34,6 +34,7 @@ import type { ServerCalendarStore, ServerFilesStore, ServerPresenceProvider, Ser
 import type { ServerSecretStore } from './secrets.js';
 import type { PairedClient } from './store.js';
 import type { TailnetAdminClient } from './tailnet-api.js';
+import type { ServerUpdateManager } from './updates.js';
 
 export interface PendingPermissionStore {
   respond(requestId: string, decision: PermissionDecision): boolean;
@@ -57,6 +58,8 @@ export interface ServerRpcDeps {
   revokeClient?: (deviceId: string) => Promise<boolean>;
   /** Optional Tailnet Admin API client for listing/approving/deleting tailnet nodes. */
   tailnetAdmin?: () => TailnetAdminClient;
+  /** Server-managed update orchestrator. */
+  updates?: ServerUpdateManager;
 }
 
 function requireString(v: unknown, what: string): string {
@@ -133,6 +136,21 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
       const base64 = requireString(args[2], 'base64');
       const data = new Uint8Array(Buffer.from(base64, 'base64'));
       return files.writeBinary(ref, relPath, data);
+    },
+
+    // ---- server-managed updates --------------------------------------------
+    'updates:serverStatus': async () => {
+      if (!deps.updates) throw new RpError('CAPABILITY_FAILED', 'Server update manager is not initialized');
+      return deps.updates.status();
+    },
+    'updates:serverCheck': async () => {
+      if (!deps.updates) throw new RpError('CAPABILITY_FAILED', 'Server update manager is not initialized');
+      return deps.updates.check({ autoTrigger: false });
+    },
+    'updates:serverApply': async (args) => {
+      if (!deps.updates) throw new RpError('CAPABILITY_FAILED', 'Server update manager is not initialized');
+      const opts = args[0] && typeof args[0] === 'object' ? (args[0] as { server?: boolean; clients?: boolean }) : {};
+      return deps.updates.apply(opts);
     },
 
     // ---- events ------------------------------------------------------------

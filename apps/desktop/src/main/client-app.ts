@@ -592,6 +592,7 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
     isPackaged: app.isPackaged,
     ...(env.APPIMAGE ? { appImagePath: env.APPIMAGE } : {}),
     execPath: process.execPath,
+    serverManaged: () => server.isPaired(),
     settings: { get: settingsOf },
     policy: {
       current: async () => {
@@ -656,6 +657,16 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
 
   const offConfig = server.onConfigSync((push) => {
     void applyConfigPush(push);
+  });
+
+  const offUpdateDirectives = server.onServerEvent((channel, payload) => {
+    if (channel === 'updates:apply') {
+      const version = payload && typeof payload === 'object' ? (payload as { version?: string }).version : undefined;
+      logger.info(`[updates] server triggered update apply${version ? ` for v${version}` : ''}`);
+      void updates.applyFromServer().catch((err) => logger.warn('[updates] server-triggered apply failed', err));
+    } else if (channel === 'updates:status') {
+      windows.sendToMain(IPC_EVENT_CHANNELS.serverUpdateStatus, payload);
+    }
   });
 
   // Auto-pair from RP_SERVER_PAIR env var (if set) or auto-connect if already paired
@@ -735,6 +746,7 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
       clearInterval(presenceTimer);
       offSenses();
       offConfig();
+      offUpdateDirectives();
       await server.stop();
       await media.closeAll().catch(() => undefined);
       await senses.dispose().catch(() => undefined);
