@@ -47,7 +47,8 @@ jobs:
         with:
           # Shared with the release workflow: without a shared key the cache key
           # carries the job id, so the two workflows could never reuse each
-          # other's artifacts for the same crates.
+          # other's artifacts for the same crates. The prefix must match Release's.
+          prefix-key: v1-rust
           shared-key: native-linux
           workspaces: |
             native/media-gpui
@@ -89,29 +90,13 @@ jobs:
           echo "qwen_tts starts and carries no unshippable library dependency"
       - run: pnpm typecheck
       - run: pnpm test
-      - name: Helper unit tests
-        run: cargo test --manifest-path native/overlay-wlr/Cargo.toml
-      - name: GPUI media helper unit tests and self-test
+      # The Rust unit tests and clippy run in the `native` job below, in parallel with this one;
+      # these two only exercise the release binaries `pnpm build` just produced.
+      - name: GPUI media helper self-test
         run: |
-          cargo test --manifest-path native/media-gpui/Cargo.toml
-          cargo clippy --manifest-path native/media-gpui/Cargo.toml --all-targets -- -D warnings
           printf '{"op":"hello","version":1,"seq":1}\n{"op":"quit","seq":2}\n' | apps/desktop/resources/bin/rp-media-gpui --self-test
-      - name: Daemon unit tests and lint
-        # RP_REQUIRE_BPF turns a missing clang into a build failure instead of a daemon that
-        # silently cannot mediate connect(); see native/rpchatd/build.rs.
-        env:
-          RP_REQUIRE_BPF: '1'
-        run: |
-          cargo test --manifest-path native/rpchatd/Cargo.toml
-          cargo clippy --manifest-path native/rpchatd/Cargo.toml --all-targets -- -D warnings
-          cargo fmt --manifest-path native/rpchatd/Cargo.toml --check
-          native/rpchatd/target/release/rpchatd --check-devices || true
-      - name: IPC guard load test (as root; skips itself when the runner's kernel has no BPF LSM)
-        env:
-          RP_REQUIRE_BPF: '1'
-        run: |
-          sudo -E env "PATH=$PATH" cargo test --manifest-path native/rpchatd/Cargo.toml \
-            the_program_denies_a_mediated_socket_and_nothing_else -- --nocapture
+      - name: Daemon device check
+        run: native/rpchatd/target/release/rpchatd --check-devices || true
       - name: Installer smoke (install.sh against a scratch prefix, fake AppImage)
         run: sudo scripts/install-smoke.sh "$RUNNER_TEMP/install-smoke"
       - name: Headful smoke (Xvfb, mock LLM, pixel checks)
@@ -138,6 +123,56 @@ jobs:
             ${{ runner.temp }}/packaged/*.png
           if-no-files-found: ignore
           retention-days: 3
+
+  # The Rust unit tests and lints, split out of the job above so they run alongside the Node
+  # build and the smoke tests instead of after them. They build in the debug (`test`/`dev`)
+  # profile, which the release build above never touches: the Release workflow compiles the same
+  # targets on main (see "Warm the Rust test and clippy cache" there) so the shared cache this
+  # job restores already holds every dependency, and only the workspace crates are rebuilt here.
+  native:
+    name: Native unit tests and lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # RP_REQUIRE_BPF turns a missing clang into a build failure instead of a daemon that
+      # silently cannot mediate connect(); see native/rpchatd/build.rs. Set for the whole job
+      # (and in Release's warm-up step) because build.rs reruns whenever it changes.
+      RP_REQUIRE_BPF: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          prefix-key: v1-rust
+          shared-key: native-linux
+          workspaces: |
+            native/media-gpui
+            native/overlay-wlr
+            native/rpchatd
+      - name: Install system packages (helper build deps, clang and libbpf for the IPC guard's BPF program)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev libgtk-layer-shell-dev libwebkit2gtk-4.1-dev pkg-config \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-shape0-dev libvulkan-dev \
+            clang libbpf-dev
+      - name: Helper unit tests
+        run: cargo test --manifest-path native/overlay-wlr/Cargo.toml
+      - name: GPUI media helper unit tests and lint
+        run: |
+          cargo test --manifest-path native/media-gpui/Cargo.toml
+          cargo clippy --manifest-path native/media-gpui/Cargo.toml --all-targets -- -D warnings
+      - name: Daemon unit tests and lint
+        run: |
+          cargo test --manifest-path native/rpchatd/Cargo.toml
+          cargo clippy --manifest-path native/rpchatd/Cargo.toml --all-targets -- -D warnings
+          cargo fmt --manifest-path native/rpchatd/Cargo.toml --check
+      # Last: it runs cargo as root, which leaves root-owned files in rpchatd's target directory.
+      - name: IPC guard load test (as root; skips itself when the runner's kernel has no BPF LSM)
+        run: |
+          sudo -E env "PATH=$PATH" cargo test --manifest-path native/rpchatd/Cargo.toml \
+            the_program_denies_a_mediated_socket_and_nothing_else -- --nocapture
 
   companion-dart:
     name: Companion protocol (Dart)
