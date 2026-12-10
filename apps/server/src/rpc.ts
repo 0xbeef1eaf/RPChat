@@ -10,6 +10,7 @@ import type { Engine, Logger } from '@rp/core';
 import type {
   AppSettings,
   CharacterCalendarEvent,
+  CompanionPairing,
   CreateSessionInput,
   Json,
   MemoryEntry,
@@ -32,6 +33,7 @@ import type { ServerPolicyService } from './policy.js';
 import type { ServerCalendarStore, ServerPresenceProvider, ServerTodoStore } from './remote-handlers.js';
 import type { ServerSecretStore } from './secrets.js';
 import type { PairedClient } from './store.js';
+import type { TailnetAdminClient } from './tailnet-api.js';
 
 export interface PendingPermissionStore {
   respond(requestId: string, decision: PermissionDecision): boolean;
@@ -48,6 +50,12 @@ export interface ServerRpcDeps {
   permissionPrompts: PendingPermissionStore;
   logger: Logger;
   onSettingsChanged(): Promise<void>;
+  /** Create a pairing invite (embeds a pre-authorized single-use tailnet auth key when Tailnet Admin API is configured). */
+  createPairingInvite?: () => Promise<CompanionPairing>;
+  /** Revoke a client and optionally delete its tailnet node via the Tailnet Admin API. */
+  revokeClient?: (deviceId: string) => Promise<boolean>;
+  /** Optional Tailnet Admin API client for listing/approving/deleting tailnet nodes. */
+  tailnetAdmin?: () => TailnetAdminClient;
 }
 
 function requireString(v: unknown, what: string): string {
@@ -194,7 +202,7 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
 
     // ---- companion / clients -----------------------------------------------
     'companion:status': async () => deps.gateway().companionStatus(),
-    'companion:pair': async () => deps.gateway().pair(),
+    'companion:pair': async () => (deps.createPairingInvite ? deps.createPairingInvite() : deps.gateway().pair()),
     'companion:cancelPairing': async () => deps.gateway().cancelPairing(),
     'companion:revoke': async (args) => {
       const id = requireString(args[0], 'deviceId');
@@ -205,7 +213,8 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
           `Revoking a client is disabled by the server policy${state.managedBy ? ` (managed by ${state.managedBy})` : ''}`,
         );
       }
-      deps.gateway().revoke(id);
+      if (deps.revokeClient) await deps.revokeClient(id);
+      else deps.gateway().revoke(id);
       return deps.gateway().companionStatus();
     },
 
@@ -340,7 +349,7 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
 
     // ---- server management & policy ----------------------------------------
     'server:clients': async () => deps.gateway().clients(),
-    'server:pair': async () => deps.gateway().pair(),
+    'server:pair': async () => (deps.createPairingInvite ? deps.createPairingInvite() : deps.gateway().pair()),
     'server:cancelPairing': async () => deps.gateway().cancelPairing(),
     'server:revoke': async (args) => {
       const id = requireString(args[0], 'deviceId');
@@ -351,6 +360,7 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
           `Revoking a client is disabled by the server policy${state.managedBy ? ` (managed by ${state.managedBy})` : ''}`,
         );
       }
+      if (deps.revokeClient) return deps.revokeClient(id);
       return deps.gateway().revoke(id);
     },
     'server:getPolicy': async () => policy.status(),
@@ -361,6 +371,31 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
     'server:clearPolicy': async () => {
       policy.clearPolicy();
       return policy.status();
+    },
+    'server:tailnetAdminStatus': async () =>
+      deps.tailnetAdmin
+        ? deps.tailnetAdmin().status()
+        : { configured: false, provider: 'none', clientTags: [], serverTags: [] },
+    'server:tailnetDevices': async () => {
+      const admin = deps.tailnetAdmin?.();
+      if (!admin || !admin.configured) {
+        throw new RpError('CAPABILITY_FAILED', 'Tailnet Admin API is not configured on the server');
+      }
+      return admin.listDevices();
+    },
+    'server:tailnetApprove': async (args) => {
+      const admin = deps.tailnetAdmin?.();
+      if (!admin || !admin.configured) {
+        throw new RpError('CAPABILITY_FAILED', 'Tailnet Admin API is not configured on the server');
+      }
+      return admin.approveDevice(requireString(args[0], 'idOrName'));
+    },
+    'server:tailnetDelete': async (args) => {
+      const admin = deps.tailnetAdmin?.();
+      if (!admin || !admin.configured) {
+        throw new RpError('CAPABILITY_FAILED', 'Tailnet Admin API is not configured on the server');
+      }
+      return admin.deleteDevice(requireString(args[0], 'idOrName'));
     },
   };
 

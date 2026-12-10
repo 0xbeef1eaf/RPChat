@@ -15,6 +15,8 @@ export { ControlServer, controlSocketPath, sendControlRequest } from './control.
 export type { ControlRequest, ControlResponse } from './control.js';
 export { ServerTailnet, findTsnetBinary, formatTailscaleSetupGuide } from './tailnet.js';
 export type { ServerTailnetOptions, TailnetStatus } from './tailnet.js';
+export { TailnetAdminClient, tailnetAdminConfigFromEnv } from './tailnet-api.js';
+export type { CreateAuthKeyOptions, MintedAuthKey, TailnetAdminConfig } from './tailnet-api.js';
 export { ServerUploadStore } from './uploads.js';
 export type { CompletedUpload } from './uploads.js';
 export {

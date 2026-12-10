@@ -378,8 +378,8 @@ export class ClientGateway {
     return list;
   }
 
-  /** Create a single-use pairing invite payload (`v: 2`, `wss://` + optional self-signed `tlsFingerprint`). */
-  pair(): CompanionPairing {
+  /** Create a single-use pairing invite payload (`v: 2`, `wss://` + optional self-signed `tlsFingerprint` & pre-authorized tailnet key). */
+  pair(extra: { tailnetAuthKey?: string; tailnetControlUrl?: string } = {}): CompanionPairing {
     if (this.listeningPort === null) {
       throw new RpError('INTERNAL', 'Server gateway is not listening');
     }
@@ -393,6 +393,8 @@ export class ClientGateway {
       code,
       name: this.deps.serverName,
       ...(this.deps.tls?.selfSigned ? { tlsFingerprint: this.deps.tls.fingerprintSha256 } : {}),
+      ...(extra.tailnetAuthKey ? { tailnetAuthKey: extra.tailnetAuthKey } : {}),
+      ...(extra.tailnetControlUrl ? { tailnetControlUrl: extra.tailnetControlUrl } : {}),
     };
     return {
       qr: JSON.stringify(payload),

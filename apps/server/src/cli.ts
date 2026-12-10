@@ -12,7 +12,7 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { CompanionPairing, ConnectedClientInfo } from '@rp/shared';
+import type { CompanionPairing, ConnectedClientInfo, TailnetAdminStatus, TailnetDeviceInfo } from '@rp/shared';
 import { sendControlRequest } from './control.js';
 import { renderTerminalQr } from './qr.js';
 import { createServer } from './server.js';
@@ -127,8 +127,18 @@ function printPairingOutput(pairing: CompanionPairing, opts: { jsonOnly?: boolea
     console.log(pairing.qr);
     return;
   }
+  let hasPreAuthKey = false;
+  try {
+    const parsed = JSON.parse(pairing.qr) as { tailnetAuthKey?: string };
+    hasPreAuthKey = Boolean(parsed.tailnetAuthKey);
+  } catch {
+    /* ignore */
+  }
   console.log('');
   console.log(`Scan this QR code with the RPChat companion app (expires ${pairing.expiresAt}):`);
+  if (hasPreAuthKey) {
+    console.log('Pre-authorized single-use Tailnet auth key embedded (no Tailscale sign-in or approval required).');
+  }
   console.log('');
   if (!opts.noQr) {
     console.log(renderTerminalQr(pairing.qr));
@@ -207,7 +217,10 @@ Usage:
   rpchat-server [run] [options]        Start the server (app-local Tailnet enabled by default)
   rpchat-server pair [--data <dir>]    Show a scannable pairing QR code from the running server
   rpchat-server status [--data <dir>]  Show server, tailnet, and connected client status
-  rpchat-server tailscale              Show step-by-step Tailscale network setup instructions
+  rpchat-server tailscale              Show step-by-step Tailscale network & API setup instructions
+  rpchat-server tailscale devices      List devices in the server-owned tailnet (via Tailnet API)
+  rpchat-server tailscale approve <id> Approve a pending tailnet node (by device ID or hostname)
+  rpchat-server tailscale delete <id>  Remove a node from the tailnet (by device ID or hostname)
   rpchat-server revoke <id>            Revoke a paired client on the running server
   rpchat-server systemd [--user]       Print a systemd service unit file
 
@@ -239,8 +252,55 @@ async function main(): Promise<void> {
   }
 
   if (args.subcommand === 'tailscale') {
-    console.log(formatTailscaleSetupGuide({ dataDir: args.dataDir }));
-    return;
+    const action = args.positional[0];
+    if (!action || action === 'setup' || action === 'help') {
+      console.log(formatTailscaleSetupGuide({ dataDir: args.dataDir }));
+      return;
+    }
+    if (action === 'devices' || action === 'list') {
+      const devices = await sendControlRequest<TailnetDeviceInfo[]>(args.dataDir, { cmd: 'tailnet:devices' });
+      if (args.jsonOnly) {
+        console.log(JSON.stringify(devices, null, 2));
+        return;
+      }
+      if (devices.length === 0) {
+        console.log('No tailnet devices reported.');
+        return;
+      }
+      console.log(`Tailnet devices (${devices.length}):`);
+      for (const d of devices) {
+        const auth = d.authorized ? 'APPROVED' : 'PENDING APPROVAL';
+        const ips = d.addresses.join(', ');
+        const tags = d.tags.length > 0 ? ` [${d.tags.join(', ')}]` : '';
+        console.log(`  - ${d.hostname || d.name} (${d.id})  ${auth}${ips ? `  ${ips}` : ''}${tags}`);
+      }
+      return;
+    }
+    if (action === 'approve') {
+      const target = args.positional[1];
+      if (!target) {
+        console.error('Usage: rpchat-server tailscale approve <id-or-hostname> [--data <dir>]');
+        process.exit(2);
+      }
+      const dev = await sendControlRequest<TailnetDeviceInfo>(args.dataDir, { cmd: 'tailnet:approve', args: { id: target } });
+      console.log(`Approved tailnet device "${dev.hostname || dev.name}" (${dev.id}).`);
+      return;
+    }
+    if (action === 'delete' || action === 'remove') {
+      const target = args.positional[1];
+      if (!target) {
+        console.error('Usage: rpchat-server tailscale delete <id-or-hostname> [--data <dir>]');
+        process.exit(2);
+      }
+      const res = await sendControlRequest<{ deleted: boolean; id?: string; hostname?: string }>(args.dataDir, {
+        cmd: 'tailnet:delete',
+        args: { id: target },
+      });
+      console.log(res.deleted ? `Deleted tailnet device "${res.hostname ?? target}" (${res.id ?? ''}).` : `Tailnet device "${target}" not found.`);
+      return;
+    }
+    console.error(`Unknown tailscale subcommand "${action}". Expected: devices, approve <id>, delete <id>, or setup.`);
+    process.exit(2);
   }
 
   if (args.subcommand === 'systemd') {
@@ -262,6 +322,7 @@ async function main(): Promise<void> {
       endpoints: string[];
       tlsFingerprint: string | null;
       tailnet: TailnetStatus;
+      tailnetAdmin?: TailnetAdminStatus;
       clients: ConnectedClientInfo[];
     }>(args.dataDir, { cmd: 'status' });
     if (args.jsonOnly) {
@@ -274,6 +335,11 @@ async function main(): Promise<void> {
     console.log(`Advertised URLs: ${st.endpoints.join(', ')}`);
     if (st.tlsFingerprint) console.log(`TLS SHA-256:     ${st.tlsFingerprint}`);
     console.log(`Tailnet:         ${st.tailnet.enabled ? st.tailnet.state : 'disabled'}${st.tailnet.dnsName ? ` (${st.tailnet.dnsName})` : ''}`);
+    if (st.tailnetAdmin) {
+      console.log(
+        `Tailnet API:     ${st.tailnetAdmin.configured ? `${st.tailnetAdmin.provider} (auto-approval & pre-auth keys active)` : 'not configured (manual browser login)'}`,
+      );
+    }
     if (st.tailnet.authUrl) {
       console.log('');
       console.log(formatTailscaleSetupGuide({ authUrl: st.tailnet.authUrl, dataDir: st.dataDir }));
@@ -339,7 +405,7 @@ async function main(): Promise<void> {
   console.info('[rpchat-server] run `rpchat-server tailscale` for Tailscale network setup instructions.');
 
   if (args.printPair) {
-    printPairingOutput(server.pair(), { jsonOnly: args.jsonOnly, noQr: args.noQr });
+    printPairingOutput(await server.createPairingInvite(), { jsonOnly: args.jsonOnly, noQr: args.noQr });
   }
 
   const shutdown = async (signal: string) => {

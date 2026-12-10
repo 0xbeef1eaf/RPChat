@@ -17,7 +17,21 @@ type Namespaces = keyof IpcApi;
 
 /** Every request/response method, per namespace (event subscriptions are listed in `EVENT_METHODS`). */
 export const INVOKE_METHODS: { [K in Namespaces]: ReadonlyArray<keyof IpcApi[K] & string> } = {
-  server: ['status', 'pair', 'connect', 'disconnect', 'unpair', 'clients', 'getPolicy', 'setPolicy', 'clearPolicy'],
+  server: [
+    'status',
+    'pair',
+    'connect',
+    'disconnect',
+    'unpair',
+    'clients',
+    'getPolicy',
+    'setPolicy',
+    'clearPolicy',
+    'tailnetAdminStatus',
+    'tailnetDevices',
+    'tailnetApprove',
+    'tailnetDelete',
+  ],
   app: ['version', 'windowKind', 'openPath', 'setVisibleSession', 'activity', 'restrictions', 'readAsset', 'uiState', 'saveUiState'],
   packs: ['list', 'pickInstallSource', 'inspect', 'install', 'uninstall', 'exportPack', 'takeCliNotices'],
   capabilities: ['list', 'typings'],

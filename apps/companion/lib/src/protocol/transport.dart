@@ -49,7 +49,12 @@ class TextMessageException implements Exception {
 }
 
 class WebSocketTransport implements Transport {
-  const WebSocketTransport({this.tailnet, this.tailnetHostname});
+  const WebSocketTransport({
+    this.tailnet,
+    this.tailnetHostname,
+    this.tailnetControlUrl,
+    this.tailnetAuthKey,
+  });
 
   /// Embedded app-local userspace Tailnet (`tsnet`). When available, `*.ts.net` and `100.64.0.0/10`
   /// endpoints route through this isolated in-app tailnet node by default, keeping end-to-end
@@ -58,6 +63,12 @@ class WebSocketTransport implements Transport {
 
   /// Tailnet hostname advertised for this phone (e.g. `rpchat-pixel-8`).
   final String Function()? tailnetHostname;
+
+  /// Optional custom Tailscale/Headscale control plane URL learned from pairing.
+  final String? Function()? tailnetControlUrl;
+
+  /// Optional one-time pre-authorized Tailscale/Headscale auth key from a pairing QR invite.
+  final String? Function()? tailnetAuthKey;
 
   @override
   Future<TransportSocket> connect(
@@ -73,6 +84,8 @@ class WebSocketTransport implements Transport {
         tunnel = await tn.openTunnel(
           url,
           hostname: tailnetHostname?.call() ?? 'rpchat-phone',
+          controlUrl: tailnetControlUrl?.call() ?? '',
+          authKey: tailnetAuthKey?.call() ?? '',
         );
         return await _connectDirect(
           Uri.parse(tunnel.localUrl),
