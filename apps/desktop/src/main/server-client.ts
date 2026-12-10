@@ -37,6 +37,10 @@ const DEFAULT_APP_POLICY: AppPolicy = { allowQuit: true, users: [] };
 const UPLOAD_CHUNK_BYTES = 32 * 1024;
 const DEFAULT_RPC_TIMEOUT_MS = 60_000;
 const BLOB_TIMEOUT_MS = 30_000;
+/** A download to disk fails when no chunk arrived for this long. */
+const BLOB_IDLE_TIMEOUT_MS = 30_000;
+/** While a server call is still being worked on (an asset downloading), tell the server this often. */
+const CALL_BUSY_INTERVAL_MS = 10_000;
 const RECONNECT_MIN_MS = 1_500;
 const RECONNECT_MAX_MS = 30_000;
 
@@ -60,6 +64,8 @@ export interface DesktopServerClientOptions {
   abilities?: string[];
   logger?: DesktopServerClientLogger;
   autoReconnect?: boolean;
+  /** How often a call still being handled is reported busy to the server (default 10s; for tests). */
+  callBusyIntervalMs?: number;
 }
 
 export type LocalAbilityHandler = (method: string, args: Record<string, unknown>) => Promise<unknown> | unknown;
@@ -76,6 +82,16 @@ interface PendingBlob {
   resolve: (value: { data: Uint8Array; mime?: string } | undefined) => void;
   reject: (err: Error) => void;
   timer: NodeJS.Timeout;
+  /** Set for a download to disk: chunks are written as they come instead of held in `chunks`. */
+  sink?: BlobFileSink;
+}
+
+interface BlobFileSink {
+  fd: number;
+  /** Bytes written so far: the offset the next chunk must start at. */
+  written: number;
+  /** Re-arms the idle timer: a download fails only when the server goes quiet, not when it is long. */
+  touch(): void;
 }
 
 interface PendingUploadAck {
@@ -127,6 +143,7 @@ export class DesktopServerClient {
   readonly assetCacheDir: string;
   private readonly logger: DesktopServerClientLogger;
   private readonly autoReconnect: boolean;
+  private readonly callBusyIntervalMs: number;
   private readonly appVersion: string;
   private readonly defaultDeviceName: string;
 
@@ -150,6 +167,8 @@ export class DesktopServerClient {
   private readonly extraAbilities: Set<string>;
   private readonly pendingRpcs = new Map<string, PendingRpc>();
   private readonly pendingBlobs = new Map<string, PendingBlob>();
+  /** Downloads in flight by target file, so two calls for one asset share one transfer. */
+  private readonly downloads = new Map<string, Promise<string | undefined>>();
   private readonly pendingUploadAcks = new Map<string, PendingUploadAck>();
 
   private readonly statusListeners = new Set<(status: ServerConnectionStatus) => void>();
@@ -165,6 +184,7 @@ export class DesktopServerClient {
     this.defaultDeviceName = opts.deviceName ?? os.hostname() ?? 'Desktop';
     this.extraAbilities = new Set(opts.abilities ?? []);
     this.autoReconnect = opts.autoReconnect ?? true;
+    this.callBusyIntervalMs = opts.callBusyIntervalMs ?? CALL_BUSY_INTERVAL_MS;
     this.logger = opts.logger ?? { info: () => undefined, warn: () => undefined, debug: () => undefined };
 
     const persisted = readJson<PersistedConnectionFile>(this.connFile);
@@ -407,19 +427,80 @@ export class DesktopServerClient {
     });
   }
 
+  /**
+   * Stream a blob into `target`, writing each chunk as it arrives (so its size is not bounded by
+   * memory). The file appears only once complete; until then it is `<target>.<pid>.part`. Resolves
+   * undefined when the server does not have the blob, or the transfer stalls or is cut off.
+   */
+  async downloadBlobToFile(blobId: string, target: string): Promise<string | undefined> {
+    if (!this.isConnected()) return undefined;
+    const existing = this.downloads.get(target);
+    if (existing) return existing;
+    const tmp = `${target}.${process.pid}.part`;
+    const run = (async (): Promise<string | undefined> => {
+      await fs.promises.mkdir(path.dirname(target), { recursive: true });
+      const fd = fs.openSync(tmp, 'w', 0o600);
+      let ok = false;
+      try {
+        const got = await new Promise<{ data: Uint8Array; mime?: string } | undefined>((resolve, reject) => {
+          const pending: PendingBlob = {
+            chunks: [],
+            resolve,
+            reject,
+            timer: setTimeout(() => undefined, 0),
+            sink: {
+              fd,
+              written: 0,
+              touch: () => {
+                clearTimeout(pending.timer);
+                pending.timer = setTimeout(() => {
+                  this.pendingBlobs.delete(blobId);
+                  reject(new RpError('CAPABILITY_FAILED', `Download of ${blobId} stalled`));
+                }, BLOB_IDLE_TIMEOUT_MS);
+                pending.timer.unref?.();
+              },
+            },
+          };
+          pending.sink!.touch();
+          this.pendingBlobs.set(blobId, pending);
+          try {
+            this.send({ t: 'blob.request', id: blobId, offset: 0 });
+          } catch (err) {
+            clearTimeout(pending.timer);
+            this.pendingBlobs.delete(blobId);
+            reject(RpError.from(err, 'CAPABILITY_FAILED'));
+          }
+        });
+        if (!got) return undefined;
+        fs.closeSync(fd);
+        fs.renameSync(tmp, target);
+        ok = true;
+        return target;
+      } finally {
+        if (!ok) {
+          try {
+            fs.closeSync(fd);
+          } catch {
+            /* already closed */
+          }
+          fs.rmSync(tmp, { force: true });
+        }
+      }
+    })().finally(() => this.downloads.delete(target));
+    this.downloads.set(target, run);
+    return run;
+  }
+
   async ensureCachedPackAsset(packId: string, relPath: string): Promise<string | undefined> {
     const cleanRel = relPath.replace(/^\/+/, '');
     const target = path.resolve(this.assetCacheDir, packId, cleanRel);
     const root = path.resolve(this.assetCacheDir, packId);
     if (!target.startsWith(root + path.sep) && target !== root) return undefined;
     if (fs.existsSync(target)) return target;
-    const blob = await this.fetchBlob(`pack:${packId}/${cleanRel}`).catch(() => undefined);
-    if (!blob) return undefined;
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    const tmp = `${target}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, blob.data);
-    fs.renameSync(tmp, target);
-    return target;
+    return this.downloadBlobToFile(`pack:${packId}/${cleanRel}`, target).catch((err: unknown) => {
+      this.logger.warn(`[server-client] could not fetch ${packId}/${cleanRel}: ${(err as Error).message}`);
+      return undefined;
+    });
   }
 
   /** Fetch a character's server-owned home file (`home:<ref>/<relPath>`) into a local cache root. */
@@ -817,6 +898,15 @@ export class DesktopServerClient {
       });
       return;
     }
+    // The server gives up on a call after 30s; a handler still fetching a big asset says it is busy.
+    const busy = setInterval(() => {
+      try {
+        this.send({ t: 'call.busy', id });
+      } catch {
+        /* disconnected: the call is lost anyway */
+      }
+    }, this.callBusyIntervalMs);
+    busy.unref?.();
     try {
       const value = await handler(method, args);
       this.send({
@@ -837,6 +927,8 @@ export class DesktopServerClient {
           ...(rp.details !== undefined ? { details: rp.details } : {}),
         },
       });
+    } finally {
+      clearInterval(busy);
     }
   }
 
@@ -851,6 +943,36 @@ export class DesktopServerClient {
       return;
     }
     if (typeof frame.mime === 'string' && !pending.mime) pending.mime = frame.mime;
+    if (pending.sink) {
+      const sink = pending.sink;
+      try {
+        if (typeof frame.offset === 'number' && frame.offset !== sink.written) {
+          throw new Error(`expected offset ${sink.written}, got ${frame.offset}`);
+        }
+        if (typeof frame.data === 'string' && frame.data.length > 0) {
+          const bytes = Buffer.from(frame.data, 'base64');
+          fs.writeSync(sink.fd, bytes);
+          sink.written += bytes.byteLength;
+        }
+      } catch (err) {
+        this.pendingBlobs.delete(id);
+        clearTimeout(pending.timer);
+        pending.reject(RpError.from(err, 'CAPABILITY_FAILED'));
+        return;
+      }
+      if (frame.last === true) {
+        this.pendingBlobs.delete(id);
+        clearTimeout(pending.timer);
+        if (typeof frame.total === 'number' && frame.total !== sink.written) {
+          pending.reject(new RpError('CAPABILITY_FAILED', `blob ${id}: got ${sink.written} of ${frame.total} bytes`));
+        } else {
+          pending.resolve({ data: new Uint8Array(0), ...(pending.mime ? { mime: pending.mime } : {}) });
+        }
+      } else {
+        sink.touch();
+      }
+      return;
+    }
     if (typeof frame.data === 'string' && frame.data.length > 0) pending.chunks.push(Buffer.from(frame.data, 'base64'));
     if (frame.last === true) {
       this.pendingBlobs.delete(id);

@@ -14,7 +14,7 @@ import * as path from 'node:path';
 import { Readable } from 'node:stream';
 import type { MediaCommand } from '@rp/shared';
 import { ASSET_PROTOCOL } from '@rp/shared';
-import { handleAssetRequest } from './asset-protocol.js';
+import { handleAssetRequest, parseAssetUrl } from './asset-protocol.js';
 import type { AssetProtocolDeps } from './asset-protocol.js';
 
 export interface LoopbackServerLike {
@@ -32,6 +32,11 @@ export interface LoopbackServerOptions {
   /** Vite dev server origin (`ELECTRON_RENDERER_URL`); when set, page requests are proxied there. */
   devServerUrl?: string;
   assets: AssetProtocolDeps;
+  /**
+   * Fetch a pack asset to disk before it is served (a thin client's packs live on the server and
+   * are cached on first use). Resolves whether or not the asset could be had; a miss then 404s.
+   */
+  ensureAsset?(packId: string, relativePath: string): Promise<unknown>;
   logger?: Pick<Console, 'info' | 'warn' | 'debug'>;
   token?: string;
   /** Preferred port (`settings.browser.bridgePort`); 0 or a taken port falls back to an ephemeral one. */
@@ -215,6 +220,8 @@ export class LoopbackServer implements LoopbackServerLike {
       const rest = url.pathname.slice(tokenPrefix.length);
       if (rest.startsWith('asset/')) {
         const assetUrl = `${ASSET_PROTOCOL}://${rest.slice('asset/'.length)}`;
+        const parsed = this.opts.ensureAsset ? parseAssetUrl(assetUrl) : undefined;
+        if (parsed) await this.opts.ensureAsset!(parsed.packId, parsed.relativePath).catch(() => undefined);
         const response = await handleAssetRequest(
           { url: assetUrl, method: req.method ?? 'GET', headers: { get: (name) => firstHeader(req.headers[name.toLowerCase()]) } },
           this.opts.assets,
