@@ -23,6 +23,7 @@ on:
     paths:
       - apps/companion/**
       - packages/companion-protocol/**
+      - native/rp-tsnet-mobile/**
       - .github/workflows/companion.yml
   workflow_call:
     inputs:
@@ -84,6 +85,16 @@ jobs:
           key: ${{ runner.os }}-companion-${{ env.FLUTTER_VERSION }}-${{ hashFiles('apps/companion/pubspec.lock', 'apps/companion/android/**/*.kts') }}
           restore-keys: |
             ${{ runner.os }}-companion-${{ env.FLUTTER_VERSION }}-
+      - name: Cache Go modules and gomobile for embedded Tailnet AAR
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/go/bin
+          key: ${{ runner.os }}-rp-tsnet-mobile-${{ hashFiles('native/rp-tsnet-mobile/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-rp-tsnet-mobile-
       # Third-party setup actions are not allowed in this repository: fetch the pinned tarball
       # and check it against the pinned sha256.
       - name: Install Flutter ${{ env.FLUTTER_VERSION }}
@@ -110,6 +121,33 @@ jobs:
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$sdkmanager" --licenses > /dev/null || true
           "$sdkmanager" "platforms;android-37.0" > /dev/null || echo "::warning::sdkmanager could not install android-37.0; Gradle will try"
+      - name: Build embedded userspace Tailnet AAR (rp_tsnet.aar)
+        env:
+          GOTOOLCHAIN: auto
+        run: |
+          export PATH="$HOME/go/bin:$PATH"
+          (
+            cd ../../native/rp-tsnet-mobile
+            go version
+            go install golang.org/x/mobile/cmd/gomobile@latest
+            go install golang.org/x/mobile/cmd/gobind@latest
+          )
+          if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+            if [ -n "${ANDROID_NDK_LATEST_HOME:-}" ] && [ -d "$ANDROID_NDK_LATEST_HOME" ]; then
+              export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+            elif [ -d "$ANDROID_HOME/ndk" ]; then
+              export ANDROID_NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1 || true)"
+            fi
+          fi
+          if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "$ANDROID_NDK_HOME" ]; then
+            sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+            "$sdkmanager" "ndk;27.2.12479018" > /dev/null
+            export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          fi
+          gomobile init
+          ../../native/rp-tsnet-mobile/build-mobile.sh android
+          ls -lh android/app/libs/rp_tsnet.aar
+          test -s android/app/libs/rp_tsnet.aar
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test

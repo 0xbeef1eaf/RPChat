@@ -172,6 +172,31 @@ function buildQwenTts() {
   console.log(`[build-native] copied to ${target}`);
 }
 
+function buildTsnet() {
+  const tsnetDir = resolve(nativeDir, 'rp-tsnet');
+  if (!existsSync(join(tsnetDir, 'go.mod'))) return skip('rp-tsnet', `${tsnetDir}/go.mod not found`);
+  if (!has('go', ['version'])) return skip('rp-tsnet', 'go is not on PATH (install Go to bundle app-local Tailnet)');
+  const target = resolve(appDir, 'resources/bin/rp-tsnet');
+  mkdirSync(dirname(target), { recursive: true });
+  console.log('[build-native] go build (rp-tsnet, static userspace Tailnet)');
+  try {
+    execFileSync('go', ['build', '-trimpath', '-ldflags=-s -w', '-o', target, '.'], {
+      cwd: tsnetDir,
+      stdio: 'inherit',
+      env: { ...process.env, CGO_ENABLED: '0', GOTOOLCHAIN: process.env.GOTOOLCHAIN ?? 'auto' },
+    });
+  } catch (err) {
+    console.error(`[build-native] go build failed for rp-tsnet: ${err.message}`);
+    process.exit(1);
+  }
+  chmodSync(target, 0o755);
+  const serverTarget = resolve(appDir, '../server/bin/rp-tsnet');
+  mkdirSync(dirname(serverTarget), { recursive: true });
+  copyFileSync(target, serverTarget);
+  chmodSync(serverTarget, 0o755);
+  console.log(`[build-native] copied rp-tsnet to ${target} and ${serverTarget}`);
+}
+
 if (process.platform !== 'linux') {
   skip('rp-media-gpui, rp-overlay-wlr, rpchatd and qwen_tts', `only built on Linux (this is ${process.platform})`);
 } else {
@@ -183,5 +208,6 @@ if (process.platform !== 'linux') {
     buildDaemon();
   }
   buildQwenTts();
+  buildTsnet();
 }
 process.exit(failed ? 1 : 0);

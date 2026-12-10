@@ -53,6 +53,15 @@ jobs:
             native/media-gpui
             native/overlay-wlr
             native/rpchatd
+      - name: Cache Go modules and build cache (rp-tsnet)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-rp-tsnet-${{ hashFiles('native/rp-tsnet/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-rp-tsnet-
       - name: Install system packages (helper build, Xvfb and nested Sway for smoke tests, apparmor_parser for the guard profiles, clang and libbpf for the IPC guard's BPF program, OpenBLAS for the Qwen voice engine)
         run: |
           sudo apt-get update
