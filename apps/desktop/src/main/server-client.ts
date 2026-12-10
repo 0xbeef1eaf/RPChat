@@ -375,7 +375,7 @@ export class DesktopServerClient {
         t: 'event',
         id: `ev-${randomUUID()}`,
         name: 'host-event',
-        data: data ? { name, data } : { name },
+        data: data ? { eventName: name, data } : { eventName: name },
         at,
       });
     } catch (err) {

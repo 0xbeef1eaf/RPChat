@@ -30,7 +30,7 @@ RPChat runs as a **server–client** system over an **app-local userspace Tailsc
 - **App-local userspace Tailnet (default on server, desktop, and mobile)**: Each app joins your Tailscale (or self-hosted Headscale) tailnet completely in userspace — no root access, no host `tailscaled`, no Android `VpnService` permission, and no iOS `NetworkExtension` required. Devices on the same local network get direct peer-to-peer WireGuard connections, while remote devices automatically coordinate via Tailscale.
   - **Server & Desktop**: `native/rp-tsnet` (`pnpm build:tsnet`).
   - **Mobile (Android + iOS)**: `native/rp-tsnet-mobile` (`pnpm build:tsnet-android` → `rp_tsnet.aar`, `pnpm build:tsnet-ios` → `RpTsnet.xcframework`).
-- **Tailscale network setup**:
+- **Tailscale network setup** (full walkthrough in [docs/tailnet-setup.md](docs/tailnet-setup.md), or run the interactive setup wizard `rpchat-server init`):
   1. Create or sign in to a free Tailscale account at `https://login.tailscale.com` (or set `TS_CONTROL_URL` for a self-hosted Headscale server).
   2. In Tailscale Admin Console (`https://login.tailscale.com/admin`) → **DNS**, enable **MagicDNS** so your server receives a stable `*.ts.net` hostname.
   3. **Recommended — Server-managed zero-login & automatic node approval via API**:

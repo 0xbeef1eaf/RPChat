@@ -213,9 +213,9 @@
       "description": "A generic host event reported by a desktop client (senses, browser, window, tray, vt, etc.).",
       "type": "object",
       "additionalProperties": false,
-      "required": ["name"],
+      "required": ["eventName"],
       "properties": {
-        "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "eventName": { "type": "string", "minLength": 1, "maxLength": 128 },
         "data": { "type": "object" }
       }
     }

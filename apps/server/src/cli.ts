@@ -16,14 +16,16 @@ import type { CompanionPairing, ConnectedClientInfo, TailnetAdminStatus, Tailnet
 import { sendControlRequest } from './control.js';
 import { renderTerminalQr } from './qr.js';
 import { createServer } from './server.js';
+import { runSetupWizard } from './setup-wizard.js';
 import { findTsnetBinary, formatTailscaleSetupGuide, type TailnetStatus } from './tailnet.js';
 
 interface ParsedArgs {
-  subcommand: 'run' | 'pair' | 'status' | 'revoke' | 'systemd' | 'tailscale' | 'help';
+  subcommand: 'run' | 'init' | 'pair' | 'status' | 'revoke' | 'systemd' | 'tailscale' | 'help';
   positional: string[];
   host: string;
   port: number;
   dataDir: string;
+  envFile?: string;
   serverName: string;
   advertiseUrls: string[];
   certFile?: string;
@@ -46,6 +48,9 @@ function parseArgs(argv: string[]): ParsedArgs {
   if (first === 'run' || first === 'pair' || first === 'status' || first === 'revoke' || first === 'systemd' || first === 'tailscale') {
     subcommand = first;
     idx = 1;
+  } else if (first === 'init' || first === 'setup') {
+    subcommand = 'init';
+    idx = 1;
   } else if (first === '--help' || first === '-h' || first === 'help') {
     subcommand = 'help';
     idx = 1;
@@ -54,6 +59,7 @@ function parseArgs(argv: string[]): ParsedArgs {
   let host = process.env.RP_SERVER_HOST ?? '127.0.0.1';
   let port = Number(process.env.RP_SERVER_PORT ?? '47841');
   let dataDir = process.env.RP_SERVER_DATA ?? path.join(os.homedir(), '.local', 'share', 'rpchat-server');
+  let envFile: string | undefined;
   let serverName = process.env.RP_SERVER_NAME ?? os.hostname() ?? 'rpchat-server';
   const advertiseUrls: string[] = [];
   let certFile = process.env.RP_TLS_CERT;
@@ -75,6 +81,7 @@ function parseArgs(argv: string[]): ParsedArgs {
     if (a === '--host' && argv[i + 1]) host = argv[++i]!;
     else if (a === '--port' && argv[i + 1]) port = Number(argv[++i]!);
     else if (a === '--data' && argv[i + 1]) dataDir = path.resolve(argv[++i]!);
+    else if (a === '--env' && argv[i + 1]) envFile = path.resolve(argv[++i]!);
     else if (a === '--name' && argv[i + 1]) serverName = argv[++i]!;
     else if (a === '--advertise' && argv[i + 1]) advertiseUrls.push(argv[++i]!);
     else if (a === '--tls-cert' && argv[i + 1]) certFile = path.resolve(argv[++i]!);
@@ -106,6 +113,7 @@ function parseArgs(argv: string[]): ParsedArgs {
     host,
     port: Number.isFinite(port) ? port : 47841,
     dataDir,
+    ...(envFile ? { envFile } : {}),
     serverName,
     advertiseUrls,
     ...(certFile ? { certFile } : {}),
@@ -214,6 +222,7 @@ function printHelp(): void {
   console.log(`rpchat-server — headless authoritative server for RPChat
 
 Usage:
+  rpchat-server init [--env <file>]    Interactive first-time Tailscale & server setup walkthrough
   rpchat-server [run] [options]        Start the server (app-local Tailnet enabled by default)
   rpchat-server pair [--data <dir>]    Show a scannable pairing QR code from the running server
   rpchat-server status [--data <dir>]  Show server, tailnet, and connected client status
@@ -248,6 +257,16 @@ async function main(): Promise<void> {
 
   if (args.subcommand === 'help') {
     printHelp();
+    return;
+  }
+
+  if (args.subcommand === 'init') {
+    await runSetupWizard({
+      ...(args.envFile ? { envFile: args.envFile } : {}),
+      dataDir: args.dataDir,
+      defaultServerName: args.serverName,
+      defaultPort: args.port,
+    });
     return;
   }
 

@@ -17,6 +17,8 @@ export { ServerTailnet, findTsnetBinary, formatTailscaleSetupGuide } from './tai
 export type { ServerTailnetOptions, TailnetStatus } from './tailnet.js';
 export { TailnetAdminClient, tailnetAdminConfigFromEnv } from './tailnet-api.js';
 export type { CreateAuthKeyOptions, MintedAuthKey, TailnetAdminConfig } from './tailnet-api.js';
+export { runSetupWizard } from './setup-wizard.js';
+export type { SetupWizardIo, SetupWizardOptions, SetupWizardResult } from './setup-wizard.js';
 export { ServerUploadStore } from './uploads.js';
 export type { CompletedUpload } from './uploads.js';
 export {

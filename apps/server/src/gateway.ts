@@ -1053,7 +1053,7 @@ export class ClientGateway {
     const data = (msg.data && typeof msg.data === 'object' ? msg.data : {}) as Record<string, unknown>;
 
     if (name === 'host-event') {
-      const innerName = typeof data.name === 'string' ? data.name : '';
+      const innerName = typeof data.eventName === 'string' ? data.eventName : typeof data.name === 'string' ? data.name : '';
       if (innerName === 'presence-snapshot' && data.data && typeof data.data === 'object') {
         this.deps.onDesktopPresence?.(data.data as Record<string, unknown>);
         return;
