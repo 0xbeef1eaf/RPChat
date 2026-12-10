@@ -24,6 +24,7 @@ import { ServerSection } from '../components/settings/ServerSection';
 import { ProviderEditor } from '../components/settings/ProviderEditor';
 import { VisionFields } from '../components/settings/VisionFields';
 import { ConfirmDialog } from '../components/common/Modal';
+import { ErrorBoundary } from '../components/common/ErrorBoundary';
 import { newId } from '../lib/ids';
 import { maskSecret } from '../lib/format';
 import { applyTheme } from '../lib/theme';
@@ -408,7 +409,8 @@ export function SettingsView() {
         </nav>
 
         <div className="settings-content">
-          {showReadOnlyBanner ? (
+          <ErrorBoundary label="This settings section" resetKey={tab}>
+            {showReadOnlyBanner ? (
             <div className="callout small" style={{ marginBottom: 14 }}>
               <strong>Standard client:</strong> these settings live on{' '}
               <strong>{serverStatus?.serverName ?? 'the server'}</strong> and require Server Admin permission to change. Grant admin on the server
@@ -821,6 +823,7 @@ export function SettingsView() {
           <ToysSection settings={settings} onPatch={patchSettings} />
         </section>
       ) : null}
+          </ErrorBoundary>
         </div>
       </div>
 

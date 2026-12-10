@@ -20,13 +20,19 @@ import type {
   SandboxRunRequest,
   Session,
   TodoUserAction,
+  ToyCaps,
+  ToyDeviceView,
+  ToyPhoneStatus,
+  ToysStatus,
 } from '@rp/shared';
 import {
   RpError,
+  globalToyCaps,
   isRestrictable,
   refusalFor,
   refusalForStoppingTurn,
   stopsRunningTurn,
+  stricterToyCaps,
 } from '@rp/shared';
 import type { ClientGateway } from './gateway.js';
 import type { ServerPolicyService } from './policy.js';
@@ -65,6 +71,38 @@ export interface ServerRpcDeps {
 function requireString(v: unknown, what: string): string {
   if (typeof v !== 'string' || v.length === 0) throw new RpError('INVALID_ARGUMENT', `${what} must be a non-empty string`);
   return v;
+}
+
+const TOYS_STATUS_TIMEOUT_MS = 4_000;
+
+function parseToyCaps(raw: unknown): ToyCaps | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const strength = typeof r['maxStrength'] === 'number' && Number.isFinite(r['maxStrength']) ? r['maxStrength'] : undefined;
+  const duration = typeof r['maxDurationMs'] === 'number' && Number.isFinite(r['maxDurationMs']) ? r['maxDurationMs'] : undefined;
+  if (strength === undefined || duration === undefined) return undefined;
+  return { maxStrength: Math.max(0, Math.min(1, strength)), maxDurationMs: Math.max(0, Math.round(duration)) };
+}
+
+function parsePhoneToyView(raw: unknown, device: string, caps: ToyCaps): ToyDeviceView | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const t = raw as Record<string, unknown>;
+  const id = typeof t['id'] === 'string' && t['id'].length > 0 ? t['id'].slice(0, 32) : undefined;
+  const name = typeof t['name'] === 'string' && t['name'].length > 0 ? t['name'].slice(0, 64) : undefined;
+  if (!id || !/^[a-z0-9-]+$/.test(id) || !name) return undefined;
+  const features = Array.isArray(t['features']) ? t['features'].filter((f): f is string => typeof f === 'string').slice(0, 6) : [];
+  const battery = typeof t['battery'] === 'number' && Number.isFinite(t['battery']) ? Math.max(0, Math.min(100, Math.round(t['battery']))) : undefined;
+  const phoneCaps = parseToyCaps(t['caps']);
+  const effectiveCaps = phoneCaps ? stricterToyCaps(caps, phoneCaps) : undefined;
+  return {
+    id: `phone:${id}`,
+    name,
+    features,
+    transport: 'phone',
+    device,
+    ...(battery !== undefined ? { battery } : {}),
+    ...(effectiveCaps ? { caps: effectiveCaps } : {}),
+  };
 }
 
 /**
@@ -303,12 +341,78 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
     },
 
     // ---- toys --------------------------------------------------------------
-    'toys:status': async () => ({ available: deps.gateway().hasPhoneClient('toys'), toys: [] }),
-    'toys:stopAll': async () => {
+    'toys:status': async (): Promise<ToysStatus> => {
+      const settings = await engine.settings.get();
+      const caps = globalToyCaps(settings.toys);
       const gw = deps.gateway();
-      if (gw.hasPhoneClient('toys')) {
-        await gw.callPhone(undefined, 'toys', 'stopAll', {}).catch(() => undefined);
+      const toyPhones = gw.clients().filter((c) => c.clientKind === 'phone' && c.online && c.abilities.includes('toys'));
+      const phones: ToyPhoneStatus[] = await Promise.all(
+        toyPhones.map(async (p): Promise<ToyPhoneStatus> => {
+          const base: ToyPhoneStatus = {
+            device: p.name,
+            enabled: true,
+            connected: false,
+            devices: [],
+            playing: 0,
+            maxStrength: caps.maxStrength,
+            maxDurationMs: caps.maxDurationMs,
+          };
+          try {
+            const raw = await gw.call(p.deviceId, 'toys', 'status', {}, TOYS_STATUS_TIMEOUT_MS);
+            const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+            const devices = (Array.isArray(r['toys']) ? r['toys'] : [])
+              .map((t) => parsePhoneToyView(t, p.name, caps))
+              .filter((t): t is ToyDeviceView => t !== undefined);
+            const playing = typeof r['playing'] === 'number' && Number.isFinite(r['playing']) ? r['playing'] : 0;
+            const phoneMaxStrength = typeof r['maxStrength'] === 'number' && Number.isFinite(r['maxStrength']) ? r['maxStrength'] : 1;
+            const phoneMaxDuration = typeof r['maxDurationMs'] === 'number' && Number.isFinite(r['maxDurationMs']) ? r['maxDurationMs'] : Infinity;
+            return {
+              ...base,
+              connected: true,
+              devices,
+              playing,
+              maxStrength: Math.min(caps.maxStrength, phoneMaxStrength),
+              maxDurationMs: Math.min(caps.maxDurationMs, phoneMaxDuration),
+            };
+          } catch (err) {
+            const reason =
+              err instanceof RpError && err.details && typeof err.details === 'object' && typeof (err.details as Record<string, unknown>)['reason'] === 'string'
+                ? String((err.details as Record<string, unknown>)['reason'])
+                : undefined;
+            return {
+              ...base,
+              lastError: err instanceof Error ? err.message : String(err),
+              ...(reason ? { reason } : {}),
+            };
+          }
+        }),
+      );
+      return {
+        enabled: phones.some((p) => p.enabled),
+        connected: phones.some((p) => p.connected),
+        maxStrength: caps.maxStrength,
+        maxDurationMs: caps.maxDurationMs,
+        devices: phones.flatMap((p) => p.devices),
+        playing: phones.reduce((n, p) => n + p.playing, 0),
+        phones,
+      };
+    },
+    'toys:stopAll': async (): Promise<{ stopped: number; phones: number }> => {
+      const gw = deps.gateway();
+      const toyPhones = gw.clients().filter((c) => c.clientKind === 'phone' && c.online && c.abilities.includes('toys'));
+      const results = await Promise.allSettled(toyPhones.map((p) => gw.call(p.deviceId, 'toys', 'stop', {}, TOYS_STATUS_TIMEOUT_MS)));
+      let stopped = 0;
+      let phones = 0;
+      for (const res of results) {
+        if (res.status !== 'fulfilled') continue;
+        phones++;
+        const raw = res.value;
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+          const list = (raw as Record<string, unknown>)['stopped'];
+          if (Array.isArray(list)) stopped += list.length;
+        }
       }
+      return { stopped, phones };
     },
 
     // ---- sessions ----------------------------------------------------------
