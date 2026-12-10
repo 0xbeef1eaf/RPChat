@@ -25,23 +25,33 @@ export interface TailnetStatus {
 
 /** Concise step-by-step Tailscale setup guide for the headless server + app-local clients. */
 export function formatTailscaleSetupGuide(opts: { authUrl?: string; dataDir?: string } = {}): string {
+  const dataFlag = opts.dataDir ? ` --data ${opts.dataDir}` : '';
   const lines = [
     'Tailscale network setup (app-local userspace tailnet — default transport):',
     '  1. Create or sign in to a free Tailscale account at https://login.tailscale.com',
-    '     (or point TS_CONTROL_URL at a self-hosted Headscale server).',
+    '     (or run a self-hosted Headscale server and set TS_CONTROL_URL).',
     '  2. In the Tailscale Admin Console (https://login.tailscale.com/admin):',
-    '     - Open DNS and make sure MagicDNS is enabled so nodes get *.ts.net names.',
-    '     - Optional for unattended systemd boot: open Settings -> Keys -> Generate auth key',
-    '       and put TS_AUTHKEY=tskey-auth-... in /etc/rpchat-server/env (or ~/.config/rpchat-server/env).',
-    '  3. Authorize this server node on your tailnet:',
+    '     - Open DNS and enable MagicDNS so nodes receive *.ts.net hostnames.',
+    '  3. RECOMMENDED — Server-managed zero-login & auto-approval via Tailnet API:',
+    '     Option A (Tailscale Cloud OAuth client — non-expiring):',
+    '       - In Admin Console -> Access Controls, add tagOwners:',
+    '           "tagOwners": { "tag:rpchat-server": ["autogroup:admin"], "tag:rpchat-client": ["autogroup:admin"] }',
+    '       - In Admin Console -> Settings -> OAuth clients -> Generate OAuth client',
+    '         with scopes: `auth_keys` (write) and `devices:core` (write), tagged with both tags.',
+    '       - Add to /etc/rpchat-server/env (or ~/.config/rpchat-server/env):',
+    '           TS_OAUTH_CLIENT_ID=k...',
+    '           TS_OAUTH_CLIENT_SECRET=tskey-client-...',
+    '     Option B (Tailscale API key): set TS_API_KEY=tskey-api-...',
+    '     Option C (Self-hosted Headscale): set TS_CONTROL_URL=https://... and HEADSCALE_API_KEY=...',
+    '     Once configured, the server auto-enrolls itself, embeds single-use pre-authorized keys',
+    '     inside `rpchat-server pair` QR codes (no phone/desktop Tailscale login needed), and lets',
+    '     you list/approve/delete nodes with `rpchat-server tailscale devices|approve|delete`.',
+    '  4. Manual fallback (without API credentials):',
     opts.authUrl
       ? `     Open this login link in any browser: ${opts.authUrl}`
-      : '     Open the login URL printed on startup (or run `rpchat-server status` to display it again).',
-    '     Note: no root access or host `tailscaled` daemon is required — rpchat runs its own',
-    '     isolated userspace node (`rp-tsnet`) per app.',
-    `  4. Once connected, run \`rpchat-server pair${opts.dataDir ? ` --data ${opts.dataDir}` : ''}\` to show the QR code / JSON invite`,
-    '     for your desktop and phone. Both clients join the same tailnet in-app (direct P2P on LAN,',
-    '     Tailscale-coordinated when remote) with end-to-end pinned TLS (wss://).',
+      : `     Start the server and open the login URL printed on startup (or run \`rpchat-server status${dataFlag}\`).`,
+    `  5. Run \`rpchat-server pair${dataFlag}\` to show the QR code / JSON invite for desktop and phone.`,
+    '     No root access, host `tailscaled`, or separate mobile Tailscale VPN app is required.',
   ];
   return lines.join('\n');
 }

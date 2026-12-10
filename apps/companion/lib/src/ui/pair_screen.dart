@@ -117,14 +117,14 @@ class _PairScreenState extends State<PairScreen> {
                         '(or configure your own Headscale server with TS_CONTROL_URL).\n\n'
                         '2. In the Tailscale Admin Console → DNS, make sure MagicDNS is enabled so '
                         'your server receives a *.ts.net hostname.\n\n'
-                        '3. Start rpchat-server (or its systemd service). It runs an app-local '
-                        'userspace Tailscale node by default — no root or host tailscaled needed. '
-                        'Authorize it using the login URL/QR printed by `rpchat-server status`, or '
-                        'generate an auth key in Admin Console → Settings → Keys and set TS_AUTHKEY '
-                        'in /etc/rpchat-server/env.\n\n'
-                        '4. Run `rpchat-server pair` on the server and scan the QR code here. On '
-                        'first connect, tap "Sign in to Tailscale" when prompted to authorize this '
-                        'app\'s built-in Tailscale node.',
+                        '3. Recommended — Server-managed approval: configure a Tailscale OAuth '
+                        'client (TS_OAUTH_CLIENT_ID + TS_OAUTH_CLIENT_SECRET) or Headscale API key '
+                        '(HEADSCALE_API_KEY + TS_CONTROL_URL) in /etc/rpchat-server/env. The server '
+                        'then embeds a single-use pre-authorized key inside each `rpchat-server pair` '
+                        'QR code so this phone joins automatically with zero Tailscale login.\n\n'
+                        '4. Without API credentials, start rpchat-server, open the login URL from '
+                        '`rpchat-server status`, scan `rpchat-server pair`, and tap "Sign in to '
+                        'Tailscale" here when prompted.',
                       ),
                     ),
                   ],

@@ -254,6 +254,7 @@ export class DesktopServerClient {
       endpoints: [...parsed.endpoints],
       token: '',
       ...(parsed.tlsFingerprint ? { tlsFingerprint: parsed.tlsFingerprint } : {}),
+      ...(parsed.tailnetControlUrl ? { tailnetControlUrl: parsed.tailnetControlUrl } : {}),
       serverName: parsed.name,
       deviceId,
       deviceName: this.defaultDeviceName,
@@ -261,7 +262,7 @@ export class DesktopServerClient {
 
     this.setState('pairing');
     try {
-      const issuedToken = await this.openSession(draft, parsed.code);
+      const issuedToken = await this.openSession(draft, parsed.code, parsed.tailnetAuthKey);
       if (!issuedToken) {
         throw new Error('Server did not issue a client bearer token during pairing');
       }
@@ -471,7 +472,11 @@ export class DesktopServerClient {
 
   // ---- internal TLS WebSocket plumbing --------------------------------------
 
-  private async openSession(config: ServerConnectionConfig, pairCode?: string): Promise<string | undefined> {
+  private async openSession(
+    config: ServerConnectionConfig,
+    pairCode?: string,
+    tailnetAuthKey?: string,
+  ): Promise<string | undefined> {
     let lastErr: Error | undefined;
     // App-local userspace Tailnet (`rp-tsnet dial`) is the default transport for tailnet endpoints
     // whenever `rp-tsnet` is available (disable with RP_TAILNET=0).
@@ -492,12 +497,14 @@ export class DesktopServerClient {
       if (isTailnet && hasEmbeddedTailnet) {
         try {
           await this.closeTailnetTunnel();
+          const controlUrl = config.tailnetControlUrl ?? process.env.TS_CONTROL_URL;
+          const authKey = tailnetAuthKey ?? process.env.TS_AUTHKEY;
           const tunnel = await openDesktopTailnetTunnel({
             remoteUrl: endpoint,
             stateDir: path.join(this.userData, 'tsnet'),
             hostname: config.deviceName.toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 48) || 'rpchat-desktop',
-            ...(process.env.TS_CONTROL_URL ? { controlUrl: process.env.TS_CONTROL_URL } : {}),
-            ...(process.env.TS_AUTHKEY ? { authKey: process.env.TS_AUTHKEY } : {}),
+            ...(controlUrl ? { controlUrl } : {}),
+            ...(authKey ? { authKey } : {}),
             onAuthUrl: (url) => {
               this.tailnetAuthUrl = url;
               this.emitStatus();

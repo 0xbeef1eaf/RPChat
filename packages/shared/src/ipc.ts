@@ -17,7 +17,7 @@ import type { UpdatePackaging, UpdateStatus } from './updates.js';
 import type { SandboxRunRequest, SandboxRunResult } from './sandbox.js';
 import type { WebCallbackStatus } from './web-callbacks.js';
 import type { CompanionPairing, CompanionPushInput, CompanionStatus } from './companion.js';
-import type { ConnectedClientInfo, ServerConnectionStatus, ServerPolicyStatus } from './server.js';
+import type { ConnectedClientInfo, ServerConnectionStatus, ServerPolicyStatus, TailnetAdminStatus, TailnetDeviceInfo } from './server.js';
 
 export type Unsubscribe = () => void;
 
@@ -600,6 +600,14 @@ export interface IpcApi {
     setPolicy(text: string): Promise<ServerPolicyStatus>;
     /** Clear the server's active policy and push the permissive state to all clients. */
     clearPolicy(): Promise<ServerPolicyStatus>;
+    /** Status of the server's Tailnet Admin API integration (OAuth / API key / Headscale). */
+    tailnetAdminStatus(): Promise<TailnetAdminStatus>;
+    /** List devices/nodes in the server-owned tailnet (requires Tailnet Admin API credentials). */
+    tailnetDevices(): Promise<TailnetDeviceInfo[]>;
+    /** Approve a pending tailnet node by device ID or hostname via the server's Tailnet Admin API. */
+    tailnetApprove(idOrName: string): Promise<TailnetDeviceInfo>;
+    /** Delete/remove a tailnet node by device ID or hostname via the server's Tailnet Admin API. */
+    tailnetDelete(idOrName: string): Promise<{ deleted: boolean; id?: string; hostname?: string }>;
     /** Live updates when the server connection state changes. */
     onStatus(listener: (status: ServerConnectionStatus) => void): Unsubscribe;
     /** Live updates when the server pushes new effective settings. */

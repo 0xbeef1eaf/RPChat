@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { ConnectedClientInfo, ServerPolicyStatus } from '@rp/shared';
+import type { ConnectedClientInfo, ServerPolicyStatus, TailnetAdminStatus, TailnetDeviceInfo } from '@rp/shared';
 import { api, errorMessage } from '../../api';
 import { reportError, toast } from '../../store/actions';
 import { useAppState } from '../../store/store';
@@ -11,6 +11,8 @@ export function ServerSection() {
   const [clients, setClients] = useState<ConnectedClientInfo[]>([]);
   const [policyStatus, setPolicyStatus] = useState<ServerPolicyStatus | null>(null);
   const [policyText, setPolicyText] = useState('');
+  const [tailnetAdmin, setTailnetAdmin] = useState<TailnetAdminStatus | null>(null);
+  const [tailnetDevices, setTailnetDevices] = useState<TailnetDeviceInfo[]>([]);
 
   const connected = status?.state === 'connected';
 
@@ -18,17 +20,56 @@ export function ServerSection() {
     if (!connected) {
       setClients([]);
       setPolicyStatus(null);
+      setTailnetAdmin(null);
+      setTailnetDevices([]);
       return;
     }
     try {
-      const [c, p] = await Promise.all([api().server.clients(), api().server.getPolicy()]);
+      const [c, p, tnAdmin] = await Promise.all([
+        api().server.clients(),
+        api().server.getPolicy(),
+        api().server.tailnetAdminStatus().catch(() => null),
+      ]);
       setClients(c);
       setPolicyStatus(p);
       setPolicyText(p.policy ? JSON.stringify(p.policy, null, 2) : '');
+      setTailnetAdmin(tnAdmin);
+      if (tnAdmin?.configured) {
+        const devs = await api().server.tailnetDevices().catch(() => []);
+        setTailnetDevices(devs);
+      } else {
+        setTailnetDevices([]);
+      }
     } catch (err) {
       console.warn('Failed to load server details', err);
     }
   }, [connected]);
+
+  const handleApproveTailnetDevice = async (idOrName: string) => {
+    setBusy(true);
+    try {
+      const dev = await api().server.tailnetApprove(idOrName);
+      toast('success', `Approved tailnet device ${dev.hostname || dev.name}`);
+      await loadServerData();
+    } catch (err) {
+      reportError('Could not approve tailnet device', err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteTailnetDevice = async (idOrName: string) => {
+    setBusy(true);
+    try {
+      await api().server.tailnetDelete(idOrName);
+      toast('info', `Removed tailnet device ${idOrName}`);
+      await loadServerData();
+    } catch (err) {
+      reportError('Could not remove tailnet device', err);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     void loadServerData();
@@ -226,15 +267,17 @@ export function ServerSection() {
             <strong>Enable MagicDNS</strong> in Tailscale Admin Console → <em>DNS</em> so your server gets a stable <code>*.ts.net</code> address.
           </li>
           <li>
-            <strong>Start the headless server</strong> (<code>rpchat-server</code> or the systemd service). It starts its own app-local Tailscale node
-            automatically — no root or system <code>tailscaled</code> daemon required. On first run, open the login URL printed by{' '}
-            <code>rpchat-server status</code> (or set a reusable <code>TS_AUTHKEY</code> from Admin Console → <em>Settings → Keys</em> in{' '}
-            <code>/etc/rpchat-server/env</code> for unattended boot).
+            <strong>Automate node approval via API (recommended)</strong>: create a non-expiring Tailscale OAuth client in Admin Console →{' '}
+            <em>Settings → OAuth clients</em> (scopes: <code>auth_keys</code> + <code>devices:core</code>, with <code>tag:rpchat-server</code> and{' '}
+            <code>tag:rpchat-client</code> in <code>tagOwners</code>) and set <code>TS_OAUTH_CLIENT_ID</code> + <code>TS_OAUTH_CLIENT_SECRET</code> in{' '}
+            <code>/etc/rpchat-server/env</code> (or set <code>HEADSCALE_API_KEY</code> + <code>TS_CONTROL_URL</code> for Headscale). The server then
+            self-enrolls and embeds single-use pre-authorized keys inside every <code>rpchat-server pair</code> QR code so desktop &amp; mobile join
+            with zero login or manual approval.
           </li>
           <li>
-            <strong>Pair this desktop &amp; your phone</strong>: run <code>rpchat-server pair</code> on the server, paste the JSON above (or scan the
-            QR code on mobile), and approve the one-time Tailscale sign-in link shown here when prompted. No separate Tailscale VPN app is needed on
-            desktop or mobile.
+            <strong>Pair this desktop &amp; your phone</strong>: run <code>rpchat-server pair</code> on the server and paste the JSON above (or scan
+            the QR code on mobile). Without API credentials, approve the one-time Tailscale sign-in link shown here when prompted. No separate
+            Tailscale VPN app is needed on desktop or mobile.
           </li>
         </ol>
       </details>
@@ -260,6 +303,70 @@ export function ServerSection() {
                 </div>
               ))}
             </div>
+          )}
+
+          <h3 style={{ marginTop: 18, marginBottom: 8 }}>Tailnet devices &amp; approval</h3>
+          {tailnetAdmin?.configured ? (
+            <>
+              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <span className="muted small">
+                  Managed via <code>{tailnetAdmin.provider}</code> — pairing invites automatically embed single-use pre-authorized auth keys.
+                </span>
+                <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void loadServerData()}>
+                  Refresh
+                </button>
+              </div>
+              {tailnetDevices.length === 0 ? (
+                <p className="muted small" style={{ marginBottom: 16 }}>
+                  No tailnet devices reported.
+                </p>
+              ) : (
+                <div className="provider-list" style={{ marginBottom: 16 }}>
+                  {tailnetDevices.map((d) => (
+                    <div key={d.id} className="provider-row">
+                      <div className="item-text">
+                        <span className="item-title">
+                          {d.hostname || d.name}{' '}
+                          <span className={d.authorized ? 'badge badge-accent' : 'badge'}>
+                            {d.authorized ? 'approved' : 'pending approval'}
+                          </span>
+                        </span>
+                        <span className="item-sub">
+                          {d.addresses.join(', ') || d.id}
+                          {d.tags.length > 0 ? ` · ${d.tags.join(', ')}` : ''}
+                        </span>
+                      </div>
+                      <div className="row" style={{ gap: 6 }}>
+                        {!d.authorized ? (
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={busy}
+                            onClick={() => void handleApproveTailnetDevice(d.id)}
+                          >
+                            Approve
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          disabled={busy}
+                          onClick={() => void handleDeleteTailnetDevice(d.id)}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <p className="muted small" style={{ marginBottom: 16 }}>
+              Tailnet Admin API is not configured on the server yet. Set <code>TS_OAUTH_CLIENT_ID</code> + <code>TS_OAUTH_CLIENT_SECRET</code> (or{' '}
+              <code>TS_API_KEY</code> / <code>HEADSCALE_API_KEY</code>) in the server env to enable zero-login pre-authorized QR pairing and node
+              approval here.
+            </p>
           )}
 
           <h3 style={{ marginTop: 18, marginBottom: 8 }}>Server policy</h3>

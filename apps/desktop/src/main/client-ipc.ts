@@ -83,6 +83,10 @@ export function registerClientIpc(opts: RegisterClientIpcOptions): () => void {
       getPolicy: async () => rpc('server:getPolicy'),
       setPolicy: async (_e, text) => rpc('server:setPolicy', requireString(text, 'policy text')),
       clearPolicy: async () => rpc('server:clearPolicy'),
+      tailnetAdminStatus: async () => rpc('server:tailnetAdminStatus'),
+      tailnetDevices: async () => rpc('server:tailnetDevices'),
+      tailnetApprove: async (_e, idOrName) => rpc('server:tailnetApprove', requireString(idOrName, 'device id or hostname')),
+      tailnetDelete: async (_e, idOrName) => rpc('server:tailnetDelete', requireString(idOrName, 'device id or hostname')),
     },
     app: {
       version: async () => opts.version,

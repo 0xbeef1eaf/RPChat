@@ -62,6 +62,13 @@ export interface ServerPairPayload {
    * When present, clients pin this exact certificate; when omitted, standard CA TLS verification applies.
    */
   tlsFingerprint?: string;
+  /**
+   * Optional short-lived, single-use, pre-authorized Tailscale/Headscale auth key minted by the
+   * server via the Tailnet Admin API so new clients join the tailnet with zero login or manual approval.
+   */
+  tailnetAuthKey?: string;
+  /** Optional custom Tailscale/Headscale control plane URL (e.g. `https://headscale.example.com`). */
+  tailnetControlUrl?: string;
 }
 
 /** Persisted client-side configuration for connecting to an rpchat server over TLS WebSocket. */
@@ -72,12 +79,37 @@ export interface ServerConnectionConfig {
   token: string;
   /** Optional SHA-256 hex fingerprint of the server's self-signed TLS certificate. */
   tlsFingerprint?: string;
+  /** Optional custom Tailscale/Headscale control plane URL learned from pairing. */
+  tailnetControlUrl?: string;
   /** Human-readable server label from pairing / `welcome`. */
   serverName: string;
   /** This client's stable identifier. */
   deviceId: string;
   /** This client's display name (e.g. hostname). */
   deviceName: string;
+}
+
+/** A device/node reported by the server's Tailnet Admin API (Tailscale API v2 or Headscale API). */
+export interface TailnetDeviceInfo {
+  id: string;
+  hostname: string;
+  name: string;
+  addresses: string[];
+  authorized: boolean;
+  tags: string[];
+  online?: boolean;
+  lastSeen?: string;
+  os?: string;
+}
+
+/** Status of the server's Tailnet Admin API integration (for automated key minting & device approval). */
+export interface TailnetAdminStatus {
+  configured: boolean;
+  provider: 'tailscale-oauth' | 'tailscale-api' | 'headscale' | 'none';
+  tailnet?: string;
+  controlUrl?: string;
+  clientTags: string[];
+  serverTags: string[];
 }
 
 export type ServerConnectionState = 'unpaired' | 'disconnected' | 'connecting' | 'pairing' | 'connected' | 'error';
@@ -127,12 +159,22 @@ export function parseServerPairPayload(text: string): ServerPairPayload {
   if (fp !== undefined && (typeof fp !== 'string' || !/^[0-9a-fA-F]{64}$/.test(fp))) {
     throw new Error('Pairing payload tlsFingerprint must be a 64-character SHA-256 hex string');
   }
+  const tailnetAuthKey = obj.tailnetAuthKey;
+  if (tailnetAuthKey !== undefined && (typeof tailnetAuthKey !== 'string' || tailnetAuthKey.length === 0)) {
+    throw new Error('Pairing payload tailnetAuthKey must be a non-empty string');
+  }
+  const tailnetControlUrl = obj.tailnetControlUrl;
+  if (tailnetControlUrl !== undefined && (typeof tailnetControlUrl !== 'string' || !/^https?:\/\//.test(tailnetControlUrl))) {
+    throw new Error('Pairing payload tailnetControlUrl must be an http:// or https:// URL');
+  }
   return {
     v: 2,
     endpoints: [...(obj.endpoints as string[])],
     code: obj.code,
     name: obj.name,
     ...(fp ? { tlsFingerprint: fp.toLowerCase() } : {}),
+    ...(tailnetAuthKey ? { tailnetAuthKey } : {}),
+    ...(tailnetControlUrl ? { tailnetControlUrl } : {}),
   };
 }
 

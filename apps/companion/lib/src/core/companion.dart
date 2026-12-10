@@ -210,7 +210,13 @@ class Companion extends ChangeNotifier {
   /// App-local userspace Tailnet (`tsnet`) bridge (Android AAR / iOS XCFramework).
   final MobileTailnet tailnet;
 
-  late final Transport transport = _customTransport ?? WebSocketTransport(tailnet: tailnet, tailnetHostname: _tailnetHostname);
+  late final Transport transport = _customTransport ??
+      WebSocketTransport(
+        tailnet: tailnet,
+        tailnetHostname: _tailnetHostname,
+        tailnetControlUrl: () => _pairing?.tailnetControlUrl ?? _pendingTailnetControlUrl,
+        tailnetAuthKey: () => _pendingTailnetAuthKey,
+      );
   final ConnectionTimings timings;
 
   /// Players and the audio route for the `audio` ability (touched only when audio plays).
@@ -310,6 +316,8 @@ class Companion extends ChangeNotifier {
   ConnectionPhase _phase = ConnectionPhase.idle;
   String? _notice;
   String? _tailnetAuthUrl;
+  String? _pendingTailnetAuthKey;
+  String? _pendingTailnetControlUrl;
   Presence _presence = const Presence();
   Presence? _sentPresence;
   bool _offlinePresenceQueued = false;
@@ -468,6 +476,8 @@ class Companion extends ChangeNotifier {
     _outbox = Outbox();
     await docs.write(_outboxDoc, _outbox.state().toJson());
     var candidate = invite != null ? Pairing.fromServerInvite(invite, _now()) : Pairing.fromQr(legacyQr!, _now());
+    _pendingTailnetAuthKey = invite?.tailnetAuthKey;
+    _pendingTailnetControlUrl = invite?.tailnetControlUrl;
     String? issuedToken;
     final conn = invite != null
         ? _newConnection(candidate, pairCode: invite.code, onTokenIssued: (t) => issuedToken = t)
@@ -485,6 +495,8 @@ class Companion extends ChangeNotifier {
     final w = await welcome.future;
     await sub.cancel();
     await phases.cancel();
+    _pendingTailnetAuthKey = null;
+    _pendingTailnetControlUrl = null;
     if (w == null) {
       await conn.stop();
       _phase = ConnectionPhase.idle;
@@ -515,6 +527,8 @@ class Companion extends ChangeNotifier {
     await _stopConnection();
     await _safe(tailnet.stop, null);
     _tailnetAuthUrl = null;
+    _pendingTailnetAuthKey = null;
+    _pendingTailnetControlUrl = null;
     await _safe(() => device.setServiceRunning(false), null);
     // Nothing the desktop set (Do Not Disturb, a wallpaper, …) outlives the pairing.
     await calls.safeStop();
