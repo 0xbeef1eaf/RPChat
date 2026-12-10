@@ -10,7 +10,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import java.security.MessageDigest
 
 /**
  * Reads notifications posted by other apps on the phone via [MediaNotificationListener], gated by
@@ -30,9 +32,14 @@ class PhoneNotificationMonitor(private val context: Context) {
     @Volatile
     private var enabled = false
     private var listener: ((Map<String, Any>) -> Unit)? = null
+    private var removedListener: ((Map<String, Any>) -> Unit)? = null
 
     fun setListener(cb: ((Map<String, Any>) -> Unit)?) {
         listener = cb
+    }
+
+    fun setRemovedListener(cb: ((Map<String, Any>) -> Unit)?) {
+        removedListener = cb
     }
 
     /** Whether notification access is granted to [MediaNotificationListener]. */
@@ -96,8 +103,26 @@ class PhoneNotificationMonitor(private val context: Context) {
     }
 
     /** Called by [MediaNotificationListener.onNotificationRemoved]. */
-    fun onRemoved(sbn: StatusBarNotification) {
+    fun onRemoved(sbn: StatusBarNotification, reason: Int) {
         synchronized(seenContent) { seenContent.remove(sbn.key) }
+        if (!enabled || !permitted()) return
+        val extracted = extract(sbn) ?: return
+        val id = extracted["id"] as? String ?: return
+        val packageName = extracted["packageName"] as? String ?: return
+        val out = mutableMapOf<String, Any>(
+            "id" to id,
+            "packageName" to packageName,
+            "reason" to mapReason(reason),
+            "removedAt" to System.currentTimeMillis(),
+        )
+        extracted["app"]?.let { out["app"] = it }
+        extracted["title"]?.let { out["title"] = it }
+        extracted["text"]?.let { out["text"] = it }
+        extracted["category"]?.let { out["category"] = it }
+        extracted["postedAt"]?.let { out["postedAt"] = it }
+        main.post {
+            if (enabled) removedListener?.invoke(out)
+        }
     }
 
     /** Active notifications currently shown on the phone, newest first (at most [MAX_ACTIVE]). */
@@ -140,6 +165,7 @@ class PhoneNotificationMonitor(private val context: Context) {
         if (title == null && text == null) return null
 
         val packageName = nonBlank(sbn.packageName, 200) ?: return null
+        val id = notificationId(sbn.key)
         val app = appLabel(packageName)
         val subText = nonBlank(extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(), 500)
         val category = nonBlank(n.category, 64)
@@ -149,6 +175,7 @@ class PhoneNotificationMonitor(private val context: Context) {
             "packageName" to packageName,
             "postedAt" to postedAt,
         )
+        if (id != null) out["id"] = id
         if (app != null) out["app"] = app
         if (title != null) out["title"] = title
         if (text != null) out["text"] = text
@@ -161,6 +188,25 @@ class PhoneNotificationMonitor(private val context: Context) {
         val trimmed = s?.trim()
         if (trimmed.isNullOrEmpty()) return null
         return if (trimmed.length <= maxLen) trimmed else trimmed.substring(0, maxLen)
+    }
+
+    private fun notificationId(key: String?): String? {
+        val k = key?.trim()
+        if (k.isNullOrEmpty()) return null
+        if (k.length <= 200) return k
+        val digest = MessageDigest.getInstance("SHA-256").digest(k.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun mapReason(reason: Int): String = when (reason) {
+        NotificationListenerService.REASON_CLICK -> "click"
+        NotificationListenerService.REASON_CANCEL,
+        NotificationListenerService.REASON_CANCEL_ALL,
+        NotificationListenerService.REASON_GROUP_SUMMARY_CANCELED -> "dismissed"
+        NotificationListenerService.REASON_APP_CANCEL,
+        NotificationListenerService.REASON_APP_CANCEL_ALL -> "app-cancel"
+        NotificationListenerService.REASON_TIMEOUT -> "timeout"
+        else -> "other"
     }
 
     private fun appLabel(pkg: String): String? {

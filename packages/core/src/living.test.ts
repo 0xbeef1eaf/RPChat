@@ -144,6 +144,10 @@ describe('event matching', () => {
     expect(matchesFilter('phone-notification', notif, { title: 'alex', text: 'dinner' })).toBe(true);
     expect(matchesFilter('phone-notification', notif, { category: 'msg', device: 'Pixel 9' })).toBe(true);
     expect(matchesFilter('phone-notification', notif, { category: 'email' })).toBe(false);
+    const removed = { id: 'n-1', packageName: 'com.whatsapp', app: 'WhatsApp', title: 'Alex', text: 'Dinner at 8?', category: 'msg', reason: 'click', device: 'Pixel 9' };
+    expect(matchesFilter('phone-notification-removed', removed, { app: 'whats', reason: 'click' })).toBe(true);
+    expect(matchesFilter('phone-notification-removed', removed, { id: 'n-1', title: 'alex' })).toBe(true);
+    expect(matchesFilter('phone-notification-removed', removed, { reason: 'dismissed' })).toBe(false);
     expect(matchesFilter('custom:tick', { n: 1 }, { n: 1 })).toBe(true);
     expect(matchesFilter('custom:tick', { n: 1 }, { n: 2 })).toBe(false);
     // time: missing = any; minute defaults to 0 when only hour is given
@@ -677,6 +681,14 @@ describe('event matching', () => {
     expect(runs).toHaveLength(2);
     expect(runs[0]?.input).toContain('"title":"Alex"');
     expect(runs[1]?.input).toContain('"title":"Sam"');
+
+    expect(HOST_EVENT_NAMES).toContain('phone-notification-removed');
+    expect((await invoke(echoCtx, 'events', 'on', 'phone-notification-removed', 'return 1;', { filter: { reason: 'click' } })).ok).toBe(true);
+    t.engine.hostEvents.emit({ name: 'phone-notification-removed', data: { id: 'n-1', packageName: 'com.whatsapp', app: 'WhatsApp', title: 'Alex', reason: 'click', removedAt: at, device: 'Pixel 9' }, at });
+    t.engine.hostEvents.emit({ name: 'phone-notification-removed', data: { id: 'n-2', packageName: 'com.whatsapp', app: 'WhatsApp', title: 'Sam', reason: 'dismissed', removedAt: at, device: 'Pixel 9' }, at });
+    await t.engine.eventService.idle();
+    expect(runs).toHaveLength(3);
+    expect(runs[2]?.input).toContain('"reason":"click"');
   });
 });
 

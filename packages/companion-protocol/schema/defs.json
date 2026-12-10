@@ -32,7 +32,7 @@
     "MessageRole": { "type": "string", "enum": ["user", "assistant", "system"] },
     "MessageKind": { "type": "string", "enum": ["text", "emote"] },
     "MessageOrigin": { "type": "string", "enum": ["llm", "behaviour", "timer", "event", "routine", "greeting"] },
-    "EventName": { "type": "string", "enum": ["button", "notify-action", "safe-stop", "presence", "todo-action", "geofence", "calendar-edit", "calendar-answer", "audio-track", "audio-ended", "toy-connected", "toy-disconnected", "lock-changed", "lock-request", "lock-proposal", "phone-notification"] },
+    "EventName": { "type": "string", "enum": ["button", "notify-action", "safe-stop", "presence", "todo-action", "geofence", "calendar-edit", "calendar-answer", "audio-track", "audio-ended", "toy-connected", "toy-disconnected", "lock-changed", "lock-request", "lock-proposal", "phone-notification", "phone-notification-removed"] },
     "TodoActionKind": { "description": "What the user did with a to-do item (sdk.todo).", "type": "string", "enum": ["done", "snooze", "decline", "open"] },
     "GeofenceId": {
       "description": "A geofence on the phone: the character ref, a colon, then the pack's own id (location ability).",
@@ -65,6 +65,11 @@
     "LockProposalAnswer": { "description": "The wearer's answer to a lock proposal.", "type": "string", "enum": ["accepted", "declined"] },
     "DrivingSource": { "description": "What told the phone it is driving: activity recognition, or speed from location.", "type": "string", "enum": ["activity", "speed"] },
     "MediaPlaybackStatus": { "description": "Whether the phone's media player is playing or paused.", "type": "string", "enum": ["playing", "paused"] },
+    "PhoneNotificationRemoveReason": {
+      "description": "Why a phone notification disappeared: tapped by the user, dismissed/cleared by the user, cancelled by its own app (e.g. read in-app or elsewhere), expired, or removed by the system.",
+      "type": "string",
+      "enum": ["click", "dismissed", "app-cancel", "timeout", "other"]
+    },
     "ByeReason": {
       "type": "string",
       "enum": ["shutdown", "revoked", "rejected", "replaced", "protocol-error", "unsupported-version", "idle"]

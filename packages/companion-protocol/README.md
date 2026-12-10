@@ -172,7 +172,8 @@ The `data` of an event is checked against `schema/events.json`, by event name.
 | `lock-changed` | `{ characterRef, sessionId, change, reason?, deltaMs?, endsAt?, todoId? }`: something changed in a lock session (see `lock` below). `characterRef` is the keyholder. |
 | `lock-request` | `{ characterRef, sessionId, kind: "hygiene" \| "release", note? }`: the wearer asks the keyholder for a hygiene opening or to be released. |
 | `lock-proposal` | `{ characterRef, proposalId, answer: "accepted" \| "declined" }`: the wearer answered a `lock.propose`. |
-| `phone-notification` | `{ packageName, app?, title?, text?, subText?, category?, postedAt }`: another app posted a notification on the phone (opt-in; `postedAt` is ms since epoch). |
+| `phone-notification` | `{ id?, packageName, app?, title?, text?, subText?, category?, postedAt }`: another app posted a notification on the phone (opt-in; `postedAt` is ms since epoch). |
+| `phone-notification-removed` | `{ id, packageName, app?, title?, text?, category?, reason, postedAt?, removedAt }`: a notification disappeared from the phone (`reason`: `click`, `dismissed`, `app-cancel`, `timeout`, `other`). |
 
 The `presence` frame is the live state, and the latest one wins. The `presence` event is for a
 change that happened offline and must still be delivered.
@@ -426,7 +427,7 @@ notifications, ongoing/foreground-service notifications and group summaries), fo
 switched "Forward phone notifications" on and Android notification access is granted.
 
 - `args`: `{ characterRef? }`.
-- Answer with `result` `{ ok: true, value: { notifications: [{ packageName, app?, title?, text?, subText?, category?, postedAt }] } }` (newest first, at most 50).
+- Answer with `result` `{ ok: true, value: { notifications: [{ id?, packageName, app?, title?, text?, subText?, category?, postedAt }] } }` (newest first, at most 50).
 - Refuse with `PERMISSION_DENIED` when the switch is off or notification access is not granted.
 
 ### `todo.*` (`sdk.todo`)

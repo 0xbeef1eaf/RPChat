@@ -47,8 +47,8 @@ export const MESSAGE_KIND_VALUES: readonly MessageKind[] = ['text', 'emote'];
 export type MessageOrigin = 'llm' | 'behaviour' | 'timer' | 'event' | 'routine' | 'greeting';
 export const MESSAGE_ORIGIN_VALUES: readonly MessageOrigin[] = ['llm', 'behaviour', 'timer', 'event', 'routine', 'greeting'];
 
-export type EventName = 'button' | 'notify-action' | 'safe-stop' | 'presence' | 'todo-action' | 'geofence' | 'calendar-edit' | 'calendar-answer' | 'audio-track' | 'audio-ended' | 'toy-connected' | 'toy-disconnected' | 'lock-changed' | 'lock-request' | 'lock-proposal' | 'phone-notification';
-export const EVENT_NAME_VALUES: readonly EventName[] = ['button', 'notify-action', 'safe-stop', 'presence', 'todo-action', 'geofence', 'calendar-edit', 'calendar-answer', 'audio-track', 'audio-ended', 'toy-connected', 'toy-disconnected', 'lock-changed', 'lock-request', 'lock-proposal', 'phone-notification'];
+export type EventName = 'button' | 'notify-action' | 'safe-stop' | 'presence' | 'todo-action' | 'geofence' | 'calendar-edit' | 'calendar-answer' | 'audio-track' | 'audio-ended' | 'toy-connected' | 'toy-disconnected' | 'lock-changed' | 'lock-request' | 'lock-proposal' | 'phone-notification' | 'phone-notification-removed';
+export const EVENT_NAME_VALUES: readonly EventName[] = ['button', 'notify-action', 'safe-stop', 'presence', 'todo-action', 'geofence', 'calendar-edit', 'calendar-answer', 'audio-track', 'audio-ended', 'toy-connected', 'toy-disconnected', 'lock-changed', 'lock-request', 'lock-proposal', 'phone-notification', 'phone-notification-removed'];
 
 /** What the user did with a to-do item (sdk.todo). */
 export type TodoActionKind = 'done' | 'snooze' | 'decline' | 'open';
@@ -104,6 +104,10 @@ export const DRIVING_SOURCE_VALUES: readonly DrivingSource[] = ['activity', 'spe
 /** Whether the phone's media player is playing or paused. */
 export type MediaPlaybackStatus = 'playing' | 'paused';
 export const MEDIA_PLAYBACK_STATUS_VALUES: readonly MediaPlaybackStatus[] = ['playing', 'paused'];
+
+/** Why a phone notification disappeared: tapped by the user, dismissed/cleared by the user, cancelled by its own app (e.g. read in-app or elsewhere), expired, or removed by the system. */
+export type PhoneNotificationRemoveReason = 'click' | 'dismissed' | 'app-cancel' | 'timeout' | 'other';
+export const PHONE_NOTIFICATION_REMOVE_REASON_VALUES: readonly PhoneNotificationRemoveReason[] = ['click', 'dismissed', 'app-cancel', 'timeout', 'other'];
 
 export type ByeReason = 'shutdown' | 'revoked' | 'rejected' | 'replaced' | 'protocol-error' | 'unsupported-version' | 'idle';
 export const BYE_REASON_VALUES: readonly ByeReason[] = ['shutdown', 'revoked', 'rejected', 'replaced', 'protocol-error', 'unsupported-version', 'idle'];
@@ -405,6 +409,8 @@ export interface LockProposalEventData {
 
 /** Another app posted a notification on the phone (when notification forwarding is switched on). */
 export interface PhoneNotificationEventData {
+  /** Stable identifier for this notification on the phone, matching phone-notification-removed and sdk.phone.notifications(). */
+  id?: string;
   /** Android package name of the app that posted the notification, e.g. com.whatsapp. */
   packageName: string;
   /** Human-readable app name resolved on the phone, e.g. WhatsApp. */
@@ -419,6 +425,27 @@ export interface PhoneNotificationEventData {
   category?: string;
   /** When the notification was posted on the phone (ms since epoch). */
   postedAt: Timestamp;
+}
+
+/** A notification disappeared from the phone (tapped, dismissed, or cleared by its app). */
+export interface PhoneNotificationRemovedEventData {
+  /** Stable identifier matching the earlier phone-notification event or sdk.phone.notifications(). */
+  id: string;
+  /** Android package name of the app whose notification disappeared. */
+  packageName: string;
+  /** Human-readable app name resolved on the phone, e.g. WhatsApp. */
+  app?: string;
+  /** Notification title at removal time (when available). */
+  title?: string;
+  /** Notification body text at removal time (when available). */
+  text?: string;
+  /** Android notification category, e.g. msg, email, call. */
+  category?: string;
+  reason: PhoneNotificationRemoveReason;
+  /** When the notification was originally posted (ms since epoch). */
+  postedAt?: Timestamp;
+  /** When the notification disappeared on the phone (ms since epoch). */
+  removedAt: Timestamp;
 }
 
 /** The JSON inside the pairing QR code. */
@@ -740,6 +767,7 @@ export interface EventDataMap {
   'lock-request': LockRequestEventData;
   'lock-proposal': LockProposalEventData;
   'phone-notification': PhoneNotificationEventData;
+  'phone-notification-removed': PhoneNotificationRemovedEventData;
 }
 
 /** Any frame. Switch on `t`. */
@@ -924,7 +952,8 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           "lock-changed",
           "lock-request",
           "lock-proposal",
-          "phone-notification"
+          "phone-notification",
+          "phone-notification-removed"
         ]
       },
       TodoActionKind: {
@@ -1066,6 +1095,17 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
         enum: [
           "playing",
           "paused"
+        ]
+      },
+      PhoneNotificationRemoveReason: {
+        description: "Why a phone notification disappeared: tapped by the user, dismissed/cleared by the user, cancelled by its own app (e.g. read in-app or elsewhere), expired, or removed by the system.",
+        type: "string",
+        enum: [
+          "click",
+          "dismissed",
+          "app-cancel",
+          "timeout",
+          "other"
         ]
       },
       ByeReason: {
@@ -1974,6 +2014,12 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           "postedAt"
         ],
         properties: {
+          id: {
+            description: "Stable identifier for this notification on the phone, matching phone-notification-removed and sdk.phone.notifications().",
+            type: "string",
+            minLength: 1,
+            maxLength: 200
+          },
           packageName: {
             description: "Android package name of the app that posted the notification, e.g. com.whatsapp.",
             type: "string",
@@ -2012,6 +2058,66 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           },
           postedAt: {
             description: "When the notification was posted on the phone (ms since epoch).",
+            $ref: "defs.json#/$defs/Timestamp"
+          }
+        }
+      },
+      "phone-notification-removed": {
+        description: "A notification disappeared from the phone (tapped, dismissed, or cleared by its app).",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "id",
+          "packageName",
+          "reason",
+          "removedAt"
+        ],
+        properties: {
+          id: {
+            description: "Stable identifier matching the earlier phone-notification event or sdk.phone.notifications().",
+            type: "string",
+            minLength: 1,
+            maxLength: 200
+          },
+          packageName: {
+            description: "Android package name of the app whose notification disappeared.",
+            type: "string",
+            minLength: 1,
+            maxLength: 200
+          },
+          app: {
+            description: "Human-readable app name resolved on the phone, e.g. WhatsApp.",
+            type: "string",
+            minLength: 1,
+            maxLength: 200
+          },
+          title: {
+            description: "Notification title at removal time (when available).",
+            type: "string",
+            minLength: 1,
+            maxLength: 500
+          },
+          text: {
+            description: "Notification body text at removal time (when available).",
+            type: "string",
+            minLength: 1,
+            maxLength: 2000
+          },
+          category: {
+            description: "Android notification category, e.g. msg, email, call.",
+            type: "string",
+            minLength: 1,
+            maxLength: 64
+          },
+          reason: {
+            $ref: "defs.json#/$defs/PhoneNotificationRemoveReason"
+          },
+          postedAt: {
+            description: "When the notification was originally posted (ms since epoch).",
+            $ref: "defs.json#/$defs/Timestamp"
+          },
+          removedAt: {
+            description: "When the notification disappeared on the phone (ms since epoch).",
             $ref: "defs.json#/$defs/Timestamp"
           }
         }

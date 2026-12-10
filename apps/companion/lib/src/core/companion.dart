@@ -906,6 +906,7 @@ class Companion extends ChangeNotifier {
   void _onTap(NoticeTap t) {
     switch (t) {
       case OpenSession(:final sessionId):
+        _clearChatNotifications(sessionId);
         _navigation.add(sessionId);
       case DesktopAction():
         unawaited(sendEvent(t.event));
@@ -945,12 +946,24 @@ class Companion extends ChangeNotifier {
     _presence = _presence.copyWith(sensors: s.state);
     _subs.add(s.changes.listen((state) => _updatePresence(_presence.copyWith(sensors: state))));
     _subs.add(s.notifications.listen(_onPhoneNotification));
+    _subs.add(s.notificationsRemoved.listen(_onPhoneNotificationRemoved));
     _applySpeedAllowed();
   }
 
   void _onPhoneNotification(PhoneNotificationEventData n) {
     if (_pairing == null || !online || !settings.phoneNotifications) return;
     unawaited(sendEvent(n));
+  }
+
+  void _onPhoneNotificationRemoved(PhoneNotificationRemovedEventData n) {
+    if (_pairing == null || !online || !settings.phoneNotifications) return;
+    unawaited(sendEvent(n));
+  }
+
+  void _clearChatNotifications(String sessionId) {
+    unawaited(_safe(() => notifier.cancelSession(sessionId), null));
+    final ref = chat.session(sessionId)?.characterRef;
+    if (ref != null) unawaited(_safe(() => notifier.cancelCharacter(ref), null));
   }
 
   /// Speed readings (the driving fallback) run only while the app is in front or the service runs.
@@ -966,6 +979,10 @@ class Companion extends ChangeNotifier {
       }
     }
     _updatePresence(_presence.copyWith(foreground: fg));
+    if (fg) {
+      final visible = _presence.visibleSession;
+      if (visible != null) _clearChatNotifications(visible);
+    }
     _applySpeedAllowed();
     if (!fg || was) return;
     if (_conn == null && _pairing != null) _connect();
@@ -990,7 +1007,7 @@ class Companion extends ChangeNotifier {
 
   void setVisibleChat(String? sessionId) {
     _updatePresence(_presence.copyWith(chatVisible: () => sessionId));
-    if (sessionId != null && _presence.foreground) unawaited(_safe(() => notifier.cancelSession(sessionId), null));
+    if (sessionId != null) _clearChatNotifications(sessionId);
   }
 
   void _updatePresence(Presence next) {

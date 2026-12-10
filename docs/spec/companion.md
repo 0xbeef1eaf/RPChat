@@ -293,7 +293,7 @@ next).
 | Distance (**built**) | `sdk.location.distanceFrom("home" \| "here" \| geofenceId)` | km rounded to 0.1, computed on the phone; no coordinates leave it |
 | Geofences (**built**) | `sdk.location.geofence.add/remove/list` | §6.3 |
 | Notifications with buttons | `sdk.ui.notify(..., { device: "phone", actions })` | marked sensitive so the OS hides it on the lock screen per her settings (§6.4); `notify-action` with `by: "phone"` |
-| Phone notifications (**built**) | `phone-notification` event, `sdk.phone.notifications({ device? })` | Android, off by default; forwards notifications from other apps (excluding rpchat itself, ongoing notices and group summaries) through `MediaNotificationListener` |
+| Phone notifications (**built**) | `phone-notification` / `phone-notification-removed` events, `sdk.phone.notifications({ device? })` | Android, off by default; forwards notifications from other apps (and when they are tapped, dismissed or cleared) through `MediaNotificationListener` |
 | Presence | `sdk.presence.status().devices[]`, `sdk.presence.nowPlaying({ device: "phone" })` | `{ id, kind: 'phone', online, lastSeen, chatVisible, foreground, screenOn, driving, onCall, headphones, nowPlaying, battery }` (**built**) |
 | Audio | `sdk.media.playAudio(asset, { device: "phone", fadeOutMs? })`, `playPlaylist` too | **Built (M5, "Audio on the phone" below).** headphones-only by default; respects silent mode; volume cap |
 | TTS voice | `sdk.voice.speak(text, { device: "phone" })` | **Built (M5).** synthesised on the desktop, played on the phone (same rules as audio) |
@@ -727,13 +727,17 @@ Not built yet: iOS region monitoring (20 fences, "Always" permission).
   notification access with `MediaNotificationListener` (keeping its component name so existing grants
   survive updates). When switched on and connected, `PhoneNotificationMonitor` skips rpchat's own
   package, ongoing/foreground-service notifications, group summaries and empty notices, deduplicates
-  unchanged re-posts per notification key, and sends `phone-notification` events while online (never
-  queued offline; desktop drops any older than 5 minutes). The desktop raises host event
-  `phone-notification` `{ packageName, app?, title?, text?, subText?, category?, postedAt, device }`
-  to every character (never debounced; filters `{ app?, packageName?, title?, text? }` substring,
-  `{ category?, device? }` exact). The phone also offers the `phone-notifications` ability
-  (`phone-notifications.list`) for `sdk.phone.notifications({ device? })` (up to 50 active
-  notifications, newest first).
+  unchanged re-posts per notification key, and sends `phone-notification` and
+  `phone-notification-removed` events while online (never queued offline; desktop drops any older
+  than 5 minutes). The desktop raises host events `phone-notification`
+  `{ id?, packageName, app?, title?, text?, subText?, category?, postedAt, device }` and
+  `phone-notification-removed`
+  `{ id, packageName, app?, title?, text?, category?, reason, postedAt?, removedAt, device }`
+  (`reason`: `'click' | 'dismissed' | 'app-cancel' | 'timeout' | 'other'`, `id` matching the posted
+  notification) to every character (never debounced; filters `{ app?, packageName?, title?, text? }`
+  substring, `{ id?, reason?, category?, device? }` exact). The phone also offers the
+  `phone-notifications` ability (`phone-notifications.list`) for `sdk.phone.notifications({ device? })`
+  (up to 50 active notifications, newest first).
 - **Driving** (Android): the Activity Recognition Transition API (`IN_VEHICLE`, `ON_BICYCLE`) after
   the user switches driving detection on and allows activity recognition. If that is refused, speed
   from location: 25 km/h or more for a minute starts a drive, three slow minutes end it, five
