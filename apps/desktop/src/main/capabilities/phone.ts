@@ -112,12 +112,14 @@ export function cleanPhoneNotifications(raw: unknown): Json {
     const rawTime = n['postedAt'];
     const ms = typeof rawTime === 'number' ? rawTime : typeof rawTime === 'string' ? Date.parse(rawTime) : NaN;
     if (!Number.isFinite(ms) || ms < 0) continue;
+    const id = str(n['id'], 200);
     const app = str(n['app'], 200);
     const title = str(n['title'], 500);
     const text = str(n['text'], 2000);
     const subText = str(n['subText'], 500);
     const category = str(n['category'], 64);
     out.push({
+      ...(id !== undefined ? { id } : {}),
       packageName,
       ...(app !== undefined ? { app } : {}),
       ...(title !== undefined ? { title } : {}),

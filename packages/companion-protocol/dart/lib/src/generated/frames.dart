@@ -167,6 +167,7 @@ sealed class EventData {
         EventName.lockRequest => LockRequestEventData.fromJson(json, path),
         EventName.lockProposal => LockProposalEventData.fromJson(json, path),
         EventName.phoneNotification => PhoneNotificationEventData.fromJson(json, path),
+        EventName.phoneNotificationRemoved => PhoneNotificationRemovedEventData.fromJson(json, path),
         EventName.hostEvent => HostEventEventData.fromJson(json, path),
       };
 }
@@ -328,6 +329,7 @@ enum EventName {
   lockRequest('lock-request'),
   lockProposal('lock-proposal'),
   phoneNotification('phone-notification'),
+  phoneNotificationRemoved('phone-notification-removed'),
   hostEvent('host-event');
 
   const EventName(this.wire);
@@ -340,7 +342,7 @@ enum EventName {
     for (final v in values) {
       if (v.wire == s) return v;
     }
-    fail(path, 'must be one of button, notify-action, safe-stop, presence, todo-action, geofence, calendar-edit, calendar-answer, audio-track, audio-ended, toy-connected, toy-disconnected, lock-changed, lock-request, lock-proposal, phone-notification, host-event');
+    fail(path, 'must be one of button, notify-action, safe-stop, presence, todo-action, geofence, calendar-edit, calendar-answer, audio-track, audio-ended, toy-connected, toy-disconnected, lock-changed, lock-request, lock-proposal, phone-notification, phone-notification-removed, host-event');
   }
 }
 
@@ -615,6 +617,28 @@ enum MediaPlaybackStatus {
       if (v.wire == s) return v;
     }
     fail(path, 'must be one of playing, paused');
+  }
+}
+
+/// Why a phone notification disappeared: tapped by the user, dismissed/cleared by the user, cancelled by its own app (e.g. read in-app or elsewhere), expired, or removed by the system.
+enum PhoneNotificationRemoveReason {
+  click('click'),
+  dismissed('dismissed'),
+  appCancel('app-cancel'),
+  timeout('timeout'),
+  other('other');
+
+  const PhoneNotificationRemoveReason(this.wire);
+
+  /// The value on the wire.
+  final String wire;
+
+  static PhoneNotificationRemoveReason fromJson(Object? json, [String path = r'$']) {
+    final s = checkString(json, path);
+    for (final v in values) {
+      if (v.wire == s) return v;
+    }
+    fail(path, 'must be one of click, dismissed, app-cancel, timeout, other');
   }
 }
 
@@ -1779,7 +1803,10 @@ final class LockProposalEventData extends EventData {
 
 /// Another app posted a notification on the phone (when notification forwarding is switched on).
 final class PhoneNotificationEventData extends EventData {
-  const PhoneNotificationEventData({required this.packageName, this.app, this.title, this.text, this.subText, this.category, required this.postedAt});
+  const PhoneNotificationEventData({this.id, required this.packageName, this.app, this.title, this.text, this.subText, this.category, required this.postedAt});
+
+  /// Stable identifier for this notification on the phone, matching phone-notification-removed and sdk.phone.notifications().
+  final String? id;
 
   /// Android package name of the app that posted the notification, e.g. com.whatsapp.
   final String packageName;
@@ -1805,12 +1832,13 @@ final class PhoneNotificationEventData extends EventData {
   @override
   EventName get name => EventName.phoneNotification;
 
-  static const _keys = <String>{'packageName', 'app', 'title', 'text', 'subText', 'category', 'postedAt'};
+  static const _keys = <String>{'id', 'packageName', 'app', 'title', 'text', 'subText', 'category', 'postedAt'};
   static const _required = <String>{'packageName', 'postedAt'};
 
   factory PhoneNotificationEventData.fromJson(Object? json, [String path = r'$']) {
     final m = checkObject(json, path, _keys, _required);
     return PhoneNotificationEventData(
+      id: m.containsKey('id') ? checkString(m['id'], '$path.id', minLength: 1, maxLength: 200) : null,
       packageName: checkString(m['packageName'], '$path.packageName', minLength: 1, maxLength: 200),
       app: m.containsKey('app') ? checkString(m['app'], '$path.app', minLength: 1, maxLength: 200) : null,
       title: m.containsKey('title') ? checkString(m['title'], '$path.title', minLength: 1, maxLength: 500) : null,
@@ -1823,6 +1851,7 @@ final class PhoneNotificationEventData extends EventData {
 
   @override
   Map<String, Object?> toJson() => <String, Object?>{
+        if (id != null) 'id': id!,
         'packageName': packageName,
         if (app != null) 'app': app!,
         if (title != null) 'title': title!,
@@ -1830,6 +1859,71 @@ final class PhoneNotificationEventData extends EventData {
         if (subText != null) 'subText': subText!,
         if (category != null) 'category': category!,
         'postedAt': postedAt,
+      };
+}
+
+/// A notification disappeared from the phone (tapped, dismissed, or cleared by its app).
+final class PhoneNotificationRemovedEventData extends EventData {
+  const PhoneNotificationRemovedEventData({required this.id, required this.packageName, this.app, this.title, this.text, this.category, required this.reason, this.postedAt, required this.removedAt});
+
+  /// Stable identifier matching the earlier phone-notification event or sdk.phone.notifications().
+  final String id;
+
+  /// Android package name of the app whose notification disappeared.
+  final String packageName;
+
+  /// Human-readable app name resolved on the phone, e.g. WhatsApp.
+  final String? app;
+
+  /// Notification title at removal time (when available).
+  final String? title;
+
+  /// Notification body text at removal time (when available).
+  final String? text;
+
+  /// Android notification category, e.g. msg, email, call.
+  final String? category;
+
+  final PhoneNotificationRemoveReason reason;
+
+  /// When the notification was originally posted (ms since epoch).
+  final int? postedAt;
+
+  /// When the notification disappeared on the phone (ms since epoch).
+  final int removedAt;
+
+  @override
+  EventName get name => EventName.phoneNotificationRemoved;
+
+  static const _keys = <String>{'id', 'packageName', 'app', 'title', 'text', 'category', 'reason', 'postedAt', 'removedAt'};
+  static const _required = <String>{'id', 'packageName', 'reason', 'removedAt'};
+
+  factory PhoneNotificationRemovedEventData.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return PhoneNotificationRemovedEventData(
+      id: checkString(m['id'], '$path.id', minLength: 1, maxLength: 200),
+      packageName: checkString(m['packageName'], '$path.packageName', minLength: 1, maxLength: 200),
+      app: m.containsKey('app') ? checkString(m['app'], '$path.app', minLength: 1, maxLength: 200) : null,
+      title: m.containsKey('title') ? checkString(m['title'], '$path.title', minLength: 1, maxLength: 500) : null,
+      text: m.containsKey('text') ? checkString(m['text'], '$path.text', minLength: 1, maxLength: 2000) : null,
+      category: m.containsKey('category') ? checkString(m['category'], '$path.category', minLength: 1, maxLength: 64) : null,
+      reason: PhoneNotificationRemoveReason.fromJson(m['reason'], '$path.reason'),
+      postedAt: m.containsKey('postedAt') ? checkInt(m['postedAt'], '$path.postedAt', minimum: 0, maximum: 9007199254740991) : null,
+      removedAt: checkInt(m['removedAt'], '$path.removedAt', minimum: 0, maximum: 9007199254740991),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        'id': id,
+        'packageName': packageName,
+        if (app != null) 'app': app!,
+        if (title != null) 'title': title!,
+        if (text != null) 'text': text!,
+        if (category != null) 'category': category!,
+        'reason': reason.wire,
+        if (postedAt != null) 'postedAt': postedAt!,
+        'removedAt': removedAt,
       };
 }
 

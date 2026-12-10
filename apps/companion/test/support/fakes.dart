@@ -28,6 +28,7 @@ class FakeNotifier implements Notifier {
   final List<MessageNotice> messages = [];
   final List<DesktopNotice> desktop = [];
   final List<String> cancelled = [];
+  final List<String> cancelledCharacters = [];
   bool allowed = true;
   void Function(NoticeTap)? onTap;
   NoticeTap? launch;
@@ -44,6 +45,8 @@ class FakeNotifier implements Notifier {
   Future<void> showDesktop(DesktopNotice n) async => desktop.add(n);
   @override
   Future<void> cancelSession(String sessionId) async => cancelled.add(sessionId);
+  @override
+  Future<void> cancelCharacter(String characterRef) async => cancelledCharacters.add(characterRef);
   @override
   Future<NoticeTap?> launchTap() async => launch;
 }

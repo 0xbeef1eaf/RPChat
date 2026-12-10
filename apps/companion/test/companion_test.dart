@@ -406,6 +406,29 @@ void main() {
       await h.settle();
       expect(h.core.queuedCount, 1);
     });
+
+    test('opening a chat or returning to an open chat clears its session and character notifications', () async {
+      h = await Harness.create();
+      serveDesktop(h.desktop);
+      await h.core.init();
+      await h.online();
+      await h.settle(100);
+
+      // Opening a chat clears notifications even before foreground becomes true (e.g. cold launch).
+      h.core.setForeground(false);
+      h.core.setVisibleChat('s-1');
+      await h.settle();
+      expect(h.notifier.cancelled, ['s-1']);
+      expect(h.notifier.cancelledCharacters, ['p/luna']);
+
+      // Returning to the foreground while the chat is already open clears them again.
+      h.notifier.cancelled.clear();
+      h.notifier.cancelledCharacters.clear();
+      h.core.setForeground(true);
+      await h.settle();
+      expect(h.notifier.cancelled, ['s-1']);
+      expect(h.notifier.cancelledCharacters, ['p/luna']);
+    });
   });
 
   group('pairing and unpairing', () {

@@ -272,6 +272,7 @@
       "id": "ev-notif-1",
       "name": "phone-notification",
       "data": {
+        "id": "0|com.whatsapp|1|null|10234",
         "packageName": "com.whatsapp",
         "app": "WhatsApp",
         "title": "Alex",
@@ -280,6 +281,24 @@
         "postedAt": 1765044125000
       },
       "at": 1765044130000
+    },
+    {
+      "t": "event",
+      "seq": 24,
+      "id": "ev-notif-2",
+      "name": "phone-notification-removed",
+      "data": {
+        "id": "0|com.whatsapp|1|null|10234",
+        "packageName": "com.whatsapp",
+        "app": "WhatsApp",
+        "title": "Alex",
+        "text": "Are you free tonight?",
+        "category": "msg",
+        "reason": "click",
+        "postedAt": 1765044125000,
+        "removedAt": 1765044190000
+      },
+      "at": 1765044190000
     }
   ],
   "invalid": [
@@ -579,6 +598,22 @@
         "data": {
           "app": "WhatsApp",
           "title": "Alex"
+        },
+        "at": 1
+      }
+    },
+    {
+      "why": "phone-notification-removed reason must be in the enum",
+      "frame": {
+        "t": "event",
+        "seq": 14,
+        "id": "e",
+        "name": "phone-notification-removed",
+        "data": {
+          "id": "0|com.whatsapp|1|null|10234",
+          "packageName": "com.whatsapp",
+          "reason": "swiped",
+          "removedAt": 1765044190000
         },
         "at": 1
       }

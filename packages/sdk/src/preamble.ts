@@ -459,9 +459,13 @@ interface CalendarEvent {
  * 'phone-driving-started' { device, source: 'activity' | 'speed' } and 'phone-driving-ended' { device, source } (a paired
  * phone says the user started or stopped driving, riding a bus or a bike; every character gets them. While driving,
  * phone toys, vibration, overlays and audio are refused, so keep it to words);
- * 'phone-notification' { packageName, app?, title?, text?, subText?, category?, postedAt, device } (another app posted a
+ * 'phone-notification' { id?, packageName, app?, title?, text?, subText?, category?, postedAt, device } (another app posted a
  * notification on a paired phone when notification forwarding is switched on in the app; postedAt is ISO; every character
- * gets it; filter { app?, packageName?, title?, text? } case-insensitive substrings, { category?, device? } exact);
+ * gets it; filter { app?, packageName?, title?, text? } case-insensitive substrings, { id?, category?, device? } exact);
+ * 'phone-notification-removed' { id, packageName, app?, title?, text?, category?, reason: 'click' | 'dismissed' | 'app-cancel' | 'timeout' | 'other', postedAt?, removedAt, device }
+ * (a notification disappeared from a paired phone — tapped, dismissed, or cancelled by its app when read; id matches the
+ * earlier phone-notification event or sdk.phone.notifications(); times are ISO; every character gets it; filter
+ * { app?, packageName?, title?, text? } case-insensitive substrings, { id?, reason?, category?, device? } exact);
  * 'calendar-edit' { characterRef, kind: 'block' | 'override', id?, change, by: 'phone' | 'desktop', device? } (the user
  * changed your week grid from sdk.calendar.setWeek on their phone: a block moved or resized (change { day, start, end }
  * or { remove: true }, id is the block's id), or a one-off change added, moved or removed (change { from, until,
@@ -534,6 +538,7 @@ type HostEventName =
   | 'phone-driving-started'
   | 'phone-driving-ended'
   | 'phone-notification'
+  | 'phone-notification-removed'
   | 'calendar-edit'
   | 'calendar-answer'
   | 'calendar-deleted'
