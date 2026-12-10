@@ -812,6 +812,14 @@ fi
 # =============================================================================================
 if $UNINSTALL; then
   echo "rpchat system integration: uninstall"
+  # A sealed policy keeps immutable copies under $LIBEXEC, so `rm -rf` below would fail after the
+  # daemon (the only thing that can release the seal) is already gone, leaving a half-removed
+  # machine. Refuse before changing anything.
+  for f in "$POLICY_DIR/policy.sealed" "$POLICY_DIR/policy.seal" "$STATE_DIR/policy.seal" "$LIBEXEC/policy.seal"; do
+    if [ -e "$f" ]; then
+      die "the policy is sealed ($f): release it first (Settings → System → Unlock…, or sudo $DAEMON_DST --unseal <code>), then run --uninstall again. Nothing was changed."
+    fi
+  done
   guard_disengage
   if $SYSTEM_CMDS && have systemctl; then
     if systemctl is-enabled rpchatd >/dev/null 2>&1 || systemctl is-active rpchatd >/dev/null 2>&1; then

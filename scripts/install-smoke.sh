@@ -253,6 +253,12 @@ echo "--- 11. remove, then uninstall"
 check "trees gone" test ! -e "$OPT/current" -a ! -e "$OPT/previous" -a ! -e "$OPT/versions.json"
 check "bin link gone" test ! -e "$PREFIX/usr/local/bin/rpchat" -a ! -L "$PREFIX/usr/local/bin/rpchat"
 check "empty root removed" test ! -e "$OPT"
+touch "$PREFIX/usr/local/libexec/rpchat/policy.seal"
+if "$INSTALL" --prefix "$PREFIX" --uninstall --user "$USER_NAME" > "$WORK/uninstall-sealed.log" 2>&1; then cat "$WORK/uninstall-sealed.log"; fail "uninstall went ahead with a sealed policy"; fi
+check "a sealed uninstall says why" grep -q "the policy is sealed" "$WORK/uninstall-sealed.log"
+check "a sealed uninstall leaves the daemon alone" test -e "$PREFIX/usr/local/libexec/rpchat/rpchatd"
+check "a sealed uninstall leaves the unit alone" test -e "$PREFIX/etc/systemd/system/rpchatd.service"
+rm -f "$PREFIX/usr/local/libexec/rpchat/policy.seal"
 "$INSTALL" --prefix "$PREFIX" --uninstall --user "$USER_NAME" > "$WORK/uninstall.log" 2>&1 || { cat "$WORK/uninstall.log"; fail "uninstall"; }
 check "daemon dir gone" test ! -e "$PREFIX/usr/local/libexec/rpchat"
 check "unit gone" test ! -e "$PREFIX/etc/systemd/system/rpchatd.service"

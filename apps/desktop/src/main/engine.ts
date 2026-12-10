@@ -3,7 +3,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Notification, app, dialog, safeStorage, screen, shell } from 'electron';
-import { autoUpdater } from 'electron-updater';
 import { CryptoLog, CryptoManager, DaemonKeyStore, Engine, FileStorage, LocalKeyStore } from '@rp/core';
 import type { Logger, ProviderFactory } from '@rp/core';
 import { MEDIA_SOURCES_MODULE_ID, createStandardRegistry } from '@rp/sdk';
@@ -79,9 +78,7 @@ import { ChainAuthor } from './system/chain-author.js';
 import { KeepaliveLink } from './system/keepalive-link.js';
 import { QuitGuard, launchSpec } from './quit-guard.js';
 import { UpdateService } from './updates/service.js';
-import type { SystemInstallDeps, UpdaterLike } from './updates/service.js';
-import { SystemInstallUpdater } from './updates/system-updater.js';
-import { isSystemInstallExec } from './system/integration.js';
+import { realExecPath, systemInstallWiring } from './updates/system-install.js';
 import { createHyprTransport } from './display/hyprland.js';
 import type { HyprTransport } from './display/hyprland.js';
 import { HyprFloater } from './display/hypr-float.js';
@@ -985,15 +982,8 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   })().catch((err: unknown) => logger.warn(`[voice] startup install failed: ${(err as Error).message}`));
   // System install (docs/system-integration.md): the executable runs from /opt/rpchat/current
   // (realpath, so a launch through the /usr/local/bin symlink counts) and the daemon applies updates.
-  const execPathReal = ((): string => {
-    try {
-      return fs.realpathSync(process.execPath);
-    } catch {
-      return process.execPath;
-    }
-  })();
+  const execPathReal = realExecPath(process.execPath);
   const systemInstallDir = env.RP_SYSTEM_INSTALL_DIR ?? SYSTEM_INSTALL_DIR;
-  const systemInstalled = process.platform === 'linux' && app.isPackaged && isSystemInstallExec(execPathReal, systemInstallDir);
   // Remote configuration and the packs a policy pins (remote-config.ts). Linux only: it needs
   // the daemon to verify what it fetches.
   const remoteConfig =
@@ -1094,36 +1084,23 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   // ---- in-place updates (AppImage from the private GitHub releases) ---------------
   // A system install downloads through its own updater (no APPIMAGE env, no delta) and hands the
   // file to the daemon; the AppImage keeps electron-updater's swap-in-place (also on quit).
-  const updater: UpdaterLike = systemInstalled ? new SystemInstallUpdater() : autoUpdater;
+  const { updater, systemInstall } = systemInstallWiring({
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    execPath: execPathReal,
+    dir: systemInstallDir,
+    daemon,
+    relaunch: (execPath) => {
+      app.relaunch({ execPath, args: process.argv.slice(1) });
+      app.quit();
+    },
+  });
   updater.logger = {
     info: (m?: unknown) => logger.info(`[updater] ${String(m)}`),
     warn: (m?: unknown) => logger.warn(`[updater] ${String(m)}`),
     error: (m?: unknown) => logger.error(`[updater] ${String(m)}`),
     debug: (m: string) => logger.debug(`[updater] ${m}`),
   };
-  if (!systemInstalled) updater.autoInstallOnAppQuit = true;
-  const systemInstall: SystemInstallDeps | undefined = systemInstalled
-    ? {
-        dir: systemInstallDir,
-        available: async () => {
-          if (!(await daemon.isAvailable())) return { daemonConnected: false, daemonSupportsUpdates: false };
-          const status = await daemon.status();
-          if (!status.connected) return { daemonConnected: false, daemonSupportsUpdates: false };
-          const info = status.install;
-          const out: Awaited<ReturnType<SystemInstallDeps['available']>> = { daemonConnected: true, daemonSupportsUpdates: info?.systemInstall === true };
-          if (info?.current !== undefined) out.current = info.current;
-          if (info?.previous !== undefined) out.previous = info.previous;
-          return out;
-        },
-        applyUpdate: (input) => daemon.applyUpdate(input),
-        waitForDaemon: (timeoutMs) => daemon.waitForHello(timeoutMs),
-        relaunch: () => {
-          // Explicit execPath: the running binary's /proc/self/exe now points into previous/.
-          app.relaunch({ execPath: path.join(systemInstallDir, 'rpchat'), args: process.argv.slice(1) });
-          app.quit();
-        },
-      }
-    : undefined;
   const updates = new UpdateService({
     updater,
     ...(systemInstall ? { systemInstall } : {}),

@@ -14,7 +14,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { app, dialog, screen, shell } from 'electron';
-import { autoUpdater } from 'electron-updater';
 import { CryptoLog, CryptoManager, DaemonKeyStore, LocalKeyStore } from '@rp/core';
 import type { Logger } from '@rp/core';
 import { packDirectory } from '@rp/pack';
@@ -31,7 +30,7 @@ import type {
   UiPromptAnswer,
   UiPromptRequest,
 } from '@rp/shared';
-import { IPC_EVENT_CHANNELS, RpError, assetUrl, clampVisionMaxImagePx } from '@rp/shared';
+import { IPC_EVENT_CHANNELS, RpError, SYSTEM_INSTALL_DIR, assetUrl, clampVisionMaxImagePx } from '@rp/shared';
 import { BrowserBridge } from './browser/bridge.js';
 import { EXTENSION_KEY_FILENAME, EXTENSION_ROUTE_PREFIX, ExtensionService } from './browser/extension.js';
 import { startUrlFor } from './browser/policy.js';
@@ -79,6 +78,7 @@ import { classifyWindow } from './senses/window-owner.js';
 import { DesktopServerClient } from './server-client.js';
 import { DaemonClient } from './system/daemon-client.js';
 import { UpdateService } from './updates/service.js';
+import { realExecPath, systemInstallWiring } from './updates/system-install.js';
 import type { WindowManager } from './windows.js';
 
 export interface DesktopSnapshot {
@@ -586,12 +586,33 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
   const quitGuard = new QuitGuard({ logger, onAllowedSignal: () => app.quit() });
   quitGuard.apply(server.config().policy);
 
+  // A system install (/opt/rpchat/current) is updated by rpchatd here too: without this the thin
+  // client took /opt/... for a .deb and only announced what the server pushed.
+  const execPathReal = realExecPath(process.execPath);
+  const { updater, systemInstall } = systemInstallWiring({
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    execPath: execPathReal,
+    dir: env.RP_SYSTEM_INSTALL_DIR ?? SYSTEM_INSTALL_DIR,
+    daemon,
+    relaunch: (execPath) => {
+      app.relaunch({ execPath, args: process.argv.slice(1) });
+      app.quit();
+    },
+  });
+  updater.logger = {
+    info: (m?: unknown) => logger.info(`[updater] ${String(m)}`),
+    warn: (m?: unknown) => logger.warn(`[updater] ${String(m)}`),
+    error: (m?: unknown) => logger.error(`[updater] ${String(m)}`),
+    debug: (m: string) => logger.debug(`[updater] ${m}`),
+  };
   const updates = new UpdateService({
-    updater: autoUpdater,
+    updater,
+    ...(systemInstall ? { systemInstall } : {}),
     appVersion: opts.appVersion,
     isPackaged: app.isPackaged,
     ...(env.APPIMAGE ? { appImagePath: env.APPIMAGE } : {}),
-    execPath: process.execPath,
+    execPath: execPathReal,
     serverManaged: () => server.isPaired(),
     settings: { get: settingsOf },
     policy: {
