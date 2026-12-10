@@ -296,8 +296,6 @@ export function CreatePolicyDialog({
 
   const file = useMemo(() => (draft ? policyDraftToFile(draft) : null), [draft]);
   const problems = useMemo(() => (draft ? policyDraftProblems(draft) : []), [draft]);
-  const effects = useMemo(() => (draft ? policyEffects(draft) : []), [draft]);
-  const forcedCount = draft ? POLICY_SETTINGS.filter((s) => draft.forced[s.path]).length : 0;
 
   const write = async (code?: string) => {
     if (!file) return;
@@ -334,10 +332,6 @@ export function CreatePolicyDialog({
   };
 
   const busy = loading || writing;
-  const setAllForced = (forced: boolean) => {
-    if (!draft) return;
-    setDraft({ ...draft, forced: Object.fromEntries(POLICY_SETTINGS.map((s) => [s.path, forced])) });
-  };
 
   return (
     <Modal title={sealed ? 'Replace the policy file' : 'Create the policy file'} onClose={writing ? undefined : onClose} className="policy-modal">
@@ -367,19 +361,148 @@ export function CreatePolicyDialog({
         />
       </div>
 
-      <div className="tabs" role="tablist" aria-label="Policy sections">
-        {TABS.map((t) => (
-          <button key={t.id} type="button" role="tab" className="tab" aria-selected={tab === t.id} disabled={!draft} onClick={() => setTab(t.id)}>
-            {t.label}
-            {t.id === 'settings' && draft ? <span className="chip-count" style={{ marginLeft: 5 }}>{forcedCount}</span> : null}
-          </button>
-        ))}
+      <PolicyForm
+        draft={draft}
+        setDraft={setDraft}
+        disabled={busy}
+        tab={tab}
+        onTab={setTab}
+        loadingLabel="Reading your current settings…"
+        review={
+          file ? (
+            <div className="stack" style={{ gap: 10 }}>
+              <div className="row">
+                <p className="field-hint grow" style={{ margin: 0 }}>
+                  Exactly what is written to <code className="nowrap">{path}</code>. Keys you left to the user are simply absent.
+                </p>
+                <button type="button" className="btn btn-sm" onClick={() => void copy(prettyJson(file))}>
+                  Copy
+                </button>
+                <button type="button" className="btn btn-sm" disabled={busy} onClick={reset}>
+                  Start over
+                </button>
+              </div>
+              <pre className="code policy-json">{prettyJson(file)}</pre>
+              <details onToggle={(e) => setPasteOpen(e.currentTarget.open)}>
+                <summary className="small">Load a policy from JSON</summary>
+                <div className="stack" style={{ gap: 6, marginTop: 8 }}>
+                  <p className="field-hint" style={{ margin: 0 }}>
+                    Paste a policy you prepared elsewhere to fill the form in from it. Keys this app does not understand are dropped.
+                  </p>
+                  {pasteOpen ? (
+                    <CodeEditor language="json" path="policy-paste" value={pasted} onChange={setPasted} readOnly={busy} height={180} ariaLabel="Policy JSON to load" />
+                  ) : null}
+                  {pasteError ? <span className="field-hint msg-error">{pasteError}</span> : null}
+                  <div>
+                    <button type="button" className="btn btn-sm" disabled={busy || pasted.trim().length === 0} onClick={loadPasted}>
+                      Load into the form
+                    </button>
+                  </div>
+                </div>
+              </details>
+            </div>
+          ) : null
+        }
+      />
+
+      <PolicySummary draft={draft} />
+
+      {problems.length > 0 ? (
+        <div className="callout callout-warning small">
+          <strong>Fix these before writing:</strong>
+          <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+            {problems.map((p) => (
+              <li key={p}>{p}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {refused ? (
+        <div className="callout callout-danger small">
+          <strong>The policy was not written.</strong>
+          <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+            {refused.map((p) => (
+              <li key={p}>{p}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      <label className="check">
+        <input type="checkbox" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} disabled={writing} />
+        {sealed ? 'I understand this replaces what this machine enforces' : 'I understand this cannot be undone without root'}
+      </label>
+      <div className="form-actions">
+        <button type="button" className="btn" onClick={onClose} disabled={writing}>
+          Cancel
+        </button>
+        <button type="button" className="btn btn-primary" onClick={submit} disabled={!understood || busy || !draft || problems.length > 0}>
+          {writing ? 'Writing…' : sealed ? 'Replace policy…' : 'Write policy'}
+        </button>
       </div>
+      {codeDialog ? <CodeDialog title="Replace the policy" what="replace" busy={writing} onClose={() => setCodeDialog(false)} onSubmit={(code) => void write(code)} /> : null}
+    </Modal>
+  );
+}
+
+
+export type PolicyTabId = TabId;
+/** `machine` is the root-owned file rpchatd reads; `server` is the copy the rpchat server pushes to every client it serves. */
+export type PolicyScope = 'machine' | 'server';
+
+/**
+ * The policy form itself — the tab strip and the panels under it — shared by the machine policy dialog and the server policy page.
+ * `disabled` greys every control out, which is how a standard (non-admin) client reads the server policy.
+ */
+export function PolicyForm({
+  draft: draftOrNull,
+  setDraft,
+  disabled,
+  tab,
+  onTab,
+  tabs,
+  scope = 'machine',
+  review,
+  loadingLabel = 'Loading…',
+}: {
+  draft: PolicyDraft | null;
+  setDraft: (next: PolicyDraft) => void;
+  disabled?: boolean;
+  tab: PolicyTabId;
+  onTab: (tab: PolicyTabId) => void;
+  /** The tabs to show, in TABS order; all of them when absent. */
+  tabs?: readonly PolicyTabId[];
+  scope?: PolicyScope;
+  /** What the Review tab shows; the tab is hidden without it. */
+  review?: ReactNode;
+  loadingLabel?: string;
+}) {
+  const draft = draftOrNull;
+  const busy = disabled === true;
+  const forcedCount = draft ? POLICY_SETTINGS.filter((s) => draft.forced[s.path]).length : 0;
+  const setAllForced = (forced: boolean) => {
+    if (!draft) return;
+    setDraft({ ...draft, forced: Object.fromEntries(POLICY_SETTINGS.map((s) => [s.path, forced])) });
+  };
+  const shown = TABS.filter((t) => (!tabs || tabs.includes(t.id)) && (t.id !== 'review' || review !== undefined));
+  const setTab = onTab;
+
+  return (
+    <>
+
+        <div className="tabs" role="tablist" aria-label="Policy sections">
+          {shown.map((t) => (
+            <button key={t.id} type="button" role="tab" className="tab" aria-selected={tab === t.id} disabled={!draft} onClick={() => setTab(t.id)}>
+              {t.label}
+              {t.id === 'settings' && draft ? <span className="chip-count" style={{ marginLeft: 5 }}>{forcedCount}</span> : null}
+            </button>
+          ))}
+        </div>
 
       <div className="policy-body">
         {!draft ? (
           <div className="row muted small">
-            <span className="spinner" /> Reading your current settings…
+            <span className="spinner" /> {loadingLabel}
           </div>
         ) : null}
 
@@ -394,6 +517,8 @@ export function CreatePolicyDialog({
                 disabled={busy}
                 onChange={(v) => setDraft({ ...draft, app: { ...draft.app, allowQuit: v } })}
               />
+              {scope === 'machine' ? (
+                <>
               <div className="field">
                 <label htmlFor="policy-users">Unix users this applies to</label>
                 <span className="field-hint">
@@ -411,6 +536,8 @@ export function CreatePolicyDialog({
               </div>
               {!draft.app.allowQuit && draft.app.users.length === 0 ? (
                 <div className="callout callout-warning small">Quitting is disabled but no user is listed, so a killed app stays down. Add the users whose sessions run it.</div>
+              ) : null}
+                </>
               ) : null}
             </section>
 
@@ -434,6 +561,7 @@ export function CreatePolicyDialog({
               </div>
             </section>
 
+            {scope === 'machine' ? (
             <section className="stack" style={{ gap: 6 }}>
               <h3 style={{ margin: 0 }}>Development</h3>
               <p className="field-hint" style={{ margin: 0 }}>
@@ -459,6 +587,7 @@ export function CreatePolicyDialog({
                 </div>
               ) : null}
             </section>
+            ) : null}
           </div>
         ) : null}
 
@@ -466,7 +595,7 @@ export function CreatePolicyDialog({
           <div className="stack" style={{ gap: 14 }}>
             <div className="row">
               <p className="field-hint grow" style={{ margin: 0 }}>
-                A key you switch on is pinned for every user on this machine and shown to them as <em>managed by policy</em>. A key left off stays
+                A key you switch on is pinned {scope === 'server' ? 'on every client this server serves' : 'for every user on this machine'} and shown as <em>managed by policy</em>. A key left off stays
                 theirs to change. {forcedCount} of {POLICY_SETTINGS.length} on.
               </p>
               <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setAllForced(true)}>
@@ -801,87 +930,26 @@ export function CreatePolicyDialog({
           </div>
         ) : null}
 
-        {draft && tab === 'review' && file ? (
-          <div className="stack" style={{ gap: 10 }}>
-            <div className="row">
-              <p className="field-hint grow" style={{ margin: 0 }}>
-                Exactly what is written to <code className="nowrap">{path}</code>. Keys you left to the user are simply absent.
-              </p>
-              <button type="button" className="btn btn-sm" onClick={() => void copy(prettyJson(file))}>
-                Copy
-              </button>
-              <button type="button" className="btn btn-sm" disabled={busy} onClick={reset}>
-                Start over
-              </button>
-            </div>
-            <pre className="code policy-json">{prettyJson(file)}</pre>
-            <details onToggle={(e) => setPasteOpen(e.currentTarget.open)}>
-              <summary className="small">Load a policy from JSON</summary>
-              <div className="stack" style={{ gap: 6, marginTop: 8 }}>
-                <p className="field-hint" style={{ margin: 0 }}>
-                  Paste a policy you prepared elsewhere to fill the form in from it. Keys this app does not understand are dropped.
-                </p>
-                {pasteOpen ? (
-                  <CodeEditor language="json" path="policy-paste" value={pasted} onChange={setPasted} readOnly={busy} height={180} ariaLabel="Policy JSON to load" />
-                ) : null}
-                {pasteError ? <span className="field-hint msg-error">{pasteError}</span> : null}
-                <div>
-                  <button type="button" className="btn btn-sm" disabled={busy || pasted.trim().length === 0} onClick={loadPasted}>
-                    Load into the form
-                  </button>
-                </div>
-              </div>
-            </details>
-          </div>
-        ) : null}
+        {draft && tab === 'review' ? review : null}
       </div>
+    </>
+  );
+}
 
-      <div className="policy-summary">
-        <span className="muted small">This policy:</span>
-        {effects.map((e) => (
-          <span key={e.text} className={e.strict ? 'badge badge-warning' : 'badge'}>
-            {e.text}
-          </span>
-        ))}
-        {draft && draft.inputLock.enabled ? <span className="badge">{draft.inputLock.maxDurationMs === UNLIMITED ? 'locks of any length' : `locks up to ${briefDuration(draft.inputLock.maxDurationMs)}`}</span> : null}
-        {draft && !draft.vtLock.enabled ? <span className="badge">no console switching control</span> : null}
-      </div>
-
-      {problems.length > 0 ? (
-        <div className="callout callout-warning small">
-          <strong>Fix these before writing:</strong>
-          <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
-            {problems.map((p) => (
-              <li key={p}>{p}</li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-      {refused ? (
-        <div className="callout callout-danger small">
-          <strong>The policy was not written.</strong>
-          <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
-            {refused.map((p) => (
-              <li key={p}>{p}</li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-
-      <label className="check">
-        <input type="checkbox" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} disabled={writing} />
-        {sealed ? 'I understand this replaces what this machine enforces' : 'I understand this cannot be undone without root'}
-      </label>
-      <div className="form-actions">
-        <button type="button" className="btn" onClick={onClose} disabled={writing}>
-          Cancel
-        </button>
-        <button type="button" className="btn btn-primary" onClick={submit} disabled={!understood || busy || !draft || problems.length > 0}>
-          {writing ? 'Writing…' : sealed ? 'Replace policy…' : 'Write policy'}
-        </button>
-      </div>
-      {codeDialog ? <CodeDialog title="Replace the policy" what="replace" busy={writing} onClose={() => setCodeDialog(false)} onSubmit={(code) => void write(code)} /> : null}
-    </Modal>
+/** One line of badges saying what a policy draft does, under the form. */
+export function PolicySummary({ draft }: { draft: PolicyDraft | null }) {
+  const effects = useMemo(() => (draft ? policyEffects(draft) : []), [draft]);
+  return (
+    <div className="policy-summary">
+      <span className="muted small">This policy:</span>
+      {effects.map((e) => (
+        <span key={e.text} className={e.strict ? 'badge badge-warning' : 'badge'}>
+          {e.text}
+        </span>
+      ))}
+      {draft && draft.inputLock.enabled ? <span className="badge">{draft.inputLock.maxDurationMs === UNLIMITED ? 'locks of any length' : `locks up to ${briefDuration(draft.inputLock.maxDurationMs)}`}</span> : null}
+      {draft && !draft.vtLock.enabled ? <span className="badge">no console switching control</span> : null}
+    </div>
   );
 }
 
