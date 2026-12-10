@@ -254,7 +254,7 @@ describe('sdk.phone.notifications', () => {
         calls.push({ device, ability, method, args });
         return {
           notifications: [
-            { packageName: 'com.whatsapp', app: 'WhatsApp', title: 'Alex', text: 'See you soon', subText: 'Work', category: 'msg', postedAt: posted, extra: 'dropped' },
+            { id: '0|com.whatsapp|1', packageName: 'com.whatsapp', app: 'WhatsApp', title: 'Alex', text: 'See you soon', subText: 'Work', category: 'msg', postedAt: posted, extra: 'dropped' },
             { packageName: '', postedAt: posted },
             { packageName: 'com.bad', postedAt: -1 },
           ],
@@ -264,7 +264,7 @@ describe('sdk.phone.notifications', () => {
     const list = await h.invoke('notifications', [{ device: 'Pixel 9' }], captureContext);
     expect(calls).toEqual([{ device: 'Pixel 9', ability: 'phone-notifications', method: 'list', args: { characterRef: 'p/velvet' } }]);
     expect(list).toEqual([
-      { packageName: 'com.whatsapp', app: 'WhatsApp', title: 'Alex', text: 'See you soon', subText: 'Work', category: 'msg', postedAt: '2026-12-09T18:30:00.000Z' },
+      { id: '0|com.whatsapp|1', packageName: 'com.whatsapp', app: 'WhatsApp', title: 'Alex', text: 'See you soon', subText: 'Work', category: 'msg', postedAt: '2026-12-09T18:30:00.000Z' },
     ]);
     await expect(new PhoneHandler({}).invoke('notifications', [], captureContext)).rejects.toMatchObject({ code: 'CAPABILITY_FAILED', details: { reason: 'no-device' } });
   });

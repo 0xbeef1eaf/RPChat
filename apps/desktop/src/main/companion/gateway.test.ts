@@ -971,19 +971,21 @@ describe('phone sensors', () => {
     const phone = new FakePhone();
     await phone.ready(r);
     const notifs = () => r.emitted.filter((e) => e.name === 'phone-notification');
+    const removed = () => r.emitted.filter((e) => e.name === 'phone-notification-removed');
 
     const now = Date.now();
     phone.send({
       t: 'event',
       id: 'pn-1',
       name: 'phone-notification',
-      data: { packageName: 'com.whatsapp', app: 'WhatsApp', title: 'Alex', text: 'On my way!', subText: 'Personal', category: 'msg', postedAt: now - 1000 },
+      data: { id: '0|com.whatsapp|1', packageName: 'com.whatsapp', app: 'WhatsApp', title: 'Alex', text: 'On my way!', subText: 'Personal', category: 'msg', postedAt: now - 1000 },
       at: now,
     });
     await until(() => notifs().length === 1);
     expect(notifs()[0]).toEqual({
       name: 'phone-notification',
       data: {
+        id: '0|com.whatsapp|1',
         packageName: 'com.whatsapp',
         app: 'WhatsApp',
         title: 'Alex',
@@ -991,6 +993,31 @@ describe('phone sensors', () => {
         subText: 'Personal',
         category: 'msg',
         postedAt: new Date(now - 1000).toISOString(),
+        device: 'Pixel 9',
+      },
+      at: new Date(now).toISOString(),
+    });
+
+    phone.send({
+      t: 'event',
+      id: 'pn-rem-1',
+      name: 'phone-notification-removed',
+      data: { id: '0|com.whatsapp|1', packageName: 'com.whatsapp', app: 'WhatsApp', title: 'Alex', text: 'On my way!', category: 'msg', reason: 'click', postedAt: now - 1000, removedAt: now },
+      at: now,
+    });
+    await until(() => removed().length === 1);
+    expect(removed()[0]).toEqual({
+      name: 'phone-notification-removed',
+      data: {
+        id: '0|com.whatsapp|1',
+        packageName: 'com.whatsapp',
+        app: 'WhatsApp',
+        title: 'Alex',
+        text: 'On my way!',
+        category: 'msg',
+        reason: 'click',
+        postedAt: new Date(now - 1000).toISOString(),
+        removedAt: new Date(now).toISOString(),
         device: 'Pixel 9',
       },
       at: new Date(now).toISOString(),
@@ -1004,8 +1031,16 @@ describe('phone sensors', () => {
       data: { packageName: 'com.whatsapp', app: 'WhatsApp', title: 'Old', text: 'Yesterday', postedAt: now - 10 * 60_000 },
       at: now - 10 * 60_000,
     });
+    phone.send({
+      t: 'event',
+      id: 'pn-rem-stale',
+      name: 'phone-notification-removed',
+      data: { id: '0|com.whatsapp|old', packageName: 'com.whatsapp', reason: 'dismissed', removedAt: now - 10 * 60_000 },
+      at: now - 10 * 60_000,
+    });
     await new Promise((res) => setTimeout(res, 100));
     expect(notifs()).toHaveLength(1);
+    expect(removed()).toHaveLength(1);
   });
 
   it('refuses toy, vibration, overlay and audio calls without sending them while the phone is driving', async () => {

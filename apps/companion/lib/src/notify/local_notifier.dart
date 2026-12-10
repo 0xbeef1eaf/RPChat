@@ -77,6 +77,7 @@ NoticeTap? _decode(String line) {
 class LocalNotifier implements Notifier {
   final _plugin = FlutterLocalNotificationsPlugin();
   final _port = ReceivePort();
+  final Map<String, Set<int>> _desktopByCharacter = {};
 
   AndroidFlutterLocalNotificationsPlugin? get _android =>
       _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
@@ -173,33 +174,48 @@ class LocalNotifier implements Notifier {
       );
 
   @override
-  Future<void> showDesktop(DesktopNotice n) async => _plugin.show(
-        id: n.notificationId,
-        title: n.title,
-        body: n.body,
-        payload: n.payload,
-        notificationDetails: NotificationDetails(
-          android: AndroidNotificationDetails(
-            _desktopChannel.id,
-            _desktopChannel.name,
-            channelDescription: _desktopChannel.description,
-            importance: Importance.high,
-            priority: Priority.high,
-            visibility: NotificationVisibility.private,
-            styleInformation: BigTextStyleInformation(n.body),
-            largeIcon: n.avatarPath == null ? null : FilePathAndroidBitmap(n.avatarPath!),
-            autoCancel: true,
-            actions: [for (final a in n.actions) AndroidNotificationAction(a.id, a.label)],
-          ),
-          iOS: DarwinNotificationDetails(
-            threadIdentifier: n.characterRef == null ? 'desktop' : 'character:${n.characterRef}',
-            attachments: await _attachment(n.avatarPath, n.notificationId),
-          ),
+  Future<void> showDesktop(DesktopNotice n) async {
+    final ref = n.characterRef;
+    if (ref != null && !n.id.startsWith('todo:') && !n.id.startsWith('lock:')) {
+      _desktopByCharacter.putIfAbsent(ref, () => <int>{}).add(n.notificationId);
+    }
+    await _plugin.show(
+      id: n.notificationId,
+      title: n.title,
+      body: n.body,
+      payload: n.payload,
+      notificationDetails: NotificationDetails(
+        android: AndroidNotificationDetails(
+          _desktopChannel.id,
+          _desktopChannel.name,
+          channelDescription: _desktopChannel.description,
+          importance: Importance.high,
+          priority: Priority.high,
+          visibility: NotificationVisibility.private,
+          styleInformation: BigTextStyleInformation(n.body),
+          largeIcon: n.avatarPath == null ? null : FilePathAndroidBitmap(n.avatarPath!),
+          autoCancel: true,
+          actions: [for (final a in n.actions) AndroidNotificationAction(a.id, a.label)],
         ),
-      );
+        iOS: DarwinNotificationDetails(
+          threadIdentifier: n.characterRef == null ? 'desktop' : 'character:${n.characterRef}',
+          attachments: await _attachment(n.avatarPath, n.notificationId),
+        ),
+      ),
+    );
+  }
 
   @override
   Future<void> cancelSession(String sessionId) => _plugin.cancel(id: notificationIdFor('session:$sessionId'));
+
+  @override
+  Future<void> cancelCharacter(String characterRef) async {
+    final ids = _desktopByCharacter.remove(characterRef);
+    if (ids == null) return;
+    for (final id in ids) {
+      await _plugin.cancel(id: id);
+    }
+  }
 }
 
 /// png, jpg or gif from the first bytes; null for anything iOS might not attach.
