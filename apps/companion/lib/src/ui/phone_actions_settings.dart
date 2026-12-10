@@ -26,7 +26,7 @@ class PhoneActionsSettings extends StatelessWidget {
         );
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       const ListTile(
-        title: Text('What the desktop may do on this phone'),
+        title: Text('What the server may do on this phone'),
         subtitle: Text('Each one is off until you turn it on. Nothing here runs while you are driving. Stop undoes all of it.'),
       ),
       SwitchListTile(

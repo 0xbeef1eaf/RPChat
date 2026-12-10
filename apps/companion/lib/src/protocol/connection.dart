@@ -118,7 +118,7 @@ class ConnectionTarget {
 
 class NotOnlineException implements Exception {
   @override
-  String toString() => 'NotOnlineException: not connected to the desktop';
+  String toString() => 'NotOnlineException: not connected to the server';
 }
 
 class Connection {

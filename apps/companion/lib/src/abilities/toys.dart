@@ -183,7 +183,7 @@ class ToysAbility with AbilityHooks implements Ability {
   // ---- checks ----
 
   void _mayPlay() {
-    if (!on()) switchedOff('Toys from the desktop');
+    if (!on()) switchedOff('Toys from the server');
     drivingGuard.check(name);
   }
 

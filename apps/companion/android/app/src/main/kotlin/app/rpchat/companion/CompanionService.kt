@@ -87,7 +87,7 @@ class CompanionService : Service() {
             if (nm.getNotificationChannel(CHANNEL) == null) {
                 nm.createNotificationChannel(
                     NotificationChannel(CHANNEL, "Connection", NotificationManager.IMPORTANCE_LOW).apply {
-                        description = "The quiet notification that keeps the desktop connection open."
+                        description = "The quiet notification that keeps the server connection open."
                         setShowBadge(false)
                     },
                 )

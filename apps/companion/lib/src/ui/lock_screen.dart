@@ -325,7 +325,7 @@ class _SessionCard extends StatelessWidget {
     );
     if (ok != true) return;
     await core.lock.request(kind, note: note.text);
-    if (context.mounted) _say(context, core.online ? 'Asked.' : 'Queued. It is sent when the desktop is reachable.');
+    if (context.mounted) _say(context, core.online ? 'Asked.' : 'Queued. It is sent when the server is reachable.');
   }
 }
 
@@ -381,7 +381,7 @@ class _EmergencyDialogState extends State<_EmergencyDialog> {
   Widget build(BuildContext context) => AlertDialog(
         title: const Text('Emergency release'),
         content: const Text('This ends the session now and shows the combination. Your keyholder is told it was an emergency. '
-            'It works without the desktop.'),
+            'It works without the server.'),
         actions: [
           TextButton(key: const Key('lock-emergency-cancel'), onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
           FilledButton(

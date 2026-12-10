@@ -27,7 +27,7 @@ class ToysSettingsTile extends StatelessWidget {
       title: const Text('Toys'),
       subtitle: Text(n == 0
           ? 'Pair a Bluetooth toy (Lovense) with this phone.'
-          : '$n paired · ${core.settings.phoneToys ? 'the desktop may use them' : 'the desktop may not use them'}'),
+          : '$n paired · ${core.settings.phoneToys ? 'characters may use them' : 'characters may not use them'}'),
       trailing: const Icon(Icons.chevron_right),
       onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ToysScreen(core: core))),
     );
@@ -145,8 +145,8 @@ class _ToysScreenState extends State<ToysScreen> {
             SwitchListTile(
               key: const Key('toys-desktop'),
               secondary: const Icon(Icons.computer),
-              title: const Text('Let the desktop use these toys'),
-              subtitle: const Text('Characters can buzz them, under the caps below and the desktop\'s. Never while you are driving. Stop ends everything, and so does losing the desktop.'),
+              title: const Text('Let characters use these toys'),
+              subtitle: const Text('Characters can buzz them, under the caps below and the server\'s. Never while you are driving. Stop ends everything, and so does losing the server.'),
               value: s.phoneToys,
               onChanged: unlessPinned(core, 'phoneToys', core.setPhoneToys),
             ),
@@ -295,7 +295,7 @@ class ToyCapsDialog extends StatelessWidget {
                 onChanged: (ms) => core.setToyCapsFor(t.id, maxMs: ms, clearDuration: ms == null),
               ),
             ),
-            Text('Applies: ${(applies.maxStrength * 100).round()}% for at most ${_duration(applies.maxDurationMs)}, and never more than the desktop allows.',
+            Text('Applies: ${(applies.maxStrength * 100).round()}% for at most ${_duration(applies.maxDurationMs)}, and never more than the server allows.',
                 style: Theme.of(context).textTheme.bodySmall),
           ]),
           actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Done'))],

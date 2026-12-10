@@ -49,7 +49,7 @@ class OverlayAbility with AbilityHooks implements Ability {
   }
 
   Future<Object?> _show(Map<String, Object?> args) async {
-    if (!on()) switchedOff('Overlays from the desktop');
+    if (!on()) switchedOff('Overlays from the server');
     if (!caps().canDrawOverlays) notPermitted('"Display over other apps" is not allowed for this app', 'overlay-permission');
     drivingGuard.check(name);
     if (await phone.inCall()) notPermitted('overlays are refused during a call', 'on-call');
@@ -63,7 +63,7 @@ class OverlayAbility with AbilityHooks implements Ability {
     File? image;
     if (blob != null && blob.isNotEmpty) {
       image = await fetchBlob(blob, const Duration(seconds: 20));
-      if (image == null) throw const AbilityError(ErrorCodes.capabilityFailed, 'the image did not arrive from the desktop', details: {'reason': 'blob'});
+      if (image == null) throw const AbilityError(ErrorCodes.capabilityFailed, 'the image did not arrive from the server', details: {'reason': 'blob'});
     }
     try {
       await phone.showOverlay(imagePath: image?.path, text: image == null ? text : null, durationMs: durationMs, opacity: opacity);

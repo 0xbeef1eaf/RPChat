@@ -65,7 +65,7 @@ void main() {
     final p = h.core.chat.pending('s-1').single;
     expect(p.mediaKind, 'voice');
     expect(find.byKey(const Key('media-voice')), findsOneWidget);
-    expect(find.text('Waiting for the desktop'), findsOneWidget);
+    expect(find.text('Waiting for the server'), findsOneWidget);
   });
 
   testWidgets('sliding away cancels the recording', (tester) async {

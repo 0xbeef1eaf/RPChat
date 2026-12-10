@@ -73,7 +73,7 @@ class WallpaperAbility with AbilityHooks implements Ability {
   }
 
   Future<Object?> _set(Map<String, Object?> args) async {
-    if (!on()) switchedOff('Wallpaper changes from the desktop');
+    if (!on()) switchedOff('Wallpaper changes from the server');
     if (!caps().wallpaper) notPermitted('this phone does not allow apps to change the wallpaper', 'wallpaper-unsupported');
     drivingGuard.check(name);
     final screen = WallpaperScreen.parse(args['screen']) ?? invalid('screen must be "home", "lock" or "both"');
@@ -81,7 +81,7 @@ class WallpaperAbility with AbilityHooks implements Ability {
     final blob = stringArg(args, 'blob', max: 128);
     if (blob == null || blob.isEmpty) invalid('blob is required');
     final file = await fetchBlob(blob, const Duration(seconds: 50));
-    if (file == null) throw const AbilityError(ErrorCodes.capabilityFailed, 'the image did not arrive from the desktop', details: {'reason': 'blob'});
+    if (file == null) throw const AbilityError(ErrorCodes.capabilityFailed, 'the image did not arrive from the server', details: {'reason': 'blob'});
     final screens = [if (screen.hasHome) 'home', if (screen.hasLock) 'lock'];
     final saved = <String, bool>{};
     try {
