@@ -1,8 +1,10 @@
 package rptsnet
 
 import (
+	"path/filepath"
 	"testing"
 
+	"tailscale.com/logpolicy"
 	"tailscale.com/net/netmon"
 )
 
@@ -49,5 +51,24 @@ func TestParseAndRegisterInterfacesProvider(t *testing.T) {
 	}
 	if len(list) != 2 || list[0].Name != "wlan0" {
 		t.Fatalf("expected registered provider interfaces, got %+v", list)
+	}
+}
+
+func TestEnsureMobileEnvProvidesLogpolicyLogsDir(t *testing.T) {
+	t.Setenv("TS_LOGS_DIR", "")
+	t.Setenv("TMPDIR", "")
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	stateDir := t.TempDir()
+	if err := ensureMobileEnv(stateDir); err != nil {
+		t.Fatalf("ensureMobileEnv failed: %v", err)
+	}
+
+	wantLogsDir := filepath.Join(stateDir, "logs")
+	gotLogsDir := logpolicy.LogsDir(func(string, ...any) {})
+	if gotLogsDir != wantLogsDir {
+		t.Fatalf("expected logpolicy.LogsDir()=%q, got %q", wantLogsDir, gotLogsDir)
 	}
 }

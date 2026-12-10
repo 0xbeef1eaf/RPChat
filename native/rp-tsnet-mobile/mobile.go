@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -198,6 +199,9 @@ func StartDialer(
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create stateDir: %w", err)
 	}
+	if err := ensureMobileEnv(stateDir); err != nil {
+		return nil, fmt.Errorf("prepare mobile env: %w", err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	srv := &tsnet.Server{
@@ -219,6 +223,35 @@ func StartDialer(
 
 	go d.run(ctx, remoteHostPort, listener)
 	return d, nil
+}
+
+// ensureMobileEnv populates standard directory environment variables inside stateDir.
+// On Android app UIDs, HOME, XDG_CACHE_HOME, TMPDIR, and TS_LOGS_DIR are unset, cwd is "/",
+// and /tmp does not exist — causing tailscale.com/logpolicy.LogsDir() (called inside
+// ipnlocal.NewLocalBackend) to panic with "no safe place found to store log state".
+func ensureMobileEnv(stateDir string) error {
+	logsDir := filepath.Join(stateDir, "logs")
+	tmpDir := filepath.Join(stateDir, "tmp")
+	cacheDir := filepath.Join(stateDir, "cache")
+	for _, dir := range []string{logsDir, tmpDir, cacheDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+	}
+	_ = os.Setenv("TS_LOGS_DIR", logsDir)
+	if os.Getenv("TMPDIR") == "" {
+		_ = os.Setenv("TMPDIR", tmpDir)
+	}
+	if os.Getenv("HOME") == "" {
+		_ = os.Setenv("HOME", stateDir)
+	}
+	if os.Getenv("XDG_CACHE_HOME") == "" {
+		_ = os.Setenv("XDG_CACHE_HOME", cacheDir)
+	}
+	if os.Getenv("XDG_CONFIG_HOME") == "" {
+		_ = os.Setenv("XDG_CONFIG_HOME", stateDir)
+	}
+	return nil
 }
 
 // LocalAddr returns the loopback listen address ("127.0.0.1:<port>") once OnReady has fired,

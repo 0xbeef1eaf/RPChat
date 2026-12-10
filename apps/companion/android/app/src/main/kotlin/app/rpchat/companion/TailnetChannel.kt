@@ -5,13 +5,16 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.net.NetworkInterface
+import java.util.concurrent.Executors
 
 /**
  * Bridges Flutter's `MobileTailnet` to the embedded userspace Tailnet (`rp_tsnet.aar`, built
@@ -23,12 +26,17 @@ import java.net.NetworkInterface
  * zero VpnService permission prompt.
  */
 object TailnetChannel : EventChannel.StreamHandler {
+    private const val TAG = "TailnetChannel"
     private const val METHOD_CHANNEL = "app.rpchat.companion/tailnet"
     private const val EVENT_CHANNEL = "app.rpchat.companion/tailnet-events"
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "rpchat-tailnet").apply { isDaemon = true }
+    }
     private var appContext: Context? = null
     private var eventSink: EventChannel.EventSink? = null
+    @Volatile
     private var activeDialer: Any? = null
 
     fun attach(context: Context, messenger: BinaryMessenger) {
@@ -72,8 +80,10 @@ object TailnetChannel : EventChannel.StreamHandler {
             "available" -> result.success(resolveBindings() != null)
             "start" -> startDialer(call, result)
             "stop" -> {
-                stopActive()
-                result.success(null)
+                worker.execute {
+                    stopActive()
+                    mainHandler.post { result.success(null) }
+                }
             }
             "openUrl" -> {
                 val url = call.argument<String>("url") ?: ""
@@ -136,20 +146,46 @@ object TailnetChannel : EventChannel.StreamHandler {
         return sb.toString()
     }
 
+    private fun handleObjectMethod(proxy: Any, method: Method, args: Array<out Any?>?, label: String): Any? =
+        when (method.name) {
+            "hashCode" -> System.identityHashCode(proxy)
+            "equals" -> proxy === args?.getOrNull(0)
+            "toString" -> "$label@${Integer.toHexString(System.identityHashCode(proxy))}"
+            else -> null
+        }
+
+    private fun setGoSeqContext(ctx: Context) {
+        try {
+            val seqClass = Class.forName("go.Seq")
+            val setContext = seqClass.getMethod("setContext", Context::class.java)
+            setContext.invoke(null, ctx)
+        } catch (_: Throwable) {
+            // Optional depending on gomobile version.
+        }
+    }
+
     private fun registerInterfaceProvider(rptsnetClass: Class<*>) {
         try {
-            val pkg = rptsnetClass.`package`?.name ?: return
+            val pkg = rptsnetClass.`package`?.name
+                ?: rptsnetClass.name.substringBeforeLast('.', "")
+            if (pkg.isEmpty()) return
             val providerInterface = Class.forName("$pkg.InterfaceProvider")
             val proxy = Proxy.newProxyInstance(
                 providerInterface.classLoader,
                 arrayOf(providerInterface),
-            ) { _, method, _ ->
-                if (method.name == "getInterfaces") enumerateInterfacesSpec() else null
+            ) { p, method, args ->
+                if (method.declaringClass == Any::class.java) {
+                    handleObjectMethod(p, method, args, "InterfaceProviderProxy")
+                } else if (method.name == "getInterfaces") {
+                    enumerateInterfacesSpec()
+                } else {
+                    null
+                }
             }
             val setter = rptsnetClass.getMethod("setInterfacesProvider", providerInterface)
             setter.invoke(null, proxy)
-        } catch (_: Throwable) {
-            // Older AAR without setInterfacesProvider or reflection mismatch; androidbin fallback handles it.
+        } catch (err: Throwable) {
+            Log.w(TAG, "registerInterfaceProvider failed; falling back to androidbin", err)
         }
     }
 
@@ -169,56 +205,65 @@ object TailnetChannel : EventChannel.StreamHandler {
             return
         }
 
-        stopActive()
-
         val stateDir = File(ctx.filesDir, "tsnet").apply { mkdirs() }.absolutePath
         val (rptsnetClass, listenerInterface) = bindings
-        try {
-            registerInterfaceProvider(rptsnetClass)
-            val proxy = Proxy.newProxyInstance(
-                listenerInterface.classLoader,
-                arrayOf(listenerInterface),
-            ) { _, method, args ->
-                when (method.name) {
-                    "onAuthURL" -> {
-                        val url = args?.getOrNull(0) as? String ?: ""
-                        if (url.isNotEmpty()) emit(mapOf("type" to "auth-url", "url" to url))
-                    }
-                    "onReady" -> {
-                        val localAddr = args?.getOrNull(0) as? String ?: ""
-                        val dnsName = args?.getOrNull(1) as? String ?: ""
-                        val ipsCsv = args?.getOrNull(2) as? String ?: ""
-                        emit(
-                            mapOf(
-                                "type" to "ready",
-                                "localAddr" to localAddr,
-                                "dnsName" to dnsName,
-                                "ips" to if (ipsCsv.isEmpty()) emptyList<String>() else ipsCsv.split(","),
-                            ),
-                        )
-                    }
-                    "onError" -> {
-                        val msg = args?.getOrNull(0) as? String ?: "tailnet error"
-                        emit(mapOf("type" to "error", "message" to msg))
+        worker.execute {
+            stopActive()
+            try {
+                setGoSeqContext(ctx)
+                registerInterfaceProvider(rptsnetClass)
+                val proxy = Proxy.newProxyInstance(
+                    listenerInterface.classLoader,
+                    arrayOf(listenerInterface),
+                ) { p, method, args ->
+                    if (method.declaringClass == Any::class.java) {
+                        handleObjectMethod(p, method, args, "EventListenerProxy")
+                    } else {
+                        when (method.name) {
+                            "onAuthURL" -> {
+                                val url = args?.getOrNull(0) as? String ?: ""
+                                if (url.isNotEmpty()) emit(mapOf("type" to "auth-url", "url" to url))
+                            }
+                            "onReady" -> {
+                                val localAddr = args?.getOrNull(0) as? String ?: ""
+                                val dnsName = args?.getOrNull(1) as? String ?: ""
+                                val ipsCsv = args?.getOrNull(2) as? String ?: ""
+                                emit(
+                                    mapOf(
+                                        "type" to "ready",
+                                        "localAddr" to localAddr,
+                                        "dnsName" to dnsName,
+                                        "ips" to if (ipsCsv.isEmpty()) emptyList<String>() else ipsCsv.split(","),
+                                    ),
+                                )
+                            }
+                            "onError" -> {
+                                val msg = args?.getOrNull(0) as? String ?: "tailnet error"
+                                emit(mapOf("type" to "error", "message" to msg))
+                            }
+                        }
+                        null
                     }
                 }
-                null
-            }
 
-            val startMethod = rptsnetClass.getMethod(
-                "startDialer",
-                String::class.java,
-                String::class.java,
-                String::class.java,
-                String::class.java,
-                String::class.java,
-                listenerInterface,
-            )
-            activeDialer = startMethod.invoke(null, stateDir, hostname, remote, controlUrl, authKey, proxy)
-            result.success(true)
-        } catch (err: Throwable) {
-            val cause = err.cause ?: err
-            result.error("TSNET_FAILED", cause.message ?: "Failed to start embedded tailnet", null)
+                val startMethod = rptsnetClass.getMethod(
+                    "startDialer",
+                    String::class.java,
+                    String::class.java,
+                    String::class.java,
+                    String::class.java,
+                    String::class.java,
+                    listenerInterface,
+                )
+                activeDialer = startMethod.invoke(null, stateDir, hostname, remote, controlUrl, authKey, proxy)
+                mainHandler.post { result.success(true) }
+            } catch (err: Throwable) {
+                val cause = err.cause ?: err
+                Log.w(TAG, "Failed to start embedded tailnet", cause)
+                mainHandler.post {
+                    result.error("TSNET_FAILED", cause.message ?: "Failed to start embedded tailnet", null)
+                }
+            }
         }
     }
 
