@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { ConnectedClientInfo, ServerPolicyStatus, TailnetAdminStatus, TailnetDeviceInfo } from '@rp/shared';
+import type { CompanionPairing, ConnectedClientInfo, ServerPolicyStatus, TailnetAdminStatus, TailnetDeviceInfo } from '@rp/shared';
 import { api, errorMessage } from '../../api';
 import { reportError, toast } from '../../store/actions';
 import { useAppState } from '../../store/store';
+import { ConfirmDialog, Modal } from '../common/Modal';
+import { QrCode } from '../common/QrCode';
 
 export function ServerSection() {
   const status = useAppState((s) => s.serverStatus);
@@ -13,6 +15,9 @@ export function ServerSection() {
   const [policyText, setPolicyText] = useState('');
   const [tailnetAdmin, setTailnetAdmin] = useState<TailnetAdminStatus | null>(null);
   const [tailnetDevices, setTailnetDevices] = useState<TailnetDeviceInfo[]>([]);
+  const [invite, setInvite] = useState<CompanionPairing | null>(null);
+  const [now, setNow] = useState(Date.now());
+  const [revoking, setRevoking] = useState<ConnectedClientInfo | null>(null);
 
   const connected = status?.state === 'connected';
   const isAdmin = status?.isAdmin === true;
@@ -35,7 +40,7 @@ export function ServerSection() {
       setPolicyStatus(p);
       setPolicyText(p.policy ? JSON.stringify(p.policy, null, 2) : '');
       setTailnetAdmin(tnAdmin);
-      if (tnAdmin?.configured) {
+      if (tnAdmin?.configured && isAdmin) {
         const devs = await api().server.tailnetDevices().catch(() => []);
         setTailnetDevices(devs);
       } else {
@@ -44,7 +49,65 @@ export function ServerSection() {
     } catch (err) {
       console.warn('Failed to load server details', err);
     }
-  }, [connected]);
+  }, [connected, isAdmin]);
+
+  useEffect(() => {
+    void loadServerData();
+  }, [loadServerData, status?.policyRevision, status?.isAdmin]);
+
+  useEffect(() => {
+    if (!invite) return;
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [invite]);
+
+  const inviteLeftMs = invite ? Math.max(0, Date.parse(invite.expiresAt) - now) : 0;
+
+  const handleStartDevicePair = async () => {
+    setBusy(true);
+    try {
+      const next = await api().companion.pair();
+      setNow(Date.now());
+      setInvite(next);
+    } catch (err) {
+      reportError('Could not create pairing invite', err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCloseInvite = async () => {
+    setInvite(null);
+    await api().companion.cancelPairing().catch(() => undefined);
+    await loadServerData();
+  };
+
+  const handleSetClientAdmin = async (deviceId: string, grant: boolean) => {
+    setBusy(true);
+    try {
+      await api().server.setClientAdmin(deviceId, grant);
+      toast('info', grant ? `Granted server admin to ${deviceId}` : `Revoked server admin from ${deviceId}`);
+      await loadServerData();
+    } catch (err) {
+      reportError(grant ? 'Could not grant admin permission' : 'Could not revoke admin permission', err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRevokeClient = async (client: ConnectedClientInfo) => {
+    setRevoking(null);
+    setBusy(true);
+    try {
+      await api().companion.revoke(client.deviceId);
+      toast('info', `Revoked ${client.name}`);
+      await loadServerData();
+    } catch (err) {
+      reportError('Could not revoke device', err);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleApproveTailnetDevice = async (idOrName: string) => {
     setBusy(true);
@@ -71,23 +134,6 @@ export function ServerSection() {
       setBusy(false);
     }
   };
-
-  const handleSetClientAdmin = async (deviceId: string, grant: boolean) => {
-    setBusy(true);
-    try {
-      await api().server.setClientAdmin(deviceId, grant);
-      toast('info', grant ? `Granted server admin to ${deviceId}` : `Revoked server admin from ${deviceId}`);
-      await loadServerData();
-    } catch (err) {
-      reportError(grant ? 'Could not grant admin permission' : 'Could not revoke admin permission', err);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  useEffect(() => {
-    void loadServerData();
-  }, [loadServerData, status?.policyRevision, status?.isAdmin]);
 
   const handlePair = async () => {
     if (!pairingInput.trim()) return;
@@ -177,10 +223,10 @@ export function ServerSection() {
 
   return (
     <section className="section">
-      <h2>Server connection</h2>
+      <h2>Server &amp; devices</h2>
       <p className="muted small" style={{ marginBottom: 12 }}>
-        The rpchat server owns characters, conversations, state, memories, settings and policy. By default, the server and clients connect over an
-        app-local userspace Tailscale network (direct peer-to-peer on the same LAN, Tailscale-coordinated when away) with pinned TLS WebSocket
+        The rpchat server owns characters, conversations, state, memories, settings, and policy. Desktop and Android clients connect over an
+        app-local userspace Tailscale network (direct peer-to-peer on LAN, Tailscale-coordinated when away) with pinned TLS WebSocket
         (<code>wss://</code>) and bearer token authentication.
       </p>
 
@@ -248,7 +294,7 @@ export function ServerSection() {
         ) : null}
       </div>
 
-      <div className="row" style={{ gap: 8, marginBottom: 16 }}>
+      <div className="row wrap" style={{ gap: 8, marginBottom: 16 }}>
         {status?.paired && !connected ? (
           <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void handleConnect()}>
             Connect
@@ -261,97 +307,106 @@ export function ServerSection() {
         ) : null}
         {status?.paired ? (
           <button type="button" className="btn btn-danger btn-sm" disabled={busy} onClick={() => void handleUnpair()}>
-            Unpair
+            Unpair this desktop
           </button>
         ) : null}
       </div>
 
-      <div className="field" style={{ marginBottom: 16 }}>
-        <label htmlFor="server-pair-json">Pair with a server (paste pairing JSON from `rpchat-server pair`)</label>
-        <textarea
-          id="server-pair-json"
-          rows={3}
-          placeholder='{"v":2,"endpoints":["wss://rpchat-server.tailXXXX.ts.net:47841/ws"],"code":"...","name":"...","tlsFingerprint":"..."}'
-          value={pairingInput}
-          onChange={(e) => setPairingInput(e.target.value)}
-        />
-        <div className="row" style={{ marginTop: 8 }}>
-          <button type="button" className="btn btn-primary btn-sm" disabled={busy || !pairingInput.trim()} onClick={() => void handlePair()}>
-            Pair &amp; Connect
-          </button>
-        </div>
-      </div>
-
       <details className="callout" open={!status?.paired} style={{ marginBottom: 16 }}>
-        <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Tailscale network setup (how to connect server, desktop &amp; phone)</summary>
-        <ol className="small muted" style={{ margin: '10px 0 6px 18px', lineHeight: 1.55 }}>
-          <li>
-            <strong>Create a Tailscale account</strong> at <code>https://login.tailscale.com</code> (free for personal use) — or use your own
-            Headscale server via <code>TS_CONTROL_URL</code>.
-          </li>
-          <li>
-            <strong>Enable MagicDNS</strong> in Tailscale Admin Console → <em>DNS</em> so your server gets a stable <code>*.ts.net</code> address.
-          </li>
-          <li>
-            <strong>Automate node approval via API (recommended)</strong>: create a non-expiring Tailscale OAuth client in Admin Console →{' '}
-            <em>Settings → OAuth clients</em> (scopes: <code>auth_keys</code> + <code>devices:core</code>, with <code>tag:rpchat-server</code> and{' '}
-            <code>tag:rpchat-client</code> in <code>tagOwners</code>) and set <code>TS_OAUTH_CLIENT_ID</code> + <code>TS_OAUTH_CLIENT_SECRET</code> in{' '}
-            <code>/etc/rpchat-server/env</code> (or set <code>HEADSCALE_API_KEY</code> + <code>TS_CONTROL_URL</code> for Headscale). The server then
-            self-enrolls and embeds single-use pre-authorized keys inside every <code>rpchat-server pair</code> QR code so desktop &amp; mobile join
-            with zero login or manual approval.
-          </li>
-          <li>
-            <strong>Pair this desktop &amp; your phone</strong>: run <code>rpchat-server pair</code> on the server and paste the JSON above (or scan
-            the QR code on mobile). Without API credentials, approve the one-time Tailscale sign-in link shown here when prompted. No separate
-            Tailscale VPN app is needed on desktop or mobile.
-          </li>
-        </ol>
+        <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
+          {status?.paired ? 'Pair with a different server' : 'Pair this desktop with a server'}
+        </summary>
+        <div className="field" style={{ marginTop: 10 }}>
+          <label htmlFor="server-pair-json">
+            Paste pairing JSON from <code>rpchat-server pair</code> (use <code>rpchat-server pair --admin</code> to grant this desktop admin access)
+          </label>
+          <textarea
+            id="server-pair-json"
+            rows={3}
+            placeholder='{"v":2,"endpoints":["wss://rpchat-server.tailXXXX.ts.net:47841/ws"],"code":"...","name":"...","tlsFingerprint":"..."}'
+            value={pairingInput}
+            onChange={(e) => setPairingInput(e.target.value)}
+          />
+          <div className="row" style={{ marginTop: 8 }}>
+            <button type="button" className="btn btn-primary btn-sm" disabled={busy || !pairingInput.trim()} onClick={() => void handlePair()}>
+              Pair &amp; Connect
+            </button>
+          </div>
+        </div>
       </details>
 
       {connected ? (
         <>
-          <h3 style={{ marginTop: 18, marginBottom: 8 }}>Connected clients</h3>
+          <div className="row" style={{ marginTop: 18, marginBottom: 8, alignItems: 'center' }}>
+            <h3 className="grow" style={{ margin: 0 }}>
+              Paired devices
+            </h3>
+            {isAdmin ? (
+              <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void handleStartDevicePair()}>
+                Pair phone or desktop…
+              </button>
+            ) : null}
+            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void loadServerData()}>
+              Refresh
+            </button>
+          </div>
+          <p className="muted small" style={{ marginBottom: 10 }}>
+            Every desktop and phone paired with <strong>{status?.serverName ?? 'this server'}</strong>. Phones and other desktops scan a server pairing
+            QR code directly — no local desktop gateway or tunnel is needed.
+          </p>
           {clients.length === 0 ? (
-            <p className="muted small">No clients reported yet.</p>
+            <p className="muted small">No devices paired yet.</p>
           ) : (
             <div className="provider-list" style={{ marginBottom: 16 }}>
-              {clients.map((c) => (
-                <div key={c.deviceId} className="provider-row">
-                  <div className="item-text">
-                    <span className="item-title">
-                      {c.name} <span className="badge">{c.clientKind}</span>{' '}
-                      <span className={c.online ? 'badge badge-accent' : 'badge'}>{c.online ? 'online' : 'offline'}</span>{' '}
-                      {c.isAdmin ? <span className="badge badge-success">admin</span> : null}
-                    </span>
-                    <span className="item-sub">
-                      {c.platform} · {c.deviceId} · abilities: {c.abilities.join(', ') || 'none'}
-                    </span>
-                  </div>
-                  {isAdmin && c.clientKind !== 'phone' ? (
-                    <div className="row" style={{ gap: 6 }}>
-                      {c.isAdmin ? (
-                        <button
-                          type="button"
-                          className="btn btn-danger btn-sm"
-                          disabled={busy}
-                          onClick={() => void handleSetClientAdmin(c.deviceId, false)}
-                        >
-                          Revoke admin
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          disabled={busy}
-                          onClick={() => void handleSetClientAdmin(c.deviceId, true)}
-                        >
-                          Grant admin
-                        </button>
-                      )}
+              {clients.map((c) => {
+                const isThisDesktop = c.deviceId === status?.deviceId;
+                return (
+                  <div key={c.deviceId} className="provider-row">
+                    <div className="item-text">
+                      <span className="item-title">
+                        {c.name} {isThisDesktop ? <span className="badge">this desktop</span> : null}{' '}
+                        <span className="badge">{c.clientKind}</span>{' '}
+                        <span className={c.online ? 'badge badge-accent' : 'badge'}>{c.online ? 'online' : 'offline'}</span>{' '}
+                        {c.isAdmin ? <span className="badge badge-success">admin</span> : null}
+                      </span>
+                      <span className="item-sub">
+                        {c.platform} · v{c.appVersion} · {c.deviceId}
+                        {c.abilities.length > 0 ? ` · ${c.abilities.join(', ')}` : ''}
+                      </span>
                     </div>
-                  ) : null}
-                </div>
-              ))}
+                    {isAdmin ? (
+                      <div className="row" style={{ gap: 6 }}>
+                        {c.clientKind !== 'phone' ? (
+                          c.isAdmin ? (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={busy}
+                              onClick={() => void handleSetClientAdmin(c.deviceId, false)}
+                            >
+                              Revoke admin
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={busy}
+                              onClick={() => void handleSetClientAdmin(c.deviceId, true)}
+                            >
+                              Grant admin
+                            </button>
+                          )
+                        ) : null}
+                        {!isThisDesktop ? (
+                          <button type="button" className="btn btn-danger btn-sm" disabled={busy} onClick={() => setRevoking(c)}>
+                            Revoke
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
             </div>
           )}
 
@@ -362,11 +417,12 @@ export function ServerSection() {
                 <span className="muted small">
                   Managed via <code>{tailnetAdmin.provider}</code> — pairing invites automatically embed single-use pre-authorized auth keys.
                 </span>
-                <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void loadServerData()}>
-                  Refresh
-                </button>
               </div>
-              {tailnetDevices.length === 0 ? (
+              {!isAdmin ? (
+                <p className="muted small" style={{ marginBottom: 16 }}>
+                  Server admin permission is required to view and approve tailnet devices.
+                </p>
+              ) : tailnetDevices.length === 0 ? (
                 <p className="muted small" style={{ marginBottom: 16 }}>
                   No tailnet devices reported.
                 </p>
@@ -413,27 +469,32 @@ export function ServerSection() {
             </>
           ) : (
             <p className="muted small" style={{ marginBottom: 16 }}>
-              Tailnet Admin API is not configured on the server yet. Set <code>TS_OAUTH_CLIENT_ID</code> + <code>TS_OAUTH_CLIENT_SECRET</code> (or{' '}
-              <code>TS_API_KEY</code> / <code>HEADSCALE_API_KEY</code>) in the server env to enable zero-login pre-authorized QR pairing and node
-              approval here.
+              Tailnet Admin API is not configured on the server yet. Run <code>rpchat-server init</code> on the server to configure Tailscale OAuth
+              for automatic node approval and zero-login QR pairing.
             </p>
           )}
 
           <h3 style={{ marginTop: 18, marginBottom: 8 }}>Server policy</h3>
           <p className="muted small" style={{ marginBottom: 8 }}>
-            Active policy revision: {policyStatus?.revision ?? 0}. Saving a policy here immediately pushes <code>config.sync</code> to every connected desktop
-            and phone client.
+            Active policy revision: {policyStatus?.revision ?? 0}. Saving a policy here immediately pushes <code>config.sync</code> to every connected
+            desktop and phone client.
           </p>
           <div className="field">
             <textarea
               rows={8}
               value={policyText}
+              disabled={!isAdmin}
               onChange={(e) => setPolicyText(e.target.value)}
               placeholder="No active policy JSON on the server."
               style={{ fontFamily: 'monospace', fontSize: 12 }}
             />
             <div className="row" style={{ gap: 8, marginTop: 8 }}>
-              <button type="button" className="btn btn-primary btn-sm" disabled={busy || !isAdmin || !policyText.trim()} onClick={() => void handleSavePolicy()}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={busy || !isAdmin || !policyText.trim()}
+                onClick={() => void handleSavePolicy()}
+              >
                 Apply policy
               </button>
               <button type="button" className="btn btn-sm" disabled={busy || !isAdmin} onClick={() => void loadTemplate()}>
@@ -447,6 +508,77 @@ export function ServerSection() {
             </div>
           </div>
         </>
+      ) : null}
+
+      <details className="callout" open={!status?.paired} style={{ marginTop: 16 }}>
+        <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Tailscale network setup (how server, desktop &amp; phone connect)</summary>
+        <ol className="small muted" style={{ margin: '10px 0 6px 18px', lineHeight: 1.55 }}>
+          <li>
+            <strong>Create a Tailscale account</strong> at <code>https://login.tailscale.com</code> (or run Headscale via <code>TS_CONTROL_URL</code>).
+          </li>
+          <li>
+            <strong>Run <code>rpchat-server init</code></strong> on the server with a Tailscale OAuth client (scopes: <code>auth_keys</code> +{' '}
+            <code>devices:core</code>, plus optional <code>dns</code> + <code>policy_file</code> for automatic MagicDNS &amp; ACL setup).
+          </li>
+          <li>
+            <strong>Pair devices</strong>: scan the QR code from <em>Pair phone or desktop…</em> above (or run <code>rpchat-server pair</code> on the
+            server). No separate Tailscale VPN app is needed on desktop or phone.
+          </li>
+        </ol>
+      </details>
+
+      {invite ? (
+        <Modal title="Pair a phone or desktop" onClose={() => void handleCloseInvite()}>
+          <div className="stack" style={{ alignItems: 'center', gap: 12 }}>
+            {inviteLeftMs > 0 ? (
+              <>
+                <QrCode value={invite.qr} size={240} label="Server pairing QR code" />
+                <p className="small muted" style={{ textAlign: 'center', margin: 0 }}>
+                  Scan this QR code in the Android companion app, or copy the JSON below to pair another desktop. Expires in{' '}
+                  <strong>{Math.ceil(inviteLeftMs / 1000)}s</strong>.
+                </p>
+                <div className="row" style={{ gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(invite.qr);
+                      toast('info', 'Copied pairing JSON');
+                    }}
+                  >
+                    Copy pairing JSON
+                  </button>
+                  <button type="button" className="btn btn-sm" onClick={() => void handleCloseInvite()}>
+                    Done
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="small muted">This pairing code has expired.</p>
+                <div className="row" style={{ gap: 8 }}>
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => void handleStartDevicePair()}>
+                    Generate new code
+                  </button>
+                  <button type="button" className="btn btn-sm" onClick={() => void handleCloseInvite()}>
+                    Close
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </Modal>
+      ) : null}
+
+      {revoking ? (
+        <ConfirmDialog
+          title={`Revoke ${revoking.name}?`}
+          message="This disconnects the device and invalidates its token. It will need a new pairing code to reconnect."
+          confirmLabel="Revoke"
+          danger
+          onConfirm={() => void handleRevokeClient(revoking)}
+          onCancel={() => setRevoking(null)}
+        />
       ) : null}
     </section>
   );

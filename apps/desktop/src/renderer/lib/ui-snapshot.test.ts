@@ -47,4 +47,12 @@ describe('UI snapshots', () => {
     expect(s.memoriesPanel).toBeNull();
     expect(applyUiSnapshot(loaded(), { ...SNAPSHOT, route: 'nowhere' }).route).toBe('chat');
   });
+
+  it('maps legacy SettingsTab names from older builds onto the reworked tabs', () => {
+    expect(applyUiSnapshot(loaded(), { ...SNAPSHOT, settingsTab: 'companion' }).settingsTab).toBe('server');
+    expect(applyUiSnapshot(loaded(), { ...SNAPSHOT, settingsTab: 'system' }).settingsTab).toBe('server');
+    expect(applyUiSnapshot(loaded(), { ...SNAPSHOT, settingsTab: 'general' }).settingsTab).toBe('engine');
+    expect(applyUiSnapshot(loaded(), { ...SNAPSHOT, settingsTab: 'display' }).settingsTab).toBe('appearance');
+    expect(applyUiSnapshot(loaded(), { ...SNAPSHOT, settingsTab: 'commands' }).settingsTab).toBe('desktop-host');
+  });
 });
