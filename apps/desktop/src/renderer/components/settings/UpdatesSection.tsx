@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { AppSettings, UpdateStatus } from '@rp/shared';
+import type { AppSettings, ServerUpdateStatus, UpdateApplyMode, UpdateStatus } from '@rp/shared';
 import { UPDATE_REPO, releasePageUrl } from '@rp/shared';
 import { api, errorMessage } from '../../api';
 import { formatDateTime } from '../../lib/format';
@@ -56,12 +56,17 @@ function stateLabel(s: UpdateStatus): { text: string; badge: string } {
 
 export function UpdatesSection({ settings, onPatch }: UpdatesSectionProps) {
   const [status, setStatus] = useState<UpdateStatus | null>(null);
+  const [serverStatus, setServerStatus] = useState<ServerUpdateStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const automaticManaged = useManaged('updates.automatic');
   const intervalManaged = useManaged('updates.checkIntervalHours');
   const forceRestartManaged = useManaged('updates.forceRestart');
   const countdownManaged = useManaged('updates.restartCountdownSeconds');
+  const applyModeManaged = useManaged('updates.applyMode');
+  const windowManaged = useManaged('updates.windowStart') || useManaged('updates.windowEnd');
+  const updateServerManaged = useManaged('updates.updateServer');
+  const updateClientsManaged = useManaged('updates.updateClients');
 
   const load = useCallback(async () => {
     try {
@@ -70,11 +75,21 @@ export function UpdatesSection({ settings, onPatch }: UpdatesSectionProps) {
     } catch (err) {
       setError(errorMessage(err));
     }
+    try {
+      setServerStatus(await api().updates.serverStatus());
+    } catch {
+      setServerStatus(null);
+    }
   }, []);
 
   useEffect(() => {
     void load();
-    return api().updates.onStatus((s) => setStatus(s));
+    const offLocal = api().updates.onStatus((s) => setStatus(s));
+    const offServer = api().updates.onServerStatus((s) => setServerStatus(s));
+    return () => {
+      offLocal();
+      offServer();
+    };
   }, [load]);
 
   const run = async (label: string, action: () => Promise<UpdateStatus | void>) => {
@@ -131,6 +146,174 @@ export function UpdatesSection({ settings, onPatch }: UpdatesSectionProps) {
       {disabledByPolicy ? (
         <div className="callout callout-warning small">
           Update checks are switched off by the system policy on this machine. <ManagedBadge />
+        </div>
+      ) : null}
+
+      {serverStatus ? (
+        <div className="card">
+          <div className="row" style={{ marginBottom: 6 }}>
+            <h3 className="grow">Server-managed updates</h3>
+            <span className={serverStatus.state === 'error' ? 'badge badge-danger' : serverStatus.state === 'pending' || serverStatus.state === 'applying' || serverStatus.state === 'restarting' ? 'badge badge-accent' : 'badge badge-success'}>
+              {serverStatus.state === 'pending'
+                ? `v${serverStatus.latestVersion ?? '?'} pending`
+                : serverStatus.state === 'applying'
+                  ? 'Applying…'
+                  : serverStatus.state === 'restarting'
+                    ? 'Server restarting…'
+                    : serverStatus.state === 'up-to-date'
+                      ? 'Up to date'
+                      : serverStatus.state}
+            </span>
+          </div>
+          <dl className="kv small">
+            <dt>Server version</dt>
+            <dd className="mono">{serverStatus.currentVersion}</dd>
+            {serverStatus.latestVersion ? (
+              <>
+                <dt>Latest release</dt>
+                <dd className="mono">
+                  {serverStatus.latestVersion}
+                  {serverStatus.releaseDate ? <span className="muted"> · {formatDateTime(serverStatus.releaseDate)}</span> : null}
+                </dd>
+              </>
+            ) : null}
+            {serverStatus.approvedVersion ? (
+              <>
+                <dt>Approved</dt>
+                <dd className="mono">
+                  v{serverStatus.approvedVersion}
+                  {serverStatus.lastAppliedAt ? <span className="muted"> · {formatDateTime(serverStatus.lastAppliedAt)}</span> : null}
+                </dd>
+              </>
+            ) : null}
+            {serverStatus.clients && serverStatus.clients.length > 0 ? (
+              <>
+                <dt>Clients</dt>
+                <dd>
+                  {serverStatus.clients.map((c) => `${c.name} (v${c.appVersion ?? '?'})`).join(', ')}
+                </dd>
+              </>
+            ) : null}
+          </dl>
+          {serverStatus.error ? (
+            <div className="callout callout-danger small" style={{ marginTop: 8 }}>
+              {serverStatus.error}
+            </div>
+          ) : null}
+          {serverStatus.reason ? <p className="field-hint">{serverStatus.reason}</p> : null}
+          <div className="row wrap" style={{ marginTop: 10 }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busy || serverStatus.state === 'checking' || serverStatus.state === 'applying' || serverStatus.state === 'disabled'}
+              onClick={() =>
+                void (async () => {
+                  setBusy(true);
+                  try {
+                    setServerStatus(await api().updates.serverCheck());
+                  } catch (err) {
+                    reportError('Server update check failed', err);
+                  } finally {
+                    setBusy(false);
+                  }
+                })()
+              }
+            >
+              {serverStatus.state === 'checking' ? 'Checking…' : 'Check server & clients'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={busy || serverStatus.state === 'applying' || serverStatus.state === 'restarting' || serverStatus.state === 'disabled'}
+              onClick={() =>
+                void (async () => {
+                  setBusy(true);
+                  try {
+                    setServerStatus(await api().updates.serverApply());
+                  } catch (err) {
+                    reportError('Apply updates failed', err);
+                  } finally {
+                    setBusy(false);
+                  }
+                })()
+              }
+            >
+              Apply updates now
+            </button>
+          </div>
+          <div className="field" style={{ maxWidth: 320, marginTop: 12 }}>
+            <label htmlFor="update-apply-mode">
+              When to apply updates
+              <ManagedBadge show={applyModeManaged} />
+            </label>
+            <select
+              id="update-apply-mode"
+              value={settings.updates.applyMode ?? 'immediate'}
+              disabled={applyModeManaged || disabledByPolicy}
+              onChange={(e) => void onPatch({ updates: { ...settings.updates, applyMode: e.target.value as UpdateApplyMode } })}
+            >
+              <option value="immediate">Immediately when detected</option>
+              <option value="window">During daily maintenance window</option>
+              <option value="manual">Manual approval only</option>
+            </select>
+          </div>
+          {(settings.updates.applyMode ?? 'immediate') === 'window' ? (
+            <div className="row wrap" style={{ gap: 12, marginTop: 8 }}>
+              <div className="field">
+                <label htmlFor="update-window-start">
+                  Window start (server time)
+                  <ManagedBadge show={windowManaged} />
+                </label>
+                <input
+                  id="update-window-start"
+                  type="time"
+                  value={settings.updates.windowStart ?? '03:00'}
+                  disabled={windowManaged || disabledByPolicy}
+                  onChange={(e) => void onPatch({ updates: { ...settings.updates, windowStart: e.target.value } })}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="update-window-end">Window end</label>
+                <input
+                  id="update-window-end"
+                  type="time"
+                  value={settings.updates.windowEnd ?? '05:00'}
+                  disabled={windowManaged || disabledByPolicy}
+                  onChange={(e) => void onPatch({ updates: { ...settings.updates, windowEnd: e.target.value } })}
+                />
+              </div>
+            </div>
+          ) : null}
+          <div className="row" style={{ marginTop: 10 }}>
+            <div className="item-text grow">
+              <span className="item-title">
+                Self-update server
+                <ManagedBadge show={updateServerManaged} />
+              </span>
+              <span className="item-sub">Download, verify SHA-256, and restart the headless server when applying updates.</span>
+            </div>
+            <Toggle
+              checked={settings.updates.updateServer !== false}
+              disabled={updateServerManaged || disabledByPolicy}
+              aria-label="Self-update server"
+              onChange={(v) => void onPatch({ updates: { ...settings.updates, updateServer: v } })}
+            />
+          </div>
+          <div className="row" style={{ marginTop: 8 }}>
+            <div className="item-text grow">
+              <span className="item-title">
+                Push updates to desktop &amp; phone
+                <ManagedBadge show={updateClientsManaged} />
+              </span>
+              <span className="item-sub">Tell paired desktop and Android companion apps when to download and install updates.</span>
+            </div>
+            <Toggle
+              checked={settings.updates.updateClients !== false}
+              disabled={updateClientsManaged || disabledByPolicy}
+              aria-label="Push updates to desktop and phone"
+              onChange={(v) => void onPatch({ updates: { ...settings.updates, updateClients: v } })}
+            />
+          </div>
         </div>
       ) : null}
 

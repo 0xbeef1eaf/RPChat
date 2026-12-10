@@ -78,34 +78,53 @@ class WebSocketTransport implements Transport {
     Map<String, String>? headers,
   }) async {
     final tn = tailnet;
-    if (tn != null && isTailnetHost(url.host) && await tn.available()) {
-      MobileTailnetTunnel? tunnel;
-      try {
-        tunnel = await tn.openTunnel(
-          url,
-          hostname: tailnetHostname?.call() ?? 'rpchat-phone',
-          controlUrl: tailnetControlUrl?.call() ?? '',
-          authKey: tailnetAuthKey?.call() ?? '',
-        );
-        return await _connectDirect(
-          Uri.parse(tunnel.localUrl),
-          timeout: timeout,
-          tlsFingerprint: tlsFingerprint,
-          headers: headers,
-          onClose: tunnel.close,
-        );
-      } on Object {
-        await tunnel?.close();
-        // Fall through to direct connect (e.g. same-LAN or system Tailscale) as a backup.
+    final tailnetTarget = isTailnetHost(url.host);
+    Object? tailnetErr;
+    var tailnetUnavailable = false;
+
+    if (tailnetTarget) {
+      if (tn != null && await tn.available()) {
+        MobileTailnetTunnel? tunnel;
+        try {
+          tunnel = await tn.openTunnel(
+            url,
+            hostname: tailnetHostname?.call() ?? 'rpchat-phone',
+            controlUrl: tailnetControlUrl?.call() ?? '',
+            authKey: tailnetAuthKey?.call() ?? '',
+          );
+          return await _connectDirect(
+            Uri.parse(tunnel.localUrl),
+            timeout: timeout,
+            tlsFingerprint: tlsFingerprint,
+            headers: headers,
+            onClose: tunnel.close,
+          );
+        } on Object catch (err) {
+          tailnetErr = err;
+          await tunnel?.close();
+          // Fall through to direct connect (e.g. same-LAN or system Tailscale) as a backup.
+        }
+      } else {
+        tailnetUnavailable = true;
       }
     }
 
-    return _connectDirect(
-      url,
-      timeout: timeout,
-      tlsFingerprint: tlsFingerprint,
-      headers: headers,
-    );
+    try {
+      return await _connectDirect(
+        url,
+        timeout: timeout,
+        tlsFingerprint: tlsFingerprint,
+        headers: headers,
+      );
+    } on Object catch (directErr) {
+      if (tailnetErr != null) {
+        throw StateError('app-local tailnet failed ($tailnetErr); direct connect also failed ($directErr)');
+      }
+      if (tailnetUnavailable) {
+        throw StateError('embedded rp_tsnet is not bundled in this build; direct connect failed ($directErr)');
+      }
+      rethrow;
+    }
   }
 
   Future<TransportSocket> _connectDirect(

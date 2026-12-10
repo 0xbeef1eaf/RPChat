@@ -86,12 +86,25 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           # Same key as the CI workflow: this job runs on main, so what it saves
-          # is what pull requests restore.
+          # is what pull requests restore. The cache is only saved when its key is new
+          # (the key hashes the toolchain and the Cargo lockfiles, not what is built), so
+          # bump the prefix whenever what this job compiles changes, or PRs keep restoring
+          # the old contents.
+          prefix-key: v1-rust
           shared-key: native-linux
           workspaces: |
             native/media-gpui
             native/overlay-wlr
             native/rpchatd
+      - name: Cache Go modules and build cache (rp-tsnet)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-rp-tsnet-${{ hashFiles('native/rp-tsnet/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-rp-tsnet-
       - name: Install system packages (native helper build, clang and libbpf for the IPC guard's BPF program, OpenBLAS for the Qwen voice engine)
         run: |
           sudo apt-get update
@@ -104,16 +117,40 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Stamp version
         run: |
-          cd apps/desktop
-          npm pkg set version="${{ needs.version.outputs.version }}"
+          (cd apps/desktop && npm pkg set version="${{ needs.version.outputs.version }}")
+          (cd apps/server && npm pkg set version="${{ needs.version.outputs.version }}")
       - name: Build
         run: pnpm build
         env:
           RP_REQUIRE_NATIVE: '1'
       - run: pnpm typecheck
       - run: pnpm test
+      # Compile (without running) what the CI `native` job builds: the test binaries and clippy's
+      # check artifacts, in the debug profile the release build above does not touch. Nothing
+      # here gates the release; it is so the shared cache saved from main holds those
+      # dependencies and pull requests only rebuild the workspace crates (about five minutes of
+      # compiling per pull request otherwise).
+      - name: Warm the Rust test and clippy cache
+        env:
+          RP_REQUIRE_BPF: '1'
+        run: |
+          for m in native/overlay-wlr native/media-gpui native/rpchatd; do
+            cargo test --manifest-path "$m/Cargo.toml" --no-run
+            cargo clippy --manifest-path "$m/Cargo.toml" --all-targets
+          done
       - name: Package
         run: pnpm --filter @rp/desktop exec electron-builder --publish never
+      - name: Package headless server bundle
+        run: |
+          rm -rf server-bundle
+          pnpm --filter @rp/server deploy --prod --legacy server-bundle
+          cp -r apps/server/dist server-bundle/dist
+          mkdir -p server-bundle/bin
+          (cd native/rp-tsnet && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o ../../server-bundle/bin/rp-tsnet .)
+          chmod 755 server-bundle/bin/rp-tsnet
+          mkdir -p dist-out
+          tar -czf "dist-out/rpchat-server-${{ needs.version.outputs.version }}-linux-x64.tar.gz" -C server-bundle dist node_modules package.json bin
+          (cd dist-out && sha256sum "rpchat-server-${{ needs.version.outputs.version }}-linux-x64.tar.gz" > "rpchat-server-${{ needs.version.outputs.version }}-linux-x64.tar.gz.sha256")
       - name: Collect installers and update manifest
         run: |
           mkdir -p dist-out
@@ -139,7 +176,8 @@ jobs:
 
             - **Linux**: AppImage or `.deb` (image and video overlays run natively via the bundled GPUI + GStreamer helper `rp-media-gpui`, and Wayland layer-shell widget overlays on Hyprland/Sway use `rp-overlay-wlr`; the `.deb` declares the GStreamer, Vulkan and xkbcommon runtime dependencies, while Wayland widget overlays also use `gtk3`, `gtk-layer-shell` and `webkit2gtk-4.1`).
             - `latest-linux.yml` is the update manifest read by the app's in-place updater (Settings → Updates); leave it attached.
-            - **Android phone companion**: `companion-${{ needs.version.outputs.version }}.apk` (sideload, or follow this repository in Obtainium and pick the `companion-*.apk` asset). It is signed with the companion release key, so it installs over earlier builds; its checksum is in the `.apk.sha256` file.
+            - **Headless server**: `rpchat-server-${{ needs.version.outputs.version }}-linux-x64.tar.gz` (plus `.sha256`) — standalone Node + static `rp-tsnet` bundle used by `rpchat-server` in-place self-updates.
+            - **Android phone companion**: `companion-${{ needs.version.outputs.version }}.apk` (in-app self-update managed by the server, or sideload / Obtainium). It is signed with the companion release key, so it installs over earlier builds; its checksum is in the `.apk.sha256` file.
             - Windows and macOS builds are not produced yet.
 
   # The phone companion for the same commit, at the same version, attached to this release.

@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- The WebSocket to the desktop. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- In-app APK self-updates (silently applied when Device Owner, system prompt otherwise). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Android 13+: message notifications and the "Connected" notification. Asked at runtime. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- The service that keeps the connection open, typed remoteMessaging on Android 14+. -->
@@ -123,6 +125,7 @@
         </service>
 
         <receiver android:name=".StopReceiver" android:exported="false" />
+        <receiver android:name=".UpdateInstallReceiver" android:exported="false" />
 
         <!-- Geofence crossings from the Geofencing API (a PendingIntent of this app only). -->
         <receiver android:name=".GeofenceReceiver" android:exported="false" />

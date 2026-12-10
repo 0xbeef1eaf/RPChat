@@ -121,30 +121,53 @@ export async function runSetupWizard(opts: SetupWizardOptions = {}): Promise<Set
       envLines.push('RP_TAILNET=0');
     } else if (mode === 'tailscale-oauth') {
       io.print('');
-      io.print('--- Step 1: Create your Tailscale account & enable MagicDNS ---');
-      io.print('  1. Open https://login.tailscale.com and sign in (creates your personal tailnet).');
-      io.print('  2. Open https://login.tailscale.com/admin/dns and make sure MagicDNS is enabled.');
-      await io.ask('Press Enter once MagicDNS is enabled... ');
+      io.print('--- Step 1: Create your Tailscale account ---');
+      io.print('  Open https://login.tailscale.com and sign in (creates your personal tailnet).');
+      io.print('');
+      io.print('--- Step 2: Automatically configure MagicDNS, tagOwners, and ACLs via API ---');
+      io.print('  Optional shortcut: paste a Tailscale API access token (Admin Console -> Settings -> Keys');
+      io.print('  -> Generate API access token) to let this wizard enable MagicDNS and add');
+      io.print('  `tag:rpchat-server` / `tag:rpchat-client` to your ACL policy automatically.');
+      io.print('  (Or press Enter to configure MagicDNS and tagOwners manually.)');
+      const bootstrapApiKey = (await io.ask('Optional bootstrap TS_API_KEY (tskey-api-..., or Enter to skip): ')).trim();
+      if (bootstrapApiKey) {
+        io.print('Provisioning MagicDNS, tagOwners, and ACL rules via Tailscale API...');
+        try {
+          const bootAdmin = new TailnetAdminClient({
+            apiKey: bootstrapApiKey,
+            serverTags: ['tag:rpchat-server'],
+            clientTags: ['tag:rpchat-client'],
+            ...(opts.fetch ? { fetch: opts.fetch } : {}),
+          });
+          const prov = await bootAdmin.provisionTailnet({ port });
+          io.print(`  MagicDNS: ${prov.magicDns}`);
+          io.print(`  ACL/tags: ${prov.acl} (${prov.tagsConfigured.join(', ')})`);
+          for (const note of prov.notes) io.print(`    - ${note}`);
+        } catch (err) {
+          io.print(`  [WARN] Auto-provisioning failed: ${(err as Error).message}`);
+        }
+      } else {
+        io.print('');
+        io.print('  Manual steps:');
+        io.print('  1. Open https://login.tailscale.com/admin/dns and enable MagicDNS.');
+        io.print('  2. Open https://login.tailscale.com/admin/acls/file and add:');
+        io.print('       "tagOwners": {');
+        io.print('         "tag:rpchat-server": ["autogroup:admin"],');
+        io.print('         "tag:rpchat-client": ["autogroup:admin"]');
+        io.print('       }');
+        await io.ask('Press Enter once saved in Access Controls... ');
+      }
 
       io.print('');
-      io.print('--- Step 2: Add RPChat tags in Access Controls ---');
-      io.print('  Open https://login.tailscale.com/admin/acls/file and add:');
-      io.print('    "tagOwners": {');
-      io.print('      "tag:rpchat-server": ["autogroup:admin"],');
-      io.print('      "tag:rpchat-client": ["autogroup:admin"]');
-      io.print('    }');
-      io.print('  (Optional least-privilege ACL: allow "tag:rpchat-client" -> "tag:rpchat-server:' + port + '")');
-      await io.ask('Press Enter once saved in Access Controls... ');
-
-      io.print('');
-      io.print('--- Step 3: Create a Tailscale OAuth client ---');
+      io.print('--- Step 3: Create a non-expiring Tailscale OAuth client ---');
       io.print('  Open https://login.tailscale.com/admin/settings/oauth -> Generate OAuth client:');
       io.print('    - Scopes: `auth_keys` (Write) and `devices:core` (Write)');
-      io.print('    - Tags:   `tag:rpchat-server` and `tag:rpchat-client`');
+      io.print('              (optional: add `policy_file` + `dns` Write so the server keeps tags/ACL/MagicDNS synced)');
+      io.print('    - Tags:   select BOTH `tag:rpchat-server` and `tag:rpchat-client`');
       io.print('');
-      const clientId = (await io.ask('Paste Tailscale OAuth Client ID (k...): ')).trim();
-      const clientSecret = (await io.ask('Paste Tailscale OAuth Client Secret (tskey-client-...): ')).trim();
-      const tailnet = await askWithDefault('Tailnet name ("-" uses your OAuth client tailnet)', '-');
+      const clientId = (await io.ask('Paste Tailscale OAuth Client ID (k..., or Enter to keep TS_API_KEY): ')).trim();
+      const clientSecret = clientId ? (await io.ask('Paste Tailscale OAuth Client Secret (tskey-client-...): ')).trim() : '';
+      const tailnet = await askWithDefault('Tailnet name ("-" uses your credential tailnet)', '-');
 
       envLines.push(
         'RP_TAILNET=1',
@@ -153,22 +176,31 @@ export async function runSetupWizard(opts: SetupWizardOptions = {}): Promise<Set
         'TS_SERVER_TAGS=tag:rpchat-server',
         'TS_CLIENT_TAGS=tag:rpchat-client',
       );
-      if (clientId) envLines.push(`TS_OAUTH_CLIENT_ID=${quoteEnvValue(clientId)}`);
-      if (clientSecret) envLines.push(`TS_OAUTH_CLIENT_SECRET=${quoteEnvValue(clientSecret)}`);
-
       if (clientId && clientSecret) {
+        envLines.push(`TS_OAUTH_CLIENT_ID=${quoteEnvValue(clientId)}`);
+        envLines.push(`TS_OAUTH_CLIENT_SECRET=${quoteEnvValue(clientSecret)}`);
+      } else if (bootstrapApiKey) {
+        envLines.push(`TS_API_KEY=${quoteEnvValue(bootstrapApiKey)}`);
+      }
+
+      if ((clientId && clientSecret) || bootstrapApiKey) {
         io.print('');
-        io.print('Verifying Tailscale OAuth credentials against Tailscale API...');
+        io.print('Verifying Tailscale API credentials...');
         try {
           const admin = new TailnetAdminClient({
-            oauthClientId: clientId,
-            oauthClientSecret: clientSecret,
+            ...(clientId && clientSecret ? { oauthClientId: clientId, oauthClientSecret: clientSecret } : { apiKey: bootstrapApiKey }),
             tailnet,
             ...(opts.fetch ? { fetch: opts.fetch } : {}),
           });
           const devices = await admin.listDevices();
           verified = true;
           io.print(`  [OK] Connected to Tailscale API (${devices.length} existing device(s) visible).`);
+          if (!bootstrapApiKey) {
+            const prov = await admin.provisionTailnet({ port });
+            if (prov.magicDns === 'enabled' || prov.acl === 'updated') {
+              io.print(`  [OK] Auto-provisioned tailnet: ${prov.notes.join(' ')}`);
+            }
+          }
         } catch (err) {
           io.print(`  [WARN] Could not verify credentials right now: ${(err as Error).message}`);
           io.print('         Credentials were still saved; double-check scopes/tagOwners if enrollment fails.');

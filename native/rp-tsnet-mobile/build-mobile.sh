@@ -17,6 +17,7 @@ set -euo pipefail
 TARGET="${1:-all}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+export GOTOOLCHAIN="${GOTOOLCHAIN:-auto}"
 
 if ! command -v gomobile >/dev/null 2>&1; then
   echo "gomobile not found. Install with:" >&2
@@ -29,8 +30,19 @@ cd "$SCRIPT_DIR"
 build_android() {
   local out="$REPO_ROOT/apps/companion/android/app/libs/rp_tsnet.aar"
   mkdir -p "$(dirname "$out")"
-  echo "[rp-tsnet-mobile] Building Android AAR -> $out"
-  gomobile bind -v -target=android -androidapi=26 -javapkg=app.rpchat.rptsnet -o "$out" .
+  if [[ -z "${ANDROID_NDK_HOME:-}" ]]; then
+    if [[ -n "${ANDROID_NDK_LATEST_HOME:-}" && -d "${ANDROID_NDK_LATEST_HOME}" ]]; then
+      export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+    elif [[ -n "${ANDROID_HOME:-}" && -d "$ANDROID_HOME/ndk" ]]; then
+      local latest_ndk
+      latest_ndk="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1 || true)"
+      if [[ -n "$latest_ndk" ]]; then
+        export ANDROID_NDK_HOME="$latest_ndk"
+      fi
+    fi
+  fi
+  echo "[rp-tsnet-mobile] Building Android AAR (arm, arm64, api=26, NDK=${ANDROID_NDK_HOME:-auto}) -> $out"
+  gomobile bind -v -target=android/arm,android/arm64 -androidapi=26 -javapkg=app.rpchat.rptsnet -o "$out" .
 }
 
 build_ios() {

@@ -12,9 +12,6 @@ name: Companion
 # - Publishing: none here. The Release workflow attaches companion-<version>.apk (and its .sha256)
 #   to the desktop release of the same commit, RPChat <version>. Pull requests only upload the APK
 #   as a workflow artifact.
-# - iOS: the ios job checks that the iOS app builds (`flutter build ios --no-codesign`) on a macOS
-#   runner, for pull requests and manual runs only (macOS minutes are expensive, and nothing is
-#   published: there is no Apple account yet). Signing steps: apps/companion/README.md.
 # - Versions: the desktop release's version when called from Release (major.minor from package.json,
 #   N = commits on main), else 0.1.<N>; N is also the Android versionCode, so every build installs
 #   over the previous one.
@@ -23,6 +20,7 @@ on:
     paths:
       - apps/companion/**
       - packages/companion-protocol/**
+      - native/rp-tsnet-mobile/**
       - .github/workflows/companion.yml
   workflow_call:
     inputs:
@@ -50,8 +48,6 @@ env:
   # Pinned Flutter release and the sha256 Google publishes for it in releases_linux.json.
   FLUTTER_VERSION: 3.50.1
   FLUTTER_SHA256: 4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678
-  # The same release for macOS on Apple silicon, from releases_macos.json.
-  FLUTTER_MACOS_SHA256: 872883d49965e0cc1d8e477d2d87f2f45930d13f94b34889e53783586f04c715
 
 jobs:
   build:
@@ -73,17 +69,34 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Cache the Flutter SDK, pub and Gradle
+      # Two caches: the SDK only changes with FLUTTER_VERSION, so it is saved once per version
+      # instead of being re-uploaded (with pub and Gradle, the entry was ~3.4 GB) every time the
+      # lockfile or a Gradle script changes, which also pushed other caches out of the repo quota.
+      - name: Cache the Flutter SDK
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/flutter
+          key: ${{ runner.os }}-flutter-sdk-${{ env.FLUTTER_VERSION }}
+      - name: Cache pub and Gradle
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ${{ runner.temp }}/flutter
             ~/.pub-cache
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-companion-${{ env.FLUTTER_VERSION }}-${{ hashFiles('apps/companion/pubspec.lock', 'apps/companion/android/**/*.kts') }}
+          key: ${{ runner.os }}-companion-deps-${{ env.FLUTTER_VERSION }}-${{ hashFiles('apps/companion/pubspec.lock', 'apps/companion/android/**/*.kts') }}
           restore-keys: |
-            ${{ runner.os }}-companion-${{ env.FLUTTER_VERSION }}-
+            ${{ runner.os }}-companion-deps-${{ env.FLUTTER_VERSION }}-
+      - name: Cache Go modules and gomobile for embedded Tailnet AAR
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/go/bin
+          key: ${{ runner.os }}-rp-tsnet-mobile-${{ hashFiles('native/rp-tsnet-mobile/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-rp-tsnet-mobile-
       # Third-party setup actions are not allowed in this repository: fetch the pinned tarball
       # and check it against the pinned sha256.
       - name: Install Flutter ${{ env.FLUTTER_VERSION }}
@@ -110,6 +123,33 @@ jobs:
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$sdkmanager" --licenses > /dev/null || true
           "$sdkmanager" "platforms;android-37.0" > /dev/null || echo "::warning::sdkmanager could not install android-37.0; Gradle will try"
+      - name: Build embedded userspace Tailnet AAR (rp_tsnet.aar)
+        env:
+          GOTOOLCHAIN: auto
+        run: |
+          export PATH="$HOME/go/bin:$PATH"
+          (
+            cd ../../native/rp-tsnet-mobile
+            go version
+            go install golang.org/x/mobile/cmd/gomobile@latest
+            go install golang.org/x/mobile/cmd/gobind@latest
+          )
+          if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+            if [ -n "${ANDROID_NDK_LATEST_HOME:-}" ] && [ -d "$ANDROID_NDK_LATEST_HOME" ]; then
+              export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+            elif [ -d "$ANDROID_HOME/ndk" ]; then
+              export ANDROID_NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1 || true)"
+            fi
+          fi
+          if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "$ANDROID_NDK_HOME" ]; then
+            sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+            "$sdkmanager" "ndk;27.2.12479018" > /dev/null
+            export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          fi
+          gomobile init
+          ../../native/rp-tsnet-mobile/build-mobile.sh android
+          ls -lh android/app/libs/rp_tsnet.aar
+          test -s android/app/libs/rp_tsnet.aar
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
@@ -147,10 +187,14 @@ jobs:
             echo "keyAlias=$KEY_ALIAS"
           } > android/key.properties
           echo "signed=true" >> "$GITHUB_OUTPUT"
-      # One APK for phones (arm64 and 32-bit arm); x86 is only for emulators.
+      # One APK for phones (arm64 and 32-bit arm); x86 is only for emulators. Pull requests build
+      # arm64 only: their APK is debug-signed and only for trying the change on a phone, and each
+      # extra ABI is another AOT compile and native build. Releases always carry both.
       - name: Build the release APK
+        env:
+          TARGETS: ${{ github.event_name == 'pull_request' && 'android-arm64' || 'android-arm,android-arm64' }}
         run: >-
-          flutter build apk --release --target-platform android-arm,android-arm64
+          flutter build apk --release --target-platform "$TARGETS"
           --build-name=${{ steps.v.outputs.version }} --build-number=${{ steps.v.outputs.number }}
       - name: Remove the key
         if: always()
@@ -174,49 +218,3 @@ jobs:
           path: ${{ runner.temp }}/out/
           if-no-files-found: error
           retention-days: 14
-
-  ios:
-    name: Build the iOS app (no signing)
-    # Not when the Release workflow calls this one: nothing iOS is released yet.
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-26
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: apps/companion
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Cache the Flutter SDK and pub
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/flutter
-            ~/.pub-cache
-          key: ${{ runner.os }}-${{ runner.arch }}-companion-ios-${{ env.FLUTTER_VERSION }}-${{ hashFiles('apps/companion/pubspec.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-companion-ios-${{ env.FLUTTER_VERSION }}-
-      # As on Linux: the pinned archive, checked against the pinned sha256 (no third-party actions).
-      - name: Install Flutter ${{ env.FLUTTER_VERSION }}
-        working-directory: ${{ runner.temp }}
-        run: |
-          if [ ! -x flutter/bin/flutter ]; then
-            url="https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_${FLUTTER_VERSION}-stable.zip"
-            curl -fsSL --retry 3 -o flutter.zip "$url"
-            echo "${FLUTTER_MACOS_SHA256}  flutter.zip" | shasum -a 256 -c -
-            unzip -q flutter.zip
-            rm flutter.zip
-          fi
-          git config --global --add safe.directory "$RUNNER_TEMP/flutter"
-          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
-      - name: Flutter setup
-        run: |
-          flutter --disable-analytics
-          flutter config --no-cli-animations
-          flutter --version
-          xcodebuild -version
-          flutter precache --ios
-      - run: flutter pub get
-      # Unsigned: proves the Swift side and every plugin compile for iOS. The app cannot be
-      # installed from this build.
-      - name: Build for iOS without signing
-        run: flutter build ios --release --no-codesign

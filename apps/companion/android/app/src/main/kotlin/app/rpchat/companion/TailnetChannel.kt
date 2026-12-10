@@ -11,6 +11,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.lang.reflect.Proxy
+import java.net.NetworkInterface
 
 /**
  * Bridges Flutter's `MobileTailnet` to the embedded userspace Tailnet (`rp_tsnet.aar`, built
@@ -95,6 +96,63 @@ object TailnetChannel : EventChannel.StreamHandler {
         }
     }
 
+    private fun enumerateInterfacesSpec(): String {
+        val sb = StringBuilder()
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return ""
+            while (ifaces.hasMoreElements()) {
+                val nif = ifaces.nextElement() ?: continue
+                try {
+                    val addrs = nif.interfaceAddresses
+                    if (addrs == null || addrs.isEmpty()) continue
+                    val cidrs = mutableListOf<String>()
+                    for (ia in addrs) {
+                        val host = ia.address?.hostAddress ?: continue
+                        val cleanHost = host.substringBefore('%')
+                        val prefix = ia.networkPrefixLength.toInt()
+                        if (prefix > 0) cidrs.add("$cleanHost/$prefix") else cidrs.add(cleanHost)
+                    }
+                    if (cidrs.isEmpty()) continue
+                    val flags = mutableListOf<String>()
+                    if (nif.isUp) flags.add("up")
+                    if (nif.isLoopback) flags.add("loopback")
+                    if (nif.supportsMulticast()) flags.add("multicast")
+                    if (nif.isPointToPoint) flags.add("p2p")
+                    val mtu = try { nif.mtu } catch (_: Throwable) { 1500 }
+                    val index = try { nif.index } catch (_: Throwable) { 0 }
+                    sb.append(nif.name)
+                        .append('|').append(index)
+                        .append('|').append(if (mtu > 0) mtu else 1500)
+                        .append('|').append(flags.joinToString(","))
+                        .append('|').append(cidrs.joinToString(","))
+                        .append('\n')
+                } catch (_: Throwable) {
+                    // Skip interfaces Android restricts from app UIDs.
+                }
+            }
+        } catch (_: Throwable) {
+            // Fall back to Go's androidbin outbound-route synthetic interface.
+        }
+        return sb.toString()
+    }
+
+    private fun registerInterfaceProvider(rptsnetClass: Class<*>) {
+        try {
+            val pkg = rptsnetClass.`package`?.name ?: return
+            val providerInterface = Class.forName("$pkg.InterfaceProvider")
+            val proxy = Proxy.newProxyInstance(
+                providerInterface.classLoader,
+                arrayOf(providerInterface),
+            ) { _, method, _ ->
+                if (method.name == "getInterfaces") enumerateInterfacesSpec() else null
+            }
+            val setter = rptsnetClass.getMethod("setInterfacesProvider", providerInterface)
+            setter.invoke(null, proxy)
+        } catch (_: Throwable) {
+            // Older AAR without setInterfacesProvider or reflection mismatch; androidbin fallback handles it.
+        }
+    }
+
     private fun startDialer(call: MethodCall, result: MethodChannel.Result) {
         val ctx = appContext
         val bindings = resolveBindings()
@@ -116,6 +174,7 @@ object TailnetChannel : EventChannel.StreamHandler {
         val stateDir = File(ctx.filesDir, "tsnet").apply { mkdirs() }.absolutePath
         val (rptsnetClass, listenerInterface) = bindings
         try {
+            registerInterfaceProvider(rptsnetClass)
             val proxy = Proxy.newProxyInstance(
                 listenerInterface.classLoader,
                 arrayOf(listenerInterface),

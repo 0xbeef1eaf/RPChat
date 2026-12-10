@@ -12,6 +12,7 @@ import '../calendar/calendar_model.dart';
 import '../calendar/phone_calendar.dart';
 import '../chat/blob_cache.dart';
 import '../chat/chat_model.dart';
+import '../device/app_updater.dart';
 import '../device/device_bridge.dart';
 import '../device/device_owner.dart';
 import '../location/geofence_platform.dart';
@@ -151,8 +152,10 @@ class Companion extends ChangeNotifier {
     BleTransport? ble,
     this.speech = const PlatformSpeech(),
     this.deviceOwner = const NoDeviceOwner(),
+    AppUpdater? updater,
   })  : _customTransport = transport,
         tailnet = tailnet ?? (transport != null ? const NoMobileTailnet() : PlatformMobileTailnet()),
+        updater = updater ?? AppUpdater(platform: transport != null ? const NoAppUpdatePlatform() : const PlatformAppUpdatePlatform()),
         audio = audio ?? JustAudioPlatform(),
         toys = ToyManager(ble: ble ?? UniversalBleTransport(), docs: docs),
         chat = ChatModel(docs),
@@ -209,6 +212,9 @@ class Companion extends ChangeNotifier {
 
   /// App-local userspace Tailnet (`tsnet`) bridge (Android AAR / iOS XCFramework).
   final MobileTailnet tailnet;
+
+  /// In-app self-updater driven by server `updates:apply` directives (Android APK).
+  final AppUpdater updater;
 
   late final Transport transport = _customTransport ??
       WebSocketTransport(
@@ -399,6 +405,8 @@ class Companion extends ChangeNotifier {
     await _loadMedia();
     try {
       _info = await device.info();
+      updater.setCurrentVersion(_info.appVersion);
+      unawaited(updater.refreshCapabilities());
       if (isIos) _pushLookup = _lookupPushToken();
       final st = await device.state();
       _presence = _presence.copyWith(screenOn: st.screenOn, battery: st.battery);
@@ -776,7 +784,11 @@ class Companion extends ChangeNotifier {
           debugPrint('[companion] ignoring malformed config.sync policy: $e');
         }
       case ServerEventFrame():
-        break;
+        if (f.channel == 'updates:apply' && f.payload is Map) {
+          unawaited(updater.onServerApply(Map<String, Object?>.from(f.payload! as Map)));
+        } else if (f.channel == 'updates:status' && f.payload is Map) {
+          updater.onServerStatus(Map<String, Object?>.from(f.payload! as Map));
+        }
       default:
         break;
     }
