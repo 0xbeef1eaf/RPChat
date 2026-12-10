@@ -1102,6 +1102,10 @@
         "companionPolicy": {
           "description": "Phone-specific companion policy block, omitted when none is active.",
           "type": "object"
+        },
+        "isAdmin": {
+          "description": "Whether the receiving client is a server administrator.",
+          "type": "boolean"
         }
       }
     },

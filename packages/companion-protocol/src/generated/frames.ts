@@ -785,6 +785,8 @@ export interface ConfigSyncFrame {
   managedBy?: string;
   /** Phone-specific companion policy block, omitted when none is active. */
   companionPolicy?: Record<string, unknown>;
+  /** Whether the receiving client is a server administrator. */
+  isAdmin?: boolean;
 }
 
 /** A client-to-server RPC request (e.g. sessions:list, chat:send, settings:update). */
@@ -3426,6 +3428,10 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           companionPolicy: {
             description: "Phone-specific companion policy block, omitted when none is active.",
             type: "object"
+          },
+          isAdmin: {
+            description: "Whether the receiving client is a server administrator.",
+            type: "boolean"
           }
         }
       },

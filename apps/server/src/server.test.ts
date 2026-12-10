@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import type * as tls from 'node:tls';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { PROTOCOL_VERSION } from '@rp/companion-protocol';
+import { PROTOCOL_VERSION, decodeFrame } from '@rp/companion-protocol';
 import { parseServerPairPayload, type CompanionPairing, type LlmProvider, type ProviderConfig } from '@rp/shared';
 import { sendControlRequest } from './control.js';
 import { renderTerminalQr } from './qr.js';
@@ -19,6 +19,7 @@ class TestTlsClient {
   readonly configSyncs: WireMsg[] = [];
   readonly serverEvents: WireMsg[] = [];
   readonly calls: WireMsg[] = [];
+  readonly received: WireMsg[] = [];
   welcome: WireMsg | undefined;
   private ws: WebSocket | undefined;
   private readonly rpcWaiters = new Map<string, { resolve: (r: WireMsg) => void; reject: (e: Error) => void }>();
@@ -136,6 +137,7 @@ class TestTlsClient {
   }
 
   private dispatch(frame: WireMsg): void {
+    this.received.push(frame);
     if (frame.t === 'config.sync') this.configSyncs.push(frame);
     if (frame.t === 'server.event') this.serverEvents.push(frame);
     if (frame.t === 'rpc.response') {
@@ -322,6 +324,13 @@ describe('@rp/server TLS (wss://) + Bearer Token architecture', () => {
     expect((deskPush.restrictions as { allowPackRemove: boolean }).allowPackRemove).toBe(false);
     expect((deskPush.app as { allowQuit: boolean }).allowQuit).toBe(false);
     expect(phonePush.companionPolicy).toMatchObject({ allowUnpair: false, settings: { desktopNotifications: true } });
+
+    // Every frame the phone got must pass the strict schema the Flutter app decodes with: an
+    // unknown key there closes the link with a protocol error right after `welcome`.
+    for (const f of phone.received) {
+      const { token: _issued, ...wire } = f;
+      expect(() => decodeFrame(JSON.stringify(wire)), `frame ${f.t}`).not.toThrow();
+    }
 
     // 5. Server enforces policy on RPCs & strips managed settings
     await expect(desktop.rpc('packs:uninstall', 'com.test.sample')).rejects.toThrow(/Server Admin|policy/i);
