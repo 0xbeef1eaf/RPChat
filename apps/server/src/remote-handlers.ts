@@ -31,6 +31,7 @@ import { RpError, parseCharacterRef } from '@rp/shared';
 import type { ClientGateway } from './gateway.js';
 import type { ServerSecretStore } from './secrets.js';
 import { readJsonFile, writeJsonFile } from './store.js';
+import type { ServerTrayMenus } from './tray-menus.js';
 
 /** Modules executed on a connected desktop client. */
 export const DESKTOP_PROXY_MODULES = [
@@ -142,6 +143,12 @@ export interface RemoteDesktopHandlerOptions {
   /** Optional pack asset resolver for sharing assets with phones (e.g. wallpaper). */
   packRoot?: (packId: string) => string | undefined;
   allowNotify?: (characterRef: string) => boolean;
+  /** Where `ui.tray.setMenu` lists are kept, so a desktop that connects later still gets them. */
+  trayMenus?: ServerTrayMenus;
+}
+
+function wireContext(context: ActionContext): Record<string, unknown> {
+  return { packId: context.packId, characterId: context.characterId, sessionId: context.sessionId, trigger: context.trigger };
 }
 
 export class RemoteDesktopHandler implements CapabilityHandler {
@@ -202,6 +209,20 @@ export class RemoteDesktopHandler implements CapabilityHandler {
           characterRef: ref,
         })) as Json;
       }
+    }
+
+    // The tray menu outlives the desktop connection: remember it, then pass it on if a desktop is there.
+    if (this.moduleId === 'ui' && method === 'tray.setMenu' && this.opts.trayMenus) {
+      const ref = `${context.packId}/${context.characterId}`;
+      if (!gw.hasDesktopClient('ui')) {
+        if (!Array.isArray(args[0])) throw new RpError('INVALID_ARGUMENT', 'items must be an array of { id, label, enabled? }');
+        this.opts.trayMenus.set(ref, args[0]);
+        return { shown: false, pending: true };
+      }
+      // The desktop validates the items; only a list it accepted is kept.
+      const shown = await gw.callDesktop(this.moduleId, method, { args, context: wireContext(context) });
+      this.opts.trayMenus.set(ref, args[0]);
+      return shown === undefined ? undefined : (shown as Json);
     }
 
     // Default: invoke on a connected desktop client
@@ -985,6 +1006,7 @@ export function buildServerHostHandlers(opts: {
   characterName: (ref: string) => string;
   allowNotify: (ref: string) => boolean;
   describeImage: (sessionId: string, pngBase64: string, question?: string) => Promise<string>;
+  trayMenus?: ServerTrayMenus;
   look: (
     sessionId: string,
     images: Array<{ data: string; mime: string; label?: string }>,
@@ -1012,6 +1034,7 @@ export function buildServerHostHandlers(opts: {
         gateway: opts.gateway,
         packRoot: opts.packRoot,
         allowNotify: opts.allowNotify,
+        ...(opts.trayMenus ? { trayMenus: opts.trayMenus } : {}),
       }),
     );
   }

@@ -10,6 +10,7 @@ import type { Engine, Logger } from '@rp/core';
 import type {
   AppSettings,
   CharacterCalendarEvent,
+  ClientPackView,
   CompanionPairing,
   CreateSessionInput,
   Json,
@@ -40,6 +41,7 @@ import type { ServerCalendarStore, ServerFilesStore, ServerPresenceProvider, Ser
 import type { ServerSecretStore } from './secrets.js';
 import type { PairedClient } from './store.js';
 import type { TailnetAdminClient } from './tailnet-api.js';
+import type { ServerTrayMenus } from './tray-menus.js';
 import type { ServerUpdateManager } from './updates.js';
 
 export interface PendingPermissionStore {
@@ -66,6 +68,8 @@ export interface ServerRpcDeps {
   tailnetAdmin?: () => TailnetAdminClient;
   /** Server-managed update orchestrator. */
   updates?: ServerUpdateManager;
+  /** Characters' tray menus, dropped with the character or its pack. */
+  trayMenus?: ServerTrayMenus;
 }
 
 function requireString(v: unknown, what: string): string {
@@ -159,6 +163,19 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
   const routes: Record<string, (args: unknown[], client: PairedClient) => Promise<unknown>> = {
     // ---- packs -------------------------------------------------------------
     'packs:list': async () => engine.packs.list(),
+    // What a thin desktop needs to run its local capability handlers against a server pack.
+    'packs:clientView': async (args): Promise<ClientPackView> => {
+      const packId = requireString(args[0], 'packId');
+      const pack = engine.packs.tryGetLoaded(packId);
+      if (!pack) throw new RpError('NOT_FOUND', `Pack "${packId}" is not installed on the server`);
+      return {
+        packId,
+        manifest: pack.manifest,
+        characters: pack.characters.map((c) => ({ dir: c.dir, definition: c.definition, ...(c.avatarPath ? { avatarPath: c.avatarPath } : {}) })),
+        assets: pack.assets,
+        ...(pack.tagDescriptions ? { tagDescriptions: pack.tagDescriptions } : {}),
+      };
+    },
     'packs:inspect': async (args) => engine.packs.inspect(requireString(args[0], 'sourcePath')),
     'packs:install': async (args) => engine.packs.install(requireString(args[0], 'sourcePath')),
     'packs:installUpload': async (args, client) => {
@@ -182,6 +199,7 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
       await files.clearPack(packId);
       await todo.clearPack(packId);
       await calendars.clearPack(packId);
+      deps.trayMenus?.clearPack(packId);
     },
     'packs:exportPack': async (args) => engine.packs.exportPack(requireString(args[0], 'packId'), requireString(args[1], 'destinationFile')),
 
@@ -213,6 +231,7 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
       await files.clearOwner(ref);
       await todo.clearOwner(ref);
       await calendars.clearOwner(ref);
+      deps.trayMenus?.clearOwner(ref);
     },
 
     // ---- character home files (server-owned) -------------------------------
