@@ -1,0 +1,40 @@
+{
+  "type": "rpc.response",
+  "valid": [
+    {
+      "t": "rpc.response",
+      "seq": 4,
+      "id": "rpc-1",
+      "ok": true,
+      "value": [{ "id": "s-1" }]
+    },
+    {
+      "t": "rpc.response",
+      "seq": 5,
+      "id": "rpc-2",
+      "ok": false,
+      "error": { "code": "PERMISSION_DENIED", "message": "Refused by policy" }
+    }
+  ],
+  "invalid": [
+    {
+      "why": "missing ok",
+      "frame": {
+        "t": "rpc.response",
+        "seq": 4,
+        "id": "rpc-1",
+        "value": 1
+      }
+    },
+    {
+      "why": "bad error code",
+      "frame": {
+        "t": "rpc.response",
+        "seq": 4,
+        "id": "rpc-1",
+        "ok": false,
+        "error": { "code": "bad", "message": "no" }
+      }
+    }
+  ]
+}

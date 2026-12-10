@@ -26,6 +26,9 @@ class FakeSocket implements TransportSocket {
     unawaited(desktop._fromPhone(this, bytes));
   }
 
+  @override
+  void sendText(String text) => send(Uint8List.fromList(utf8.encode(text)));
+
   /// The desktop closes with [code].
   void closeFromDesktop(int code) {
     if (closed) return;
@@ -60,7 +63,12 @@ class FakeTransport implements Transport {
   final List<Uri> attempts = [];
 
   @override
-  Future<TransportSocket> connect(Uri url, {Duration timeout = const Duration(seconds: 10)}) async {
+  Future<TransportSocket> connect(
+    Uri url, {
+    Duration timeout = const Duration(seconds: 10),
+    String? tlsFingerprint,
+    Map<String, String>? headers,
+  }) async {
     attempts.add(url);
     if (!desktop.up || !desktop.reachable.contains(url.toString())) throw StateError('unreachable: $url');
     final s = FakeSocket(desktop, url);

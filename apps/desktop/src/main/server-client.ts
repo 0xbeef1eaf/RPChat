@@ -1,0 +1,941 @@
+/**
+ * `DesktopServerClient`: the desktop thin client's encrypted TLS (`wss://`) WebSocket connection
+ * to `@rp/server` with bearer token authentication.
+ *
+ * - Supports standard CA-signed TLS (`wss://`) as well as zero-config self-signed server
+ *   certificates pinned via SHA-256 `tlsFingerprint` from the pairing payload.
+ * - Exchanges a single-use `pairCode` on first connect for a persistent bearer `token` stored
+ *   on disk (`server-connection.json`, mode `0600`).
+ * - Receives authoritative `config.sync` pushes from the server, caches them for offline startup,
+ *   and notifies local desktop subsystems to apply settings & policy.
+ * - Runs RPCs, streams events, fetches blobs, uploads files/packs, and executes server-dispatched
+ *   local desktop capabilities (`media`, `ui`, `display`, `wallpaper`, `browser`, etc.).
+ */
+import { createHash, randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type * as tls from 'node:tls';
+import WebSocket from 'ws';
+import { CLOSE_CODES, PROTOCOL_VERSION, type Platform, type UploadPurpose } from '@rp/companion-protocol';
+import { defaultSettings, mergeSettings } from '@rp/core';
+import type {
+  AppPolicy,
+  AppRestrictions,
+  AppSettings,
+  ClientConfigPush,
+  CompanionPolicy,
+  PolicyFile,
+  ServerConnectionConfig,
+  ServerConnectionState,
+  ServerConnectionStatus,
+} from '@rp/shared';
+import { DEFAULT_APP_RESTRICTIONS, RpError, parseServerPairPayload } from '@rp/shared';
+import { findDesktopTsnetBinary, isTailnetHost, openDesktopTailnetTunnel, type TailnetTunnelHandle } from './tailnet-client.js';
+
+const DEFAULT_APP_POLICY: AppPolicy = { allowQuit: true, users: [] };
+const UPLOAD_CHUNK_BYTES = 32 * 1024;
+const DEFAULT_RPC_TIMEOUT_MS = 60_000;
+const BLOB_TIMEOUT_MS = 30_000;
+const RECONNECT_MIN_MS = 1_500;
+const RECONNECT_MAX_MS = 30_000;
+
+interface PersistedConnectionFile {
+  version: 2;
+  config?: ServerConnectionConfig;
+}
+
+type WireMsg = Record<string, unknown> & { t: string };
+
+export interface DesktopServerClientLogger {
+  info(message: string, ...rest: unknown[]): void;
+  warn(message: string, ...rest: unknown[]): void;
+  debug(message: string, ...rest: unknown[]): void;
+}
+
+export interface DesktopServerClientOptions {
+  userData: string;
+  appVersion: string;
+  deviceName?: string;
+  abilities?: string[];
+  logger?: DesktopServerClientLogger;
+  autoReconnect?: boolean;
+}
+
+export type LocalAbilityHandler = (method: string, args: Record<string, unknown>) => Promise<unknown> | unknown;
+
+interface PendingRpc {
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+  timer: NodeJS.Timeout;
+}
+
+interface PendingBlob {
+  chunks: Buffer[];
+  mime?: string;
+  resolve: (value: { data: Uint8Array; mime?: string } | undefined) => void;
+  reject: (err: Error) => void;
+  timer: NodeJS.Timeout;
+}
+
+interface PendingUploadAck {
+  resolve: (frame: { ok: true; offset: number; complete: boolean } | { ok: false; message: string }) => void;
+  timer: NodeJS.Timeout;
+}
+
+function desktopPlatform(): Platform {
+  if (process.platform === 'darwin') return 'macos';
+  if (process.platform === 'win32') return 'windows';
+  return 'linux';
+}
+
+function readJson<T>(file: string): T | undefined {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeJsonAtomic(file: string, value: unknown): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(value), { mode: 0o600, encoding: 'utf8' });
+  fs.renameSync(tmp, file);
+  try {
+    fs.chmodSync(file, 0o600);
+  } catch {
+    /* best effort */
+  }
+}
+
+function defaultConfigPush(): ClientConfigPush {
+  return {
+    revision: 0,
+    settings: defaultSettings(),
+    policy: null,
+    restrictions: { ...DEFAULT_APP_RESTRICTIONS },
+    app: { ...DEFAULT_APP_POLICY },
+    managed: [],
+  };
+}
+
+export class DesktopServerClient {
+  private readonly userData: string;
+  private readonly connFile: string;
+  private readonly configCacheFile: string;
+  readonly assetCacheDir: string;
+  private readonly logger: DesktopServerClientLogger;
+  private readonly autoReconnect: boolean;
+  private readonly appVersion: string;
+  private readonly defaultDeviceName: string;
+
+  private connConfig: ServerConnectionConfig | undefined;
+  private cachedConfig: ClientConfigPush;
+  private state: ServerConnectionState = 'unpaired';
+  private activeEndpoint: string | undefined;
+  private connectedAt: string | undefined;
+  private lastError: string | undefined;
+  private tailnetAuthUrl: string | undefined;
+  private tailnetTunnel: TailnetTunnelHandle | undefined;
+
+  private ws: WebSocket | undefined;
+  private seq = 1;
+  private reconnectTimer: NodeJS.Timeout | undefined;
+  private reconnectDelayMs = RECONNECT_MIN_MS;
+  private manualDisconnect = false;
+  private stopped = false;
+
+  private readonly abilityHandlers = new Map<string, LocalAbilityHandler>();
+  private readonly extraAbilities: Set<string>;
+  private readonly pendingRpcs = new Map<string, PendingRpc>();
+  private readonly pendingBlobs = new Map<string, PendingBlob>();
+  private readonly pendingUploadAcks = new Map<string, PendingUploadAck>();
+
+  private readonly statusListeners = new Set<(status: ServerConnectionStatus) => void>();
+  private readonly configListeners = new Set<(push: ClientConfigPush) => void>();
+  private readonly eventListeners = new Set<(channel: string, payload: unknown) => void>();
+
+  constructor(opts: DesktopServerClientOptions) {
+    this.userData = opts.userData;
+    this.connFile = path.join(opts.userData, 'server-connection.json');
+    this.configCacheFile = path.join(opts.userData, 'server-config-cache.json');
+    this.assetCacheDir = path.join(opts.userData, 'asset-cache');
+    this.appVersion = opts.appVersion;
+    this.defaultDeviceName = opts.deviceName ?? os.hostname() ?? 'Desktop';
+    this.extraAbilities = new Set(opts.abilities ?? []);
+    this.autoReconnect = opts.autoReconnect ?? true;
+    this.logger = opts.logger ?? { info: () => undefined, warn: () => undefined, debug: () => undefined };
+
+    const persisted = readJson<PersistedConnectionFile>(this.connFile);
+    if (persisted?.version === 2 && persisted.config && Array.isArray(persisted.config.endpoints) && persisted.config.token) {
+      this.connConfig = persisted.config;
+      this.state = 'disconnected';
+    }
+
+    const cached = readJson<ClientConfigPush>(this.configCacheFile);
+    this.cachedConfig = cached && cached.settings
+      ? {
+          ...defaultConfigPush(),
+          ...cached,
+          settings: mergeSettings(cached.settings),
+          restrictions: { ...DEFAULT_APP_RESTRICTIONS, ...(cached.restrictions ?? {}) },
+          app: { ...DEFAULT_APP_POLICY, ...(cached.app ?? {}) },
+          managed: Array.isArray(cached.managed) ? cached.managed : [],
+        }
+      : defaultConfigPush();
+  }
+
+  registerAbility(ability: string, handler: LocalAbilityHandler): void {
+    this.abilityHandlers.set(ability, handler);
+  }
+
+  abilities(): string[] {
+    return [...new Set([...this.extraAbilities, ...this.abilityHandlers.keys()])];
+  }
+
+  isConnected(): boolean {
+    return this.state === 'connected' && Boolean(this.ws && this.ws.readyState === WebSocket.OPEN);
+  }
+
+  isPaired(): boolean {
+    return this.connConfig !== undefined;
+  }
+
+  status(): ServerConnectionStatus {
+    return {
+      state: this.state,
+      paired: this.connConfig !== undefined,
+      ...(this.connConfig?.serverName ? { serverName: this.connConfig.serverName } : {}),
+      endpoints: this.connConfig ? [...this.connConfig.endpoints] : [],
+      ...(this.activeEndpoint ? { activeEndpoint: this.activeEndpoint } : {}),
+      ...(this.connConfig?.deviceId ? { deviceId: this.connConfig.deviceId } : {}),
+      ...(this.connectedAt ? { connectedAt: this.connectedAt } : {}),
+      ...(this.lastError ? { lastError: this.lastError } : {}),
+      ...(this.tailnetAuthUrl ? { tailnetAuthUrl: this.tailnetAuthUrl } : {}),
+      ...(this.cachedConfig.revision > 0 ? { policyRevision: this.cachedConfig.revision } : {}),
+      ...(this.cachedConfig.managedBy ? { managedBy: this.cachedConfig.managedBy } : {}),
+      ...(this.connConfig?.tlsFingerprint ? { tlsFingerprint: this.connConfig.tlsFingerprint } : {}),
+    };
+  }
+
+  config(): ClientConfigPush {
+    return this.cachedConfig;
+  }
+
+  settings(): AppSettings {
+    return this.cachedConfig.settings;
+  }
+
+  onStatus(listener: (status: ServerConnectionStatus) => void): () => void {
+    this.statusListeners.add(listener);
+    return () => this.statusListeners.delete(listener);
+  }
+
+  onConfigSync(listener: (push: ClientConfigPush) => void): () => void {
+    this.configListeners.add(listener);
+    return () => this.configListeners.delete(listener);
+  }
+
+  onServerEvent(listener: (channel: string, payload: unknown) => void): () => void {
+    this.eventListeners.add(listener);
+    return () => this.eventListeners.delete(listener);
+  }
+
+  /** Pair with a server using the JSON invite printed by `rpchat-server --pair`. */
+  async pair(qrOrJson: string): Promise<ServerConnectionStatus> {
+    const parsed = parseServerPairPayload(qrOrJson);
+    this.manualDisconnect = false;
+    this.clearReconnect();
+    this.closeSocket();
+
+    const deviceId = this.connConfig?.deviceId ?? `desktop-${randomUUID().slice(0, 12)}`;
+    const draft: ServerConnectionConfig = {
+      endpoints: [...parsed.endpoints],
+      token: '',
+      ...(parsed.tlsFingerprint ? { tlsFingerprint: parsed.tlsFingerprint } : {}),
+      ...(parsed.tailnetControlUrl ? { tailnetControlUrl: parsed.tailnetControlUrl } : {}),
+      serverName: parsed.name,
+      deviceId,
+      deviceName: this.defaultDeviceName,
+    };
+
+    this.setState('pairing');
+    try {
+      const issuedToken = await this.openSession(draft, parsed.code, parsed.tailnetAuthKey);
+      if (!issuedToken) {
+        throw new Error('Server did not issue a client bearer token during pairing');
+      }
+      draft.token = issuedToken;
+      this.connConfig = draft;
+      this.persistConnection();
+      return this.status();
+    } catch (err) {
+      this.lastError = (err as Error).message;
+      this.setState(this.connConfig ? 'error' : 'unpaired');
+      throw RpError.from(err, 'CAPABILITY_FAILED');
+    }
+  }
+
+  async connect(): Promise<ServerConnectionStatus> {
+    if (!this.connConfig) {
+      throw new RpError('INVALID_ARGUMENT', 'Desktop client is not paired with a server yet');
+    }
+    if (this.isConnected()) return this.status();
+    this.manualDisconnect = false;
+    this.clearReconnect();
+    this.closeSocket();
+    this.setState('connecting');
+    try {
+      await this.openSession(this.connConfig);
+      return this.status();
+    } catch (err) {
+      this.lastError = (err as Error).message;
+      this.setState('error');
+      if (this.autoReconnect && !this.manualDisconnect && !this.stopped) {
+        this.scheduleReconnect();
+      }
+      throw RpError.from(err, 'CAPABILITY_FAILED');
+    }
+  }
+
+  async disconnect(): Promise<void> {
+    this.manualDisconnect = true;
+    this.clearReconnect();
+    try {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.send({ t: 'bye', reason: 'shutdown' });
+      }
+    } catch {
+      /* ignore */
+    }
+    this.closeSocket();
+    this.setState(this.connConfig ? 'disconnected' : 'unpaired');
+  }
+
+  async unpair(): Promise<void> {
+    await this.disconnect();
+    this.connConfig = undefined;
+    this.activeEndpoint = undefined;
+    this.connectedAt = undefined;
+    this.lastError = undefined;
+    this.tailnetAuthUrl = undefined;
+    this.cachedConfig = defaultConfigPush();
+    try {
+      fs.rmSync(this.connFile, { force: true });
+    } catch {
+      /* ignore */
+    }
+    try {
+      fs.rmSync(this.configCacheFile, { force: true });
+    } catch {
+      /* ignore */
+    }
+    this.setState('unpaired');
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    await this.disconnect();
+  }
+
+  async rpc<T = unknown>(method: string, ...args: unknown[]): Promise<T> {
+    if (!this.isConnected()) {
+      throw new RpError('CAPABILITY_FAILED', `Not connected to rpchat server (cannot call ${method})`, {
+        reason: 'server-offline',
+        state: this.state,
+      });
+    }
+    const id = `rpc-${randomUUID()}`;
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingRpcs.delete(id);
+        reject(new RpError('CAPABILITY_FAILED', `Server RPC ${method} timed out`));
+      }, DEFAULT_RPC_TIMEOUT_MS);
+      timer.unref?.();
+      this.pendingRpcs.set(id, {
+        resolve: (v) => resolve(v as T),
+        reject,
+        timer,
+      });
+      try {
+        this.send({ t: 'rpc.request', id, method, args });
+      } catch (err) {
+        clearTimeout(timer);
+        this.pendingRpcs.delete(id);
+        reject(RpError.from(err, 'CAPABILITY_FAILED'));
+      }
+    });
+  }
+
+  sendHostEvent(name: string, data?: Record<string, unknown>, at = Date.now()): void {
+    if (!this.isConnected()) return;
+    try {
+      this.send({
+        t: 'event',
+        id: `ev-${randomUUID()}`,
+        name: 'host-event',
+        data: data ? { eventName: name, data } : { eventName: name },
+        at,
+      });
+    } catch (err) {
+      this.logger.debug(`[server-client] failed to send host event ${name}: ${(err as Error).message}`);
+    }
+  }
+
+  sendDesktopPresence(snapshot: Record<string, unknown>): void {
+    this.sendHostEvent('presence-snapshot', snapshot);
+  }
+
+  async fetchBlob(blobId: string): Promise<{ data: Uint8Array; mime?: string } | undefined> {
+    if (!this.isConnected()) return undefined;
+    return new Promise<{ data: Uint8Array; mime?: string } | undefined>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingBlobs.delete(blobId);
+        reject(new RpError('CAPABILITY_FAILED', `Timed out fetching blob ${blobId}`));
+      }, BLOB_TIMEOUT_MS);
+      timer.unref?.();
+      this.pendingBlobs.set(blobId, { chunks: [], resolve, reject, timer });
+      try {
+        this.send({ t: 'blob.request', id: blobId, offset: 0 });
+      } catch (err) {
+        clearTimeout(timer);
+        this.pendingBlobs.delete(blobId);
+        reject(RpError.from(err, 'CAPABILITY_FAILED'));
+      }
+    });
+  }
+
+  async ensureCachedPackAsset(packId: string, relPath: string): Promise<string | undefined> {
+    const cleanRel = relPath.replace(/^\/+/, '');
+    const target = path.resolve(this.assetCacheDir, packId, cleanRel);
+    const root = path.resolve(this.assetCacheDir, packId);
+    if (!target.startsWith(root + path.sep) && target !== root) return undefined;
+    if (fs.existsSync(target)) return target;
+    const blob = await this.fetchBlob(`pack:${packId}/${cleanRel}`).catch(() => undefined);
+    if (!blob) return undefined;
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const tmp = `${target}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, blob.data);
+    fs.renameSync(tmp, target);
+    return target;
+  }
+
+  async uploadFile(filePath: string, purpose: UploadPurpose, mime = 'application/octet-stream'): Promise<string> {
+    if (!this.isConnected()) throw new RpError('CAPABILITY_FAILED', 'Not connected to rpchat server');
+    const data = await fs.promises.readFile(filePath);
+    const sha256 = createHash('sha256').update(data).digest('hex');
+    const uploadId = `up-${randomUUID().replace(/-/g, '').slice(0, 24)}`;
+
+    const waitAck = async (): Promise<{ offset: number; complete: boolean }> => {
+      const res = await new Promise<{ ok: true; offset: number; complete: boolean } | { ok: false; message: string }>((resolve) => {
+        const timer = setTimeout(() => {
+          this.pendingUploadAcks.delete(uploadId);
+          resolve({ ok: false, message: 'Upload ack timed out' });
+        }, BLOB_TIMEOUT_MS);
+        timer.unref?.();
+        this.pendingUploadAcks.set(uploadId, { resolve, timer });
+      });
+      if (!res.ok) throw new RpError('CAPABILITY_FAILED', res.message);
+      return { offset: res.offset, complete: res.complete };
+    };
+
+    const startAckP = waitAck();
+    this.send({
+      t: 'upload.start',
+      id: uploadId,
+      mime,
+      size: data.byteLength,
+      sha256,
+      purpose,
+    });
+    await startAckP;
+
+    for (let offset = 0; offset < data.byteLength; offset += UPLOAD_CHUNK_BYTES) {
+      const slice = data.subarray(offset, Math.min(data.byteLength, offset + UPLOAD_CHUNK_BYTES));
+      const ackP = waitAck();
+      this.send({
+        t: 'upload.chunk',
+        id: uploadId,
+        offset,
+        data: slice.toString('base64'),
+      });
+      await ackP;
+    }
+
+    const doneAckP = waitAck();
+    this.send({ t: 'upload.done', id: uploadId });
+    const doneAck = await doneAckP;
+    if (!doneAck.complete) throw new RpError('CAPABILITY_FAILED', 'Server did not mark upload complete');
+    return uploadId;
+  }
+
+  // ---- internal TLS WebSocket plumbing --------------------------------------
+
+  private async openSession(
+    config: ServerConnectionConfig,
+    pairCode?: string,
+    tailnetAuthKey?: string,
+  ): Promise<string | undefined> {
+    let lastErr: Error | undefined;
+    // App-local userspace Tailnet (`rp-tsnet dial`) is the default transport for tailnet endpoints
+    // whenever `rp-tsnet` is available (disable with RP_TAILNET=0).
+    const allowEmbeddedTailnet = process.env.RP_TAILNET !== '0' && process.env.RP_TAILNET !== 'false';
+    const hasEmbeddedTailnet = allowEmbeddedTailnet && Boolean(findDesktopTsnetBinary());
+
+    for (const endpoint of config.endpoints) {
+      let host = '';
+      try {
+        host = new URL(endpoint).hostname;
+      } catch {
+        continue;
+      }
+      const isTailnet = isTailnetHost(host);
+
+      // 1. Default for tailnet endpoints: app-local userspace tailnet (`rp-tsnet dial`),
+      //    so desktop uses its own isolated tailnet node (direct P2P on LAN, Tailscale-coordinated remotely).
+      if (isTailnet && hasEmbeddedTailnet) {
+        try {
+          await this.closeTailnetTunnel();
+          const controlUrl = config.tailnetControlUrl ?? process.env.TS_CONTROL_URL;
+          const authKey = tailnetAuthKey ?? process.env.TS_AUTHKEY;
+          const tunnel = await openDesktopTailnetTunnel({
+            remoteUrl: endpoint,
+            stateDir: path.join(this.userData, 'tsnet'),
+            hostname: config.deviceName.toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 48) || 'rpchat-desktop',
+            ...(controlUrl ? { controlUrl } : {}),
+            ...(authKey ? { authKey } : {}),
+            onAuthUrl: (url) => {
+              this.tailnetAuthUrl = url;
+              this.emitStatus();
+              this.logger.info(`[server-client] authorize desktop tailnet node: ${url}`);
+            },
+          });
+          this.tailnetAuthUrl = undefined;
+          this.tailnetTunnel = tunnel;
+          return await this.connectEndpoint(tunnel.localUrl, config, pairCode, endpoint);
+        } catch (err) {
+          await this.closeTailnetTunnel();
+          lastErr = err instanceof Error ? err : new Error(String(err));
+          this.logger.warn(`[server-client] userspace tailnet connect to ${endpoint} failed: ${lastErr.message}`);
+        }
+      }
+
+      // 2. Direct TLS dial (non-tailnet endpoints, local loopback, or fallback when rp-tsnet is absent).
+      try {
+        return await this.connectEndpoint(endpoint, config, pairCode);
+      } catch (err) {
+        lastErr = err instanceof Error ? err : new Error(String(err));
+        this.logger.warn(`[server-client] direct connect to ${endpoint} failed: ${lastErr.message}`);
+      }
+    }
+    throw lastErr ?? new Error('No server endpoints available');
+  }
+
+  private async closeTailnetTunnel(): Promise<void> {
+    const t = this.tailnetTunnel;
+    this.tailnetTunnel = undefined;
+    if (t) await t.close().catch(() => undefined);
+  }
+
+  private async connectEndpoint(
+    endpoint: string,
+    config: ServerConnectionConfig,
+    pairCode?: string,
+    displayEndpoint?: string,
+  ): Promise<string | undefined> {
+    const pinnedFp = config.tlsFingerprint?.toLowerCase();
+    const isTls = endpoint.startsWith('wss://');
+    const wsOptions: WebSocket.ClientOptions = {
+      ...(config.token ? { headers: { Authorization: `Bearer ${config.token}` } } : {}),
+      ...(isTls && pinnedFp
+        ? {
+            // Self-signed server cert: skip CA chain and verify the exact SHA-256 fingerprint on open before sending auth.
+            rejectUnauthorized: false,
+          }
+        : {}),
+    };
+
+    const ws = new WebSocket(endpoint, wsOptions);
+
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        ws.terminate();
+        reject(new Error(`Connection timed out (${endpoint})`));
+      }, 10_000);
+      ws.once('open', () => {
+        clearTimeout(timer);
+        if (isTls && pinnedFp) {
+          const sock = (ws as unknown as { _socket?: tls.TLSSocket })._socket;
+          const cert = sock?.getPeerCertificate?.(true);
+          const got = cert?.raw ? createHash('sha256').update(cert.raw).digest('hex') : '';
+          if (got !== pinnedFp) {
+            ws.terminate();
+            reject(new Error(`Server TLS certificate fingerprint mismatch (expected ${pinnedFp.slice(0, 16)}…, got ${got.slice(0, 16) || 'none'}…)`));
+            return;
+          }
+        }
+        resolve();
+      });
+      ws.once('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+
+    this.ws = ws;
+    this.seq = 1;
+
+    let resolveWelcome!: (w: WireMsg) => void;
+    let rejectWelcome!: (e: Error) => void;
+    const welcomeP = new Promise<WireMsg>((resolve, reject) => {
+      resolveWelcome = resolve;
+      rejectWelcome = reject;
+    });
+
+    let resolveInitialConfig!: () => void;
+    const initialConfigP = new Promise<void>((resolve) => {
+      resolveInitialConfig = resolve;
+    });
+
+    let gotWelcome = false;
+    let gotConfig = false;
+
+    ws.on('message', (raw) => {
+      const text = typeof raw === 'string' ? raw : Buffer.isBuffer(raw) ? raw.toString('utf8') : Buffer.from(raw as ArrayBuffer).toString('utf8');
+      let frame: WireMsg;
+      try {
+        const parsed = JSON.parse(text) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof (parsed as { t?: unknown }).t !== 'string') return;
+        frame = parsed as WireMsg;
+      } catch (err) {
+        this.logger.warn(`[server-client] malformed JSON from server: ${(err as Error).message}`);
+        return;
+      }
+
+      if (frame.t === 'welcome' && !gotWelcome) {
+        gotWelcome = true;
+        resolveWelcome(frame);
+        return;
+      }
+      if (frame.t === 'config.sync') {
+        this.handleConfigSync(frame);
+        if (!gotConfig) {
+          gotConfig = true;
+          resolveInitialConfig();
+        }
+        return;
+      }
+      this.handleFrame(frame);
+    });
+
+    ws.on('close', (code, reason) => {
+      const msg = reason.toString();
+      if (!gotWelcome) {
+        rejectWelcome(new Error(`Server closed before welcome (${code}${msg ? `: ${msg}` : ''})`));
+      }
+      this.onSocketClosed(ws, code, msg);
+    });
+    ws.on('error', (err) => {
+      if (!gotWelcome) rejectWelcome(err);
+      this.logger.debug(`[server-client] socket error: ${err.message}`);
+    });
+
+    this.send({
+      t: 'hello',
+      deviceId: config.deviceId,
+      name: config.deviceName,
+      platform: desktopPlatform(),
+      clientKind: 'desktop',
+      appVersion: this.appVersion,
+      protocol: PROTOCOL_VERSION,
+      abilities: this.abilities(),
+      ...(config.token ? { token: config.token } : {}),
+      ...(pairCode ? { pairCode } : {}),
+    });
+
+    const welcome = await Promise.race([
+      welcomeP,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Timed out waiting for server welcome')), 10_000)),
+    ]);
+
+    if (typeof welcome.name === 'string' && welcome.name.length > 0) {
+      config.serverName = welcome.name;
+    }
+    this.activeEndpoint = displayEndpoint ?? endpoint;
+    this.connectedAt = new Date().toISOString();
+    this.lastError = undefined;
+    this.tailnetAuthUrl = undefined;
+    this.reconnectDelayMs = RECONNECT_MIN_MS;
+
+    await Promise.race([initialConfigP, new Promise<void>((r) => setTimeout(r, 1500))]);
+    this.setState('connected');
+    this.logger.info(`[server-client] connected to "${config.serverName}" at ${endpoint}`);
+    return typeof welcome.token === 'string' ? welcome.token : undefined;
+  }
+
+  private handleFrame(frame: WireMsg): void {
+    switch (frame.t) {
+      case 'ping':
+        this.send({ t: 'pong', time: typeof frame.time === 'number' ? frame.time : Date.now() });
+        return;
+      case 'pong':
+      case 'ack':
+        return;
+      case 'bye':
+        if (frame.reason === 'revoked') {
+          this.manualDisconnect = true;
+          this.lastError = 'This desktop client was revoked by the server';
+        }
+        this.closeSocket();
+        return;
+      case 'rpc.response':
+        this.handleRpcResponse(frame);
+        return;
+      case 'server.event':
+        for (const fn of [...this.eventListeners]) {
+          try {
+            fn(String(frame.channel ?? ''), frame.payload);
+          } catch (err) {
+            this.logger.warn(`[server-client] event listener for ${String(frame.channel)} threw`, err);
+          }
+        }
+        return;
+      case 'call':
+        void this.handleAbilityCall(frame);
+        return;
+      case 'blob.chunk':
+        this.handleBlobChunk(frame);
+        return;
+      case 'upload.ack': {
+        const id = String(frame.id ?? '');
+        const w = this.pendingUploadAcks.get(id);
+        if (w) {
+          this.pendingUploadAcks.delete(id);
+          clearTimeout(w.timer);
+          w.resolve({ ok: true, offset: Number(frame.offset ?? 0), complete: Boolean(frame.complete) });
+        }
+        return;
+      }
+      case 'upload.error': {
+        const id = String(frame.id ?? '');
+        const w = this.pendingUploadAcks.get(id);
+        if (w) {
+          this.pendingUploadAcks.delete(id);
+          clearTimeout(w.timer);
+          const err = frame.error as { message?: string } | undefined;
+          w.resolve({ ok: false, message: err?.message ?? 'Upload failed' });
+        }
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  private handleConfigSync(frame: WireMsg): void {
+    const push: ClientConfigPush = {
+      revision: typeof frame.revision === 'number' ? frame.revision : this.cachedConfig.revision + 1,
+      settings: mergeSettings((frame.settings ?? {}) as Partial<AppSettings>),
+      policy: (frame.policy as PolicyFile | undefined) ?? null,
+      restrictions: { ...DEFAULT_APP_RESTRICTIONS, ...((frame.restrictions ?? {}) as Partial<AppRestrictions>) },
+      app: { ...DEFAULT_APP_POLICY, ...((frame.app ?? {}) as Partial<AppPolicy>) },
+      managed: Array.isArray(frame.managed) ? (frame.managed as string[]) : [],
+      ...(typeof frame.managedBy === 'string' ? { managedBy: frame.managedBy } : {}),
+      ...(frame.companionPolicy && typeof frame.companionPolicy === 'object'
+        ? { companionPolicy: frame.companionPolicy as CompanionPolicy }
+        : {}),
+    };
+    this.cachedConfig = push;
+    try {
+      writeJsonAtomic(this.configCacheFile, push);
+    } catch {
+      /* cache write best effort */
+    }
+    this.emitStatus();
+    for (const fn of [...this.configListeners]) {
+      try {
+        fn(push);
+      } catch (err) {
+        this.logger.warn('[server-client] config.sync listener threw', err);
+      }
+    }
+  }
+
+  private handleRpcResponse(frame: WireMsg): void {
+    const id = String(frame.id ?? '');
+    const pending = this.pendingRpcs.get(id);
+    if (!pending) return;
+    this.pendingRpcs.delete(id);
+    clearTimeout(pending.timer);
+    if (frame.ok === true) {
+      pending.resolve(frame.value);
+    } else {
+      const err = frame.error as { code?: string; message?: string; details?: unknown } | undefined;
+      const code = (err?.code as RpError['code']) ?? 'INTERNAL';
+      pending.reject(new RpError(code, err?.message ?? 'Server RPC failed', err?.details));
+    }
+  }
+
+  private async handleAbilityCall(frame: WireMsg): Promise<void> {
+    const id = String(frame.id ?? '');
+    const ability = String(frame.ability ?? '');
+    const method = String(frame.method ?? '');
+    const args = (frame.args && typeof frame.args === 'object' ? frame.args : {}) as Record<string, unknown>;
+    const handler = this.abilityHandlers.get(ability);
+    if (!handler) {
+      this.send({
+        t: 'result',
+        id,
+        ok: false,
+        error: { code: 'CAPABILITY_UNKNOWN', message: `Desktop client does not implement ability "${ability}"` },
+      });
+      return;
+    }
+    try {
+      const value = await handler(method, args);
+      this.send({
+        t: 'result',
+        id,
+        ok: true,
+        ...(value !== undefined ? { value } : {}),
+      });
+    } catch (err) {
+      const rp = RpError.from(err, 'CAPABILITY_FAILED');
+      this.send({
+        t: 'result',
+        id,
+        ok: false,
+        error: {
+          code: rp.code,
+          message: rp.message,
+          ...(rp.details !== undefined ? { details: rp.details } : {}),
+        },
+      });
+    }
+  }
+
+  private handleBlobChunk(frame: WireMsg): void {
+    const id = String(frame.id ?? '');
+    const pending = this.pendingBlobs.get(id);
+    if (!pending) return;
+    if (frame.error) {
+      this.pendingBlobs.delete(id);
+      clearTimeout(pending.timer);
+      pending.resolve(undefined);
+      return;
+    }
+    if (typeof frame.mime === 'string' && !pending.mime) pending.mime = frame.mime;
+    if (typeof frame.data === 'string' && frame.data.length > 0) pending.chunks.push(Buffer.from(frame.data, 'base64'));
+    if (frame.last === true) {
+      this.pendingBlobs.delete(id);
+      clearTimeout(pending.timer);
+      const joined = Buffer.concat(pending.chunks);
+      pending.resolve({
+        data: new Uint8Array(joined.buffer, joined.byteOffset, joined.byteLength),
+        ...(pending.mime ? { mime: pending.mime } : {}),
+      });
+    }
+  }
+
+  private send(body: Record<string, unknown>): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      throw new RpError('CAPABILITY_FAILED', 'Not connected to rpchat server');
+    }
+    this.ws.send(JSON.stringify({ seq: this.seq++, ...body }));
+  }
+
+  private onSocketClosed(ws: WebSocket, code: number, reason: string): void {
+    if (this.ws !== ws) return;
+    this.ws = undefined;
+    for (const [id, p] of this.pendingRpcs) {
+      clearTimeout(p.timer);
+      p.reject(new RpError('CAPABILITY_FAILED', 'Disconnected from rpchat server'));
+      this.pendingRpcs.delete(id);
+    }
+    for (const [id, p] of this.pendingBlobs) {
+      clearTimeout(p.timer);
+      p.resolve(undefined);
+      this.pendingBlobs.delete(id);
+    }
+    for (const [id, p] of this.pendingUploadAcks) {
+      clearTimeout(p.timer);
+      p.resolve({ ok: false, message: 'Disconnected from rpchat server' });
+      this.pendingUploadAcks.delete(id);
+    }
+
+    if (code === CLOSE_CODES.revoked) {
+      this.manualDisconnect = true;
+      this.lastError = 'Client revoked by server';
+    } else if (reason && !this.manualDisconnect) {
+      this.lastError = reason;
+    }
+
+    if (this.state !== 'unpaired') {
+      this.setState(this.manualDisconnect ? 'disconnected' : 'error');
+    }
+
+    if (this.autoReconnect && !this.manualDisconnect && !this.stopped && this.connConfig) {
+      this.scheduleReconnect();
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.reconnectTimer || this.stopped || this.manualDisconnect || !this.connConfig) return;
+    const delay = this.reconnectDelayMs;
+    this.reconnectDelayMs = Math.min(RECONNECT_MAX_MS, Math.round(this.reconnectDelayMs * 1.7));
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = undefined;
+      if (this.stopped || this.manualDisconnect || !this.connConfig) return;
+      void this.connect().catch(() => {
+        /* reconnect timer re-scheduled inside connect() */
+      });
+    }, delay);
+    this.reconnectTimer.unref?.();
+  }
+
+  private clearReconnect(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
+  }
+
+  private closeSocket(): void {
+    const ws = this.ws;
+    this.ws = undefined;
+    if (ws) {
+      try {
+        ws.removeAllListeners();
+        ws.close();
+      } catch {
+        /* ignore */
+      }
+    }
+    void this.closeTailnetTunnel();
+  }
+
+  private persistConnection(): void {
+    const data: PersistedConnectionFile = {
+      version: 2,
+      ...(this.connConfig ? { config: this.connConfig } : {}),
+    };
+    writeJsonAtomic(this.connFile, data);
+  }
+
+  private setState(next: ServerConnectionState): void {
+    this.state = next;
+    this.emitStatus();
+  }
+
+  private emitStatus(): void {
+    const snap = this.status();
+    for (const fn of [...this.statusListeners]) {
+      try {
+        fn(snap);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}

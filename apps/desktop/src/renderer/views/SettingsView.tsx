@@ -24,6 +24,7 @@ import { UpdatesSection } from '../components/settings/UpdatesSection';
 import { SensesSection } from '../components/settings/SensesSection';
 import { ToysSection } from '../components/settings/ToysSection';
 import { CompanionSection } from '../components/settings/CompanionSection';
+import { ServerSection } from '../components/settings/ServerSection';
 import { ProviderEditor } from '../components/settings/ProviderEditor';
 import { VisionFields } from '../components/settings/VisionFields';
 import { ConfirmDialog } from '../components/common/Modal';
@@ -292,6 +293,7 @@ function SemanticMemoryFields({ settings }: { settings: AppSettings }) {
 }
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [
+  { id: 'server', label: 'Server' },
   { id: 'providers', label: 'Providers' },
   { id: 'general', label: 'General' },
   { id: 'permissions', label: 'Permissions' },
@@ -374,6 +376,10 @@ export function SettingsView() {
             {t.label}
           </button>
         ))}
+      </div>
+
+      <div hidden={tab !== 'server'}>
+        <ServerSection />
       </div>
 
       <section className="section" hidden={tab !== 'providers'}>

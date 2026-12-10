@@ -1,0 +1,35 @@
+{
+  "name": "@rp/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "rpchat-server": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "dev": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/cli.ts",
+    "start": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@rp/companion-protocol": "workspace:*",
+    "@rp/core": "workspace:*",
+    "@rp/llm": "workspace:*",
+    "@rp/pack": "workspace:*",
+    "@rp/sandbox": "workspace:*",
+    "@rp/sdk": "workspace:*",
+    "@rp/shared": "workspace:*",
+    "qrcode-generator": "2.0.4",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/ws": "^8.18.1",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

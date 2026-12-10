@@ -19,7 +19,7 @@ export const UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_OPEN_UPLOADS = 8;
 
 /** What each purpose may upload, and the file extension it is saved with. */
-const MIME_EXTENSIONS: Record<UploadPurpose, Record<string, string>> = {
+const MIME_EXTENSIONS: Partial<Record<UploadPurpose, Record<string, string>>> = {
   capture: { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/heic': 'heic', 'image/webp': 'webp', 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm' },
   photo: { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/heic': 'heic', 'image/webp': 'webp' },
   voice: { 'audio/mp4': 'm4a', 'audio/aac': 'aac', 'audio/mpeg': 'mp3', 'audio/ogg': 'ogg', 'audio/opus': 'opus', 'audio/wav': 'wav', 'audio/webm': 'webm' },
@@ -27,7 +27,7 @@ const MIME_EXTENSIONS: Record<UploadPurpose, Record<string, string>> = {
 
 /** The extension a finished upload is saved with, or undefined when the purpose does not take that type. */
 export function uploadExtension(purpose: UploadPurpose, mime: string): string | undefined {
-  return MIME_EXTENSIONS[purpose][mime];
+  return MIME_EXTENSIONS[purpose]?.[mime];
 }
 
 export interface UploadStart {

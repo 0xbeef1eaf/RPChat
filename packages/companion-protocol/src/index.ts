@@ -3,6 +3,7 @@ export { validate, type SchemaDocument, type SchemaNode, type ValidationResult }
 export * from './noise.js';
 export * from './pairing.js';
 export * from './codec.js';
+export * from './chunk.js';
 export * from './outbox.js';
 export * from './capture.js';
 export { toBase64Url, fromBase64Url } from './base64url.js';

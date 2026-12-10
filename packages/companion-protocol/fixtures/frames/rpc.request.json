@@ -1,0 +1,41 @@
+{
+  "type": "rpc.request",
+  "valid": [
+    {
+      "t": "rpc.request",
+      "seq": 4,
+      "id": "rpc-1",
+      "method": "sessions:list",
+      "args": []
+    },
+    {
+      "t": "rpc.request",
+      "seq": 5,
+      "id": "rpc-2",
+      "method": "chat:send",
+      "args": ["s-1", "hello"]
+    }
+  ],
+  "invalid": [
+    {
+      "why": "method missing colon",
+      "frame": {
+        "t": "rpc.request",
+        "seq": 4,
+        "id": "rpc-1",
+        "method": "sessions",
+        "args": []
+      }
+    },
+    {
+      "why": "args is not an array",
+      "frame": {
+        "t": "rpc.request",
+        "seq": 4,
+        "id": "rpc-1",
+        "method": "sessions:list",
+        "args": {}
+      }
+    }
+  ]
+}

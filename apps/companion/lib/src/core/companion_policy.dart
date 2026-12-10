@@ -105,8 +105,8 @@ class CompanionPolicy {
   /// Whether anything is held at all.
   bool get active => settings.isNotEmpty || !allowUnpair || !allowCharacterOverrides || deviceOwner != null;
 
-  /// "Managed by the system policy (managed by X)" style suffix.
-  String get byLine => managedBy == null || managedBy!.isEmpty ? 'the desktop\'s system policy' : 'the desktop\'s system policy (managed by $managedBy)';
+  /// "Managed by the server policy (managed by X)" style suffix.
+  String get byLine => managedBy == null || managedBy!.isEmpty ? 'the server policy' : 'the server policy (managed by $managedBy)';
 
   Map<String, Object?> toJson() => {
         'policy': active

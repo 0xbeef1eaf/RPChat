@@ -10,6 +10,7 @@ import type {
   PermissionRequest,
   QueuedMessage,
   SerializedError,
+  ServerConnectionStatus,
   Session,
   SessionId,
   UiPromptRequest,
@@ -19,7 +20,7 @@ import { DEFAULT_APP_RESTRICTIONS } from '@rp/shared';
 export type RouteName = 'chat' | 'packs' | 'settings' | 'log' | 'sdk' | 'editor' | 'sandbox';
 
 /** Tabs of the Settings view; `openSettings(tab)` jumps straight to one. */
-export type SettingsTab = 'general' | 'providers' | 'permissions' | 'senses' | 'integrations' | 'toys' | 'companion' | 'commands' | 'plugins' | 'browser' | 'system' | 'updates' | 'display';
+export type SettingsTab = 'server' | 'general' | 'providers' | 'permissions' | 'senses' | 'integrations' | 'toys' | 'companion' | 'commands' | 'plugins' | 'browser' | 'system' | 'updates' | 'display';
 
 export type EditorSection = 'pack' | 'character' | 'scripts' | 'media' | 'readme' | 'publish';
 
@@ -82,6 +83,8 @@ export interface AppState {
   messages: Record<SessionId, ChatMessage[]>;
   runtime: Record<SessionId, SessionRuntime>;
   settings: AppSettings | null;
+  /** Connection status of this thin desktop client to the rpchat server. */
+  serverStatus: ServerConnectionStatus | null;
   /** Dotted settings paths forced by the system policy (`settings.managed()`). */
   managed: string[];
   /**
@@ -140,6 +143,7 @@ export function initialState(): AppState {
     messages: {},
     runtime: {},
     settings: null,
+    serverStatus: null,
     managed: [],
     restrictions: { ...DEFAULT_APP_RESTRICTIONS },
     unread: {},

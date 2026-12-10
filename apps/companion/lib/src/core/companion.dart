@@ -27,6 +27,7 @@ import '../notify/notices.dart';
 import '../pairing/pairing.dart';
 import '../protocol/connection.dart';
 import '../protocol/outbox.dart';
+import '../protocol/tailnet.dart';
 import '../protocol/transport.dart';
 import '../sensors/phone_sensors.dart';
 import 'companion_policy.dart';
@@ -138,7 +139,8 @@ class Companion extends ChangeNotifier {
     this.sensors,
     this.health,
     this.phone = const PlatformPhoneActions(),
-    this.transport = const WebSocketTransport(),
+    Transport? transport,
+    MobileTailnet? tailnet,
     this.timings = const ConnectionTimings(),
     PhoneCalendar phoneCalendar = const NoPhoneCalendar(),
     AudioPlatform? audio,
@@ -149,7 +151,9 @@ class Companion extends ChangeNotifier {
     BleTransport? ble,
     this.speech = const PlatformSpeech(),
     this.deviceOwner = const NoDeviceOwner(),
-  })  : audio = audio ?? JustAudioPlatform(),
+  })  : _customTransport = transport,
+        tailnet = tailnet ?? (transport != null ? const NoMobileTailnet() : PlatformMobileTailnet()),
+        audio = audio ?? JustAudioPlatform(),
         toys = ToyManager(ble: ble ?? UniversalBleTransport(), docs: docs),
         chat = ChatModel(docs),
         settings = Settings(docs),
@@ -175,9 +179,11 @@ class Companion extends ChangeNotifier {
   /// Android's device-owner powers for the policy's `deviceOwner` switches.
   final DeviceOwner deviceOwner;
 
-  /// The desktop policy's `companion` block, as last received (see companion_policy.dart).
+  /// The server policy's `companion` block, as last received (see companion_policy.dart).
   CompanionPolicy get policy => _policy;
   CompanionPolicy _policy = CompanionPolicy.none;
+  int _serverConfigRevision = 0;
+  int get serverConfigRevision => _serverConfigRevision;
   late final CompanionPolicyStore _policyStore = CompanionPolicyStore(docs);
   Timer? _reoffer;
 
@@ -199,7 +205,18 @@ class Companion extends ChangeNotifier {
   /// The vibrator, alarms, Do Not Disturb, wallpaper and overlay.
   final PhoneActions phone;
 
-  final Transport transport;
+  final Transport? _customTransport;
+
+  /// App-local userspace Tailnet (`tsnet`) bridge (Android AAR / iOS XCFramework).
+  final MobileTailnet tailnet;
+
+  late final Transport transport = _customTransport ??
+      WebSocketTransport(
+        tailnet: tailnet,
+        tailnetHostname: _tailnetHostname,
+        tailnetControlUrl: () => _pairing?.tailnetControlUrl ?? _pendingTailnetControlUrl,
+        tailnetAuthKey: () => _pendingTailnetAuthKey,
+      );
   final ConnectionTimings timings;
 
   /// Players and the audio route for the `audio` ability (touched only when audio plays).
@@ -298,6 +315,9 @@ class Companion extends ChangeNotifier {
   Outbox _outbox = Outbox();
   ConnectionPhase _phase = ConnectionPhase.idle;
   String? _notice;
+  String? _tailnetAuthUrl;
+  String? _pendingTailnetAuthKey;
+  String? _pendingTailnetControlUrl;
   Presence _presence = const Presence();
   Presence? _sentPresence;
   bool _offlinePresenceQueued = false;
@@ -331,6 +351,23 @@ class Companion extends ChangeNotifier {
   void dismissNotice() {
     _notice = null;
     notifyListeners();
+  }
+
+  /// Interactive Tailscale login URL when the phone's app-local tailnet node needs authorization.
+  String? get tailnetAuthUrl => _tailnetAuthUrl;
+
+  /// Opens [tailnetAuthUrl] in the phone's system browser.
+  Future<bool> openTailnetAuthUrl() async {
+    final url = _tailnetAuthUrl;
+    if (url == null || url.isEmpty) return false;
+    return _safe(() => tailnet.openAuthUrl(url), false);
+  }
+
+  String _tailnetHostname() {
+    final clean = _info.model.toLowerCase().replaceAll(RegExp(r'[^a-z0-9-]+'), '-').replaceAll(RegExp(r'^-+|-+$'), '');
+    if (clean.isEmpty) return isIos ? 'rpchat-ios' : 'rpchat-android';
+    final trimmed = clean.length > 36 ? clean.substring(0, 36) : clean;
+    return 'rpchat-$trimmed';
   }
 
   /// Reliable frames waiting for the desktop.
@@ -375,6 +412,12 @@ class Companion extends ChangeNotifier {
     await _safe(() => toys.setWanted(settings.anyAllowedFor('toys')), null);
     await notifier.init(_onTap);
     _subs.add(device.events.listen(_onDeviceEvent, onError: (_) {}));
+    _subs.add(tailnet.authUrls.listen((url) {
+      if (_tailnetAuthUrl != url) {
+        _tailnetAuthUrl = url;
+        notifyListeners();
+      }
+    }, onError: (_) {}));
     _reminders = Timer.periodic(todoReminderCheck, (_) => unawaited(checkTodoReminders()));
     _lockTicker = Timer.periodic(lockTick, (_) => unawaited(_safe(lock.tick, null)));
     await _safe(lock.tick, null);
@@ -415,22 +458,30 @@ class Companion extends ChangeNotifier {
 
   // ---- Pairing ----
 
-  /// Pairs with the desktop in a scanned QR code. Completes when the user said yes or no on the
-  /// desktop, or the attempt failed.
+  /// Pairs with the server in a scanned QR code or pasted JSON invite (`v: 2` TLS + bearer token,
+  /// or legacy `v: 1` Noise QR).
   Future<PairResult> pair(String qrText) async {
-    if (paired && !canUnpair) return PairResult.failed('Pairing with another desktop is disabled by ${_policy.byLine}.');
-    final QrPayload qr;
-    try {
-      qr = parseQrPayload(qrText.trim());
-    } on PairingException {
-      return const PairResult.failed("That QR code isn't a pairing code from rpchat.");
+    if (paired && !canUnpair) return PairResult.failed('Pairing with another server is disabled by ${_policy.byLine}.');
+    final trimmed = qrText.trim();
+    final ServerInvite? invite = tryParseServerInvite(trimmed);
+    QrPayload? legacyQr;
+    if (invite == null) {
+      try {
+        legacyQr = parseQrPayload(trimmed);
+      } on PairingException {
+        return const PairResult.failed("That QR code isn't a pairing code from rpchat.");
+      }
     }
     await _stopConnection();
-    // A new pairing starts the seq counters over (README rule 1).
     _outbox = Outbox();
     await docs.write(_outboxDoc, _outbox.state().toJson());
-    final candidate = Pairing.fromQr(qr, _now());
-    final conn = _newConnection(candidate, pairingPayload: await pairingPayloadFor(qr, identity));
+    var candidate = invite != null ? Pairing.fromServerInvite(invite, _now()) : Pairing.fromQr(legacyQr!, _now());
+    _pendingTailnetAuthKey = invite?.tailnetAuthKey;
+    _pendingTailnetControlUrl = invite?.tailnetControlUrl;
+    String? issuedToken;
+    final conn = invite != null
+        ? _newConnection(candidate, pairCode: invite.code, onTokenIssued: (t) => issuedToken = t)
+        : _newConnection(candidate, pairingPayload: await pairingPayloadFor(legacyQr!, identity));
     final welcome = Completer<WelcomeFrame?>();
     final sub = conn.frames.listen((f) {
       if (f is WelcomeFrame && !welcome.isCompleted) welcome.complete(f);
@@ -444,6 +495,8 @@ class Companion extends ChangeNotifier {
     final w = await welcome.future;
     await sub.cancel();
     await phases.cancel();
+    _pendingTailnetAuthKey = null;
+    _pendingTailnetControlUrl = null;
     if (w == null) {
       await conn.stop();
       _phase = ConnectionPhase.idle;
@@ -452,12 +505,14 @@ class Companion extends ChangeNotifier {
       final tried = conn.lastFailures;
       return PairResult.failed([describeEnd(end), if (end == ConnectionEnd.unreachable && tried.isNotEmpty) ...tried].join('\n'));
     }
+    if (issuedToken != null && issuedToken!.isNotEmpty) {
+      candidate = candidate.withToken(issuedToken!);
+    }
     _pairing = candidate.withLastEndpoint(conn.endpoint ?? candidate.endpoints.first);
     await _pairings.save(_pairing!);
     await chat.clear();
     _notice = null;
     _attach(conn);
-    // The welcome that completed pairing is handled like any other.
     await _onFrame(w);
     await _applyService();
     notifyListeners();
@@ -470,6 +525,10 @@ class Companion extends ChangeNotifier {
   Future<void> unpair({String? notice, bool byDesktop = false}) async {
     if (!byDesktop && !canUnpair) throw StateError('Unpairing is disabled by ${_policy.byLine}.');
     await _stopConnection();
+    await _safe(tailnet.stop, null);
+    _tailnetAuthUrl = null;
+    _pendingTailnetAuthKey = null;
+    _pendingTailnetControlUrl = null;
     await _safe(() => device.setServiceRunning(false), null);
     // Nothing the desktop set (Do Not Disturb, a wallpaper, …) outlives the pairing.
     await calls.safeStop();
@@ -501,10 +560,16 @@ class Companion extends ChangeNotifier {
 
   // ---- Connection ----
 
-  Connection _newConnection(Pairing p, {Uint8List? pairingPayload}) => Connection(
+  Connection _newConnection(Pairing p, {Uint8List? pairingPayload, String? pairCode, void Function(String token)? onTokenIssued}) => Connection(
         transport: transport,
         identity: identity.key,
-        target: ConnectionTarget(desktopKey: p.desktopKeyBytes, endpoints: p.orderedEndpoints),
+        target: ConnectionTarget(
+          desktopKey: p.desktopKeyBytes,
+          endpoints: p.orderedEndpoints,
+          bearerToken: p.token,
+          pairCode: pairCode,
+          tlsFingerprint: p.tlsFingerprint,
+        ),
         outbox: _outbox,
         persist: (s) => docs.write(_outboxDoc, s.toJson()),
         hello: _hello,
@@ -512,6 +577,7 @@ class Companion extends ChangeNotifier {
         timings: timings,
         onEndpoint: _rememberEndpoint,
         onAcked: _onAcked,
+        onTokenIssued: onTokenIssued,
       );
 
   void _connect() {
@@ -576,6 +642,7 @@ class Companion extends ChangeNotifier {
       deviceId: identity.deviceId,
       name: _info.model,
       platform: _info.platform,
+      clientKind: ClientKind.phone,
       appVersion: _info.appVersion,
       protocol: protocolVersion,
       abilities: _offered = calls.abilities(),
@@ -633,7 +700,9 @@ class Companion extends ChangeNotifier {
     _phase = ph;
     // Down: every toy stops at once (the dead-man stop). Up: the desktop hears which toys are here.
     await _safe(() async => calls.find<ToysAbility>()?.linkChanged(ph == ConnectionPhase.online), null);
-    if (ph != ConnectionPhase.online) {
+    if (ph == ConnectionPhase.online) {
+      _tailnetAuthUrl = null;
+    } else {
       uploads.failAll();
       chat.clearStreams();
       chat.clearTyping();
@@ -695,6 +764,19 @@ class Companion extends ChangeNotifier {
         blobs.onChunk(f);
       case UploadAckFrame() || UploadErrorFrame():
         uploads.onFrame(f);
+      case ConfigSyncFrame():
+        _serverConfigRevision = f.revision;
+        try {
+          final next = CompanionPolicy.fromApply({
+            'policy': f.companionPolicy,
+            if (f.managedBy != null) 'managedBy': f.managedBy,
+          });
+          await _takePolicy(next);
+        } on FormatException catch (e) {
+          debugPrint('[companion] ignoring malformed config.sync policy: $e');
+        }
+      case ServerEventFrame():
+        break;
       default:
         break;
     }
@@ -1602,6 +1684,7 @@ class Companion extends ChangeNotifier {
     }
     unawaited(sensors?.dispose());
     unawaited(_conn?.stop());
+    unawaited(tailnet.stop());
     unawaited(_navigation.close());
     location.dispose();
     unawaited(blobs.close());

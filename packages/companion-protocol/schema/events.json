@@ -208,6 +208,16 @@
         "postedAt": { "description": "When the notification was originally posted (ms since epoch).", "$ref": "defs.json#/$defs/Timestamp" },
         "removedAt": { "description": "When the notification disappeared on the phone (ms since epoch).", "$ref": "defs.json#/$defs/Timestamp" }
       }
+    },
+    "host-event": {
+      "description": "A generic host event reported by a desktop client (senses, browser, window, tray, vt, etc.).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["eventName"],
+      "properties": {
+        "eventName": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "data": { "type": "object" }
+      }
     }
   }
 }

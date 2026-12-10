@@ -1,0 +1,33 @@
+{
+  "type": "server.event",
+  "valid": [
+    {
+      "t": "server.event",
+      "seq": 8,
+      "channel": "chat:event",
+      "payload": { "type": "typing", "sessionId": "s-1" }
+    },
+    {
+      "t": "server.event",
+      "seq": 9,
+      "channel": "packs:changed"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "empty channel",
+      "frame": {
+        "t": "server.event",
+        "seq": 8,
+        "channel": ""
+      }
+    },
+    {
+      "why": "missing channel",
+      "frame": {
+        "t": "server.event",
+        "seq": 8
+      }
+    }
+  ]
+}

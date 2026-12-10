@@ -72,6 +72,8 @@ kotlin {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    // Optional app-local userspace Tailnet (built from native/rp-tsnet-mobile via build-mobile.sh).
+    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar"))))
     // GeofencingClient for real OS geofences (GeofenceChannel.kt) and Activity Recognition
     // transitions (driving detection, SensorsChannel.kt); the same library geolocator uses.
     implementation("com.google.android.gms:play-services-location:21.3.0")
