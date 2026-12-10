@@ -267,7 +267,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
     if (!context.mounted || action == null) return;
     if (action is CalAnswer) {
       await core.sendEvent(answerEvent(ref, e, action));
-      messenger.showSnackBar(SnackBar(content: Text(core.online ? '"${action.label}" sent.' : '"${action.label}" queued. It goes out when the desktop is reachable.')));
+      messenger.showSnackBar(SnackBar(content: Text(core.online ? '"${action.label}" sent.' : '"${action.label}" queued. It goes out when the server is reachable.')));
     } else if (action == 'edit') {
       await _openEventDialog(context, core, initialDate: e.startsAt, targetRef: ref, characters: characters, existing: e);
     } else if (action == 'delete') {

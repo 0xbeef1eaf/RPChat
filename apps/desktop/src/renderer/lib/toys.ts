@@ -10,7 +10,7 @@ export function statusLine(status: ToysStatus | null): string {
   const phones = Array.isArray(status.phones) ? status.phones : [];
   const devices = Array.isArray(status.devices) ? status.devices : [];
   if (phones.length === 0) {
-    return 'No phone with toys enabled is connected. Pair your phone in Settings → Companion, then open Toys on the phone and turn on "Let the desktop use these toys".';
+    return 'No phone with toys enabled is connected. Pair your phone in Settings → Server → Pair phone or desktop…, then open Toys on the phone and turn on "Let characters use these toys".';
   }
   const connected = phones.filter((p) => p.connected);
   if (connected.length === 0) {

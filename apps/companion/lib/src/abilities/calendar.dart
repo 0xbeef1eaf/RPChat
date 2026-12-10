@@ -27,7 +27,7 @@ class CalendarAbility implements Ability {
 
   @override
   Future<Object?> call(String method, Map<String, Object?> args) async {
-    if (!on()) throw const AbilityError(ErrorCodes.permissionDenied, 'calendars from the desktop are switched off on the phone');
+    if (!on()) throw const AbilityError(ErrorCodes.permissionDenied, 'calendars from the server are switched off on the phone');
     try {
       switch (method) {
         case 'sync':

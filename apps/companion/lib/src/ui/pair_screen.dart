@@ -70,9 +70,9 @@ class _PairScreenState extends State<PairScreen> {
                 Card(child: Padding(padding: const EdgeInsets.all(12), child: Text(notice, key: const Key('pair-notice')))),
               const TailnetAuthCard(),
               const SizedBox(height: 12),
-              Text('Pair with your desktop', style: Theme.of(context).textTheme.headlineSmall),
+              Text('Pair with your server', style: Theme.of(context).textTheme.headlineSmall),
               const SizedBox(height: 12),
-              const Text('On your server, run `rpchat-server pair` (or open Desktop Settings → Companion) and scan the QR code.'),
+              const Text('On your server, run `rpchat-server pair` (or open Settings → Server → Pair phone or desktop… in the desktop app) and scan the QR code.'),
               const SizedBox(height: 8),
               const Text(
                 'Connects over an app-local Tailscale network by default (direct peer-to-peer on the same Wi-Fi, Tailscale-coordinated when away) — no separate Tailscale VPN app required.',

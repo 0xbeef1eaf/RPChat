@@ -472,7 +472,7 @@ class MessageBubble extends StatelessWidget {
         else if (text.isNotEmpty)
           MarkdownBody(data: text, styleSheet: _markdownStyle(context, color), softLineBreak: true),
         if (message.truncated == true)
-          Text('(shortened; the full message is on the desktop)', style: TextStyle(color: color.withValues(alpha: 0.7), fontSize: 12)),
+          Text('(shortened; the full message is on the server)', style: TextStyle(color: color.withValues(alpha: 0.7), fontSize: 12)),
         if (message.error != null) Text(message.error!.message, style: TextStyle(color: scheme.error, fontSize: 12)),
         if (buttons.isNotEmpty)
           Padding(
@@ -484,7 +484,7 @@ class MessageBubble extends StatelessWidget {
                   onPressed: () async {
                     final messenger = ScaffoldMessenger.of(context);
                     await core.pressButton(message.id, b.id);
-                    if (!core.online) messenger.showSnackBar(const SnackBar(content: Text('Queued until the desktop is reachable.')));
+                    if (!core.online) messenger.showSnackBar(const SnackBar(content: Text('Queued until the server is reachable.')));
                   },
                   child: Text(b.label),
                 ),
@@ -597,7 +597,7 @@ class PendingBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final status = pending.delivered ? 'Sent' : (online ? 'Sending…' : 'Waiting for the desktop');
+    final status = pending.delivered ? 'Sent' : (online ? 'Sending…' : 'Waiting for the server');
     return Opacity(
       opacity: 0.75,
       child: _Bubble(
