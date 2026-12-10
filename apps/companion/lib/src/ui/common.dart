@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
 
@@ -90,6 +91,70 @@ class ConnectionIndicator extends StatelessWidget {
   }
 }
 
+/// Shown when the phone's built-in app-local Tailscale node needs one-time browser login.
+class TailnetAuthCard extends StatelessWidget {
+  const TailnetAuthCard({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final core = CompanionScope.of(context);
+    return ListenableBuilder(
+      listenable: core,
+      builder: (context, _) {
+        final url = core.tailnetAuthUrl;
+        if (url == null || url.isEmpty) return const SizedBox.shrink();
+        final scheme = Theme.of(context).colorScheme;
+        return Card(
+          key: const Key('tailnet-auth-card'),
+          color: scheme.secondaryContainer,
+          margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Sign in to Tailscale',
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(color: scheme.onSecondaryContainer),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'This app runs its own isolated Tailscale node (no Tailscale VPN app required). Sign in once to join your tailnet:',
+                  style: TextStyle(color: scheme.onSecondaryContainer),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      key: const Key('tailnet-auth-open'),
+                      onPressed: () => unawaited(core.openTailnetAuthUrl()),
+                      icon: const Icon(Icons.open_in_browser),
+                      label: const Text('Sign in to Tailscale'),
+                    ),
+                    OutlinedButton.icon(
+                      key: const Key('tailnet-auth-copy'),
+                      onPressed: () {
+                        unawaited(Clipboard.setData(ClipboardData(text: url)));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Copied Tailscale sign-in link.')),
+                        );
+                      },
+                      icon: const Icon(Icons.copy),
+                      label: const Text('Copy link'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
 /// Shown while the phone is paired but not connected: why, and a Reconnect button.
 class ReconnectBanner extends StatelessWidget {
   const ReconnectBanner({super.key});
@@ -105,18 +170,25 @@ class ReconnectBanner extends StatelessWidget {
           ConnectionPhase.connecting || ConnectionPhase.handshaking || ConnectionPhase.waitingWelcome => true,
           _ => false,
         };
-        return MaterialBanner(
-          key: const Key('reconnect-banner'),
-          leading: Icon(connecting ? Icons.sync : Icons.cloud_off_outlined),
-          content: Text([
-            connecting ? 'Connecting to the desktop…' : 'Not connected to the desktop.',
-            ?core.notice,
-          ].join('\n')),
-          actions: [
-            TextButton(
-              key: const Key('reconnect-button'),
-              onPressed: connecting ? null : () => unawaited(core.reconnect()),
-              child: const Text('Reconnect'),
+        final authUrl = core.tailnetAuthUrl;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (authUrl != null && authUrl.isNotEmpty) const TailnetAuthCard(),
+            MaterialBanner(
+              key: const Key('reconnect-banner'),
+              leading: Icon(connecting ? Icons.sync : Icons.cloud_off_outlined),
+              content: Text([
+                connecting ? 'Connecting to the desktop…' : 'Not connected to the desktop.',
+                ?core.notice,
+              ].join('\n')),
+              actions: [
+                TextButton(
+                  key: const Key('reconnect-button'),
+                  onPressed: connecting ? null : () => unawaited(core.reconnect()),
+                  child: const Text('Reconnect'),
+                ),
+              ],
             ),
           ],
         );

@@ -1,0 +1,29 @@
+[Unit]
+Description=RPChat Headless Server
+Documentation=https://github.com/0xbeef1eaf/RPChat
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=rpchat
+Group=rpchat
+StateDirectory=rpchat-server
+StateDirectoryMode=0700
+EnvironmentFile=-/etc/rpchat-server/env
+ExecStart=/usr/local/bin/rpchat-server run --data /var/lib/rpchat-server
+Restart=on-failure
+RestartSec=3
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/var/lib/rpchat-server
+
+[Install]
+WantedBy=multi-user.target

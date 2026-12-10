@@ -3,6 +3,9 @@ import BackgroundTasks
 import Flutter
 import UIKit
 import UserNotifications
+#if canImport(RpTsnet)
+import RpTsnet
+#endif
 
 /// The app owns its Flutter engine and starts it at launch, like Android's `MainApplication`.
 /// A push or a background refresh can launch the app with no window; Dart must still run then to
@@ -19,6 +22,7 @@ import UserNotifications
     GeneratedPluginRegistrant.register(with: engine)
     let device = DeviceChannel.make(engine.registrar(forPlugin: "CompanionDeviceChannel")!)
     SpeechChannel.shared.attach(messenger: engine.registrar(forPlugin: "CompanionSpeechChannel")!.messenger())
+    TailnetChannel.shared.attach(messenger: engine.registrar(forPlugin: "CompanionTailnetChannel")!.messenger())
     BackgroundRefresh.register(device: device)
     // Notification callbacks go through FlutterAppDelegate to every plugin: this channel takes the
     // desktop's pushes, flutter_local_notifications takes its own notifications.
@@ -306,3 +310,133 @@ final class SpeechChannel: NSObject, AVSpeechSynthesizerDelegate {
     pending.removeValue(forKey: ObjectIdentifier(utterance))?(false)
   }
 }
+
+/// Bridges Flutter's `MobileTailnet` to the embedded userspace Tailnet (`RpTsnet.xcframework`,
+/// built from `native/rp-tsnet-mobile` via `gomobile bind`). Uses `#if canImport(RpTsnet)` so
+/// Xcode builds cleanly both with and without the XCFramework linked. No NetworkExtension or
+/// VPN permission is needed: the `tsnet` node runs entirely inside this app's process.
+final class TailnetChannel: NSObject, FlutterStreamHandler {
+  static let shared = TailnetChannel()
+  private var sink: FlutterEventSink?
+  #if canImport(RpTsnet)
+  private var activeDialer: RptsnetDialer?
+  #endif
+
+  func attach(messenger: FlutterBinaryMessenger) {
+    FlutterMethodChannel(name: "app.rpchat.companion/tailnet", binaryMessenger: messenger).setMethodCallHandler { [weak self] call, result in
+      self?.handle(call, result: result)
+    }
+    FlutterEventChannel(name: "app.rpchat.companion/tailnet-events", binaryMessenger: messenger).setStreamHandler(self)
+  }
+
+  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+    sink = events
+    return nil
+  }
+
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    sink = nil
+    return nil
+  }
+
+  fileprivate func emit(_ event: [String: Any]) {
+    DispatchQueue.main.async { [weak self] in
+      self?.sink?(event)
+    }
+  }
+
+  private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    switch call.method {
+    case "available":
+      #if canImport(RpTsnet)
+      result(true)
+      #else
+      result(false)
+      #endif
+    case "start":
+      startDialer(call, result: result)
+    case "stop":
+      stopActive()
+      result(nil)
+    case "openUrl":
+      guard let args = call.arguments as? [String: Any],
+            let raw = args["url"] as? String,
+            let url = URL(string: raw) else {
+        result(false)
+        return
+      }
+      DispatchQueue.main.async {
+        UIApplication.shared.open(url, options: [:]) { ok in
+          result(ok)
+        }
+      }
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  private func startDialer(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    #if canImport(RpTsnet)
+    guard let args = call.arguments as? [String: Any],
+          let remote = args["remote"] as? String, !remote.isEmpty else {
+      result(FlutterError(code: "INVALID_ARGUMENT", message: "remote host:port is required", details: nil))
+      return
+    }
+    let hostname = (args["hostname"] as? String) ?? "rpchat-ios"
+    let controlUrl = (args["controlUrl"] as? String) ?? ""
+    let authKey = (args["authKey"] as? String) ?? ""
+
+    stopActive()
+
+    let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+    let stateDir = appSupport.appendingPathComponent("tsnet", isDirectory: true)
+    try? FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+
+    var err: NSError?
+    let listener = TailnetEventBridge(channel: self)
+    if let dialer = RptsnetStartDialer(stateDir.path, hostname, remote, controlUrl, authKey, listener, &err) {
+      activeDialer = dialer
+      result(true)
+    } else {
+      result(FlutterError(code: "TSNET_FAILED", message: err?.localizedDescription ?? "Failed to start embedded tailnet", details: nil))
+    }
+    #else
+    result(FlutterError(code: "UNAVAILABLE", message: "Embedded RpTsnet.xcframework is not linked in this build", details: nil))
+    #endif
+  }
+
+  private func stopActive() {
+    #if canImport(RpTsnet)
+    if let d = activeDialer {
+      activeDialer = nil
+      try? d.stop()
+    }
+    #endif
+  }
+}
+
+#if canImport(RpTsnet)
+private final class TailnetEventBridge: NSObject, RptsnetEventListenerProtocol {
+  private weak var channel: TailnetChannel?
+  init(channel: TailnetChannel) { self.channel = channel }
+
+  func onAuthURL(_ url: String?) {
+    guard let url = url, !url.isEmpty else { return }
+    channel?.emit(["type": "auth-url", "url": url])
+  }
+
+  func onReady(_ localAddr: String?, dnsName: String?, ipsCsv: String?) {
+    let ips = (ipsCsv ?? "").isEmpty ? [String]() : (ipsCsv ?? "").split(separator: ",").map(String.init)
+    channel?.emit([
+      "type": "ready",
+      "localAddr": localAddr ?? "",
+      "dnsName": dnsName ?? "",
+      "ips": ips,
+    ])
+  }
+
+  func onError(_ message: String?) {
+    channel?.emit(["type": "error", "message": message ?? "tailnet error"])
+  }
+}
+#endif

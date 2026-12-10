@@ -1131,7 +1131,7 @@ export class CompanionGateway {
       const taken = this.registry.get(hello.deviceId);
       const id = taken && taken.publicKey !== conn.remoteKey ? randomUUID() : hello.deviceId;
       const nowIso = new Date(this.now()).toISOString();
-      const device: PairedDevice = { id, name: hello.name, platform: hello.platform, publicKey: conn.remoteKey, abilities: [...hello.abilities], appVersion: hello.appVersion, pairedAt: nowIso, lastSeen: nowIso, ...(hello.push ? { push: { ...hello.push } } : {}), ...(hello.signingKey ? { signingKey: hello.signingKey } : {}) };
+      const device: PairedDevice = { id, name: hello.name, platform: hello.platform === 'ios' ? 'ios' : 'android', publicKey: conn.remoteKey, abilities: [...hello.abilities], appVersion: hello.appVersion, pairedAt: nowIso, lastSeen: nowIso, ...(hello.push ? { push: { ...hello.push } } : {}), ...(hello.signingKey ? { signingKey: hello.signingKey } : {}) };
       this.registry.add(device);
       // A fresh pairing starts the seq over on both sides.
       this.states.remove(id);
@@ -1158,7 +1158,7 @@ export class CompanionGateway {
     if (hello.signingKey && device.signingKey && hello.signingKey !== device.signingKey) this.deps.logger.warn(`[companion] ${hello.name} sent another capture signing key; keeping the first (pair it again to change it)`);
     conn.device = this.registry.update(device.id, {
       name: hello.name,
-      platform: hello.platform,
+      platform: hello.platform === 'ios' ? 'ios' : 'android',
       abilities: [...hello.abilities],
       appVersion: hello.appVersion,
       lastSeen: new Date(this.now()).toISOString(),

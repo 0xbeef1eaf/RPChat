@@ -345,7 +345,7 @@ describe('KeepaliveLink', () => {
     await daemon.close();
     await until(() => !link.registered);
     expect(daemon.crashed).toHaveLength(1);
-    await new Promise((r) => setTimeout(r, 150));
+    await until(() => link.attempts >= 2 && link.state === 'waiting');
     expect(link.state).toBe('waiting');
     expect(link.attempts).toBeGreaterThanOrEqual(2);
     const again = fakeDaemon(sock);

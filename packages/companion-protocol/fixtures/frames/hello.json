@@ -85,6 +85,23 @@
         "metered": false
       },
       "signingKey": "GDFqrP3q0VyN2-mj4JX2y2Q0bVd9pXaJwz8rU2nP1kE"
+    },
+    {
+      "t": "hello",
+      "seq": 1,
+      "deviceId": "desk-01",
+      "name": "Workstation",
+      "platform": "linux",
+      "clientKind": "desktop",
+      "appVersion": "0.1.0",
+      "protocol": 1,
+      "abilities": [
+        "media",
+        "ui",
+        "display",
+        "wallpaper",
+        "browser"
+      ]
     }
   ],
   "invalid": [
@@ -95,7 +112,7 @@
         "seq": 1,
         "deviceId": "d",
         "name": "P",
-        "platform": "windows",
+        "platform": "solaris",
         "appVersion": "1",
         "protocol": 1,
         "abilities": []

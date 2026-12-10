@@ -27,3 +27,6 @@ export * from './ipc.js';
 export * from './browser.js';
 export * from './secrets.js';
 export * from './web-callbacks.js';
+export * from './restrictions.js';
+export * from './policy.js';
+export * from './server.js';

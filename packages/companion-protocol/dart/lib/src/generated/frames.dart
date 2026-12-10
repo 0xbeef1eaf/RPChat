@@ -43,6 +43,11 @@ const Map<String, FrameInfo> frameInfo = <String, FrameInfo>{
   'upload.ack': FrameInfo(FrameDirection.desktopToPhone, false),
   'upload.error': FrameInfo(FrameDirection.desktopToPhone, false),
   'send.media': FrameInfo(FrameDirection.phoneToDesktop, true),
+  'config.sync': FrameInfo(FrameDirection.desktopToPhone, false),
+  'rpc.request': FrameInfo(FrameDirection.phoneToDesktop, false),
+  'rpc.response': FrameInfo(FrameDirection.desktopToPhone, false),
+  'server.event': FrameInfo(FrameDirection.desktopToPhone, false),
+  'chunk': FrameInfo(FrameDirection.both, false),
 };
 
 /// Any frame. Switch on the subtype, or on [t].
@@ -121,6 +126,16 @@ sealed class Frame {
         return UploadErrorFrame.fromJson(json, path);
       case 'send.media':
         return SendMediaFrame.fromJson(json, path);
+      case 'config.sync':
+        return ConfigSyncFrame.fromJson(json, path);
+      case 'rpc.request':
+        return RpcRequestFrame.fromJson(json, path);
+      case 'rpc.response':
+        return RpcResponseFrame.fromJson(json, path);
+      case 'server.event':
+        return ServerEventFrame.fromJson(json, path);
+      case 'chunk':
+        return ChunkFrame.fromJson(json, path);
       default:
         fail('$path.t', 'unknown frame type');
     }
@@ -153,12 +168,17 @@ sealed class EventData {
         EventName.lockProposal => LockProposalEventData.fromJson(json, path),
         EventName.phoneNotification => PhoneNotificationEventData.fromJson(json, path),
         EventName.phoneNotificationRemoved => PhoneNotificationRemovedEventData.fromJson(json, path),
+        EventName.hostEvent => HostEventEventData.fromJson(json, path),
       };
 }
 
 enum Platform {
   android('android'),
-  ios('ios');
+  ios('ios'),
+  linux('linux'),
+  macos('macos'),
+  windows('windows'),
+  web('web');
 
   const Platform(this.wire);
 
@@ -170,7 +190,27 @@ enum Platform {
     for (final v in values) {
       if (v.wire == s) return v;
     }
-    fail(path, 'must be one of android, ios');
+    fail(path, 'must be one of android, ios, linux, macos, windows, web');
+  }
+}
+
+/// What kind of client connected to the server.
+enum ClientKind {
+  phone('phone'),
+  desktop('desktop'),
+  web('web');
+
+  const ClientKind(this.wire);
+
+  /// The value on the wire.
+  final String wire;
+
+  static ClientKind fromJson(Object? json, [String path = r'$']) {
+    final s = checkString(json, path);
+    for (final v in values) {
+      if (v.wire == s) return v;
+    }
+    fail(path, 'must be one of phone, desktop, web');
   }
 }
 
@@ -289,7 +329,8 @@ enum EventName {
   lockRequest('lock-request'),
   lockProposal('lock-proposal'),
   phoneNotification('phone-notification'),
-  phoneNotificationRemoved('phone-notification-removed');
+  phoneNotificationRemoved('phone-notification-removed'),
+  hostEvent('host-event');
 
   const EventName(this.wire);
 
@@ -301,7 +342,7 @@ enum EventName {
     for (final v in values) {
       if (v.wire == s) return v;
     }
-    fail(path, 'must be one of button, notify-action, safe-stop, presence, todo-action, geofence, calendar-edit, calendar-answer, audio-track, audio-ended, toy-connected, toy-disconnected, lock-changed, lock-request, lock-proposal, phone-notification, phone-notification-removed');
+    fail(path, 'must be one of button, notify-action, safe-stop, presence, todo-action, geofence, calendar-edit, calendar-answer, audio-track, audio-ended, toy-connected, toy-disconnected, lock-changed, lock-request, lock-proposal, phone-notification, phone-notification-removed, host-event');
   }
 }
 
@@ -1121,7 +1162,9 @@ final class ErrorInfo {
 enum UploadPurpose {
   capture('capture'),
   photo('photo'),
-  voice('voice');
+  voice('voice'),
+  pack('pack'),
+  file('file');
 
   const UploadPurpose(this.wire);
 
@@ -1133,7 +1176,7 @@ enum UploadPurpose {
     for (final v in values) {
       if (v.wire == s) return v;
     }
-    fail(path, 'must be one of capture, photo, voice');
+    fail(path, 'must be one of capture, photo, voice, pack, file');
   }
 }
 
@@ -1884,6 +1927,35 @@ final class PhoneNotificationRemovedEventData extends EventData {
       };
 }
 
+/// A generic host event reported by a desktop client (senses, browser, window, tray, vt, etc.).
+final class HostEventEventData extends EventData {
+  const HostEventEventData({required this.eventName, this.data});
+
+  final String eventName;
+
+  final Map<String, Object?>? data;
+
+  @override
+  EventName get name => EventName.hostEvent;
+
+  static const _keys = <String>{'eventName', 'data'};
+  static const _required = <String>{'eventName'};
+
+  factory HostEventEventData.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return HostEventEventData(
+      eventName: checkString(m['eventName'], '$path.eventName', minLength: 1, maxLength: 128),
+      data: m.containsKey('data') ? checkMap(m['data'], '$path.data') : null,
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        'eventName': eventName,
+        if (data != null) 'data': data!,
+      };
+}
+
 /// The JSON inside the pairing QR code.
 final class QrPayload {
   const QrPayload({required this.endpoints, required this.code, required this.desktop, required this.name});
@@ -1950,7 +2022,7 @@ final class PairingProof {
 
 /// The phone's first frame on every connection.
 final class HelloFrame extends Frame {
-  const HelloFrame({required this.seq, this.ack, required this.deviceId, required this.name, required this.platform, required this.appVersion, required this.protocol, required this.abilities, this.battery, this.network, this.push, this.signingKey});
+  const HelloFrame({required this.seq, this.ack, required this.deviceId, required this.name, required this.platform, this.clientKind, required this.appVersion, required this.protocol, required this.abilities, this.battery, this.network, this.push, this.signingKey});
 
   static const type = 'hello';
 
@@ -1969,6 +2041,9 @@ final class HelloFrame extends Frame {
   final String name;
 
   final Platform platform;
+
+  /// Whether this client is a phone, desktop, or web client. Inferred from platform when omitted.
+  final ClientKind? clientKind;
 
   final String appVersion;
 
@@ -1990,9 +2065,9 @@ final class HelloFrame extends Frame {
 
   @override
   HelloFrame withHeader({required int seq, int? ack}) =>
-      HelloFrame(seq: seq, ack: ack, deviceId: deviceId, name: name, platform: platform, appVersion: appVersion, protocol: protocol, abilities: abilities, battery: battery, network: network, push: push, signingKey: signingKey);
+      HelloFrame(seq: seq, ack: ack, deviceId: deviceId, name: name, platform: platform, clientKind: clientKind, appVersion: appVersion, protocol: protocol, abilities: abilities, battery: battery, network: network, push: push, signingKey: signingKey);
 
-  static const _keys = <String>{'t', 'seq', 'ack', 'deviceId', 'name', 'platform', 'appVersion', 'protocol', 'abilities', 'battery', 'network', 'push', 'signingKey'};
+  static const _keys = <String>{'t', 'seq', 'ack', 'deviceId', 'name', 'platform', 'clientKind', 'appVersion', 'protocol', 'abilities', 'battery', 'network', 'push', 'signingKey'};
   static const _required = <String>{'t', 'seq', 'deviceId', 'name', 'platform', 'appVersion', 'protocol', 'abilities'};
 
   factory HelloFrame.fromJson(Object? json, [String path = r'$']) {
@@ -2004,6 +2079,7 @@ final class HelloFrame extends Frame {
       deviceId: checkString(m['deviceId'], '$path.deviceId', minLength: 1, maxLength: 128),
       name: checkString(m['name'], '$path.name', minLength: 1, maxLength: 100),
       platform: Platform.fromJson(m['platform'], '$path.platform'),
+      clientKind: m.containsKey('clientKind') ? ClientKind.fromJson(m['clientKind'], '$path.clientKind') : null,
       appVersion: checkString(m['appVersion'], '$path.appVersion', minLength: 1, maxLength: 64),
       protocol: checkInt(m['protocol'], '$path.protocol', minimum: 1, maximum: 1000),
       abilities: checkList(m['abilities'], '$path.abilities', (e, ep) => checkString(e, ep, pattern: r'^[a-z][a-zA-Z0-9.-]{0,63}$'), maxItems: 64),
@@ -2022,6 +2098,7 @@ final class HelloFrame extends Frame {
         'deviceId': deviceId,
         'name': name,
         'platform': platform.wire,
+        if (clientKind != null) 'clientKind': clientKind!.wire,
         'appVersion': appVersion,
         'protocol': protocol,
         'abilities': abilities,
@@ -3228,5 +3305,296 @@ final class SendMediaFrame extends Frame {
         if (durationMs != null) 'durationMs': durationMs!,
         if (caption != null) 'caption': caption!,
         if (capture != null) 'capture': capture!.toJson(),
+      };
+}
+
+/// Authoritative settings and policy pushed from the server to connected clients on connect and on change.
+final class ConfigSyncFrame extends Frame {
+  const ConfigSyncFrame({required this.seq, this.ack, required this.revision, this.settings, this.policy, this.restrictions, this.app, this.managed, this.managedBy, this.companionPolicy});
+
+  static const type = 'config.sync';
+
+  @override
+  String get t => type;
+
+  @override
+  final int seq;
+
+  @override
+  final int? ack;
+
+  /// Monotonic server config revision number.
+  final int revision;
+
+  /// Effective server AppSettings after policy application.
+  final Map<String, Object?>? settings;
+
+  /// Effective server PolicyFile, omitted when no policy is active.
+  final Map<String, Object?>? policy;
+
+  /// Effective AppRestrictions derived from the server policy.
+  final Map<String, Object?>? restrictions;
+
+  /// Effective AppPolicy (allowQuit, users) derived from the server policy.
+  final Map<String, Object?>? app;
+
+  /// Dotted settings paths pinned by the server policy.
+  final List<String>? managed;
+
+  /// Administrator label from policy.managedBy.
+  final String? managedBy;
+
+  /// Phone-specific companion policy block, omitted when none is active.
+  final Map<String, Object?>? companionPolicy;
+
+  @override
+  ConfigSyncFrame withHeader({required int seq, int? ack}) =>
+      ConfigSyncFrame(seq: seq, ack: ack, revision: revision, settings: settings, policy: policy, restrictions: restrictions, app: app, managed: managed, managedBy: managedBy, companionPolicy: companionPolicy);
+
+  static const _keys = <String>{'t', 'seq', 'ack', 'revision', 'settings', 'policy', 'restrictions', 'app', 'managed', 'managedBy', 'companionPolicy'};
+  static const _required = <String>{'t', 'seq', 'revision'};
+
+  factory ConfigSyncFrame.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    checkConst(m['t'], '$path.t', 'config.sync');
+    return ConfigSyncFrame(
+      seq: checkInt(m['seq'], '$path.seq', minimum: 1, maximum: 9007199254740991),
+      ack: m.containsKey('ack') ? checkInt(m['ack'], '$path.ack', minimum: 0, maximum: 9007199254740991) : null,
+      revision: checkInt(m['revision'], '$path.revision', minimum: 0, maximum: 9007199254740991),
+      settings: m.containsKey('settings') ? checkMap(m['settings'], '$path.settings') : null,
+      policy: m.containsKey('policy') ? checkMap(m['policy'], '$path.policy') : null,
+      restrictions: m.containsKey('restrictions') ? checkMap(m['restrictions'], '$path.restrictions') : null,
+      app: m.containsKey('app') ? checkMap(m['app'], '$path.app') : null,
+      managed: m.containsKey('managed') ? checkList(m['managed'], '$path.managed', (e, ep) => checkString(e, ep, minLength: 1, maxLength: 200), maxItems: 512) : null,
+      managedBy: m.containsKey('managedBy') ? checkString(m['managedBy'], '$path.managedBy', maxLength: 200) : null,
+      companionPolicy: m.containsKey('companionPolicy') ? checkMap(m['companionPolicy'], '$path.companionPolicy') : null,
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        't': t,
+        'seq': seq,
+        if (ack != null) 'ack': ack!,
+        'revision': revision,
+        if (settings != null) 'settings': settings!,
+        if (policy != null) 'policy': policy!,
+        if (restrictions != null) 'restrictions': restrictions!,
+        if (app != null) 'app': app!,
+        if (managed != null) 'managed': managed!,
+        if (managedBy != null) 'managedBy': managedBy!,
+        if (companionPolicy != null) 'companionPolicy': companionPolicy!,
+      };
+}
+
+/// A client-to-server RPC request (e.g. sessions:list, chat:send, settings:update).
+final class RpcRequestFrame extends Frame {
+  const RpcRequestFrame({required this.seq, this.ack, required this.id, required this.method, required this.args});
+
+  static const type = 'rpc.request';
+
+  @override
+  String get t => type;
+
+  @override
+  final int seq;
+
+  @override
+  final int? ack;
+
+  final String id;
+
+  final String method;
+
+  /// Positional JSON arguments for the RPC method.
+  final List<Object?> args;
+
+  @override
+  RpcRequestFrame withHeader({required int seq, int? ack}) =>
+      RpcRequestFrame(seq: seq, ack: ack, id: id, method: method, args: args);
+
+  static const _keys = <String>{'t', 'seq', 'ack', 'id', 'method', 'args'};
+  static const _required = <String>{'t', 'seq', 'id', 'method', 'args'};
+
+  factory RpcRequestFrame.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    checkConst(m['t'], '$path.t', 'rpc.request');
+    return RpcRequestFrame(
+      seq: checkInt(m['seq'], '$path.seq', minimum: 1, maximum: 9007199254740991),
+      ack: m.containsKey('ack') ? checkInt(m['ack'], '$path.ack', minimum: 0, maximum: 9007199254740991) : null,
+      id: checkString(m['id'], '$path.id', minLength: 1, maxLength: 128),
+      method: checkString(m['method'], '$path.method', pattern: r'^[a-z][a-zA-Z0-9_-]{0,47}:[a-zA-Z][a-zA-Z0-9_-]{0,63}$'),
+      args: checkList(m['args'], '$path.args', (e, ep) => checkJson(e, ep), maxItems: 32),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        't': t,
+        'seq': seq,
+        if (ack != null) 'ack': ack!,
+        'id': id,
+        'method': method,
+        'args': args,
+      };
+}
+
+/// The server's response to an rpc.request.
+final class RpcResponseFrame extends Frame {
+  const RpcResponseFrame({required this.seq, this.ack, required this.id, required this.ok, this.value, this.error});
+
+  static const type = 'rpc.response';
+
+  @override
+  String get t => type;
+
+  @override
+  final int seq;
+
+  @override
+  final int? ack;
+
+  final String id;
+
+  final bool ok;
+
+  /// Any JSON return value when ok is true.
+  final Object? value;
+
+  final ErrorInfo? error;
+
+  @override
+  RpcResponseFrame withHeader({required int seq, int? ack}) =>
+      RpcResponseFrame(seq: seq, ack: ack, id: id, ok: ok, value: value, error: error);
+
+  static const _keys = <String>{'t', 'seq', 'ack', 'id', 'ok', 'value', 'error'};
+  static const _required = <String>{'t', 'seq', 'id', 'ok'};
+
+  factory RpcResponseFrame.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    checkConst(m['t'], '$path.t', 'rpc.response');
+    return RpcResponseFrame(
+      seq: checkInt(m['seq'], '$path.seq', minimum: 1, maximum: 9007199254740991),
+      ack: m.containsKey('ack') ? checkInt(m['ack'], '$path.ack', minimum: 0, maximum: 9007199254740991) : null,
+      id: checkString(m['id'], '$path.id', minLength: 1, maxLength: 128),
+      ok: checkBool(m['ok'], '$path.ok'),
+      value: m.containsKey('value') ? checkJson(m['value'], '$path.value') : null,
+      error: m.containsKey('error') ? ErrorInfo.fromJson(m['error'], '$path.error') : null,
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        't': t,
+        'seq': seq,
+        if (ack != null) 'ack': ack!,
+        'id': id,
+        'ok': ok,
+        if (value != null) 'value': value!,
+        if (error != null) 'error': error!.toJson(),
+      };
+}
+
+/// A real-time server push event for connected UI clients (chat, packs, policy, todo, calendar, prompts).
+final class ServerEventFrame extends Frame {
+  const ServerEventFrame({required this.seq, this.ack, required this.channel, this.payload});
+
+  static const type = 'server.event';
+
+  @override
+  String get t => type;
+
+  @override
+  final int seq;
+
+  @override
+  final int? ack;
+
+  final String channel;
+
+  /// Any JSON event payload.
+  final Object? payload;
+
+  @override
+  ServerEventFrame withHeader({required int seq, int? ack}) =>
+      ServerEventFrame(seq: seq, ack: ack, channel: channel, payload: payload);
+
+  static const _keys = <String>{'t', 'seq', 'ack', 'channel', 'payload'};
+  static const _required = <String>{'t', 'seq', 'channel'};
+
+  factory ServerEventFrame.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    checkConst(m['t'], '$path.t', 'server.event');
+    return ServerEventFrame(
+      seq: checkInt(m['seq'], '$path.seq', minimum: 1, maximum: 9007199254740991),
+      ack: m.containsKey('ack') ? checkInt(m['ack'], '$path.ack', minimum: 0, maximum: 9007199254740991) : null,
+      channel: checkString(m['channel'], '$path.channel', minLength: 1, maxLength: 128),
+      payload: m.containsKey('payload') ? checkJson(m['payload'], '$path.payload') : null,
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        't': t,
+        'seq': seq,
+        if (ack != null) 'ack': ack!,
+        'channel': channel,
+        if (payload != null) 'payload': payload!,
+      };
+}
+
+/// Fragments any JSON frame that exceeds the Noise single-message size limit; reassembles to a full Frame.
+final class ChunkFrame extends Frame {
+  const ChunkFrame({required this.seq, this.ack, required this.id, required this.index, required this.total, required this.data});
+
+  static const type = 'chunk';
+
+  @override
+  String get t => type;
+
+  @override
+  final int seq;
+
+  @override
+  final int? ack;
+
+  final String id;
+
+  final int index;
+
+  final int total;
+
+  /// Standard base64 slice of the inner UTF-8 JSON frame.
+  final String data;
+
+  @override
+  ChunkFrame withHeader({required int seq, int? ack}) =>
+      ChunkFrame(seq: seq, ack: ack, id: id, index: index, total: total, data: data);
+
+  static const _keys = <String>{'t', 'seq', 'ack', 'id', 'index', 'total', 'data'};
+  static const _required = <String>{'t', 'seq', 'id', 'index', 'total', 'data'};
+
+  factory ChunkFrame.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    checkConst(m['t'], '$path.t', 'chunk');
+    return ChunkFrame(
+      seq: checkInt(m['seq'], '$path.seq', minimum: 1, maximum: 9007199254740991),
+      ack: m.containsKey('ack') ? checkInt(m['ack'], '$path.ack', minimum: 0, maximum: 9007199254740991) : null,
+      id: checkString(m['id'], '$path.id', minLength: 1, maxLength: 128),
+      index: checkInt(m['index'], '$path.index', minimum: 0, maximum: 4095),
+      total: checkInt(m['total'], '$path.total', minimum: 1, maximum: 4096),
+      data: checkString(m['data'], '$path.data', minLength: 1, maxLength: 43692, pattern: r'^[A-Za-z0-9+/]*={0,2}$'),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        't': t,
+        'seq': seq,
+        if (ack != null) 'ack': ack!,
+        'id': id,
+        'index': index,
+        'total': total,
+        'data': data,
       };
 }

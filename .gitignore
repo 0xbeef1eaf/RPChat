@@ -15,6 +15,10 @@ coverage/
 !examples/**/*.rppack
 native/*/target/
 apps/desktop/resources/bin/
+apps/server/bin/
+native/rp-tsnet/rp-tsnet
+apps/companion/android/app/libs/*.aar
+apps/companion/ios/Frameworks/RpTsnet.xcframework/
 !native/rpchatd/dist/
 apps/desktop/resources/system/
 apps/desktop/resources/extension/

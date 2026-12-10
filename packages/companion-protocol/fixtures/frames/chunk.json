@@ -1,0 +1,37 @@
+{
+  "type": "chunk",
+  "valid": [
+    {
+      "t": "chunk",
+      "seq": 10,
+      "id": "ch-1",
+      "index": 0,
+      "total": 2,
+      "data": "eyJ0IjoicGluZyJ9"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "total is zero",
+      "frame": {
+        "t": "chunk",
+        "seq": 10,
+        "id": "ch-1",
+        "index": 0,
+        "total": 0,
+        "data": "AA=="
+      }
+    },
+    {
+      "why": "empty data",
+      "frame": {
+        "t": "chunk",
+        "seq": 10,
+        "id": "ch-1",
+        "index": 0,
+        "total": 1,
+        "data": ""
+      }
+    }
+  ]
+}
