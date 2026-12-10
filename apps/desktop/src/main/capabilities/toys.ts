@@ -201,7 +201,7 @@ export class ToysHandler implements CapabilityHandler {
   private async fanOut<T>(scope: Scope, phonePart: (device: string) => Promise<T>): Promise<{ parts: T[]; skipped: Array<Record<string, Json>> }> {
     const jobs = scope.phones.map((d) => ({ where: { transport: 'phone', device: this.phoneName(d) } as Record<string, Json>, run: () => phonePart(d) }));
     if (jobs.length === 0) {
-      throw failed('No toys are available. Pair a toy in the phone companion (Toys) and turn on "Let the desktop use these toys".', { reason: 'disabled' });
+      throw failed('No toys are available. Pair a toy in the phone companion (Toys) and turn on "Let characters use these toys".', { reason: 'disabled' });
     }
     const settled = await Promise.allSettled(jobs.map((j) => j.run()));
     const parts: T[] = [];

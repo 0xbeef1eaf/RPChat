@@ -52,7 +52,7 @@ class StopButton extends StatelessWidget {
                 final messenger = ScaffoldMessenger.of(context);
                 await core.safeStop(SafeStopSource.app);
                 messenger.showSnackBar(SnackBar(
-                  content: Text(core.online ? 'Stop sent.' : 'Stop queued. It is delivered as soon as the desktop is reachable.'),
+                  content: Text(core.online ? 'Stop sent.' : 'Stop queued. It is delivered as soon as the server is reachable.'),
                 ));
               }
             : null,
@@ -179,7 +179,7 @@ class ReconnectBanner extends StatelessWidget {
               key: const Key('reconnect-banner'),
               leading: Icon(connecting ? Icons.sync : Icons.cloud_off_outlined),
               content: Text([
-                connecting ? 'Connecting to the desktop…' : 'Not connected to the desktop.',
+                connecting ? 'Connecting to the server…' : 'Not connected to the server.',
                 ?core.notice,
               ].join('\n')),
               actions: [

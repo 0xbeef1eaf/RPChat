@@ -45,7 +45,7 @@ class HomeScreen extends StatelessWidget {
                       child: Padding(
                         padding: const EdgeInsets.all(24),
                         child: Text(
-                          core.online ? 'No characters on the desktop yet.' : 'Chats appear here once the desktop is reachable.',
+                          core.online ? 'No characters on the server yet.' : 'Chats appear here once the server is reachable.',
                           textAlign: TextAlign.center,
                         ),
                       ),

@@ -106,7 +106,7 @@ class VibrateAbility with AbilityHooks implements Ability {
   }
 
   Future<Object?> _play(Map<String, Object?> args) async {
-    if (!on()) switchedOff('Vibration from the desktop');
+    if (!on()) switchedOff('Vibration from the server');
     if (!caps().hasVibrator) throw const AbilityError(ErrorCodes.capabilityFailed, 'this phone has no vibrator', details: {'reason': 'no-vibrator'});
     drivingGuard.check(name);
     final steps = _steps(args['steps']);

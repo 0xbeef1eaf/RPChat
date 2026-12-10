@@ -22,7 +22,7 @@
 export const COMPANION_POLICY_SETTINGS = [
   { key: 'serviceEnabled', kind: 'boolean', label: 'Stay connected in the background', fallback: true },
   { key: 'privateKeyboard', kind: 'boolean', label: 'Private keyboard', fallback: true },
-  { key: 'desktopNotifications', kind: 'boolean', label: 'Notifications from the desktop', fallback: true },
+  { key: 'desktopNotifications', kind: 'boolean', label: 'Notifications from the server', fallback: true },
   { key: 'todoReminders', kind: 'boolean', label: 'To-do reminders', fallback: true },
   { key: 'calendar', kind: 'boolean', label: 'Calendar', fallback: true },
   { key: 'location', kind: 'boolean', label: 'Location and geofences', fallback: false },

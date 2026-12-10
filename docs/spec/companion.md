@@ -900,7 +900,7 @@ desktop Bluetooth toy connection runs on the desktop or phone.
   tells it.
 - **Phone** (`apps/companion/lib/src/toys/`, `abilities/toys.dart`, `ui/toys_screen.dart`):
   - The Toys screen scans, pairs, remembers (encrypted documents), tries and forgets toys, and holds
-    the switch **Let the desktop use these toys** (off by default; `hello` offers `toys` only while it
+    the switch **Let characters use these toys** (off by default; `hello` offers `toys` only while it
     is on, and only then does the phone keep the toys connected) and the phone's caps (strength
     5–100 %, longest run 30 s – 60 min, default 100 % and 10 min). Each remembered toy has
     **Caps for this toy** (its menu): a strength (10–100 %) and a longest run (5 s – 60 min), each

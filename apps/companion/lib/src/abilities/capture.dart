@@ -50,7 +50,7 @@ class CaptureAbility with AbilityHooks implements Ability {
     } on CaptureCancelled {
       throw const AbilityError(ErrorCodes.capabilityFailed, 'the user cancelled', details: {'reason': 'cancelled'});
     } on UploadRefused catch (e) {
-      throw AbilityError(ErrorCodes.capabilityFailed, 'the desktop refused the upload: ${e.message}', details: {'reason': 'upload-refused'});
+      throw AbilityError(ErrorCodes.capabilityFailed, 'the server refused the upload: ${e.message}', details: {'reason': 'upload-refused'});
     } on TimeoutException {
       throw const AbilityError(ErrorCodes.capabilityFailed, 'the upload stalled', details: {'reason': 'upload-failed'});
     } on AbilityError {
