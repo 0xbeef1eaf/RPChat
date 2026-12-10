@@ -190,6 +190,20 @@ describe('BrowserBridge', () => {
     await expect(bridge.trust('nope')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
 
+  it('with the list pinned by policy, turns an unlisted id away without asking and refuses trust', async () => {
+    const { bridge, asked, trusted, connect } = setup({ pinned: async () => true });
+    trusted.push(ID_A);
+    const listed = await connect(ID_A);
+    expect(listed.closed).toBeUndefined();
+    const unlisted = await connect(ID_B);
+    expect(unlisted.closed?.code).toBe(CLOSE_CODES.refused);
+    expect(asked).toEqual([]);
+    // Not a refusal by the user, so Settings does not offer to allow it.
+    expect((await bridge.status()).denied).toEqual([]);
+    await expect(bridge.trust(ID_B)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(trusted).toEqual([ID_A]);
+  });
+
   it('auto-trusts in smoke mode without asking', async () => {
     const { bridge, asked, trusted, connect } = setup({ autoTrust: true });
     await connect();

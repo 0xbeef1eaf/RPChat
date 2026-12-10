@@ -135,6 +135,11 @@ export interface ServerConnectionStatus {
   tlsFingerprint?: string;
   /** Whether this client currently has server admin permissions. */
   isAdmin?: boolean;
+  /**
+   * The server revoked this desktop's token. It stays paired on paper, but only pairing again gets
+   * it back — which is why `allowServerUnpair: false` does not refuse pairing a revoked desktop.
+   */
+  revoked?: boolean;
 }
 
 /** Parse and validate a JSON pairing invite payload produced by `rpchat-server --pair`. */

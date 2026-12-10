@@ -2,6 +2,7 @@
  * Pure policy parser and application helpers shared by the server (authoritative policy holder)
  * and clients (applying pushed policy & restrictions locally).
  */
+import { ANY_PACK, EXTENSION_ID_RE, normaliseFetchPattern } from './browser.js';
 import { COMPANION_DEVICE_OWNER_KEYS, COMPANION_POLICY_SETTINGS, type CompanionPolicy } from './companion-policy.js';
 import { RpError } from './errors.js';
 import { parseFunctionKey } from './permissions.js';
@@ -22,6 +23,7 @@ import {
   type ManagedSettingsPaths,
   type PackSource,
   type PacksPolicy,
+  type PolicyFetchOrigin,
   type PolicyFile,
   type PolicyLock,
   type RemotePolicy,
@@ -51,6 +53,8 @@ const RUN_LIMIT_KEYS = Object.keys(RUN_LIMITS) as Array<keyof typeof RUN_LIMITS>
 const DEBUG_KEYS = ['showModelTraffic'] as const;
 const WINDOW_KEYS = ['closeToTray', 'mediaAlwaysOnTop'] as const;
 const BROWSER_KEYS = ['allowBlocking', 'allowEval', 'allowHistory', 'autoLaunch'] as const;
+/** A pack id as `settings.browser.fetchOrigins` names it: `*` (every pack) or a pack id. */
+const FETCH_PACK_RE = /^[a-z0-9._-]{1,64}$/;
 const MEDIA_SIDES = ['maxConcurrent', 'maxQueued'] as const;
 const MEDIA_KINDS = ['image', 'video', 'audio'] as const;
 const BACKENDS = new Set(['auto', 'electron', 'hyprland']);
@@ -71,6 +75,39 @@ function stringList(v: unknown, what: string, problems: string[]): string[] | un
     return undefined;
   }
   return v as string[];
+}
+
+/**
+ * `settings.browser.fetchOrigins`: `{ packId, origin }` entries, `packId` a pack id or `*`, `origin`
+ * a site or pattern as Settings → Browser takes it (normalised, so `example.com` is stored as
+ * `https://example.com`). Undefined after reporting a problem.
+ */
+function parsePolicyFetchOrigins(v: unknown, problems: string[]): PolicyFetchOrigin[] | undefined {
+  const what = 'settings.browser.fetchOrigins';
+  if (!Array.isArray(v)) {
+    problems.push(`${what} must be an array of { packId, origin }`);
+    return undefined;
+  }
+  const out: PolicyFetchOrigin[] = [];
+  let ok = true;
+  v.forEach((e, i) => {
+    const r = e && typeof e === 'object' && !Array.isArray(e) ? (e as Record<string, unknown>) : undefined;
+    const packId = r?.['packId'];
+    const origin = typeof r?.['origin'] === 'string' ? normaliseFetchPattern(r['origin']) : undefined;
+    if (typeof packId !== 'string' || (packId !== ANY_PACK && !FETCH_PACK_RE.test(packId))) {
+      problems.push(`${what}[${i}].packId must be a pack id or "*" for every pack`);
+      ok = false;
+    } else if (!origin) {
+      problems.push(`${what}[${i}].origin must be a site such as "example.com", a pattern such as "*.example.com", or "*" for every website`);
+      ok = false;
+    } else if (r?.['approvedAt'] !== undefined && typeof r['approvedAt'] !== 'string') {
+      problems.push(`${what}[${i}].approvedAt must be a string`);
+      ok = false;
+    } else if (!out.some((o) => o.packId === packId && o.origin === origin)) {
+      out.push({ packId, origin, ...(typeof r?.['approvedAt'] === 'string' ? { approvedAt: r['approvedAt'] } : {}) });
+    }
+  });
+  return ok ? out : undefined;
 }
 
 /** Validate the shape of a policy JSON document; unknown keys are ignored, wrong types rejected. */
@@ -195,6 +232,16 @@ export function parsePolicy(json: unknown): PolicyFile {
         if (v === undefined) continue;
         if (typeof v === 'boolean') b[k] = v;
         else problems.push(`settings.browser.${k} must be a boolean`);
+      }
+      const ids = stringList(raw3['trustedExtensionIds'], 'settings.browser.trustedExtensionIds', problems);
+      if (ids) {
+        const bad = ids.filter((id) => !EXTENSION_ID_RE.test(id));
+        if (bad.length > 0) problems.push(`settings.browser.trustedExtensionIds: ${bad.map((id) => JSON.stringify(id)).join(', ')} is not an extension id (32 letters a–p)`);
+        else b.trustedExtensionIds = [...new Set(ids)];
+      }
+      if (raw3['fetchOrigins'] !== undefined) {
+        const origins = parsePolicyFetchOrigins(raw3['fetchOrigins'], problems);
+        if (origins) b.fetchOrigins = origins;
       }
       settings.browser = b;
     }
@@ -613,6 +660,8 @@ export function managedPaths(policy: PolicyFile | null | undefined): ManagedSett
   if (s.displayBackend !== undefined) out.add('displayBackend');
   for (const k of UPDATES_MANAGED_KEYS) if (s.updates?.[k] !== undefined) out.add(`updates.${k}`);
   for (const k of BROWSER_KEYS) if (s.browser?.[k] !== undefined) out.add(`browser.${k}`);
+  if (s.browser?.trustedExtensionIds !== undefined) out.add('browser.trustedExtensionIds');
+  if (s.browser?.fetchOrigins !== undefined) out.add('browser.fetchOrigins');
   for (const side of MEDIA_SIDES) for (const kind of MEDIA_KINDS) if (s.media?.[side]?.[kind] !== undefined) out.add(`media.${side}.${kind}`);
   for (const k of RUN_LIMIT_KEYS) if (s.runLimits?.[k] !== undefined) out.add(`runLimits.${k}`);
   for (const k of DEBUG_KEYS) if (s.debug?.[k] !== undefined) out.add(`debug.${k}`);
@@ -652,7 +701,12 @@ export function applyPolicy(settings: AppSettings, policy: PolicyFile | null | u
   if (s.updates?.updateServer !== undefined) next.updates = { ...next.updates, updateServer: s.updates.updateServer };
   if (s.updates?.updateClients !== undefined) next.updates = { ...next.updates, updateClients: s.updates.updateClients };
   if (s.updates?.enabled === false) next.updates = { ...next.updates, automatic: false };
-  if (s.browser) next.browser = { ...settings.browser, ...definedOnly(s.browser) };
+  if (s.browser) {
+    const { trustedExtensionIds, fetchOrigins, ...flags } = s.browser;
+    next.browser = { ...settings.browser, ...definedOnly(flags) };
+    if (trustedExtensionIds !== undefined) next.browser.trustedExtensionIds = [...trustedExtensionIds];
+    if (fetchOrigins !== undefined) next.browser.fetchOrigins = fetchOrigins.map((f) => ({ packId: f.packId, origin: f.origin, approvedAt: f.approvedAt ?? '' }));
+  }
   if (s.media) {
     next.media = {
       maxConcurrent: { ...settings.media.maxConcurrent, ...definedOnly(s.media.maxConcurrent ?? {}) },

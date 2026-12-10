@@ -52,6 +52,10 @@ export const RESTRICTED_CHANNELS: Readonly<Record<string, ChannelRule | readonly
   'sandbox:cancel': { key: 'allowSandbox', what: 'Running a sandbox script' },
   // 9. The action log, whole namespace.
   'audit:*': { key: 'allowActionLog', what: 'The action log' },
+  // 10. A thin-client desktop leaving its server. Pairing again while paired is checked by the
+  // handler (client-ipc.ts): a desktop the server revoked must still be able to pair.
+  'server:unpair': { key: 'allowServerUnpair', what: 'Unpairing this desktop from the server' },
+  'server:disconnect': { key: 'allowServerDisconnect', what: 'Disconnecting from the server' },
 } as const;
 
 /** Pure: every rule that applies to `channel` — its namespace wildcard first, then its own. */

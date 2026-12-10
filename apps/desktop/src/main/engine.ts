@@ -474,6 +474,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       const current = (await settingsOf()).browser;
       if (!current.trustedExtensionIds.includes(id)) await engine.settings.update({ browser: { ...current, trustedExtensionIds: [...current.trustedExtensionIds, id] } });
     },
+    pinned: async () => (await policy.current()).managed.includes('browser.trustedExtensionIds'),
     confirm: (id, browserName) => {
       const promptId = `browser-trust:${id}:${Date.now()}`;
       const request: UiPromptRequest = { promptId, sessionId: '', characterName: 'rpchat', kind: 'confirm', question: `Browser extension ${id} (${browserName}) wants to connect to rpchat — Allow?` };
@@ -876,6 +877,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
         emit,
         fetchOrigins: {
           approved: async (packId, origin) => isFetchOriginApproved(parseFetchOrigins((await settingsOf()).browser.fetchOrigins), packId, origin),
+          pinned: async () => (await policy.current()).managed.includes('browser.fetchOrigins'),
           approve: async (packId, origin) => {
             const current = (await settingsOf()).browser;
             await engine.settings.update({ browser: { ...current, fetchOrigins: withFetchOrigin(parseFetchOrigins(current.fetchOrigins), packId, origin, new Date()) } });

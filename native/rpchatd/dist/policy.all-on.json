@@ -34,6 +34,8 @@
     "allowCloseMedia": false,
     "allowSandbox": false,
     "allowActionLog": false,
+    "allowServerUnpair": false,
+    "allowServerDisconnect": false,
     "requireCharacterSession": true
   },
   "dev": {

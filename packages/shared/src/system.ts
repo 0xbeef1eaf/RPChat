@@ -1,12 +1,17 @@
 import type { RunLimits } from './action.js';
 import type { AppSettings } from './settings.js';
 import type { CompanionPolicy } from './companion-policy.js';
+import type { BrowserFetchOrigin } from './browser.js';
+
+/** A `settings.browser.fetchOrigins` entry in a policy file: the settings entry, the approval date optional. */
+export type PolicyFetchOrigin = Omit<BrowserFetchOrigin, 'approvedAt'> & { approvedAt?: string };
 
 /**
  * Root-owned policy file (`/etc/rpchat/policy.json` on Linux). Values here override the user's
  * settings and cannot be changed from the app; the UI shows the affected controls as managed.
  * The system daemon enforces the input-lock limits independently of the app.
  */
+
 export interface PolicyFile {
   version: 1;
   /** Settings paths that are forced. Only these keys are supported (dotted paths are documented in docs/spec/system.md). */
@@ -50,7 +55,13 @@ export interface PolicyFile {
      * Browser extension limits: what characters may do in the browser. The home page is not one of
      * them — only a character sets it, through `sdk.browser.setHomePage`.
      */
-    browser?: Partial<Pick<AppSettings['browser'], 'allowBlocking' | 'allowEval' | 'allowHistory' | 'autoLaunch'>>;
+    browser?: Partial<Pick<AppSettings['browser'], 'allowBlocking' | 'allowEval' | 'allowHistory' | 'autoLaunch' | 'trustedExtensionIds'>> & {
+      /**
+       * Forced: exactly these sites may be read with the user's sign-in (`sdk.browser.fetchAs`), and
+       * a pack asking for any other is refused without a question. `approvedAt` is optional here.
+       */
+      fetchOrigins?: PolicyFetchOrigin[];
+    };
     /**
      * How much media a character may put on screen at once, per kind: `maxConcurrent` is the cap
      * (`0` = none) and `maxQueued` how many calls may wait behind it (`0` = over-cap calls are
@@ -445,6 +456,18 @@ export interface AppRestrictions {
   /** `false` closes the Action log tab: `audit.list` is refused and the nav entry is gone. */
   allowActionLog: boolean;
   /**
+   * `false` keeps a desktop paired with its rpchat server (thin-client mode): *Unpair this desktop*
+   * is gone and `server.unpair` is refused, as is pairing a desktop that is already paired with
+   * another server (which would replace the pairing). A desktop the server itself revoked can
+   * still pair again.
+   */
+  allowServerUnpair: boolean;
+  /**
+   * `false` keeps a desktop connected to its rpchat server (thin-client mode): *Disconnect* is
+   * gone and `server.disconnect` is refused. Dropped connections still reconnect on their own.
+   */
+  allowServerDisconnect: boolean;
+  /**
    * `true` keeps the app inside a conversation: the UI always opens a session with a character
    * (creating one for the first installed character when none exists) and offers no way to sit on
    * an empty chat. Refuses `sessions.remove` for the last remaining session so the requirement
@@ -467,6 +490,8 @@ export const DEFAULT_APP_RESTRICTIONS: AppRestrictions = {
   allowCloseMedia: true,
   allowSandbox: true,
   allowActionLog: true,
+  allowServerUnpair: true,
+  allowServerDisconnect: true,
   requireCharacterSession: false,
 };
 
@@ -484,6 +509,8 @@ export const APP_ALLOW_KEYS = [
   'allowCloseMedia',
   'allowSandbox',
   'allowActionLog',
+  'allowServerUnpair',
+  'allowServerDisconnect',
 ] as const satisfies readonly (keyof AppRestrictions)[];
 
 /** The `require*` restriction keys (all default `false`). */

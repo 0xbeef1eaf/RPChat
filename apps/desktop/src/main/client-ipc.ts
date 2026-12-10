@@ -70,7 +70,16 @@ export function registerClientIpc(opts: RegisterClientIpcOptions): () => void {
   const handlers: Handlers = {
     server: {
       status: async () => server.status(),
-      pair: async (_e, qrOrJson) => server.pair(requireString(qrOrJson, 'pairing payload')),
+      pair: async (_e, qrOrJson) => {
+        const payload = requireString(qrOrJson, 'pairing payload');
+        // Pairing a paired desktop with another server is an unpair too; a revoked one may pair again.
+        const status = server.status();
+        const cfg = server.config();
+        if (status.paired && !status.revoked && !cfg.restrictions.allowServerUnpair) {
+          throw new RpError('PERMISSION_DENIED', `Pairing this desktop with a different server is disabled by the system policy${cfg.managedBy ? ` (managed by ${cfg.managedBy})` : ''}`);
+        }
+        return server.pair(payload);
+      },
       connect: async () => server.connect(),
       disconnect: async () => {
         await server.disconnect();

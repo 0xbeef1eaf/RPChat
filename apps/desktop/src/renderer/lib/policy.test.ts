@@ -1,6 +1,6 @@
 import type { PolicyFile } from '@rp/shared';
 import { describe, expect, it } from 'vitest';
-import { POLICY_DEV, POLICY_SETTINGS, guardPathProblem, policyDraftFrom, policyDraftProblems, policyDraftToFile, policyEffects, policyRefusals, toggleShell, userNameProblem } from './policy';
+import { POLICY_DEV, POLICY_RESTRICTIONS, POLICY_SETTINGS, extensionIdProblem, fetchOriginEntry, guardPathProblem, policyDraftFrom, policyDraftProblems, policyDraftToFile, policyEffects, policyRefusals, toggleShell, userNameProblem } from './policy';
 
 /**
  * A stand-in for the daemon's template: every settings key present, every block a no-op. That the
@@ -20,7 +20,7 @@ const POLICY_TEMPLATE: PolicyFile = {
     senses: { includeInPrompt: true, watchDirs: [], calendarSources: [], pollMs: 5000, idleThresholdMs: 120_000, appIdleThresholdMs: 300_000 },
     displayBackend: 'auto',
     updates: { enabled: true, automatic: true, checkIntervalHours: 6, forceRestart: false, restartCountdownSeconds: 60 },
-    browser: { allowBlocking: true, allowEval: true, allowHistory: true },
+    browser: { allowBlocking: true, allowEval: true, allowHistory: true, autoLaunch: true },
     media: { maxConcurrent: { image: 0, video: 0, audio: 0 }, maxQueued: { image: 8, video: 8, audio: 8 } },
     runLimits: { timeoutMs: 10_000, cpuMs: 2_000, memoryBytes: 64 * 1024 * 1024, maxHostCalls: 50, maxLogBytes: 16 * 1024, maxResultBytes: 16 * 1024 },
     debug: { showModelTraffic: false },
@@ -35,10 +35,11 @@ const POLICY_TEMPLATE: PolicyFile = {
 describe('policyDraftFrom', () => {
   it('switches on exactly the settings keys the seed policy forces', () => {
     const draft = policyDraftFrom(POLICY_TEMPLATE);
-    // `updates.allowDowngrade` is the one key the POLICY_TEMPLATE omits, so it starts off at its fallback.
+    // The POLICY_TEMPLATE omits `updates.allowDowngrade` and the browser's two allow-lists, so they start off at their fallbacks.
     expect(draft.forced['updates.allowDowngrade']).toBe(false);
     expect(draft.values['updates.allowDowngrade']).toBe(false);
-    expect(POLICY_SETTINGS.filter((s) => !draft.forced[s.path]).map((s) => s.path)).toEqual(['updates.allowDowngrade']);
+    expect(POLICY_SETTINGS.filter((s) => !draft.forced[s.path]).map((s) => s.path)).toEqual(['browser.trustedExtensionIds', 'browser.fetchOrigins', 'updates.allowDowngrade']);
+    expect(draft.values['browser.fetchOrigins']).toEqual([]);
     expect(draft.values['web.allowlist']).toEqual(['example.com']);
     expect(draft.values['permissions.functionAllow']).toEqual({ 'web.fetch': true, desktop: false });
   });
@@ -283,7 +284,7 @@ describe('policyEffects', () => {
     draft.vtLock.enabled = false;
     draft.guard.mode = 'enforce';
     expect(policyEffects(draft)).toEqual([
-      { text: `${POLICY_SETTINGS.length - 1} settings forced`, strict: true },
+      { text: `${POLICY_SETTINGS.length - 3} settings forced`, strict: true },
       { text: 'cannot be quit, relaunched for alice', strict: true },
       { text: '2 app restrictions', strict: true },
       { text: 'input locking refused', strict: true },
@@ -329,5 +330,40 @@ describe('policyRefusals', () => {
     ]);
     expect(policyRefusals('the daemon is not connected')).toEqual(['the daemon is not connected']);
     expect(policyRefusals('Invalid policy file:')).toEqual(['Invalid policy file:']);
+  });
+});
+
+describe('the browser lists in the form', () => {
+  it('checks a site and its pack as parsePolicy will, and normalises the site', () => {
+    expect(fetchOriginEntry('Example.com', '')).toEqual({ entry: { packId: '*', origin: 'https://example.com' } });
+    expect(fetchOriginEntry('*.example.org', 'my-pack')).toEqual({ entry: { packId: 'my-pack', origin: 'https://*.example.org' } });
+    expect(fetchOriginEntry('example.com/path', '*')).toMatchObject({ problem: expect.stringContaining('not a site') });
+    expect(fetchOriginEntry('example.com', 'My Pack')).toMatchObject({ problem: expect.stringContaining('not a pack id') });
+    expect(extensionIdProblem('abcdefghijklmnopabcdefghijklmnop')).toBeNull();
+    expect(extensionIdProblem('abcdefghijklmnopabcdefghijklmnoz')).toMatch(/32 letters/);
+  });
+
+  it('reports a bad entry only on a list that is switched on', () => {
+    const draft = policyDraftFrom(POLICY_TEMPLATE);
+    draft.values['browser.trustedExtensionIds'] = ['bad'];
+    draft.values['browser.fetchOrigins'] = [{ packId: '*', origin: 'localhost' }];
+    expect(policyDraftProblems(draft)).toEqual([]);
+    draft.forced['browser.trustedExtensionIds'] = true;
+    draft.forced['browser.fetchOrigins'] = true;
+    expect(policyDraftProblems(draft)).toEqual([expect.stringContaining('Allowed extensions'), expect.stringContaining('Sites read with your sign-in')]);
+  });
+
+  it('round-trips the lists and keeps the seed policy’s entries unshared', () => {
+    const seed: PolicyFile = { version: 1, settings: { browser: { fetchOrigins: [{ packId: '*', origin: 'https://example.com' }] } } };
+    const draft = policyDraftFrom(seed);
+    expect(draft.forced['browser.fetchOrigins']).toBe(true);
+    (draft.values['browser.fetchOrigins'] as Array<{ origin: string }>)[0]!.origin = 'https://changed.test';
+    expect(seed.settings?.browser?.fetchOrigins?.[0]?.origin).toBe('https://example.com');
+    expect(policyDraftToFile(policyDraftFrom(seed)).settings?.browser?.fetchOrigins).toEqual([{ packId: '*', origin: 'https://example.com' }]);
+  });
+
+  it('offers the desktop-to-server restrictions on the server policy only', () => {
+    const serverOnly = POLICY_RESTRICTIONS.filter((r) => r.serverOnly).map((r) => r.key);
+    expect(serverOnly).toEqual(['allowServerUnpair', 'allowServerDisconnect']);
   });
 });
