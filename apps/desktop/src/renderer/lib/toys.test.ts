@@ -36,6 +36,11 @@ describe('statusLine', () => {
       }),
     ).toBe('Pixel: no toy connected.');
   });
+
+  it('handles legacy/partial server payloads without crashing', () => {
+    expect(statusLine({ available: false, toys: [] } as unknown as ToysStatus)).toMatch(/No phone with toys enabled is connected/);
+    expect(statusLine({ enabled: false, connected: false } as unknown as ToysStatus)).toMatch(/No phone with toys enabled is connected/);
+  });
 });
 
 describe('toyCapsText', () => {
