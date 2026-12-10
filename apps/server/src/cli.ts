@@ -1,0 +1,357 @@
+#!/usr/bin/env node
+/**
+ * Standalone headless CLI for `@rp/server`.
+ *
+ * Subcommands:
+ *   rpchat-server [run]   Start the headless server (default)
+ *   rpchat-server pair    Ask a running server (e.g. systemd) for a fresh pairing code & render QR
+ *   rpchat-server status  Show status, tailnet URL/login link, and connected clients of a running server
+ *   rpchat-server revoke <deviceId>  Revoke a paired client on the running server
+ *   rpchat-server systemd [--user | --system]  Print a ready-to-install systemd service unit
+ */
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { CompanionPairing, ConnectedClientInfo } from '@rp/shared';
+import { sendControlRequest } from './control.js';
+import { renderTerminalQr } from './qr.js';
+import { createServer } from './server.js';
+import { findTsnetBinary, formatTailscaleSetupGuide, type TailnetStatus } from './tailnet.js';
+
+interface ParsedArgs {
+  subcommand: 'run' | 'pair' | 'status' | 'revoke' | 'systemd' | 'tailscale' | 'help';
+  positional: string[];
+  host: string;
+  port: number;
+  dataDir: string;
+  serverName: string;
+  advertiseUrls: string[];
+  certFile?: string;
+  keyFile?: string;
+  behindProxy: boolean;
+  tailnet: boolean;
+  tailnetHostname?: string;
+  tailnetControlUrl?: string;
+  tailnetAuthKey?: string;
+  printPair: boolean;
+  jsonOnly: boolean;
+  noQr: boolean;
+  systemdUser: boolean;
+}
+
+function parseArgs(argv: string[]): ParsedArgs {
+  let subcommand: ParsedArgs['subcommand'] = 'run';
+  let idx = 0;
+  const first = argv[0];
+  if (first === 'run' || first === 'pair' || first === 'status' || first === 'revoke' || first === 'systemd' || first === 'tailscale') {
+    subcommand = first;
+    idx = 1;
+  } else if (first === '--help' || first === '-h' || first === 'help') {
+    subcommand = 'help';
+    idx = 1;
+  }
+
+  let host = process.env.RP_SERVER_HOST ?? '127.0.0.1';
+  let port = Number(process.env.RP_SERVER_PORT ?? '47841');
+  let dataDir = process.env.RP_SERVER_DATA ?? path.join(os.homedir(), '.local', 'share', 'rpchat-server');
+  let serverName = process.env.RP_SERVER_NAME ?? os.hostname() ?? 'rpchat-server';
+  const advertiseUrls: string[] = [];
+  let certFile = process.env.RP_TLS_CERT;
+  let keyFile = process.env.RP_TLS_KEY;
+  let behindProxy = process.env.RP_BEHIND_PROXY === '1';
+  // App-local userspace Tailnet is enabled by default; opt out with RP_TAILNET=0 or --no-tailnet.
+  let tailnet = process.env.RP_TAILNET !== '0' && process.env.RP_TAILNET !== 'false';
+  let tailnetHostname = process.env.RP_TAILNET_HOSTNAME;
+  let tailnetControlUrl = process.env.TS_CONTROL_URL;
+  let tailnetAuthKey = process.env.TS_AUTHKEY;
+  let printPair = process.env.RP_SERVER_PAIR === '1';
+  let jsonOnly = false;
+  let noQr = false;
+  let systemdUser = false;
+  const positional: string[] = [];
+
+  for (let i = idx; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === '--host' && argv[i + 1]) host = argv[++i]!;
+    else if (a === '--port' && argv[i + 1]) port = Number(argv[++i]!);
+    else if (a === '--data' && argv[i + 1]) dataDir = path.resolve(argv[++i]!);
+    else if (a === '--name' && argv[i + 1]) serverName = argv[++i]!;
+    else if (a === '--advertise' && argv[i + 1]) advertiseUrls.push(argv[++i]!);
+    else if (a === '--tls-cert' && argv[i + 1]) certFile = path.resolve(argv[++i]!);
+    else if (a === '--tls-key' && argv[i + 1]) keyFile = path.resolve(argv[++i]!);
+    else if (a === '--behind-proxy') behindProxy = true;
+    else if (a === '--tailnet') tailnet = true;
+    else if (a === '--no-tailnet') tailnet = false;
+    else if (a === '--tailnet-hostname' && argv[i + 1]) {
+      tailnet = true;
+      tailnetHostname = argv[++i]!;
+    } else if (a === '--tailnet-control-url' && argv[i + 1]) {
+      tailnet = true;
+      tailnetControlUrl = argv[++i]!;
+    } else if (a === '--tailnet-auth-key' && argv[i + 1]) {
+      tailnet = true;
+      tailnetAuthKey = argv[++i]!;
+    } else if (a === '--pair') printPair = true;
+    else if (a === '--json') jsonOnly = true;
+    else if (a === '--no-qr') noQr = true;
+    else if (a === '--user') systemdUser = true;
+    else if (a === '--system') systemdUser = false;
+    else if (a === '--help' || a === '-h') subcommand = 'help';
+    else positional.push(a);
+  }
+
+  return {
+    subcommand,
+    positional,
+    host,
+    port: Number.isFinite(port) ? port : 47841,
+    dataDir,
+    serverName,
+    advertiseUrls,
+    ...(certFile ? { certFile } : {}),
+    ...(keyFile ? { keyFile } : {}),
+    behindProxy,
+    tailnet,
+    ...(tailnetHostname ? { tailnetHostname } : {}),
+    ...(tailnetControlUrl ? { tailnetControlUrl } : {}),
+    ...(tailnetAuthKey ? { tailnetAuthKey } : {}),
+    printPair,
+    jsonOnly,
+    noQr,
+    systemdUser,
+  };
+}
+
+function printPairingOutput(pairing: CompanionPairing, opts: { jsonOnly?: boolean; noQr?: boolean } = {}): void {
+  if (opts.jsonOnly) {
+    console.log(pairing.qr);
+    return;
+  }
+  console.log('');
+  console.log(`Scan this QR code with the RPChat companion app (expires ${pairing.expiresAt}):`);
+  console.log('');
+  if (!opts.noQr) {
+    console.log(renderTerminalQr(pairing.qr));
+    console.log('');
+  }
+  console.log('Or paste this JSON invite into Desktop Settings -> Server:');
+  console.log(pairing.qr);
+  console.log('');
+}
+
+function renderSystemdUnit(args: ParsedArgs): string {
+  const cliJs = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'cli.js');
+  const nodeBin = process.execPath;
+  const execArgs = [
+    nodeBin,
+    cliJs,
+    '--host',
+    args.host,
+    '--port',
+    String(args.port),
+    '--data',
+    args.systemdUser ? '%h/.local/share/rpchat-server' : '/var/lib/rpchat-server',
+    ...(!args.tailnet ? ['--no-tailnet'] : []),
+    ...(args.tailnetHostname ? ['--tailnet-hostname', args.tailnetHostname] : []),
+  ].join(' ');
+
+  if (args.systemdUser) {
+    return `[Unit]
+Description=RPChat Headless Server (user)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/rpchat-server/env
+ExecStart=${execArgs}
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
+`;
+  }
+
+  return `[Unit]
+Description=RPChat Headless Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=rpchat
+Group=rpchat
+StateDirectory=rpchat-server
+StateDirectoryMode=0700
+EnvironmentFile=-/etc/rpchat-server/env
+ExecStart=${execArgs}
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/rpchat-server
+
+[Install]
+WantedBy=multi-user.target
+`;
+}
+
+function printHelp(): void {
+  console.log(`rpchat-server — headless authoritative server for RPChat
+
+Usage:
+  rpchat-server [run] [options]        Start the server (app-local Tailnet enabled by default)
+  rpchat-server pair [--data <dir>]    Show a scannable pairing QR code from the running server
+  rpchat-server status [--data <dir>]  Show server, tailnet, and connected client status
+  rpchat-server tailscale              Show step-by-step Tailscale network setup instructions
+  rpchat-server revoke <id>            Revoke a paired client on the running server
+  rpchat-server systemd [--user]       Print a systemd service unit file
+
+Options:
+  --host <addr>                 Bind host (default 127.0.0.1)
+  --port <port>                 Bind port (default 47841)
+  --data <dir>                  Data directory (default ~/.local/share/rpchat-server)
+  --name <label>                Server display name (default hostname)
+  --advertise <wss://...>       Extra advertised WebSocket URL (repeatable)
+  --tls-cert <file>             Custom TLS certificate PEM
+  --tls-key <file>              Custom TLS private key PEM
+  --behind-proxy                Disable server TLS (only when behind a TLS reverse proxy)
+  --no-tailnet                  Disable the default app-local userspace Tailnet (tsnet) listener
+  --tailnet-hostname <name>     Tailnet node hostname (default server name)
+  --tailnet-control-url <url>   Custom Tailscale/Headscale control plane URL
+  --tailnet-auth-key <key>      Pre-auth key (or set TS_AUTHKEY)
+  --pair                        Print a pairing QR code on startup
+  --json                        Print raw JSON invite only (for scripts)
+  --no-qr                       Omit ASCII/Unicode QR art
+`);
+}
+
+async function main(): Promise<void> {
+  const args = parseArgs(process.argv.slice(2));
+
+  if (args.subcommand === 'help') {
+    printHelp();
+    return;
+  }
+
+  if (args.subcommand === 'tailscale') {
+    console.log(formatTailscaleSetupGuide({ dataDir: args.dataDir }));
+    return;
+  }
+
+  if (args.subcommand === 'systemd') {
+    process.stdout.write(renderSystemdUnit(args));
+    return;
+  }
+
+  if (args.subcommand === 'pair') {
+    const pairing = await sendControlRequest<CompanionPairing>(args.dataDir, { cmd: 'pair' });
+    printPairingOutput(pairing, { jsonOnly: args.jsonOnly, noQr: args.noQr });
+    return;
+  }
+
+  if (args.subcommand === 'status') {
+    const st = await sendControlRequest<{
+      serverName: string;
+      dataDir: string;
+      wsUrl: string;
+      endpoints: string[];
+      tlsFingerprint: string | null;
+      tailnet: TailnetStatus;
+      clients: ConnectedClientInfo[];
+    }>(args.dataDir, { cmd: 'status' });
+    if (args.jsonOnly) {
+      console.log(JSON.stringify(st, null, 2));
+      return;
+    }
+    console.log(`Server:          ${st.serverName}`);
+    console.log(`Data dir:        ${st.dataDir}`);
+    console.log(`Local endpoint:  ${st.wsUrl}`);
+    console.log(`Advertised URLs: ${st.endpoints.join(', ')}`);
+    if (st.tlsFingerprint) console.log(`TLS SHA-256:     ${st.tlsFingerprint}`);
+    console.log(`Tailnet:         ${st.tailnet.enabled ? st.tailnet.state : 'disabled'}${st.tailnet.dnsName ? ` (${st.tailnet.dnsName})` : ''}`);
+    if (st.tailnet.authUrl) {
+      console.log('');
+      console.log(formatTailscaleSetupGuide({ authUrl: st.tailnet.authUrl, dataDir: st.dataDir }));
+      if (!args.noQr) console.log(`\n${renderTerminalQr(st.tailnet.authUrl)}\n`);
+    } else if (st.tailnet.error) {
+      console.log(`Tailnet error:   ${st.tailnet.error}`);
+    }
+    console.log(`Clients (${st.clients.length}):`);
+    for (const c of st.clients) {
+      console.log(`  - ${c.name} [${c.clientKind}/${c.platform}] (${c.deviceId}) ${c.online ? 'ONLINE' : 'offline'}`);
+    }
+    return;
+  }
+
+  if (args.subcommand === 'revoke') {
+    const deviceId = args.positional[0];
+    if (!deviceId) {
+      console.error('Usage: rpchat-server revoke <deviceId> [--data <dir>]');
+      process.exit(2);
+    }
+    const res = await sendControlRequest<{ revoked: boolean }>(args.dataDir, { cmd: 'revoke', args: { deviceId } });
+    console.log(res.revoked ? `Revoked client "${deviceId}".` : `Client "${deviceId}" not found.`);
+    return;
+  }
+
+  // Default: `run`
+  const tlsOption = args.behindProxy ? false : args.certFile && args.keyFile ? { certFile: args.certFile, keyFile: args.keyFile } : true;
+  let tailnetOption:
+    | false
+    | { hostname?: string; controlUrl?: string; authKey?: string } = false;
+  if (args.tailnet) {
+    if (findTsnetBinary()) {
+      tailnetOption = {
+        ...(args.tailnetHostname ? { hostname: args.tailnetHostname } : {}),
+        ...(args.tailnetControlUrl ? { controlUrl: args.tailnetControlUrl } : {}),
+        ...(args.tailnetAuthKey ? { authKey: args.tailnetAuthKey } : {}),
+      };
+    } else {
+      console.warn(
+        '[rpchat-server] App-local Tailnet is enabled by default, but the `rp-tsnet` binary was not found.\n' +
+          '  Build it with `pnpm build:tsnet` (requires Go 1.22+) or pass `--no-tailnet` to suppress this warning.\n' +
+          '  Continuing with local TLS listener only.',
+      );
+    }
+  }
+
+  const server = await createServer({
+    host: args.host,
+    port: args.port,
+    dataDir: args.dataDir,
+    serverName: args.serverName,
+    tls: tlsOption,
+    tailnet: tailnetOption,
+    ...(args.advertiseUrls.length > 0 ? { advertiseUrls: args.advertiseUrls } : {}),
+  });
+
+  console.info(`[rpchat-server] ready at ${server.wsUrl}`);
+  console.info(`[rpchat-server] data directory: ${server.dataDir}`);
+  if (server.tlsFingerprint) {
+    console.info(`[rpchat-server] TLS SHA-256 fingerprint: ${server.tlsFingerprint}`);
+  }
+  console.info(`[rpchat-server] run \`rpchat-server pair --data ${server.dataDir}\` anytime to show a pairing QR code.`);
+  console.info('[rpchat-server] run `rpchat-server tailscale` for Tailscale network setup instructions.');
+
+  if (args.printPair) {
+    printPairingOutput(server.pair(), { jsonOnly: args.jsonOnly, noQr: args.noQr });
+  }
+
+  const shutdown = async (signal: string) => {
+    console.info(`[rpchat-server] received ${signal}, shutting down...`);
+    await server.stop();
+    process.exit(0);
+  };
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+}
+
+main().catch((err) => {
+  console.error('[rpchat-server] error:', (err as Error).message);
+  process.exit(1);
+});

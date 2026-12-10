@@ -135,6 +135,9 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
   };
 
   const handlers: Handlers = {
+    server: {
+      status: async () => ({ state: 'unpaired', paired: false, endpoints: [] }),
+    },
     app: {
       version: async () => opts.version,
       windowKind: async (event) => windows.kindOf(event.sender) ?? 'main',

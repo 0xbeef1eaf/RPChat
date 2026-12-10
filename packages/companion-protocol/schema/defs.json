@@ -26,13 +26,15 @@
       "type": "string", "pattern": "^[a-z][a-zA-Z0-9.-]{0,63}$"
     },
     "ButtonId": { "description": "A button or notification action id.", "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,48}$" },
-    "Platform": { "type": "string", "enum": ["android", "ios"] },
+    "Platform": { "type": "string", "enum": ["android", "ios", "linux", "macos", "windows", "web"] },
+    "ClientKind": { "description": "What kind of client connected to the server.", "type": "string", "enum": ["phone", "desktop", "web"] },
+    "RpcMethod": { "description": "A client-to-server RPC method name (`namespace:method`).", "type": "string", "pattern": "^[a-z][a-zA-Z0-9_-]{0,47}:[a-zA-Z][a-zA-Z0-9_-]{0,63}$" },
     "PushKind": { "type": "string", "enum": ["apns", "fcm"] },
     "NetworkKind": { "type": "string", "enum": ["wifi", "cellular", "ethernet", "none", "unknown"] },
     "MessageRole": { "type": "string", "enum": ["user", "assistant", "system"] },
     "MessageKind": { "type": "string", "enum": ["text", "emote"] },
     "MessageOrigin": { "type": "string", "enum": ["llm", "behaviour", "timer", "event", "routine", "greeting"] },
-    "EventName": { "type": "string", "enum": ["button", "notify-action", "safe-stop", "presence", "todo-action", "geofence", "calendar-edit", "calendar-answer", "audio-track", "audio-ended", "toy-connected", "toy-disconnected", "lock-changed", "lock-request", "lock-proposal", "phone-notification"] },
+    "EventName": { "type": "string", "enum": ["button", "notify-action", "safe-stop", "presence", "todo-action", "geofence", "calendar-edit", "calendar-answer", "audio-track", "audio-ended", "toy-connected", "toy-disconnected", "lock-changed", "lock-request", "lock-proposal", "phone-notification", "host-event"] },
     "TodoActionKind": { "description": "What the user did with a to-do item (sdk.todo).", "type": "string", "enum": ["done", "snooze", "decline", "open"] },
     "GeofenceId": {
       "description": "A geofence on the phone: the character ref, a colon, then the pack's own id (location ability).",
@@ -239,7 +241,7 @@
       }
     },
     "UploadId": { "description": "An upload, chosen by the phone. Safe as a file name.", "type": "string", "pattern": "^[A-Za-z0-9_-]{8,64}$" },
-    "UploadPurpose": { "type": "string", "enum": ["capture", "photo", "voice"] },
+    "UploadPurpose": { "type": "string", "enum": ["capture", "photo", "voice", "pack", "file"] },
     "MediaKind": { "type": "string", "enum": ["photo", "voice"] },
     "Mime": { "type": "string", "pattern": "^[a-z]+/[a-zA-Z0-9.+-]{1,100}$" },
     "Sha256Hex": { "description": "A SHA-256 digest in lowercase hex.", "type": "string", "pattern": "^[0-9a-f]{64}$" },

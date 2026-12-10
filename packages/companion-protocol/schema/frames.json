@@ -73,6 +73,21 @@
     },
     {
       "$ref": "#/$defs/SendMediaFrame"
+    },
+    {
+      "$ref": "#/$defs/ConfigSyncFrame"
+    },
+    {
+      "$ref": "#/$defs/RpcRequestFrame"
+    },
+    {
+      "$ref": "#/$defs/RpcResponseFrame"
+    },
+    {
+      "$ref": "#/$defs/ServerEventFrame"
+    },
+    {
+      "$ref": "#/$defs/ChunkFrame"
     }
   ],
   "$defs": {
@@ -113,6 +128,10 @@
         },
         "platform": {
           "$ref": "defs.json#/$defs/Platform"
+        },
+        "clientKind": {
+          "description": "Whether this client is a phone, desktop, or web client. Inferred from platform when omitted.",
+          "$ref": "defs.json#/$defs/ClientKind"
         },
         "appVersion": {
           "type": "string",
@@ -1019,6 +1038,220 @@
         "capture": {
           "description": "A photo's signed capture proof. Required for kind photo.",
           "$ref": "defs.json#/$defs/CaptureProof"
+        }
+      }
+    },
+    "ConfigSyncFrame": {
+      "description": "Authoritative settings and policy pushed from the server to connected clients on connect and on change.",
+      "x-direction": "desktop-to-phone",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "revision"
+      ],
+      "properties": {
+        "t": {
+          "const": "config.sync"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "revision": {
+          "description": "Monotonic server config revision number.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "settings": {
+          "description": "Effective server AppSettings after policy application.",
+          "type": "object"
+        },
+        "policy": {
+          "description": "Effective server PolicyFile, omitted when no policy is active.",
+          "type": "object"
+        },
+        "restrictions": {
+          "description": "Effective AppRestrictions derived from the server policy.",
+          "type": "object"
+        },
+        "app": {
+          "description": "Effective AppPolicy (allowQuit, users) derived from the server policy.",
+          "type": "object"
+        },
+        "managed": {
+          "description": "Dotted settings paths pinned by the server policy.",
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "managedBy": {
+          "description": "Administrator label from policy.managedBy.",
+          "type": "string",
+          "maxLength": 200
+        },
+        "companionPolicy": {
+          "description": "Phone-specific companion policy block, omitted when none is active.",
+          "type": "object"
+        }
+      }
+    },
+    "RpcRequestFrame": {
+      "description": "A client-to-server RPC request (e.g. sessions:list, chat:send, settings:update).",
+      "x-direction": "phone-to-desktop",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "id",
+        "method",
+        "args"
+      ],
+      "properties": {
+        "t": {
+          "const": "rpc.request"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "id": {
+          "$ref": "defs.json#/$defs/Id"
+        },
+        "method": {
+          "$ref": "defs.json#/$defs/RpcMethod"
+        },
+        "args": {
+          "description": "Positional JSON arguments for the RPC method.",
+          "type": "array",
+          "maxItems": 32,
+          "items": {}
+        }
+      }
+    },
+    "RpcResponseFrame": {
+      "description": "The server's response to an rpc.request.",
+      "x-direction": "desktop-to-phone",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "id",
+        "ok"
+      ],
+      "properties": {
+        "t": {
+          "const": "rpc.response"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "id": {
+          "$ref": "defs.json#/$defs/Id"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "value": {
+          "description": "Any JSON return value when ok is true."
+        },
+        "error": {
+          "$ref": "defs.json#/$defs/ErrorInfo"
+        }
+      }
+    },
+    "ServerEventFrame": {
+      "description": "A real-time server push event for connected UI clients (chat, packs, policy, todo, calendar, prompts).",
+      "x-direction": "desktop-to-phone",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "channel"
+      ],
+      "properties": {
+        "t": {
+          "const": "server.event"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "channel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "payload": {
+          "description": "Any JSON event payload."
+        }
+      }
+    },
+    "ChunkFrame": {
+      "description": "Fragments any JSON frame that exceeds the Noise single-message size limit; reassembles to a full Frame.",
+      "x-direction": "both",
+      "x-reliable": false,
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "seq",
+        "id",
+        "index",
+        "total",
+        "data"
+      ],
+      "properties": {
+        "t": {
+          "const": "chunk"
+        },
+        "seq": {
+          "$ref": "defs.json#/$defs/Seq"
+        },
+        "ack": {
+          "$ref": "defs.json#/$defs/Ack"
+        },
+        "id": {
+          "$ref": "defs.json#/$defs/Id"
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4095
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "data": {
+          "description": "Standard base64 slice of the inner UTF-8 JSON frame.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 43692,
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$"
         }
       }
     }

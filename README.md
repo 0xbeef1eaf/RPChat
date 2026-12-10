@@ -23,6 +23,40 @@ Characters, their behaviours and their media are distributed as shareable
 └────────────────────────────────────────────────────┘
 ```
 
+## Server–Client Architecture
+
+RPChat runs as a **server–client** system over an **app-local userspace Tailscale network (`tsnet`) by default**, with **TLS-encrypted JSON WebSockets (`wss://`) and bearer token authentication** end-to-end:
+
+- **App-local userspace Tailnet (default on server, desktop, and mobile)**: Each app joins your Tailscale (or self-hosted Headscale) tailnet completely in userspace — no root access, no host `tailscaled`, no Android `VpnService` permission, and no iOS `NetworkExtension` required. Devices on the same local network get direct peer-to-peer WireGuard connections, while remote devices automatically coordinate via Tailscale.
+  - **Server & Desktop**: `native/rp-tsnet` (`pnpm build:tsnet`).
+  - **Mobile (Android + iOS)**: `native/rp-tsnet-mobile` (`pnpm build:tsnet-android` → `rp_tsnet.aar`, `pnpm build:tsnet-ios` → `RpTsnet.xcframework`).
+- **Tailscale network setup**:
+  1. Create or sign in to a free Tailscale account at `https://login.tailscale.com` (or set `TS_CONTROL_URL` for a self-hosted Headscale server).
+  2. In Tailscale Admin Console (`https://login.tailscale.com/admin`) → **DNS**, enable **MagicDNS** so your server receives a stable `*.ts.net` hostname.
+  3. Start `rpchat-server` (or install its `systemd` service below). On first run, authorize the server node via the login URL / terminal QR code printed by `rpchat-server status` — or generate an auth key in Tailscale Admin Console → **Settings → Keys** and set `TS_AUTHKEY=tskey-auth-...` in `/etc/rpchat-server/env` (or `~/.config/rpchat-server/env`) for unattended boot.
+  4. Run `rpchat-server pair` to display the QR code / JSON invite. Pair Desktop (**Settings → Server**) and Mobile (**Scan the code**); each client prompts once to **Sign in to Tailscale** in your browser to authorize its isolated in-app node.
+- **Server (`apps/server`, `@rp/server`)**: Headless authoritative process that owns characters/packs, sessions/threads, state, memories, timers, behaviours, sandbox execution, LLM providers, settings, and policy. Automatically generates a persistent self-signed ECDSA P-256 TLS certificate (pinned by SHA-256 fingerprint during pairing), or accepts `--tls-cert` / `--tls-key` (or `--behind-proxy` behind Caddy/Nginx/Cloudflare Tunnel). Pass `--no-tailnet` (or `RP_TAILNET=0`) to disable the default userspace Tailnet.
+  - **Headless `systemd` service & terminal QR pairing**:
+    ```bash
+    # Build server + userspace tailnet helper
+    pnpm build:packages && pnpm build:tsnet
+
+    # Install as a systemd service (user or system — app-local Tailnet enabled by default)
+    deploy/systemd/install.sh --user
+    # or: sudo deploy/systemd/install.sh --system
+
+    # View Tailscale setup instructions, authorize link/QR, status, or pairing QR anytime
+    rpchat-server tailscale
+    rpchat-server status
+    rpchat-server pair
+    ```
+  - Or run directly in the foreground with a QR code at startup:
+    ```bash
+    pnpm start:server -- --port 47841 --pair
+    ```
+- **Desktop client (`apps/desktop`, `@rp/desktop`)**: Thin Electron UI and local capability agent. Pair it with the server in **Settings → Server** (or via `RP_SERVER_PAIR`). Connects through its built-in app-local `rp-tsnet` dialer by default, receives authoritative settings and policy (`config.sync`), enforces them locally, and executes desktop SDK capabilities (`media`, `ui`, `display`, `wallpaper`, `browser`, `input`, `desktop`, `screen`, `webcam`, `files`, `crypto`) dispatched by server-hosted characters.
+- **Phone companion (`apps/companion`)**: Flutter Android/iOS client with embedded app-local `tsnet` (`MobileTailnet` + native `TailnetChannel`), pinned `wss://` TLS + bearer token auth, chat/to-do/calendar sync, `config.sync` / `policy.apply`, and mobile abilities. Build the mobile `tsnet` libraries with `pnpm build:tsnet-android` (requires `gomobile` + Android NDK) or `pnpm build:tsnet-ios` (macOS + Xcode).
+
 ## Highlights
 
 - **SDK-first**: one TypeScript definition with TSDoc is what the compiler

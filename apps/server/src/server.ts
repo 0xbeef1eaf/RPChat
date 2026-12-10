@@ -1,0 +1,510 @@
+/**
+ * Main `@rp/server` composition root.
+ *
+ * Owns the headless `@rp/core` Engine (characters, packs, sessions, threads, state, memories,
+ * embeddings, timers, behaviours, sandbox, LLM), canonical `settings.json`, server `policy.json`,
+ * encrypted secrets, to-do lists, calendars, and the unified Noise IK `ClientGateway`.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { Character } from '@rp/companion-protocol';
+import { Engine, FileStorage } from '@rp/core';
+import type { Logger, ProviderFactory } from '@rp/core';
+import { createProvider } from '@rp/llm';
+import { mimeFor, resolveAssetPath } from '@rp/pack';
+import { QuickJsRunner } from '@rp/sandbox';
+import { createStandardRegistry } from '@rp/sdk';
+import type {
+  AppSettings,
+  CompanionPairing,
+  PermissionDecision,
+  PermissionRequest,
+  PolicySnapshot,
+  Storage,
+} from '@rp/shared';
+import { IPC_EVENT_CHANNELS, RpError } from '@rp/shared';
+import { ControlServer, controlSocketPath } from './control.js';
+import { ClientGateway, DEFAULT_SERVER_PORT } from './gateway.js';
+import type { GatewayTiming } from './gateway.js';
+import { ServerPolicyService } from './policy.js';
+import { renderTerminalQr } from './qr.js';
+import {
+  ServerCalendarStore,
+  ServerPresenceProvider,
+  ServerTodoStore,
+  buildServerHostHandlers,
+} from './remote-handlers.js';
+import { createServerRpcRouter } from './rpc.js';
+import { ServerSecretStore } from './secrets.js';
+import { ServerTailnet, formatTailscaleSetupGuide, type TailnetStatus } from './tailnet.js';
+import { loadOrCreateTls, type TlsMaterial } from './tls.js';
+
+export interface CreateServerOptions {
+  /** Directory for server data (`data/`, `packs/`, `gateway/`, `policy.json`, `secrets.json`, ...). */
+  dataDir: string;
+  /** Bind host (default `127.0.0.1`). */
+  host?: string;
+  /** Bind port (default `47841`, `0` for an ephemeral port). */
+  port?: number;
+  /**
+   * TLS configuration. By default (`true`), the server automatically loads or generates a
+   * persistent self-signed ECDSA P-256 X.509 certificate under `<dataDir>/tls/` so all streaming
+   * uses `wss://`. Pass `{ certFile, keyFile }` for your own cert, or `false` ONLY when a reverse
+   * proxy (Caddy/Nginx/Cloudflare Tunnel) terminates TLS in front of localhost.
+   */
+  tls?: boolean | { certFile: string; keyFile: string };
+  /** Optional external URLs to include in pairing payloads. */
+  advertiseUrls?: string[];
+  /**
+   * Optional app-local userspace Tailnet (`tsnet`) listener via `rp-tsnet`.
+   * Allows peer-to-peer LAN connections and Tailscale/Headscale-coordinated remote connections
+   * without touching host `tailscaled`.
+   */
+  tailnet?:
+    | boolean
+    | {
+        hostname?: string;
+        port?: number;
+        controlUrl?: string;
+        authKey?: string;
+        binaryPath?: string;
+      };
+  /** Enable local Unix control socket (`<dataDir>/control.sock`) for `rpchat-server pair/status`. Default `true`. */
+  controlSocket?: boolean;
+  /** Human-readable server name shown to paired clients. */
+  serverName?: string;
+  appVersion?: string;
+  logger?: Logger;
+  providerFactory?: ProviderFactory;
+  /** Optional pairing confirmation callback. When omitted, valid one-time pairing codes auto-approve. */
+  confirmPairing?: (client: { name: string; platform: string; clientKind: 'phone' | 'desktop' | 'web'; abilities: string[] }) => Promise<boolean>;
+  /** Optional policy text to seed if no `policy.json` exists yet. */
+  initialPolicyText?: string;
+  /** Permission prompt timeout in ms (default 60s). */
+  permissionTimeoutMs?: number;
+  timing?: Partial<GatewayTiming>;
+}
+
+export interface RpServer {
+  readonly dataDir: string;
+  readonly host: string;
+  readonly port: number;
+  readonly wsUrl: string;
+  readonly tlsFingerprint: string | undefined;
+  readonly engine: Engine;
+  readonly policy: ServerPolicyService;
+  readonly gateway: ClientGateway;
+  readonly secrets: ServerSecretStore;
+  readonly todo: ServerTodoStore;
+  readonly calendars: ServerCalendarStore;
+  tailnetStatus(): TailnetStatus;
+  pair(): CompanionPairing;
+  stop(): Promise<void>;
+}
+
+class PendingPermissions {
+  private readonly pending = new Map<string, { resolve: (d: PermissionDecision) => void; timer: NodeJS.Timeout }>();
+
+  constructor(private readonly timeoutMs: number) {}
+
+  ask(requestId: string, deliver: () => boolean): Promise<PermissionDecision> {
+    if (!deliver()) return Promise.resolve('deny');
+    return new Promise<PermissionDecision>((resolve) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(requestId);
+        resolve('deny');
+      }, this.timeoutMs);
+      timer.unref?.();
+      this.pending.set(requestId, { resolve, timer });
+    });
+  }
+
+  respond(requestId: string, decision: PermissionDecision): boolean {
+    const item = this.pending.get(requestId);
+    if (!item) return false;
+    this.pending.delete(requestId);
+    clearTimeout(item.timer);
+    item.resolve(decision);
+    return true;
+  }
+
+  dispose(): void {
+    for (const [id, item] of this.pending) {
+      clearTimeout(item.timer);
+      item.resolve('deny');
+      this.pending.delete(id);
+    }
+  }
+}
+
+export async function createServer(opts: CreateServerOptions): Promise<RpServer> {
+  const logger: Logger = opts.logger ?? console;
+  const host = opts.host ?? '127.0.0.1';
+  const port = opts.port ?? DEFAULT_SERVER_PORT;
+  const serverName = opts.serverName ?? os.hostname() ?? 'rpchat-server';
+  const appVersion = opts.appVersion ?? '0.1.0';
+
+  const coreDataDir = path.join(opts.dataDir, 'data');
+  const packsDir = path.join(opts.dataDir, 'packs');
+  const gatewayDir = path.join(opts.dataDir, 'gateway');
+  const todoDir = path.join(opts.dataDir, 'todo');
+  const calendarsDir = path.join(opts.dataDir, 'calendars');
+  const policyFile = path.join(opts.dataDir, 'policy.json');
+  const secretsFile = path.join(opts.dataDir, 'secrets.json');
+
+  fs.mkdirSync(coreDataDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(packsDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(gatewayDir, { recursive: true, mode: 0o700 });
+
+  if (opts.initialPolicyText && !fs.existsSync(policyFile)) {
+    fs.writeFileSync(policyFile, opts.initialPolicyText, { mode: 0o600, encoding: 'utf8' });
+  }
+
+  const storage = new FileStorage(coreDataDir) as unknown as Storage;
+  const policy = new ServerPolicyService(policyFile);
+  const secrets = new ServerSecretStore(secretsFile);
+  const permissionPrompts = new PendingPermissions(opts.permissionTimeoutMs ?? 60_000);
+
+  let gateway: ClientGateway | undefined;
+  let engine: Engine;
+
+  const presence = new ServerPresenceProvider(() => gateway);
+
+  const todo = new ServerTodoStore(todoDir, (event) => engine.hostEvents.emit(event));
+  const calendars = new ServerCalendarStore(calendarsDir);
+
+  const characterName = (ref: string): string => {
+    try {
+      return engine.packs.getCharacter(ref).character.definition.name;
+    } catch {
+      return ref;
+    }
+  };
+
+  const packRoot = (packId: string): string | undefined => engine.packs.tryGetLoaded(packId)?.root;
+
+  const hostHandlers = buildServerHostHandlers({
+    gateway: () => gateway,
+    presence,
+    secrets,
+    todo,
+    calendars,
+    settings: () => engine.settings.get(),
+    packRoot,
+    characterName,
+    allowNotify: (ref) => engine.hush.allowNotify(ref),
+    describeImage: (sessionId, pngBase64, question) => engine.llm.describeImage(sessionId, pngBase64, question),
+    look: (sessionId, images, request, subject) =>
+      engine.llm.look(
+        sessionId,
+        images.map((img) => ({
+          ...img,
+          mime: (img.mime === 'image/png' || img.mime === 'image/jpeg' || img.mime === 'image/webp' || img.mime === 'image/gif' ? img.mime : 'image/png') as
+            | 'image/png'
+            | 'image/jpeg'
+            | 'image/webp'
+            | 'image/gif',
+        })),
+        request,
+        { kind: 'image', frames: images.length },
+      ),
+  });
+
+  const permissionPrompter = (request: PermissionRequest): Promise<PermissionDecision> =>
+    permissionPrompts.ask(request.requestId, () => {
+      const gw = gateway;
+      if (!gw) return false;
+      return gw.broadcastEvent(IPC_EVENT_CHANNELS.permissionRequest, request) > 0;
+    });
+
+  engine = new Engine({
+    storage,
+    registry: createStandardRegistry(),
+    runner: new QuickJsRunner(),
+    packsDir,
+    providerFactory: opts.providerFactory ?? createProvider,
+    hostHandlers,
+    permissionPrompter,
+    appVersion,
+    logger,
+    senses: presence,
+  });
+
+  // Authoritative policy-enforced settings wrapper
+  const rawGet = engine.settings.get.bind(engine.settings);
+  const rawUpdate = engine.settings.update.bind(engine.settings);
+  engine.settings.get = async (): Promise<AppSettings> => policy.applyToSettings(await rawGet()).settings;
+  engine.settings.update = async (patch: Partial<AppSettings>): Promise<AppSettings> => {
+    const cleaned = policy.stripPatch(patch ?? {});
+    await rawUpdate(cleaned);
+    policy.bumpRevision();
+    return engine.settings.get();
+  };
+
+  const pushConfigToClients = async (): Promise<void> => {
+    if (!gateway) return;
+    const raw = await rawGet();
+    const push = policy.configPush(raw);
+    await gateway.broadcastConfigSync(push);
+    gateway.broadcastEvent(IPC_EVENT_CHANNELS.settingsChanged, push.settings);
+  };
+
+  const rpcHandler = createServerRpcRouter({
+    engine,
+    policy,
+    gateway: () => {
+      if (!gateway) throw new RpError('INTERNAL', 'Gateway not ready');
+      return gateway;
+    },
+    presence,
+    secrets,
+    todo,
+    calendars,
+    permissionPrompts,
+    logger,
+    onSettingsChanged: pushConfigToClients,
+  });
+
+  const listWireCharacters = (): Character[] =>
+    engine.packs.characters().map((c) => ({
+      ref: c.ref,
+      name: c.name,
+      ...(c.avatarUrl ? { avatar: `avatar:${c.ref}` } : {}),
+    }));
+
+  const resolveBlob = async (blobId: string): Promise<{ data: Uint8Array; mime?: string } | undefined> => {
+    if (blobId.startsWith('avatar:')) {
+      const ref = blobId.slice('avatar:'.length);
+      try {
+        const { pack, character } = engine.packs.getCharacter(ref);
+        const avatarPath = character.definition.avatar;
+        if (!avatarPath) return undefined;
+        const file = resolveAssetPath(pack.root, avatarPath);
+        const buf = await fs.promises.readFile(file);
+        return { data: new Uint8Array(buf), mime: mimeFor(avatarPath) };
+      } catch {
+        return undefined;
+      }
+    }
+    if (blobId.startsWith('pack:')) {
+      const rest = blobId.slice('pack:'.length);
+      const slash = rest.indexOf('/');
+      if (slash <= 0) return undefined;
+      const packId = rest.slice(0, slash);
+      const relPath = rest.slice(slash + 1);
+      const root = packRoot(packId);
+      if (!root) return undefined;
+      try {
+        const file = resolveAssetPath(root, relPath);
+        const buf = await fs.promises.readFile(file);
+        return { data: new Uint8Array(buf), mime: mimeFor(relPath) };
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
+  };
+
+  const tlsDir = path.join(opts.dataDir, 'tls');
+  let tls: TlsMaterial | undefined;
+  if (opts.tls !== false) {
+    const tlsHosts = [host];
+    for (const u of opts.advertiseUrls ?? []) {
+      try {
+        tlsHosts.push(new URL(u).hostname);
+      } catch {
+        /* ignore invalid URL */
+      }
+    }
+    tls = loadOrCreateTls({
+      dir: tlsDir,
+      commonName: serverName,
+      hosts: tlsHosts,
+      ...(typeof opts.tls === 'object' ? { certFile: opts.tls.certFile, keyFile: opts.tls.keyFile } : {}),
+    });
+  }
+
+  gateway = new ClientGateway({
+    dir: gatewayDir,
+    host,
+    port,
+    ...(tls ? { tls } : {}),
+    ...(opts.advertiseUrls ? { advertiseUrls: opts.advertiseUrls } : {}),
+    serverName,
+    characters: listWireCharacters,
+    configPush: async () => policy.configPush(await rawGet()),
+    blob: resolveBlob,
+    sessions: {
+      list: () => engine.sessions.list(),
+      get: (id) => engine.sessions.get(id),
+      messages: (id) => engine.sessions.messages(id),
+    },
+    onChat: (listener) => engine.events.on('chat', listener),
+    send: (sessionId, text, via) => engine.chat.send(sessionId, text, { via }).then(() => undefined),
+    emit: (event) => {
+      engine.hostEvents.emit(event);
+    },
+    onDesktopPresence: (snapshot) => {
+      presence.updateDesktopSnapshot(snapshot as Partial<import('@rp/shared').PresenceSnapshot>);
+    },
+    onRpc: rpcHandler,
+    ...(opts.confirmPairing ? { confirmPairing: opts.confirmPairing } : {}),
+    safeStop: async (info) => {
+      engine.hush.start(info.device);
+      if (gateway?.hasPhoneClient('toys')) {
+        await gateway.callPhone(undefined, 'toys', 'stopAll', {}).catch(() => undefined);
+      }
+      if (gateway?.hasDesktopClient('media')) {
+        await gateway.callDesktop('media', 'closeAll', {}).catch(() => undefined);
+      }
+      engine.hostEvents.emit({ name: 'safe-stop', data: info, at: info.at });
+    },
+    todoAction: async (action) => {
+      await todo.act(action.characterRef, action.id, action.action, { by: 'phone' });
+    },
+    onClientsChange: () => {
+      gateway?.broadcastEvent('clients:changed', gateway.clients());
+    },
+    logger,
+    ...(opts.timing ? { timing: opts.timing } : {}),
+  });
+
+  // Push live updates when policy, packs, todo, or calendars change
+  const offPolicy = policy.onChange((state) => {
+    const snapshot: PolicySnapshot = {
+      restrictions: state.restrictions,
+      managed: state.managed,
+      ...(state.managedBy ? { managedBy: state.managedBy } : {}),
+    };
+    gateway?.broadcastEvent(IPC_EVENT_CHANNELS.policyChanged, snapshot);
+    void pushConfigToClients().catch((err) => logger.warn('[server] config.sync broadcast failed', err));
+  });
+
+  const offPacks = engine.packs.onPacksChanged(async (packId) => {
+    gateway?.broadcastEvent(IPC_EVENT_CHANNELS.packsChanged, packId);
+    if (!engine.packs.tryGetLoaded(packId)) {
+      await secrets.clearPack(packId).catch(() => 0);
+      await todo.clearPack(packId).catch(() => undefined);
+      await calendars.clearPack(packId).catch(() => undefined);
+    }
+  });
+
+  const offTodo = todo.onChange((ref) => {
+    gateway?.broadcastEvent(IPC_EVENT_CHANNELS.todoChanged, ref);
+  });
+
+  const offCal = calendars.onChange((ref) => {
+    gateway?.broadcastEvent(IPC_EVENT_CHANNELS.calendarChanged, ref);
+  });
+
+  await engine.start();
+  const started = await gateway.start();
+
+  // Optional embedded userspace Tailnet (`rp-tsnet listen`)
+  let tailnet: ServerTailnet | undefined;
+  if (opts.tailnet) {
+    const tnCfg = typeof opts.tailnet === 'object' ? opts.tailnet : {};
+    const tnHostname = tnCfg.hostname || serverName.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-').slice(0, 48) || 'rpchat-server';
+    tailnet = new ServerTailnet({
+      stateDir: path.join(opts.dataDir, 'tsnet'),
+      hostname: tnHostname,
+      targetHost: started.host === '0.0.0.0' || started.host === '::' ? '127.0.0.1' : started.host,
+      targetPort: started.port,
+      ...(tnCfg.port ? { tailnetPort: tnCfg.port } : {}),
+      tls: opts.tls !== false,
+      ...(tnCfg.controlUrl ? { controlUrl: tnCfg.controlUrl } : {}),
+      ...(tnCfg.authKey ? { authKey: tnCfg.authKey } : {}),
+      ...(tnCfg.binaryPath ? { binaryPath: tnCfg.binaryPath } : {}),
+      logger,
+      onAuthUrl: (url) => {
+        logger.info(
+          `\n[tailnet] Server node needs one-time Tailscale authorization.\n${formatTailscaleSetupGuide({ authUrl: url, dataDir: opts.dataDir })}\n\n${renderTerminalQr(url)}\n`,
+        );
+      },
+      onReady: (st) => {
+        gateway?.setExtraEndpoints(st.endpoints);
+      },
+    });
+    await tailnet.start();
+  }
+
+  const tailnetStatus = (): TailnetStatus =>
+    tailnet?.status() ?? {
+      enabled: false,
+      state: 'off',
+      hostname: serverName,
+      ips: [],
+      endpoints: [],
+    };
+
+  // Local Unix control socket (`<dataDir>/control.sock`, 0600) so `rpchat-server pair` / `status`
+  // can talk to a running headless systemd service.
+  let control: ControlServer | undefined;
+  if (opts.controlSocket !== false && process.platform !== 'win32') {
+    control = new ControlServer(controlSocketPath(opts.dataDir), async (req) => {
+      switch (req.cmd) {
+        case 'pair':
+          return gateway!.pair();
+        case 'status':
+          return {
+            serverName,
+            dataDir: opts.dataDir,
+            wsUrl: started.wsUrl,
+            endpoints: gateway!.endpoints(),
+            tlsFingerprint: started.tlsFingerprint ?? null,
+            tailnet: tailnetStatus(),
+            clients: gateway!.clients(),
+            policy: policy.status(),
+          };
+        case 'clients':
+          return gateway!.clients();
+        case 'revoke': {
+          const id = typeof req.args?.deviceId === 'string' ? req.args.deviceId : '';
+          if (!id) throw new RpError('INVALID_ARGUMENT', 'deviceId is required');
+          return { revoked: gateway!.revoke(id) };
+        }
+        case 'policy:get':
+          return policy.status();
+        case 'policy:set': {
+          const text = typeof req.args?.text === 'string' ? req.args.text : '';
+          policy.setPolicy(text);
+          return policy.status();
+        }
+        case 'policy:clear':
+          policy.clearPolicy();
+          return policy.status();
+        default:
+          throw new RpError('NOT_FOUND', `Unknown control command "${req.cmd}"`);
+      }
+    });
+    await control.start();
+  }
+
+  return {
+    dataDir: opts.dataDir,
+    host: started.host,
+    port: started.port,
+    wsUrl: started.wsUrl,
+    tlsFingerprint: started.tlsFingerprint,
+    engine,
+    policy,
+    gateway,
+    secrets,
+    todo,
+    calendars,
+    tailnetStatus,
+    pair: () => gateway!.pair(),
+    stop: async () => {
+      offPolicy();
+      offPacks();
+      offTodo();
+      offCal();
+      permissionPrompts.dispose();
+      await control?.stop();
+      await tailnet?.stop();
+      await gateway!.stop();
+      await engine.stop();
+    },
+  };
+}

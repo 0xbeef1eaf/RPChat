@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { api } from '../api';
 import { trackAppActivity } from '../lib/activity';
-import { bootstrap, navigate } from '../store/actions';
+import { bootstrap, navigate, openSettings } from '../store/actions';
 import { useAppState } from '../store/store';
 import { ActionLogView } from '../views/ActionLogView';
 import { ChatView } from '../views/ChatView';
@@ -23,6 +23,7 @@ export function App() {
   const route = useAppState((s) => s.route);
   const booting = useAppState((s) => s.booting);
   const bootError = useAppState((s) => s.bootError);
+  const serverStatus = useAppState((s) => s.serverStatus);
   const editorVisited = useAppState((s) => s.editor.visited);
 
   useEffect(() => {
@@ -64,6 +65,28 @@ export function App() {
     <div className="app">
       <Sidebar />
       <main className="main">
+        {serverStatus && serverStatus.state !== 'connected' ? (
+          <div className="callout callout-warning row" style={{ margin: 12, alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <span>
+              <strong>Server {serverStatus.state}:</strong>{' '}
+              {serverStatus.tailnetAuthUrl
+                ? 'Sign in to Tailscale to authorize this desktop node.'
+                : serverStatus.state === 'unpaired'
+                  ? 'Pair this desktop client with an rpchat server to load characters, sessions, settings and policy.'
+                  : serverStatus.lastError ?? 'Reconnecting to the rpchat server…'}
+            </span>
+            <div className="row" style={{ gap: 8 }}>
+              {serverStatus.tailnetAuthUrl ? (
+                <a className="btn btn-primary btn-sm" href={serverStatus.tailnetAuthUrl} target="_blank" rel="noreferrer">
+                  Sign in to Tailscale
+                </a>
+              ) : null}
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => openSettings('server')}>
+                Server settings
+              </button>
+            </div>
+          </div>
+        ) : null}
         {bootError ? (
           <div className="callout callout-danger" style={{ margin: 12 }}>
             Some data failed to load: {bootError}
