@@ -476,9 +476,12 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     const tnCfg = typeof opts.tailnet === 'object' ? opts.tailnet : {};
     const tnHostname = tnCfg.hostname || serverName.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-').slice(0, 48) || 'rpchat-server';
     const tnStateDir = path.join(opts.dataDir, 'tsnet');
-    let authKey = tnCfg.authKey;
-    const hasExistingState = fs.existsSync(path.join(tnStateDir, 'tailscaled.state'));
-    if (!authKey && !hasExistingState && tailnetAdmin.configured) {
+    const controlUrl = tnCfg.controlUrl ?? tailnetAdmin.controlUrl;
+    let autoEnrollAttempted = false;
+
+    const mintServerEnrollmentKey = async (): Promise<string | undefined> => {
+      if (!tailnetAdmin.configured) return undefined;
+      autoEnrollAttempted = true;
       try {
         const minted = await tailnetAdmin.createAuthKey({
           role: 'server',
@@ -487,34 +490,62 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
           preauthorized: true,
           description: `rpchat server enrollment (${tnHostname})`,
         });
-        authKey = minted.key;
         logger.info(`[tailnet-api] minted pre-authorized server enrollment key via ${tailnetAdmin.provider}`);
+        return minted.key;
       } catch (err) {
         logger.warn(`[tailnet-api] could not mint server enrollment key (falling back to interactive Tailscale login): ${(err as Error).message}`);
+        return undefined;
       }
+    };
+
+    const launchTailnet = async (authKey?: string): Promise<void> => {
+      const instance = new ServerTailnet({
+        stateDir: tnStateDir,
+        hostname: tnHostname,
+        targetHost: started.host === '0.0.0.0' || started.host === '::' ? '127.0.0.1' : started.host,
+        targetPort: started.port,
+        ...(tnCfg.port ? { tailnetPort: tnCfg.port } : {}),
+        tls: opts.tls !== false,
+        ...(controlUrl ? { controlUrl } : {}),
+        ...(authKey ? { authKey } : {}),
+        ...(tnCfg.binaryPath ? { binaryPath: tnCfg.binaryPath } : {}),
+        logger,
+        onAuthUrl: (url) => {
+          // If the tsnet state file existed from an earlier unauthenticated run (or expired),
+          // automatically mint a pre-authorized enrollment key via Tailnet Admin API and re-authenticate.
+          if (tailnetAdmin.configured && !autoEnrollAttempted) {
+            logger.info(`[tailnet-api] tailnet node "${tnHostname}" needs auth; auto-enrolling via ${tailnetAdmin.provider}...`);
+            void (async () => {
+              const key = await mintServerEnrollmentKey();
+              if (!key) {
+                logger.info(
+                  `\n[tailnet] Server node needs one-time Tailscale authorization.\n${formatTailscaleSetupGuide({ authUrl: url, dataDir: opts.dataDir })}\n\n${renderTerminalQr(url)}\n`,
+                );
+                return;
+              }
+              await instance.stop();
+              await launchTailnet(key);
+            })();
+            return;
+          }
+          logger.info(
+            `\n[tailnet] Server node needs one-time Tailscale authorization.\n${formatTailscaleSetupGuide({ authUrl: url, dataDir: opts.dataDir })}\n\n${renderTerminalQr(url)}\n`,
+          );
+        },
+        onReady: (st) => {
+          gateway?.setExtraEndpoints(st.endpoints);
+        },
+      });
+      tailnet = instance;
+      await instance.start();
+    };
+
+    let initialAuthKey = tnCfg.authKey;
+    const hasExistingState = fs.existsSync(path.join(tnStateDir, 'tailscaled.state'));
+    if (!initialAuthKey && !hasExistingState && tailnetAdmin.configured) {
+      initialAuthKey = await mintServerEnrollmentKey();
     }
-    const controlUrl = tnCfg.controlUrl ?? tailnetAdmin.controlUrl;
-    tailnet = new ServerTailnet({
-      stateDir: tnStateDir,
-      hostname: tnHostname,
-      targetHost: started.host === '0.0.0.0' || started.host === '::' ? '127.0.0.1' : started.host,
-      targetPort: started.port,
-      ...(tnCfg.port ? { tailnetPort: tnCfg.port } : {}),
-      tls: opts.tls !== false,
-      ...(controlUrl ? { controlUrl } : {}),
-      ...(authKey ? { authKey } : {}),
-      ...(tnCfg.binaryPath ? { binaryPath: tnCfg.binaryPath } : {}),
-      logger,
-      onAuthUrl: (url) => {
-        logger.info(
-          `\n[tailnet] Server node needs one-time Tailscale authorization.\n${formatTailscaleSetupGuide({ authUrl: url, dataDir: opts.dataDir })}\n\n${renderTerminalQr(url)}\n`,
-        );
-      },
-      onReady: (st) => {
-        gateway?.setExtraEndpoints(st.endpoints);
-      },
-    });
-    await tailnet.start();
+    await launchTailnet(initialAuthKey);
   }
 
   const tailnetStatus = (): TailnetStatus =>

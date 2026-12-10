@@ -182,26 +182,57 @@ export class TailnetAdminClient {
       return this.headscaleCreateAuthKey({ expirySeconds, reusable, ephemeral, tags });
     }
 
-    const body: Record<string, unknown> = {
+    // Tailscale API rejects punctuation like parentheses in key descriptions (alphanumeric, spaces, hyphens, <=50 chars).
+    const rawDescription = opts.description ?? (opts.role === 'server' ? 'rpchat server' : 'rpchat client pairing');
+    const safeDescription = rawDescription
+      .replace(/[^a-zA-Z0-9 -]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 50) || 'rpchat';
+
+    const makeBody = (reqTags: string[]): Record<string, unknown> => ({
       capabilities: {
         devices: {
           create: {
             reusable,
             ephemeral,
             preauthorized,
-            ...(tags.length > 0 ? { tags } : {}),
+            ...(reqTags.length > 0 ? { tags: reqTags } : {}),
           },
         },
       },
       expirySeconds,
-      description: opts.description ?? (opts.role === 'server' ? 'rpchat server' : 'rpchat client pairing'),
-    };
+      description: safeDescription,
+    });
 
-    const res = await this.tailscaleJson<{ id?: string; key?: string; expires?: string }>(
-      'POST',
-      `/api/v2/tailnet/${encodeURIComponent(this.tailnet)}/keys`,
-      body,
-    );
+    let res: { id?: string; key?: string; expires?: string };
+    try {
+      res = await this.tailscaleJson<{ id?: string; key?: string; expires?: string }>(
+        'POST',
+        `/api/v2/tailnet/${encodeURIComponent(this.tailnet)}/keys`,
+        makeBody(tags),
+      );
+    } catch (err) {
+      // Tailscale OAuth clients with multiple direct tags require requesting either a tag owned
+      // by those tags OR all of the OAuth client's tags together. If a single-role tag list was
+      // rejected, automatically retry with the union of serverTags + clientTags.
+      const combined = [...new Set([...this.serverTags, ...this.clientTags])];
+      const msg = (err as Error).message ?? '';
+      if (
+        this.provider === 'tailscale-oauth' &&
+        msg.includes('requested tags') &&
+        combined.length > tags.length
+      ) {
+        this.logger?.info(`[tailnet-api] retrying auth key creation with combined OAuth tags [${combined.join(', ')}]`);
+        res = await this.tailscaleJson<{ id?: string; key?: string; expires?: string }>(
+          'POST',
+          `/api/v2/tailnet/${encodeURIComponent(this.tailnet)}/keys`,
+          makeBody(combined),
+        );
+      } else {
+        throw err;
+      }
+    }
     if (!res.key) {
       throw new Error('Tailscale API did not return an auth key');
     }
