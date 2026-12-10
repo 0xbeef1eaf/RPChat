@@ -1,0 +1,395 @@
+/**
+ * Server RPC router for connected desktop / web clients (`rpc.request` -> `rpc.response`).
+ *
+ * Enforces server policy centrally on every RPC method (`isRestrictable`, `stopsRunningTurn`,
+ * `requireCharacterSession`, `allowUnpair`) before dispatching to `@rp/core` Engine and server
+ * services.
+ */
+import * as fs from 'node:fs';
+import type { Engine, Logger } from '@rp/core';
+import type {
+  AppSettings,
+  CharacterCalendarEvent,
+  CreateSessionInput,
+  Json,
+  MemoryEntry,
+  MemoryImportance,
+  PermissionDecision,
+  ProviderConfig,
+  SandboxRunRequest,
+  Session,
+  TodoUserAction,
+} from '@rp/shared';
+import {
+  RpError,
+  isRestrictable,
+  refusalFor,
+  refusalForStoppingTurn,
+  stopsRunningTurn,
+} from '@rp/shared';
+import type { ClientGateway } from './gateway.js';
+import type { ServerPolicyService } from './policy.js';
+import type { ServerCalendarStore, ServerPresenceProvider, ServerTodoStore } from './remote-handlers.js';
+import type { ServerSecretStore } from './secrets.js';
+import type { PairedClient } from './store.js';
+
+export interface PendingPermissionStore {
+  respond(requestId: string, decision: PermissionDecision): boolean;
+}
+
+export interface ServerRpcDeps {
+  engine: Engine;
+  policy: ServerPolicyService;
+  gateway: () => ClientGateway;
+  presence: ServerPresenceProvider;
+  secrets: ServerSecretStore;
+  todo: ServerTodoStore;
+  calendars: ServerCalendarStore;
+  permissionPrompts: PendingPermissionStore;
+  logger: Logger;
+  onSettingsChanged(): Promise<void>;
+}
+
+function requireString(v: unknown, what: string): string {
+  if (typeof v !== 'string' || v.length === 0) throw new RpError('INVALID_ARGUMENT', `${what} must be a non-empty string`);
+  return v;
+}
+
+export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, args: unknown[], client: PairedClient) => Promise<unknown> {
+  const { engine, policy, presence, secrets, todo, calendars, permissionPrompts, logger } = deps;
+
+  const routes: Record<string, (args: unknown[], client: PairedClient) => Promise<unknown>> = {
+    // ---- packs -------------------------------------------------------------
+    'packs:list': async () => engine.packs.list(),
+    'packs:inspect': async (args) => engine.packs.inspect(requireString(args[0], 'sourcePath')),
+    'packs:install': async (args) => engine.packs.install(requireString(args[0], 'sourcePath')),
+    'packs:installUpload': async (args, client) => {
+      const uploadId = requireString(args[0], 'uploadId');
+      const upload = deps.gateway().uploads.take(uploadId, client.id);
+      if (!upload) throw new RpError('NOT_FOUND', `Upload "${uploadId}" not found or already consumed`);
+      try {
+        return await engine.packs.install(upload.filePath);
+      } finally {
+        try {
+          fs.rmSync(upload.filePath, { force: true });
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+    'packs:uninstall': async (args) => engine.packs.uninstall(requireString(args[0], 'packId')),
+    'packs:exportPack': async (args) => engine.packs.exportPack(requireString(args[0], 'packId'), requireString(args[1], 'destinationFile')),
+
+    // ---- capabilities ------------------------------------------------------
+    'capabilities:list': async () => engine.capabilities.list(),
+    'capabilities:typings': async () => engine.capabilities.typings(),
+
+    // ---- characters --------------------------------------------------------
+    'characters:list': async () => engine.packs.characters(),
+    'characters:status': async (args) => {
+      const ref = requireString(args[0], 'characterRef');
+      const [mood, routine, routineEntries] = await Promise.all([
+        engine.mood.get(ref),
+        engine.routine.status(ref),
+        engine.routine.entries(ref),
+      ]);
+      return { mood, routine, routineEntries };
+    },
+    'characters:resetState': async (args) => {
+      const ref = requireString(args[0], 'characterRef');
+      const sessions = await engine.sessions.list();
+      if (sessions.some((s) => s.characterRef === ref && engine.chat.isRunning(s.id))) {
+        const state = policy.current();
+        const refusal = refusalForStoppingTurn(state.restrictions, state.managedBy);
+        if (refusal) throw new RpError('PERMISSION_DENIED', refusal);
+      }
+      await engine.resetCharacter(ref);
+      await secrets.clearOwner(ref);
+      await todo.clearOwner(ref);
+      await calendars.clearOwner(ref);
+    },
+
+    // ---- events ------------------------------------------------------------
+    'events:list': async (args) => {
+      const sessionId = typeof args[0] === 'string' && args[0].length > 0 ? args[0] : undefined;
+      return engine.subscriptions.list(sessionId);
+    },
+    'events:remove': async (args) => {
+      await engine.subscriptions.remove(requireString(args[0], 'id'));
+    },
+
+    // ---- senses ------------------------------------------------------------
+    'senses:snapshot': async () => presence.snapshot(),
+    'senses:ownCalendars': async () => [],
+
+    // ---- todo --------------------------------------------------------------
+    'todo:list': async (args) => todo.list(requireString(args[0], 'characterRef')),
+    'todo:act': async (args, client) => {
+      const ref = requireString(args[0], 'characterRef');
+      const id = requireString(args[1], 'id');
+      const action = args[2] as TodoUserAction;
+      if (action !== 'done' && action !== 'snooze' && action !== 'decline' && action !== 'open') {
+        throw new RpError('INVALID_ARGUMENT', 'action must be done, snooze, decline or open');
+      }
+      await todo.act(ref, id, action, { by: client.clientKind === 'phone' ? 'phone' : 'desktop' });
+      return todo.list(ref);
+    },
+    'todo:remove': async (args) => {
+      const ref = requireString(args[0], 'characterRef');
+      await todo.userRemove(ref, requireString(args[1], 'id'));
+      return todo.list(ref);
+    },
+
+    // ---- calendar ----------------------------------------------------------
+    'calendar:list': async (args) => calendars.list(requireString(args[0], 'characterRef')),
+    'calendar:create': async (args, client) => {
+      const ref = requireString(args[0], 'characterRef');
+      const input = args[1] as Omit<CharacterCalendarEvent, 'id'>;
+      if (!input || typeof input !== 'object') throw new RpError('INVALID_ARGUMENT', 'input must be an object');
+      const created = await calendars.create(ref, input);
+      engine.hostEvents.emit({
+        name: 'calendar-edit',
+        data: { characterRef: ref, kind: 'event', id: created.id, change: { title: created.title, from: created.start }, by: client.clientKind },
+        at: new Date().toISOString(),
+      });
+      return calendars.list(ref);
+    },
+    'calendar:update': async (args, client) => {
+      const ref = requireString(args[0], 'characterRef');
+      const id = requireString(args[1], 'id');
+      const patch = args[2] as Partial<Omit<CharacterCalendarEvent, 'id'>>;
+      if (!patch || typeof patch !== 'object') throw new RpError('INVALID_ARGUMENT', 'patch must be an object');
+      await calendars.update(ref, id, patch);
+      engine.hostEvents.emit({
+        name: 'calendar-edit',
+        data: { characterRef: ref, kind: 'event', id, change: patch as unknown as Json, by: client.clientKind },
+        at: new Date().toISOString(),
+      });
+      return calendars.list(ref);
+    },
+    'calendar:remove': async (args, client) => {
+      const ref = requireString(args[0], 'characterRef');
+      const id = requireString(args[1], 'id');
+      const removed = await calendars.remove(ref, id);
+      if (removed) {
+        const at = new Date().toISOString();
+        engine.hostEvents.emit({ name: 'calendar-deleted', data: { characterRef: ref, eventId: removed.id, title: removed.title, by: client.clientKind }, at });
+        engine.hostEvents.emit({ name: 'calendar-edit', data: { characterRef: ref, kind: 'event', id: removed.id, change: { remove: true }, by: client.clientKind }, at });
+      }
+      return calendars.list(ref);
+    },
+    'calendar:answer': async (args, client) => {
+      const ref = requireString(args[0], 'characterRef');
+      const eventId = requireString(args[1], 'eventId');
+      const answerId = requireString(args[2], 'answerId');
+      const ev = (await calendars.list(ref)).find((e) => e.id === eventId);
+      const ans = ev?.answers?.find((a) => a.id === answerId);
+      if (!ev || !ans) throw new RpError('NOT_FOUND', 'That calendar event or answer is no longer there');
+      engine.hostEvents.emit({
+        name: 'calendar-answer',
+        data: { characterRef: ref, eventId, id: answerId, label: ans.label, title: ev.title, by: client.clientKind },
+        at: new Date().toISOString(),
+      });
+    },
+
+    // ---- companion / clients -----------------------------------------------
+    'companion:status': async () => deps.gateway().companionStatus(),
+    'companion:pair': async () => deps.gateway().pair(),
+    'companion:cancelPairing': async () => deps.gateway().cancelPairing(),
+    'companion:revoke': async (args) => {
+      const id = requireString(args[0], 'deviceId');
+      const state = policy.current();
+      if (state.policy?.companion?.allowUnpair === false) {
+        throw new RpError(
+          'PERMISSION_DENIED',
+          `Revoking a client is disabled by the server policy${state.managedBy ? ` (managed by ${state.managedBy})` : ''}`,
+        );
+      }
+      deps.gateway().revoke(id);
+      return deps.gateway().companionStatus();
+    },
+
+    // ---- toys --------------------------------------------------------------
+    'toys:status': async () => ({ available: deps.gateway().hasPhoneClient('toys'), toys: [] }),
+    'toys:stopAll': async () => {
+      const gw = deps.gateway();
+      if (gw.hasPhoneClient('toys')) {
+        await gw.callPhone(undefined, 'toys', 'stopAll', {}).catch(() => undefined);
+      }
+    },
+
+    // ---- sessions ----------------------------------------------------------
+    'sessions:list': async () => engine.sessions.list(),
+    'sessions:create': async (args) => engine.sessions.create(args[0] as CreateSessionInput),
+    'sessions:get': async (args) => engine.sessions.get(requireString(args[0], 'sessionId')),
+    'sessions:update': async (args) => engine.sessions.update(args[0] as Session),
+    'sessions:remove': async (args) => {
+      const id = requireString(args[0], 'sessionId');
+      const state = policy.current();
+      if (state.restrictions.requireCharacterSession) {
+        const roots = (await engine.sessions.list()).filter((s) => !s.parentId);
+        if (roots.length <= 1 && roots.some((s) => s.id === id)) {
+          throw new RpError(
+            'PERMISSION_DENIED',
+            `The server policy${state.managedBy ? ` (managed by ${state.managedBy})` : ''} keeps a conversation open: the last session cannot be deleted`,
+          );
+        }
+      }
+      return engine.sessions.remove(id);
+    },
+    'sessions:messages': async (args) => engine.sessions.messages(requireString(args[0], 'sessionId')),
+    'sessions:removeMessage': async (args) => engine.chat.removeMessage(requireString(args[0], 'sessionId'), requireString(args[1], 'messageId')),
+    'sessions:clearMessages': async (args) => engine.chat.clearMessages(requireString(args[0], 'sessionId')),
+    'sessions:resetState': async (args) => engine.chat.resetState(requireString(args[0], 'sessionId')),
+    'sessions:setThreadMuted': async (args) => engine.threads.setMuted(requireString(args[0], 'sessionId'), args[1] === true),
+    'sessions:closeThread': async (args) => engine.threads.close(requireString(args[0], 'sessionId')),
+
+    // ---- chat --------------------------------------------------------------
+    'chat:send': async (args) => engine.chat.send(requireString(args[0], 'sessionId'), String(args[1] ?? '')),
+    'chat:retry': async (args) => engine.chat.retry(requireString(args[0], 'sessionId')),
+    'chat:abort': async (args) => engine.chat.abort(requireString(args[0], 'sessionId')),
+    'chat:queued': async (args) => engine.chat.queued(requireString(args[0], 'sessionId')),
+    'chat:unqueue': async (args) => engine.chat.unqueue(requireString(args[0], 'sessionId'), requireString(args[1], 'messageId')),
+    'chat:tapButton': async (args) => {
+      const sessionId = requireString(args[0], 'sessionId');
+      const messageId = requireString(args[1], 'messageId');
+      const buttonId = requireString(args[2], 'buttonId');
+      const session = await engine.sessions.require(sessionId);
+      const message = (await engine.sessions.messages(sessionId)).find((m) => m.id === messageId);
+      const button = message?.buttons?.find((b) => b.id === buttonId);
+      if (!message || !button) throw new RpError('NOT_FOUND', 'That button is no longer there', { sessionId, messageId, buttonId });
+      engine.hostEvents.emit({
+        name: 'message-button',
+        data: {
+          characterRef: session.characterRef,
+          sessionId,
+          messageId,
+          id: button.id,
+          label: button.label,
+          via: { kind: 'chat', channel: 'app' },
+        },
+        at: new Date().toISOString(),
+      });
+    },
+
+    // ---- permissions -------------------------------------------------------
+    'permissions:respond': async (args) => {
+      const requestId = requireString(args[0], 'requestId');
+      const raw = args[1] as PermissionDecision;
+      const valid: PermissionDecision[] = ['allow-once', 'allow-session', 'deny'];
+      const decision: PermissionDecision = valid.includes(raw) ? raw : 'deny';
+      if (!permissionPrompts.respond(requestId, decision)) {
+        logger.debug(`[rpc] permissions:respond for unknown request ${requestId}`);
+      }
+    },
+
+    // ---- settings ----------------------------------------------------------
+    'settings:get': async () => engine.settings.get(),
+    'settings:managed': async () => policy.current().managed,
+    'settings:update': async (args) => {
+      const patch = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Partial<AppSettings>;
+      const next = await engine.settings.update(patch);
+      await deps.onSettingsChanged();
+      return next;
+    },
+    'settings:testProvider': async (args) => engine.settings.testProvider(args[0] as ProviderConfig),
+    'settings:listModels': async (args) => engine.settings.listModels(args[0] as ProviderConfig),
+    'settings:webCallbacks': async () => ({ callbacks: [], running: false, url: null }),
+    'settings:revokeWebCallback': async () => ({ callbacks: [], running: false, url: null }),
+
+    // ---- audit -------------------------------------------------------------
+    'audit:list': async (args) => engine.audit.list((args[0] ?? {}) as { sessionId?: string; limit?: number }),
+
+    // ---- sandbox -----------------------------------------------------------
+    'sandbox:run': async (args) => {
+      const req = args[0] as SandboxRunRequest;
+      if (!req || typeof req !== 'object') throw new RpError('INVALID_ARGUMENT', 'request must be an object');
+      return engine.sandbox.run(req);
+    },
+    'sandbox:cancel': async (args) => engine.sandbox.cancel(requireString(args[0], 'runId')),
+
+    // ---- memories ----------------------------------------------------------
+    'memories:list': async (args) => engine.memories.list(requireString(args[0], 'characterRef')),
+    'memories:add': async (args) => {
+      const ref = requireString(args[0], 'characterRef');
+      const text = requireString(args[1], 'text');
+      const o = (args[2] && typeof args[2] === 'object' ? args[2] : {}) as { tags?: string[]; importance?: MemoryImportance };
+      return engine.memories.add(ref, text, {
+        source: 'user',
+        ...(Array.isArray(o.tags) ? { tags: o.tags } : {}),
+        ...(typeof o.importance === 'number' ? { importance: o.importance } : {}),
+      });
+    },
+    'memories:update': async (args) => {
+      const entry = args[0] as MemoryEntry;
+      if (!entry || typeof entry !== 'object') throw new RpError('INVALID_ARGUMENT', 'entry must be an object');
+      return engine.memories.update(entry);
+    },
+    'memories:remove': async (args) => {
+      await engine.memories.remove(requireString(args[0], 'id'));
+    },
+    'memories:search': async (args) => {
+      const ref = requireString(args[0], 'characterRef');
+      const query = requireString(args[1], 'query');
+      const limit = typeof args[2] === 'number' ? args[2] : 10;
+      return engine.memories.search(ref, query, limit, { touch: false });
+    },
+    'memories:consolidate': async (args) => engine.memories.consolidate(requireString(args[0], 'sessionId'), { auto: false }),
+    'memories:embeddingStatus': async () => engine.embeddings.check(),
+    'memories:embeddingInstall': async () => engine.embeddings.check(),
+
+    // ---- server management & policy ----------------------------------------
+    'server:clients': async () => deps.gateway().clients(),
+    'server:pair': async () => deps.gateway().pair(),
+    'server:cancelPairing': async () => deps.gateway().cancelPairing(),
+    'server:revoke': async (args) => {
+      const id = requireString(args[0], 'deviceId');
+      const state = policy.current();
+      if (state.policy?.companion?.allowUnpair === false) {
+        throw new RpError(
+          'PERMISSION_DENIED',
+          `Revoking a client is disabled by the server policy${state.managedBy ? ` (managed by ${state.managedBy})` : ''}`,
+        );
+      }
+      return deps.gateway().revoke(id);
+    },
+    'server:getPolicy': async () => policy.status(),
+    'server:setPolicy': async (args) => {
+      policy.setPolicy(requireString(args[0], 'text'));
+      return policy.status();
+    },
+    'server:clearPolicy': async () => {
+      policy.clearPolicy();
+      return policy.status();
+    },
+  };
+
+  return async (method: string, args: unknown[], client: PairedClient): Promise<unknown> => {
+    const handler = routes[method];
+    if (!handler) {
+      throw new RpError('NOT_FOUND', `Unknown server RPC method "${method}"`);
+    }
+
+    // 1. Server-enforced policy restrictions
+    if (isRestrictable(method)) {
+      const state = policy.current();
+      const refusal = refusalFor(method, state.restrictions, state.managedBy);
+      if (refusal) {
+        logger.info(`[rpc] refused ${method} from ${client.id}: ${refusal}`);
+        throw new RpError('PERMISSION_DENIED', refusal);
+      }
+    }
+
+    // 2. `allowStopGeneration` off: refuse session-stopping calls while a turn is running
+    if (stopsRunningTurn(method) && typeof args[0] === 'string' && engine.chat.isRunning(args[0])) {
+      const state = policy.current();
+      const refusal = refusalForStoppingTurn(state.restrictions, state.managedBy);
+      if (refusal) {
+        logger.info(`[rpc] refused ${method} from ${client.id}: ${refusal}`);
+        throw new RpError('PERMISSION_DENIED', refusal);
+      }
+    }
+
+    return handler(args, client);
+  };
+}

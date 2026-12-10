@@ -215,15 +215,38 @@ export async function bootstrap(): Promise<void> {
   rp.packs.onCliInstall((notice) => applyCliInstallNotice(notice));
   // A policy written, replaced or removed while the app runs, so its restrictions do not wait for a restart.
   rp.app.onPolicyChange((snapshot) => applyPolicySnapshot(snapshot));
+  // Authoritative server connection status & live settings pushes (`config.sync`).
+  rp.server.onStatus((status) => {
+    const prev = appStore.getState().serverStatus?.state;
+    update((s) => ({ ...s, serverStatus: status }));
+    if (status.state === 'connected' && prev !== 'connected') {
+      void Promise.all([refreshSettings(), refreshPacks(), refreshCharacters(), refreshSessions(), refreshCapabilities(), refreshRestrictions()]).catch((err: unknown) =>
+        console.warn('refresh after server connect failed', err),
+      );
+    }
+  });
+  rp.server.onSettingsChanged((nextSettings) => {
+    update((s) => ({ ...s, settings: nextSettings }));
+    applyTheme(nextSettings.theme);
+  });
   watchVisibleSession();
   rp.permissions.onRequest((request) => update((s) => enqueuePermissionRequest(s, request)));
   rp.ui.onPrompt((request) => update((s) => enqueueUiPrompt(s, request)));
 
   try {
-    const [version] = await Promise.all([rp.app.version(), refreshSettings(), refreshPacks(), refreshCharacters(), refreshSessions(), refreshCapabilities(), refreshRestrictions()]);
+    const [version, serverStatus] = await Promise.all([
+      rp.app.version(),
+      rp.server.status().catch(() => null),
+      refreshSettings(),
+      refreshPacks(),
+      refreshCharacters(),
+      refreshSessions(),
+      refreshCapabilities(),
+      refreshRestrictions(),
+    ]);
     // Back where the UI was before the last quit or update restart, now that there is something to check it against.
     await restoreUiSnapshot();
-    update((s) => ({ ...s, appVersion: version, booting: false, bootError: null }));
+    update((s) => ({ ...s, appVersion: version, serverStatus, booting: false, bootError: null }));
     await enterRequiredSession();
     watchUiSnapshot();
   } catch (err) {

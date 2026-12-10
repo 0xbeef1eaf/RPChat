@@ -1,0 +1,16 @@
+[Unit]
+Description=RPChat Headless Server (user service)
+Documentation=https://github.com/0xbeef1eaf/RPChat
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/rpchat-server/env
+ExecStart=%h/.local/bin/rpchat-server run --data %h/.local/share/rpchat-server
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

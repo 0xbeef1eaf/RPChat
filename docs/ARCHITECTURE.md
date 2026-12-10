@@ -47,22 +47,28 @@ Non-goals (v1)
 ```
 .
 ├── apps/
-│   └── desktop/            @rp/desktop   Electron app (main, preload, renderer, media window)
+│   ├── server/             @rp/server    Headless authoritative server: @rp/core Engine, packs,
+│   │                                     sessions, state, memories, settings, policy, TLS WSS gateway
+│   ├── desktop/            @rp/desktop   Electron thin client + local capability agent (main, preload, renderer)
+│   ├── companion/          rpchat_companion  Flutter mobile companion app (Android / iOS)
+│   └── browser-extension/  @rp/browser-extension  Manifest V3 extension (Chromium-based browsers) bridging tabs to the desktop client
 ├── packages/
 │   ├── shared/             @rp/shared    Cross-package contracts: ids, capability/action protocol,
-│   │                                     pack & character types, LLM types, storage, IPC contract
+│   │                                     pack & character types, LLM types, storage, policy, server/IPC contracts
 │   ├── sdk/                @rp/sdk       Capability module registry, the standard modules, and the
 │   │                                     generator that emits `sdk.d.ts` + markdown docs for the LLM
 │   ├── pack/               @rp/pack      Pack manifest schema (zod), loader, validator, .rppack zip
 │   ├── llm/                @rp/llm       Provider abstraction (Anthropic, OpenAI-compatible, mock)
 │   ├── sandbox/            @rp/sandbox   QuickJS (wasm) code runner, TS transpile, host bridge, limits
-│   └── core/               @rp/core      Chat engine: sessions, prompt builder, action loop,
-│                                         behaviours/timers, permissions, storage, audit log
-├── apps/
-│   └── browser-extension/  @rp/browser-extension  Manifest V3 extension (Chromium-based browsers) bridging tabs to the app
+│   ├── core/               @rp/core      Chat engine: sessions, prompt builder, action loop,
+│   │                                     behaviours/timers, permissions, storage, audit log
+│   └── companion-protocol/ @rp/companion-protocol  Shared frame schemas & types (TS + Dart codegen, config.sync, RPC)
 ├── native/
 │   ├── media-gpui/         rp-media-gpui   Rust + GPUI GPU-accelerated image/video overlay player
-│   └── overlay-wlr/        rp-overlay-wlr  Rust wlr-layer-shell HTML overlay helper (Hyprland & co.)
+│   ├── overlay-wlr/        rp-overlay-wlr  Rust wlr-layer-shell HTML overlay helper (Hyprland & co.)
+│   ├── rp-tsnet/           rp-tsnet        Go userspace Tailscale (`tsnet`) sidecar for server & desktop (default transport)
+│   └── rp-tsnet-mobile/    rptsnet         gomobile-bindable Go userspace Tailscale (`tsnet`) library for Android AAR & iOS XCFramework
+├── deploy/systemd/         Headless systemd service units (system + user), env.example, and installer
 ├── examples/packs/         Sample packs used by tests and as user documentation
 └── docs/                   This document + per-package specs
 ```
@@ -74,7 +80,9 @@ shared  <-  sdk  <-  sandbox
 shared  <-  pack
 shared  <-  llm
 shared, sdk, pack, llm  <-  core          (core depends on the CodeRunner *interface*, not on sandbox)
-everything  <-  desktop                   (desktop wires core + sandbox + host capability handlers)
+shared, sdk, pack, llm, sandbox, core, companion-protocol  <-  server  (authoritative server runtime)
+shared, sdk, pack, companion-protocol  <-  desktop                      (thin client + local capability agent)
+companion-protocol (Dart)  <-  companion                                (mobile client + phone abilities)
 ```
 
 Tooling: pnpm workspaces, TypeScript 5.9 (ESM, `NodeNext`), vitest 3, zod 4,
@@ -94,28 +102,32 @@ to `dist/`, `pnpm test` = vitest, `pnpm typecheck` = `tsc --noEmit`.
 
 ---
 
-## 3. Runtime topology (Electron)
+## 3. Runtime topology (Server–Client)
 
 ```
-┌──────────────────────── Electron main process ────────────────────────┐
-│  @rp/core Engine                                                      │
-│    ├─ SessionManager / PromptBuilder / ActionLoop / BehaviourRunner   │
-│    ├─ PermissionService  ── asks renderer via IPC for 'prompt' caps   │
-│    ├─ FileStorage (userData/…json)                                    │
-│    └─ CapabilityDispatcher ── routes sdk.<module>.<method> calls to   │
-│                                host CapabilityHandlers (apps/desktop) │
-│  @rp/sandbox QuickJsRunner  (wasm isolate per action run)             │
-│  @rp/llm providers                                                    │
-│  Host handlers: media (opens MediaWindow), ui (notifications), timers,│
-│                 system (shell/fs)                                      │
-│  rp-asset:// protocol: serves files from installed pack roots only    │
-└───────────┬──────────────────────────────┬────────────────────────────┘
-            │ contextBridge IPC (IpcApi)   │ IPC media commands
-┌───────────▼──────────────┐   ┌───────────▼───────────────────┐
-│ Renderer (React)         │   │ MediaWindow(s) (React, small) │
-│ chat, packs, settings,   │   │ image / video / audio player  │
-│ permissions, action log  │   │ frameless, optional on-top    │
-└──────────────────────────┘   └───────────────────────────────┘
+┌────────────────────────────── @rp/server (Headless) ──────────────────────────────┐
+│  @rp/core Engine (authoritative characters, packs, sessions, state, memories,     │
+│                   embeddings, timers, behaviours, permissions, audit log)         │
+│  @rp/sandbox QuickJsRunner  ·  @rp/llm providers  ·  ServerSecretStore            │
+│  ServerPolicyService (policy.json) + authoritative settings.json                  │
+│  Remote Capability Proxies (routes desktop/phone SDK calls to connected clients)  │
+│  ClientGateway (TLS wss:// JSON WebSockets, bearer tokens, config.sync, RPC)      │
+└──────────────────────┬──────────────────────────────────────┬─────────────────────┘
+                       │ TLS wss:// + Bearer Token            │ TLS wss:// + Bearer Token
+                       │ (rpc, server.event, call/result,     │ (sync, send, call/result,
+                       │  config.sync, blob, upload)          │  config.sync, blob, upload)
+┌──────────────────────▼──────────────────────┐  ┌────────────▼─────────────────────┐
+│  @rp/desktop (Thin Client + Capability Agent)│  │  apps/companion (Flutter Phone)  │
+│  DesktopServerClient (WSS + TLS pin + cache)│  │  WSS Connection + TLS cert pin   │
+│  Applies server config.sync locally:        │  │  Applies server config.sync &    │
+│    displayBackend, senses, browser,         │  │  policy.apply (pinned settings,  │
+│    quitGuard, updates, renderer policy      │  │  device-owner guard)             │
+│  Local capability handlers: media, ui,      │  │  Phone abilities: notifications, │
+│    display, wallpaper, browser, input,      │  │  toys, location, lock, wallpaper │
+│    desktop, screen, webcam, files, crypto   │  └──────────────────────────────────┘
+│  rp-asset:// lazy server blob cache         │
+│  React Renderer + Media/Overlay Windows     │
+└─────────────────────────────────────────────┘
 ```
 
 All model calls, code execution and host actions happen in the **main**

@@ -29,8 +29,15 @@ export type AbilityName = string;
 /** A button or notification action id. */
 export type ButtonId = string;
 
-export type Platform = 'android' | 'ios';
-export const PLATFORM_VALUES: readonly Platform[] = ['android', 'ios'];
+export type Platform = 'android' | 'ios' | 'linux' | 'macos' | 'windows' | 'web';
+export const PLATFORM_VALUES: readonly Platform[] = ['android', 'ios', 'linux', 'macos', 'windows', 'web'];
+
+/** What kind of client connected to the server. */
+export type ClientKind = 'phone' | 'desktop' | 'web';
+export const CLIENT_KIND_VALUES: readonly ClientKind[] = ['phone', 'desktop', 'web'];
+
+/** A client-to-server RPC method name (`namespace:method`). */
+export type RpcMethod = string;
 
 export type PushKind = 'apns' | 'fcm';
 export const PUSH_KIND_VALUES: readonly PushKind[] = ['apns', 'fcm'];
@@ -47,8 +54,8 @@ export const MESSAGE_KIND_VALUES: readonly MessageKind[] = ['text', 'emote'];
 export type MessageOrigin = 'llm' | 'behaviour' | 'timer' | 'event' | 'routine' | 'greeting';
 export const MESSAGE_ORIGIN_VALUES: readonly MessageOrigin[] = ['llm', 'behaviour', 'timer', 'event', 'routine', 'greeting'];
 
-export type EventName = 'button' | 'notify-action' | 'safe-stop' | 'presence' | 'todo-action' | 'geofence' | 'calendar-edit' | 'calendar-answer' | 'audio-track' | 'audio-ended' | 'toy-connected' | 'toy-disconnected' | 'lock-changed' | 'lock-request' | 'lock-proposal' | 'phone-notification';
-export const EVENT_NAME_VALUES: readonly EventName[] = ['button', 'notify-action', 'safe-stop', 'presence', 'todo-action', 'geofence', 'calendar-edit', 'calendar-answer', 'audio-track', 'audio-ended', 'toy-connected', 'toy-disconnected', 'lock-changed', 'lock-request', 'lock-proposal', 'phone-notification'];
+export type EventName = 'button' | 'notify-action' | 'safe-stop' | 'presence' | 'todo-action' | 'geofence' | 'calendar-edit' | 'calendar-answer' | 'audio-track' | 'audio-ended' | 'toy-connected' | 'toy-disconnected' | 'lock-changed' | 'lock-request' | 'lock-proposal' | 'phone-notification' | 'host-event';
+export const EVENT_NAME_VALUES: readonly EventName[] = ['button', 'notify-action', 'safe-stop', 'presence', 'todo-action', 'geofence', 'calendar-edit', 'calendar-answer', 'audio-track', 'audio-ended', 'toy-connected', 'toy-disconnected', 'lock-changed', 'lock-request', 'lock-proposal', 'phone-notification', 'host-event'];
 
 /** What the user did with a to-do item (sdk.todo). */
 export type TodoActionKind = 'done' | 'snooze' | 'decline' | 'open';
@@ -111,8 +118,8 @@ export const BYE_REASON_VALUES: readonly ByeReason[] = ['shutdown', 'revoked', '
 /** An upload, chosen by the phone. Safe as a file name. */
 export type UploadId = string;
 
-export type UploadPurpose = 'capture' | 'photo' | 'voice';
-export const UPLOAD_PURPOSE_VALUES: readonly UploadPurpose[] = ['capture', 'photo', 'voice'];
+export type UploadPurpose = 'capture' | 'photo' | 'voice' | 'pack' | 'file';
+export const UPLOAD_PURPOSE_VALUES: readonly UploadPurpose[] = ['capture', 'photo', 'voice', 'pack', 'file'];
 
 export type MediaKind = 'photo' | 'voice';
 export const MEDIA_KIND_VALUES: readonly MediaKind[] = ['photo', 'voice'];
@@ -421,6 +428,12 @@ export interface PhoneNotificationEventData {
   postedAt: Timestamp;
 }
 
+/** A generic host event reported by a desktop client (senses, browser, window, tray, vt, etc.). */
+export interface HostEventEventData {
+  name: string;
+  data?: Record<string, unknown>;
+}
+
 /** The JSON inside the pairing QR code. */
 export interface QrPayload {
   v: 1;
@@ -449,6 +462,8 @@ export interface HelloFrame {
   /** The phone's label, e.g. Pixel 9. */
   name: string;
   platform: Platform;
+  /** Whether this client is a phone, desktop, or web client. Inferred from platform when omitted. */
+  clientKind?: ClientKind;
   appVersion: string;
   /** The protocol version the phone speaks. */
   protocol: number;
@@ -722,6 +737,74 @@ export interface SendMediaFrame {
   capture?: CaptureProof;
 }
 
+/** Authoritative settings and policy pushed from the server to connected clients on connect and on change. */
+export interface ConfigSyncFrame {
+  t: 'config.sync';
+  seq: Seq;
+  ack?: Ack;
+  /** Monotonic server config revision number. */
+  revision: number;
+  /** Effective server AppSettings after policy application. */
+  settings?: Record<string, unknown>;
+  /** Effective server PolicyFile, omitted when no policy is active. */
+  policy?: Record<string, unknown>;
+  /** Effective AppRestrictions derived from the server policy. */
+  restrictions?: Record<string, unknown>;
+  /** Effective AppPolicy (allowQuit, users) derived from the server policy. */
+  app?: Record<string, unknown>;
+  /** Dotted settings paths pinned by the server policy. */
+  managed?: string[];
+  /** Administrator label from policy.managedBy. */
+  managedBy?: string;
+  /** Phone-specific companion policy block, omitted when none is active. */
+  companionPolicy?: Record<string, unknown>;
+}
+
+/** A client-to-server RPC request (e.g. sessions:list, chat:send, settings:update). */
+export interface RpcRequestFrame {
+  t: 'rpc.request';
+  seq: Seq;
+  ack?: Ack;
+  id: Id;
+  method: RpcMethod;
+  /** Positional JSON arguments for the RPC method. */
+  args: unknown[];
+}
+
+/** The server's response to an rpc.request. */
+export interface RpcResponseFrame {
+  t: 'rpc.response';
+  seq: Seq;
+  ack?: Ack;
+  id: Id;
+  ok: boolean;
+  /** Any JSON return value when ok is true. */
+  value?: unknown;
+  error?: ErrorInfo;
+}
+
+/** A real-time server push event for connected UI clients (chat, packs, policy, todo, calendar, prompts). */
+export interface ServerEventFrame {
+  t: 'server.event';
+  seq: Seq;
+  ack?: Ack;
+  channel: string;
+  /** Any JSON event payload. */
+  payload?: unknown;
+}
+
+/** Fragments any JSON frame that exceeds the Noise single-message size limit; reassembles to a full Frame. */
+export interface ChunkFrame {
+  t: 'chunk';
+  seq: Seq;
+  ack?: Ack;
+  id: Id;
+  index: number;
+  total: number;
+  /** Standard base64 slice of the inner UTF-8 JSON frame. */
+  data: string;
+}
+
 /** The data of each event, by name. */
 export interface EventDataMap {
   'button': ButtonEventData;
@@ -740,6 +823,7 @@ export interface EventDataMap {
   'lock-request': LockRequestEventData;
   'lock-proposal': LockProposalEventData;
   'phone-notification': PhoneNotificationEventData;
+  'host-event': HostEventEventData;
 }
 
 /** Any frame. Switch on `t`. */
@@ -766,13 +850,18 @@ export type Frame =
   | UploadDoneFrame
   | UploadAckFrame
   | UploadErrorFrame
-  | SendMediaFrame;
+  | SendMediaFrame
+  | ConfigSyncFrame
+  | RpcRequestFrame
+  | RpcResponseFrame
+  | ServerEventFrame
+  | ChunkFrame;
 
 export type FrameType = Frame['t'];
 export type FrameOf<T extends FrameType> = Extract<Frame, { t: T }>;
 export type FrameDirection = 'phone-to-desktop' | 'desktop-to-phone' | 'both';
 
-export const FRAME_TYPES: readonly FrameType[] = ['hello', 'welcome', 'sync.request', 'sync.batch', 'stream.delta', 'typing', 'send', 'call', 'result', 'event', 'presence', 'ack', 'blob.request', 'blob.chunk', 'ping', 'pong', 'bye', 'upload.start', 'upload.chunk', 'upload.done', 'upload.ack', 'upload.error', 'send.media'];
+export const FRAME_TYPES: readonly FrameType[] = ['hello', 'welcome', 'sync.request', 'sync.batch', 'stream.delta', 'typing', 'send', 'call', 'result', 'event', 'presence', 'ack', 'blob.request', 'blob.chunk', 'ping', 'pong', 'bye', 'upload.start', 'upload.chunk', 'upload.done', 'upload.ack', 'upload.error', 'send.media', 'config.sync', 'rpc.request', 'rpc.response', 'server.event', 'chunk'];
 
 /**
  * Per frame type: the schema definition, who may send it, and whether it is reliable (kept in the
@@ -802,6 +891,11 @@ export const FRAME_INFO: Readonly<Record<FrameType, { def: string; direction: Fr
   'upload.ack': { def: 'UploadAckFrame', direction: 'desktop-to-phone', reliable: false },
   'upload.error': { def: 'UploadErrorFrame', direction: 'desktop-to-phone', reliable: false },
   'send.media': { def: 'SendMediaFrame', direction: 'phone-to-desktop', reliable: true },
+  'config.sync': { def: 'ConfigSyncFrame', direction: 'desktop-to-phone', reliable: false },
+  'rpc.request': { def: 'RpcRequestFrame', direction: 'phone-to-desktop', reliable: false },
+  'rpc.response': { def: 'RpcResponseFrame', direction: 'desktop-to-phone', reliable: false },
+  'server.event': { def: 'ServerEventFrame', direction: 'desktop-to-phone', reliable: false },
+  'chunk': { def: 'ChunkFrame', direction: 'both', reliable: false },
 };
 
 /** The schema files, as loaded by the validator. */
@@ -860,8 +954,26 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
         type: "string",
         enum: [
           "android",
-          "ios"
+          "ios",
+          "linux",
+          "macos",
+          "windows",
+          "web"
         ]
+      },
+      ClientKind: {
+        description: "What kind of client connected to the server.",
+        type: "string",
+        enum: [
+          "phone",
+          "desktop",
+          "web"
+        ]
+      },
+      RpcMethod: {
+        description: "A client-to-server RPC method name (`namespace:method`).",
+        type: "string",
+        pattern: "^[a-z][a-zA-Z0-9_-]{0,47}:[a-zA-Z][a-zA-Z0-9_-]{0,63}$"
       },
       PushKind: {
         type: "string",
@@ -924,7 +1036,8 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           "lock-changed",
           "lock-request",
           "lock-proposal",
-          "phone-notification"
+          "phone-notification",
+          "host-event"
         ]
       },
       TodoActionKind: {
@@ -1496,7 +1609,9 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
         enum: [
           "capture",
           "photo",
-          "voice"
+          "voice",
+          "pack",
+          "file"
         ]
       },
       MediaKind: {
@@ -2015,6 +2130,24 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
             $ref: "defs.json#/$defs/Timestamp"
           }
         }
+      },
+      "host-event": {
+        description: "A generic host event reported by a desktop client (senses, browser, window, tray, vt, etc.).",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "name"
+        ],
+        properties: {
+          name: {
+            type: "string",
+            minLength: 1,
+            maxLength: 128
+          },
+          data: {
+            type: "object"
+          }
+        }
       }
     }
   },
@@ -2158,6 +2291,21 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
       },
       {
         $ref: "#/$defs/SendMediaFrame"
+      },
+      {
+        $ref: "#/$defs/ConfigSyncFrame"
+      },
+      {
+        $ref: "#/$defs/RpcRequestFrame"
+      },
+      {
+        $ref: "#/$defs/RpcResponseFrame"
+      },
+      {
+        $ref: "#/$defs/ServerEventFrame"
+      },
+      {
+        $ref: "#/$defs/ChunkFrame"
       }
     ],
     $defs: {
@@ -2198,6 +2346,10 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           },
           platform: {
             $ref: "defs.json#/$defs/Platform"
+          },
+          clientKind: {
+            description: "Whether this client is a phone, desktop, or web client. Inferred from platform when omitted.",
+            $ref: "defs.json#/$defs/ClientKind"
           },
           appVersion: {
             type: "string",
@@ -3104,6 +3256,220 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           capture: {
             description: "A photo's signed capture proof. Required for kind photo.",
             $ref: "defs.json#/$defs/CaptureProof"
+          }
+        }
+      },
+      ConfigSyncFrame: {
+        description: "Authoritative settings and policy pushed from the server to connected clients on connect and on change.",
+        "x-direction": "desktop-to-phone",
+        "x-reliable": false,
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "t",
+          "seq",
+          "revision"
+        ],
+        properties: {
+          t: {
+            const: "config.sync"
+          },
+          seq: {
+            $ref: "defs.json#/$defs/Seq"
+          },
+          ack: {
+            $ref: "defs.json#/$defs/Ack"
+          },
+          revision: {
+            description: "Monotonic server config revision number.",
+            type: "integer",
+            minimum: 0,
+            maximum: 9007199254740991
+          },
+          settings: {
+            description: "Effective server AppSettings after policy application.",
+            type: "object"
+          },
+          policy: {
+            description: "Effective server PolicyFile, omitted when no policy is active.",
+            type: "object"
+          },
+          restrictions: {
+            description: "Effective AppRestrictions derived from the server policy.",
+            type: "object"
+          },
+          app: {
+            description: "Effective AppPolicy (allowQuit, users) derived from the server policy.",
+            type: "object"
+          },
+          managed: {
+            description: "Dotted settings paths pinned by the server policy.",
+            type: "array",
+            maxItems: 512,
+            items: {
+              type: "string",
+              minLength: 1,
+              maxLength: 200
+            }
+          },
+          managedBy: {
+            description: "Administrator label from policy.managedBy.",
+            type: "string",
+            maxLength: 200
+          },
+          companionPolicy: {
+            description: "Phone-specific companion policy block, omitted when none is active.",
+            type: "object"
+          }
+        }
+      },
+      RpcRequestFrame: {
+        description: "A client-to-server RPC request (e.g. sessions:list, chat:send, settings:update).",
+        "x-direction": "phone-to-desktop",
+        "x-reliable": false,
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "t",
+          "seq",
+          "id",
+          "method",
+          "args"
+        ],
+        properties: {
+          t: {
+            const: "rpc.request"
+          },
+          seq: {
+            $ref: "defs.json#/$defs/Seq"
+          },
+          ack: {
+            $ref: "defs.json#/$defs/Ack"
+          },
+          id: {
+            $ref: "defs.json#/$defs/Id"
+          },
+          method: {
+            $ref: "defs.json#/$defs/RpcMethod"
+          },
+          args: {
+            description: "Positional JSON arguments for the RPC method.",
+            type: "array",
+            maxItems: 32,
+            items: {}
+          }
+        }
+      },
+      RpcResponseFrame: {
+        description: "The server's response to an rpc.request.",
+        "x-direction": "desktop-to-phone",
+        "x-reliable": false,
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "t",
+          "seq",
+          "id",
+          "ok"
+        ],
+        properties: {
+          t: {
+            const: "rpc.response"
+          },
+          seq: {
+            $ref: "defs.json#/$defs/Seq"
+          },
+          ack: {
+            $ref: "defs.json#/$defs/Ack"
+          },
+          id: {
+            $ref: "defs.json#/$defs/Id"
+          },
+          ok: {
+            type: "boolean"
+          },
+          value: {
+            description: "Any JSON return value when ok is true."
+          },
+          error: {
+            $ref: "defs.json#/$defs/ErrorInfo"
+          }
+        }
+      },
+      ServerEventFrame: {
+        description: "A real-time server push event for connected UI clients (chat, packs, policy, todo, calendar, prompts).",
+        "x-direction": "desktop-to-phone",
+        "x-reliable": false,
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "t",
+          "seq",
+          "channel"
+        ],
+        properties: {
+          t: {
+            const: "server.event"
+          },
+          seq: {
+            $ref: "defs.json#/$defs/Seq"
+          },
+          ack: {
+            $ref: "defs.json#/$defs/Ack"
+          },
+          channel: {
+            type: "string",
+            minLength: 1,
+            maxLength: 128
+          },
+          payload: {
+            description: "Any JSON event payload."
+          }
+        }
+      },
+      ChunkFrame: {
+        description: "Fragments any JSON frame that exceeds the Noise single-message size limit; reassembles to a full Frame.",
+        "x-direction": "both",
+        "x-reliable": false,
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "t",
+          "seq",
+          "id",
+          "index",
+          "total",
+          "data"
+        ],
+        properties: {
+          t: {
+            const: "chunk"
+          },
+          seq: {
+            $ref: "defs.json#/$defs/Seq"
+          },
+          ack: {
+            $ref: "defs.json#/$defs/Ack"
+          },
+          id: {
+            $ref: "defs.json#/$defs/Id"
+          },
+          index: {
+            type: "integer",
+            minimum: 0,
+            maximum: 4095
+          },
+          total: {
+            type: "integer",
+            minimum: 1,
+            maximum: 4096
+          },
+          data: {
+            description: "Standard base64 slice of the inner UTF-8 JSON frame.",
+            type: "string",
+            minLength: 1,
+            maxLength: 43692,
+            pattern: "^[A-Za-z0-9+/]*={0,2}$"
           }
         }
       }

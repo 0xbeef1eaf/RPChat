@@ -1,0 +1,40 @@
+{
+  "type": "config.sync",
+  "valid": [
+    {
+      "t": "config.sync",
+      "seq": 2,
+      "revision": 1,
+      "settings": { "theme": "dark", "closeToTray": true },
+      "restrictions": { "allowPackEditor": false },
+      "app": { "allowQuit": false, "users": ["alice"] },
+      "managed": ["closeToTray"],
+      "managedBy": "Home Server",
+      "companionPolicy": { "allowUnpair": false }
+    },
+    {
+      "t": "config.sync",
+      "seq": 3,
+      "revision": 0
+    }
+  ],
+  "invalid": [
+    {
+      "why": "negative revision",
+      "frame": {
+        "t": "config.sync",
+        "seq": 2,
+        "revision": -1
+      }
+    },
+    {
+      "why": "managed is not an array",
+      "frame": {
+        "t": "config.sync",
+        "seq": 2,
+        "revision": 1,
+        "managed": "closeToTray"
+      }
+    }
+  ]
+}

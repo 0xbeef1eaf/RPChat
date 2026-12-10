@@ -163,6 +163,49 @@ importers:
         specifier: 0.28.2
         version: 0.28.2
 
+  apps/server:
+    dependencies:
+      '@rp/companion-protocol':
+        specifier: workspace:*
+        version: link:../../packages/companion-protocol
+      '@rp/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@rp/llm':
+        specifier: workspace:*
+        version: link:../../packages/llm
+      '@rp/pack':
+        specifier: workspace:*
+        version: link:../../packages/pack
+      '@rp/sandbox':
+        specifier: workspace:*
+        version: link:../../packages/sandbox
+      '@rp/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+      '@rp/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+      qrcode-generator:
+        specifier: 2.0.4
+        version: 2.0.4
+      ws:
+        specifier: ^8.18.0
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.2
+        version: 22.20.2
+      '@types/ws':
+        specifier: ^8.18.1
+        version: 8.18.1
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@22.20.2)(vite@7.3.8(@types/node@22.20.2)(jiti@2.7.0))
+
   packages/companion-protocol:
     dependencies:
       '@noble/ciphers':

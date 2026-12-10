@@ -1,0 +1,1274 @@
+/**
+ * Unified TLS (`wss://`) + Bearer Token JSON WebSocket gateway for `@rp/server`.
+ *
+ * Replaces Noise IK custom binary handshakes with standard TLS encryption (`https.Server` +
+ * `wss://`) and per-client bearer tokens:
+ * - Every WebSocket message is a plain UTF-8 JSON object encrypted in transit by TLS 1.3.
+ * - No 64 KiB packet cap, no custom cipher state or nonce desync across reconnects.
+ * - Pairing exchanges a single-use `pairCode` in `hello` for a persistent random bearer `token`
+ *   returned in `welcome` (stored SHA-256 hashed on the server).
+ * - Reconnecting clients authenticate with `token` (in `hello` or `Authorization: Bearer ...`).
+ * - Immediately pushes `config.sync` (authoritative settings + policy) on connect and broadcasts
+ *   live updates on every settings/policy change.
+ */
+import { randomUUID } from 'node:crypto';
+import * as http from 'node:http';
+import * as https from 'node:https';
+import type { AddressInfo } from 'node:net';
+import { WebSocketServer, type WebSocket } from 'ws';
+import {
+  CLOSE_CODES,
+  MAX_BLOB_BYTES,
+  PAIRING_CODE_TTL_MS,
+  PROTOCOL_VERSION,
+  blobChunks,
+} from '@rp/companion-protocol';
+import type {
+  Battery,
+  ByeReason,
+  Character,
+  ClientKind,
+  DrivingSource,
+  NowPlaying as ProtocolNowPlaying,
+  PushToken,
+} from '@rp/companion-protocol';
+import type {
+  ChatEvent,
+  ChatMessage,
+  ClientConfigPush,
+  ClientPlatform,
+  CompanionDeviceInfo,
+  CompanionPairing,
+  CompanionStatus,
+  ConnectedClientInfo,
+  HostEvent,
+  HostEventName,
+  Json,
+  MessageVia,
+  PresenceDevice,
+  ServerPairPayload,
+  Session,
+} from '@rp/shared';
+import { RpError } from '@rp/shared';
+import {
+  ChangeJournal,
+  ClientRegistry,
+  ClientStateStore,
+  generateBearerToken,
+  generatePairCode,
+  hashToken,
+  safeEqualString,
+  type PairedClient,
+} from './store.js';
+import { decodeCursor, encodeCursor, isVisibleMessage, syncPage, wireMessage, wireSession } from './sync.js';
+import type { TlsMaterial } from './tls.js';
+import { ServerUploadStore, type CompletedUpload } from './uploads.js';
+
+export const GATEWAY_PATH = '/ws';
+export const LEGACY_COMPANION_PATH = '/companion';
+export const DEFAULT_SERVER_PORT = 47841;
+export const CALL_TIMEOUT_MS = 30_000;
+export const REACHABLE_GRACE_MS = 2 * 60_000;
+export const SHARED_BLOB_TTL_MS = 5 * 60_000;
+export const SHARED_BLOB_MAX = 32;
+const DELTA_MAX = 16_384;
+/** Max JSON WebSocket frame size (16 MiB — plenty for typings, large history, config.sync). */
+const MAX_WS_PAYLOAD_BYTES = 16 * 1024 * 1024;
+
+export interface GatewayTiming {
+  helloMs: number;
+  idleMs: number;
+  pingMs: number;
+}
+
+export const DEFAULT_GATEWAY_TIMING: GatewayTiming = {
+  helloMs: 15_000,
+  idleMs: 90_000,
+  pingMs: 30_000,
+};
+
+export interface GatewayLogger {
+  info(message: string, ...rest: unknown[]): void;
+  warn(message: string, ...rest: unknown[]): void;
+  debug(message: string, ...rest: unknown[]): void;
+}
+
+export interface ClientGatewayDeps {
+  dir: string;
+  host: string;
+  port: number;
+  /** TLS cert + key for `wss://`. Omit ONLY when terminating TLS at a reverse proxy. */
+  tls?: TlsMaterial;
+  advertiseUrls?: string[];
+  serverName: string;
+  characters(): Character[];
+  configPush(): Promise<ClientConfigPush>;
+  blob(id: string): Promise<{ data: Uint8Array; mime?: string } | undefined>;
+  sessions: {
+    list(): Promise<Session[]>;
+    get(id: string): Promise<Session | undefined>;
+    messages(id: string): Promise<ChatMessage[]>;
+  };
+  onChat(listener: (event: ChatEvent) => void): () => void;
+  send(sessionId: string, text: string, via: MessageVia): Promise<void>;
+  emit(event: HostEvent): void;
+  onDesktopPresence?(snapshot: Record<string, unknown>): void;
+  onRpc(method: string, args: unknown[], client: PairedClient): Promise<unknown>;
+  confirmPairing?(client: { name: string; platform: string; clientKind: ClientKind; abilities: string[] }): Promise<boolean>;
+  safeStop?(info: { at: string; source: string; device: string }): Promise<void>;
+  todoAction?(action: { characterRef: string; id: string; action: 'done' | 'snooze' | 'decline' | 'open'; device: string; deviceId: string }): Promise<void>;
+  onUploadComplete?(upload: CompletedUpload, client: PairedClient): Promise<void> | void;
+  onClientsChange?(): void;
+  logger: GatewayLogger;
+  now?: () => number;
+  timing?: Partial<GatewayTiming>;
+}
+
+interface PairingCode {
+  code: string;
+  expiresAt: number;
+}
+
+interface ClientPresence {
+  foreground: boolean;
+  chatVisible: string | null;
+  screenOn: boolean;
+  battery?: Battery;
+  driving?: boolean;
+  drivingSource?: DrivingSource;
+  onCall?: boolean;
+  headphones?: boolean;
+  nowPlaying?: ProtocolNowPlaying;
+  at: number;
+}
+
+interface PendingCall {
+  deviceId: string;
+  resolve(value: unknown): void;
+  reject(err: unknown): void;
+  timer: NodeJS.Timeout;
+}
+
+interface SharedBlob {
+  deviceId?: string;
+  expires: number;
+  read: () => Promise<{ data: Uint8Array; mime?: string } | undefined>;
+}
+
+type ConnState = 'hello' | 'confirm' | 'ready' | 'closed';
+
+/** Loose incoming JSON message over TLS WebSocket. */
+type WireMsg = Record<string, unknown> & { t: string };
+
+class ClientConnection {
+  state: ConnState = 'hello';
+  client: PairedClient | undefined;
+  headerToken: string | undefined;
+  lastFrameAt: number;
+  lastCursor = encodeCursor({ t: 0 });
+  private seq = 1;
+  private timers: NodeJS.Timeout[] = [];
+
+  constructor(
+    readonly ws: WebSocket,
+    now: number,
+    headerToken?: string,
+  ) {
+    this.lastFrameAt = now;
+    this.headerToken = headerToken;
+  }
+
+  later(ms: number, fn: () => void): void {
+    const t = setTimeout(fn, ms);
+    t.unref?.();
+    this.timers.push(t);
+  }
+
+  every(ms: number, fn: () => void): void {
+    const t = setInterval(fn, ms);
+    t.unref?.();
+    this.timers.push(t);
+  }
+
+  send(body: Record<string, unknown>): void {
+    if (this.state === 'closed' || this.ws.readyState !== this.ws.OPEN) return;
+    const msg = { seq: this.seq++, ...body };
+    this.ws.send(JSON.stringify(msg));
+  }
+
+  bye(reason: ByeReason, code: number): void {
+    if (this.state === 'closed') return;
+    try {
+      this.send({ t: 'bye', reason });
+    } catch {
+      /* ignore */
+    }
+    this.close(code, reason);
+  }
+
+  close(code?: number, reason?: string): void {
+    if (this.state === 'closed') return;
+    this.state = 'closed';
+    for (const t of this.timers) clearTimeout(t);
+    this.timers = [];
+    try {
+      if (this.ws.readyState === this.ws.OPEN || this.ws.readyState === this.ws.CONNECTING) {
+        if (code !== undefined) this.ws.close(code, reason);
+        else this.ws.close();
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export class ClientGateway {
+  readonly registry: ClientRegistry;
+  readonly stateStore: ClientStateStore;
+  readonly journal: ChangeJournal;
+  readonly uploads: ServerUploadStore;
+
+  private readonly timing: GatewayTiming;
+  private readonly now: () => number;
+  private server: http.Server | https.Server | undefined;
+  private wss: WebSocketServer | undefined;
+  private listeningPort: number | null = null;
+  private extraEndpoints: string[] = [];
+  private pairingCode: PairingCode | undefined;
+  private readonly live = new Map<string, ClientConnection>();
+  private readonly allConns = new Set<ClientConnection>();
+  private readonly presence = new Map<string, ClientPresence>();
+  private readonly pendingCalls = new Map<string, PendingCall>();
+  private readonly sharedBlobs = new Map<string, SharedBlob>();
+  private offChat: (() => void) | undefined;
+  private stopped = false;
+
+  constructor(private readonly deps: ClientGatewayDeps) {
+    this.timing = { ...DEFAULT_GATEWAY_TIMING, ...(deps.timing ?? {}) };
+    this.now = deps.now ?? (() => Date.now());
+    this.registry = new ClientRegistry(`${deps.dir}/clients.json`);
+    this.stateStore = new ClientStateStore(`${deps.dir}/state`);
+    this.journal = new ChangeJournal(`${deps.dir}/changes.json`);
+    this.uploads = new ServerUploadStore(`${deps.dir}/uploads`);
+  }
+
+  get port(): number | null {
+    return this.listeningPort;
+  }
+
+  get tlsFingerprint(): string | undefined {
+    return this.deps.tls?.fingerprintSha256;
+  }
+
+  get tlsEnabled(): boolean {
+    return this.deps.tls !== undefined;
+  }
+
+  async start(): Promise<{ host: string; port: number; wsUrl: string; tlsFingerprint?: string }> {
+    this.stopped = false;
+
+    const onRequest: http.RequestListener = (req, res) => {
+      if (req.url === '/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            serverName: this.deps.serverName,
+            protocol: PROTOCOL_VERSION,
+            tls: this.tlsEnabled,
+          }),
+        );
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('rpchat server');
+    };
+
+    const server = this.deps.tls
+      ? https.createServer({ cert: this.deps.tls.certPem, key: this.deps.tls.keyPem }, onRequest)
+      : http.createServer(onRequest);
+
+    const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD_BYTES });
+    server.on('upgrade', (req, socket, head) => {
+      const urlPath = (req.url ?? '/').split('?')[0];
+      if (urlPath !== '/' && urlPath !== GATEWAY_PATH && urlPath !== LEGACY_COMPANION_PATH) {
+        socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+      const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : undefined;
+      wss.handleUpgrade(req, socket, head, (ws) => this.accept(ws, bearer));
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(this.deps.port, this.deps.host, () => {
+        server.off('error', reject);
+        resolve();
+      });
+    });
+
+    const addr = server.address() as AddressInfo;
+    this.listeningPort = addr.port;
+    this.server = server;
+    this.wss = wss;
+
+    this.offChat = this.deps.onChat((event) => this.handleChatEvent(event));
+
+    const wsUrl = this.localWsUrl();
+    this.deps.logger.info(
+      `[gateway] listening on ${wsUrl}${this.tlsFingerprint ? ` (TLS SHA-256 ${this.tlsFingerprint.slice(0, 16)}…)` : ' (plain HTTP behind proxy)'}`,
+    );
+    return {
+      host: this.deps.host,
+      port: addr.port,
+      wsUrl,
+      ...(this.tlsFingerprint ? { tlsFingerprint: this.tlsFingerprint } : {}),
+    };
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.offChat?.();
+    this.offChat = undefined;
+    for (const [id, call] of this.pendingCalls) {
+      clearTimeout(call.timer);
+      call.reject(new RpError('CAPABILITY_FAILED', 'Server shutting down'));
+      this.pendingCalls.delete(id);
+    }
+    for (const conn of [...this.allConns]) {
+      conn.bye('shutdown', CLOSE_CODES.normal);
+    }
+    this.allConns.clear();
+    this.live.clear();
+    this.journal.flush();
+    this.uploads.close();
+
+    if (this.wss) {
+      await new Promise<void>((resolve) => this.wss!.close(() => resolve()));
+      this.wss = undefined;
+    }
+    if (this.server) {
+      await new Promise<void>((resolve) => this.server!.close(() => resolve()));
+      this.server = undefined;
+    }
+    this.listeningPort = null;
+  }
+
+  localWsUrl(): string {
+    const scheme = this.tlsEnabled ? 'wss' : 'ws';
+    const host = this.deps.host === '0.0.0.0' || this.deps.host === '::' ? '127.0.0.1' : this.deps.host;
+    return `${scheme}://${host}:${this.listeningPort ?? this.deps.port}${GATEWAY_PATH}`;
+  }
+
+  /** Dynamically register extra advertised endpoints (e.g. from the embedded userspace tailnet). */
+  setExtraEndpoints(urls: string[]): void {
+    this.extraEndpoints = urls.filter((u) => typeof u === 'string' && u.length > 0);
+  }
+
+  endpoints(): string[] {
+    const list: string[] = [];
+    for (const u of this.extraEndpoints) if (!list.includes(u)) list.push(u);
+    if (this.deps.advertiseUrls?.length) {
+      for (const u of this.deps.advertiseUrls) if (u && !list.includes(u)) list.push(u);
+    }
+    const local = this.localWsUrl();
+    if (!list.includes(local)) list.push(local);
+    return list;
+  }
+
+  /** Create a single-use pairing invite payload (`v: 2`, `wss://` + optional self-signed `tlsFingerprint`). */
+  pair(): CompanionPairing {
+    if (this.listeningPort === null) {
+      throw new RpError('INTERNAL', 'Server gateway is not listening');
+    }
+    const code = generatePairCode();
+    const expiresAt = this.now() + PAIRING_CODE_TTL_MS;
+    this.pairingCode = { code, expiresAt };
+    const endpoints = this.endpoints();
+    const payload: ServerPairPayload = {
+      v: 2,
+      endpoints,
+      code,
+      name: this.deps.serverName,
+      ...(this.deps.tls?.selfSigned ? { tlsFingerprint: this.deps.tls.fingerprintSha256 } : {}),
+    };
+    return {
+      qr: JSON.stringify(payload),
+      expiresAt: new Date(expiresAt).toISOString(),
+      endpoints,
+    };
+  }
+
+  cancelPairing(): void {
+    this.pairingCode = undefined;
+  }
+
+  clients(): ConnectedClientInfo[] {
+    return this.registry.list().map((c) => {
+      const live = this.live.get(c.id);
+      return {
+        deviceId: c.id,
+        name: c.name,
+        clientKind: c.clientKind,
+        platform: c.platform,
+        abilities: [...c.abilities],
+        appVersion: c.appVersion ?? '0.1.0',
+        online: Boolean(live && live.state === 'ready'),
+        lastSeen: c.lastSeen ?? c.pairedAt,
+        pairedAt: c.pairedAt,
+        ...(c.guard ? { guard: c.guard } : {}),
+      };
+    });
+  }
+
+  companionStatus(): CompanionStatus {
+    const endpoints = this.endpoints();
+    const devices: CompanionDeviceInfo[] = this.registry.list().map((c) => {
+      const live = this.live.get(c.id);
+      const pres = this.presence.get(c.id);
+      return {
+        id: c.id,
+        name: c.name,
+        platform: c.platform === 'ios' ? 'ios' : 'android',
+        abilities: [...c.abilities],
+        ...(c.appVersion ? { appVersion: c.appVersion } : {}),
+        online: Boolean(live && live.state === 'ready'),
+        lastSeen: c.lastSeen,
+        pairedAt: c.pairedAt,
+        ...(pres?.battery ? { battery: pres.battery } : {}),
+        ...(c.guard ? { guard: c.guard } : {}),
+      };
+    });
+    return {
+      enabled: true,
+      running: this.listeningPort !== null,
+      port: this.listeningPort,
+      hosts: [this.deps.host],
+      endpoints,
+      tailscale: { detected: false, ip: null },
+      devices,
+      pairing: this.pairingCode && this.pairingCode.expiresAt > this.now() ? { expiresAt: new Date(this.pairingCode.expiresAt).toISOString() } : null,
+    };
+  }
+
+  revoke(deviceId: string): boolean {
+    const conn = this.live.get(deviceId);
+    if (conn) {
+      conn.bye('revoked', CLOSE_CODES.revoked);
+      this.live.delete(deviceId);
+    }
+    this.stateStore.remove(deviceId);
+    this.presence.delete(deviceId);
+    this.uploads.abortAllForDevice(deviceId);
+    const removed = this.registry.revoke(deviceId, new Date(this.now()).toISOString());
+    if (removed) this.deps.onClientsChange?.();
+    return Boolean(removed);
+  }
+
+  async broadcastConfigSync(push?: ClientConfigPush): Promise<void> {
+    const payload = push ?? (await this.deps.configPush());
+    for (const conn of this.live.values()) {
+      if (conn.state !== 'ready' || !conn.client) continue;
+      this.sendConfigSyncTo(conn, payload);
+    }
+  }
+
+  broadcastEvent(channel: string, payload: unknown, filter?: (client: PairedClient) => boolean): number {
+    let sent = 0;
+    for (const conn of this.live.values()) {
+      if (conn.state !== 'ready' || !conn.client) continue;
+      if (filter ? !filter(conn.client) : conn.client.clientKind === 'phone') continue;
+      try {
+        conn.send({ t: 'server.event', channel, payload });
+        sent++;
+      } catch (err) {
+        this.deps.logger.warn(`[gateway] failed to send server.event ${channel} to ${conn.client.id}`, err);
+      }
+    }
+    return sent;
+  }
+
+  call(deviceId: string, ability: string, method: string, args: Record<string, unknown> = {}, timeoutMs = CALL_TIMEOUT_MS): Promise<unknown> {
+    const conn = this.live.get(deviceId);
+    if (!conn || conn.state !== 'ready' || !conn.client) {
+      const known = this.registry.get(deviceId);
+      return Promise.reject(
+        new RpError('CAPABILITY_FAILED', `Client "${known?.name ?? deviceId}" is not connected`, {
+          reason: 'device-offline',
+          deviceId,
+          lastSeen: known?.lastSeen ?? null,
+        }),
+      );
+    }
+    const id = randomUUID();
+    return new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingCalls.delete(id);
+        reject(new RpError('CAPABILITY_FAILED', `Client call ${ability}.${method} timed out after ${timeoutMs}ms`, { reason: 'timeout', deviceId }));
+      }, timeoutMs);
+      timer.unref?.();
+      this.pendingCalls.set(id, { deviceId, resolve, reject, timer });
+      try {
+        conn.send({ t: 'call', id, ability, method, args });
+      } catch (err) {
+        clearTimeout(timer);
+        this.pendingCalls.delete(id);
+        reject(err);
+      }
+    });
+  }
+
+  callDesktop(ability: string, method: string, args: Record<string, unknown> = {}, timeoutMs = CALL_TIMEOUT_MS): Promise<unknown> {
+    const target = this.pickClient('desktop', ability);
+    if (!target) {
+      return Promise.reject(
+        new RpError('CAPABILITY_FAILED', `No desktop client with "${ability}" capability is connected to the server`, {
+          reason: 'no-desktop-client',
+          ability,
+        }),
+      );
+    }
+    return this.call(target.id, ability, method, args, timeoutMs);
+  }
+
+  callPhone(device: string | undefined, ability: string, method: string, args: Record<string, unknown> = {}, timeoutMs = CALL_TIMEOUT_MS): Promise<unknown> {
+    const target = this.pickPhone(device, ability);
+    if (!target) {
+      return Promise.reject(
+        new RpError('CAPABILITY_FAILED', device ? `Phone "${device}" is not connected` : `No phone client with "${ability}" capability is connected`, {
+          reason: 'device-offline',
+          ability,
+        }),
+      );
+    }
+    return this.call(target.id, ability, method, args, timeoutMs);
+  }
+
+  hasDesktopClient(ability?: string): boolean {
+    return this.pickClient('desktop', ability) !== undefined;
+  }
+
+  hasPhoneClient(ability?: string): boolean {
+    return this.pickPhone(undefined, ability) !== undefined;
+  }
+
+  shareBlob(deviceId: string | undefined, read: () => Promise<{ data: Uint8Array; mime?: string } | undefined>): { blob: string } {
+    this.pruneSharedBlobs();
+    const token = `asset:${randomUUID()}`;
+    this.sharedBlobs.set(token, {
+      ...(deviceId ? { deviceId } : {}),
+      expires: this.now() + SHARED_BLOB_TTL_MS,
+      read,
+    });
+    while (this.sharedBlobs.size > SHARED_BLOB_MAX) {
+      const oldest = this.sharedBlobs.keys().next().value;
+      if (oldest) this.sharedBlobs.delete(oldest);
+      else break;
+    }
+    return { blob: token };
+  }
+
+  presenceDevices(): PresenceDevice[] {
+    const out: PresenceDevice[] = [];
+    for (const c of this.registry.list()) {
+      if (c.clientKind !== 'phone') continue;
+      const live = this.live.get(c.id);
+      const pres = this.presence.get(c.id);
+      const online = Boolean(live && live.state === 'ready');
+      out.push({
+        id: c.id,
+        kind: 'phone',
+        name: c.name,
+        online,
+        lastSeen: c.lastSeen,
+        chatVisible: online && pres ? Boolean(pres.foreground && pres.chatVisible) : null,
+        foreground: online && pres ? pres.foreground : null,
+        screenOn: online && pres ? pres.screenOn : null,
+        driving: online && pres?.driving !== undefined ? pres.driving : null,
+        onCall: online && pres?.onCall !== undefined ? pres.onCall : null,
+        headphones: online && pres?.headphones !== undefined ? pres.headphones : null,
+        nowPlaying:
+          online && pres?.nowPlaying
+            ? {
+                title: pres.nowPlaying.title,
+                ...(pres.nowPlaying.artist ? { artist: pres.nowPlaying.artist } : {}),
+                ...(pres.nowPlaying.album ? { album: pres.nowPlaying.album } : {}),
+                status: 'playing',
+              }
+            : null,
+        ...(pres?.battery ? { battery: pres.battery } : {}),
+      });
+    }
+    return out;
+  }
+
+  reachablePhone(): { id: string; name: string } | undefined {
+    const now = this.now();
+    for (const c of this.registry.list()) {
+      if (c.clientKind !== 'phone') continue;
+      if (this.live.get(c.id)?.state === 'ready') return { id: c.id, name: c.name };
+      if (c.lastSeen && now - Date.parse(c.lastSeen) < REACHABLE_GRACE_MS) return { id: c.id, name: c.name };
+    }
+    return undefined;
+  }
+
+  chatVisibleOnPhone(sessionId: string): boolean {
+    for (const [id, conn] of this.live) {
+      if (conn.state !== 'ready' || conn.client?.clientKind !== 'phone') continue;
+      const p = this.presence.get(id);
+      if (p?.foreground && p.chatVisible === sessionId) return true;
+    }
+    return false;
+  }
+
+  async notifyPhone(
+    device: string | undefined,
+    n: { characterRef: string; title: string; body: string; actions?: Array<{ id: string; label: string }>; message?: { threadId: string | null } },
+  ): Promise<{ id: string }> {
+    const target = this.pickPhone(device, 'notifications');
+    if (!target) {
+      throw new RpError('CAPABILITY_FAILED', 'No phone with notifications capability is connected', { reason: 'device-offline' });
+    }
+    const id = randomUUID();
+    await this.call(target.id, 'notifications', 'show', {
+      id,
+      characterRef: n.characterRef,
+      title: n.title,
+      body: n.body,
+      ...(n.actions ? { actions: n.actions } : {}),
+    });
+    this.stateStore.rememberNotification(target.id, id, {
+      characterRef: n.characterRef,
+      actions: n.actions ?? [],
+      at: new Date(this.now()).toISOString(),
+      ...(n.message ? { message: n.message } : {}),
+    });
+    return { id };
+  }
+
+  // ---- connection lifecycle -------------------------------------------------
+
+  private accept(ws: WebSocket, headerToken?: string): void {
+    if (this.stopped) {
+      ws.close(CLOSE_CODES.normal, 'shutdown');
+      return;
+    }
+    const conn = new ClientConnection(ws, this.now(), headerToken);
+    this.allConns.add(conn);
+
+    conn.later(this.timing.helloMs, () => {
+      if (conn.state === 'hello') conn.bye('protocol-error', CLOSE_CODES.protocolError);
+    });
+
+    ws.on('message', (data) => {
+      const text = typeof data === 'string' ? data : Buffer.isBuffer(data) ? data.toString('utf8') : Buffer.from(data as ArrayBuffer).toString('utf8');
+      void this.onMessage(conn, text);
+    });
+
+    ws.on('close', () => this.onClose(conn));
+    ws.on('error', (err) => this.deps.logger.debug(`[gateway] socket error: ${err.message}`));
+  }
+
+  private async onMessage(conn: ClientConnection, text: string): Promise<void> {
+    if (conn.state === 'closed') return;
+    conn.lastFrameAt = this.now();
+
+    let msg: WireMsg;
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof (parsed as { t?: unknown }).t !== 'string') {
+        throw new Error('Frame must be a JSON object with string "t"');
+      }
+      msg = parsed as WireMsg;
+    } catch (err) {
+      this.deps.logger.warn(`[gateway] malformed JSON frame: ${(err as Error).message}`);
+      conn.bye('protocol-error', CLOSE_CODES.protocolError);
+      return;
+    }
+
+    if (conn.state === 'hello') {
+      if (msg.t !== 'hello') {
+        conn.bye('protocol-error', CLOSE_CODES.protocolError);
+        return;
+      }
+      await this.handleHello(conn, msg);
+      return;
+    }
+
+    if (conn.state !== 'ready' || !conn.client) return;
+
+    await this.handleFrame(conn, conn.client, msg);
+  }
+
+  private async handleHello(conn: ClientConnection, msg: WireMsg): Promise<void> {
+    const protocol = typeof msg.protocol === 'number' ? msg.protocol : PROTOCOL_VERSION;
+    if (protocol !== PROTOCOL_VERSION) {
+      conn.bye('unsupported-version', CLOSE_CODES.unsupportedVersion);
+      return;
+    }
+
+    const deviceId = typeof msg.deviceId === 'string' && msg.deviceId.length > 0 ? msg.deviceId : '';
+    const name = typeof msg.name === 'string' && msg.name.length > 0 ? msg.name : '';
+    const platform = (typeof msg.platform === 'string' ? msg.platform : 'linux') as ClientPlatform;
+    const abilities = Array.isArray(msg.abilities) ? msg.abilities.filter((a): a is string => typeof a === 'string') : [];
+    const appVersion = typeof msg.appVersion === 'string' ? msg.appVersion : '0.1.0';
+    const inferredKind: ClientKind =
+      msg.clientKind === 'phone' || msg.clientKind === 'desktop' || msg.clientKind === 'web'
+        ? msg.clientKind
+        : platform === 'android' || platform === 'ios'
+          ? 'phone'
+          : platform === 'web'
+            ? 'web'
+            : 'desktop';
+
+    if (!deviceId || !name) {
+      conn.bye('protocol-error', CLOSE_CODES.protocolError);
+      return;
+    }
+
+    const rawToken = typeof msg.token === 'string' && msg.token.length > 0 ? msg.token : conn.headerToken;
+    const pairCode = typeof msg.pairCode === 'string' && msg.pairCode.length > 0 ? msg.pairCode : undefined;
+
+    let issuedToken: string | undefined;
+    let client: PairedClient | undefined;
+
+    if (rawToken) {
+      const th = hashToken(rawToken);
+      if (this.registry.isRevoked(th)) {
+        conn.bye('revoked', CLOSE_CODES.revoked);
+        return;
+      }
+      const existing = this.registry.byTokenHash(th);
+      if (!existing) {
+        conn.close(CLOSE_CODES.unknownDevice, 'unknown-token');
+        return;
+      }
+      client = this.registry.update(existing.id, {
+        name,
+        clientKind: inferredKind,
+        platform,
+        abilities,
+        appVersion,
+        lastSeen: new Date(this.now()).toISOString(),
+        ...(msg.push && typeof msg.push === 'object' ? { push: msg.push as PushToken } : {}),
+        ...(typeof msg.signingKey === 'string' && !existing.signingKey ? { signingKey: msg.signingKey } : {}),
+      });
+    } else if (pairCode) {
+      if (!this.pairingCode || this.now() > this.pairingCode.expiresAt || !safeEqualString(pairCode, this.pairingCode.code)) {
+        conn.close(CLOSE_CODES.badPairing, 'invalid-or-expired-pair-code');
+        return;
+      }
+      this.pairingCode = undefined;
+      conn.state = 'confirm';
+
+      if (this.deps.confirmPairing) {
+        const approved = await this.deps.confirmPairing({ name, platform, clientKind: inferredKind, abilities });
+        if (!approved || (conn.state as ConnState) === 'closed') {
+          conn.bye('rejected', CLOSE_CODES.badPairing);
+          return;
+        }
+      }
+
+      issuedToken = generateBearerToken();
+      const nowIso = new Date(this.now()).toISOString();
+      const created: PairedClient = {
+        id: deviceId,
+        name,
+        clientKind: inferredKind,
+        platform,
+        tokenHash: hashToken(issuedToken),
+        abilities,
+        appVersion,
+        pairedAt: nowIso,
+        lastSeen: nowIso,
+        ...(msg.push && typeof msg.push === 'object' ? { push: msg.push as PushToken } : {}),
+        ...(typeof msg.signingKey === 'string' ? { signingKey: msg.signingKey } : {}),
+      };
+      this.registry.add(created);
+      client = created;
+    } else {
+      conn.close(CLOSE_CODES.badPairing, 'missing-auth');
+      return;
+    }
+
+    if (!client) {
+      conn.bye('protocol-error', CLOSE_CODES.protocolError);
+      return;
+    }
+
+    const prev = this.live.get(client.id);
+    if (prev && prev !== conn) {
+      prev.bye('replaced', CLOSE_CODES.normal);
+    }
+
+    conn.client = client;
+    conn.state = 'ready';
+    this.live.set(client.id, conn);
+
+    if (msg.battery && typeof msg.battery === 'object') {
+      this.presence.set(client.id, {
+        ...(this.presence.get(client.id) ?? { foreground: false, chatVisible: null, screenOn: true, at: this.now() }),
+        battery: msg.battery as Battery,
+        at: this.now(),
+      });
+    }
+
+    conn.send({
+      t: 'welcome',
+      protocol: PROTOCOL_VERSION,
+      name: this.deps.serverName,
+      characters: this.deps.characters(),
+      serverTime: this.now(),
+      ...(issuedToken ? { token: issuedToken } : {}),
+    });
+
+    try {
+      const push = await this.deps.configPush();
+      this.sendConfigSyncTo(conn, push);
+    } catch (err) {
+      this.deps.logger.warn(`[gateway] initial config.sync failed for ${client.id}`, err);
+    }
+
+    conn.every(this.timing.pingMs, () => {
+      if (conn.state !== 'ready') return;
+      if (this.now() - conn.lastFrameAt > this.timing.idleMs) {
+        conn.bye('idle', CLOSE_CODES.normal);
+        return;
+      }
+      conn.send({ t: 'ping', time: this.now() });
+    });
+
+    this.deps.logger.info(`[gateway] ${client.clientKind} client "${client.name}" (${client.id}, ${client.platform}) connected over ${this.tlsEnabled ? 'TLS wss' : 'ws'}`);
+    this.deps.onClientsChange?.();
+  }
+
+  private sendConfigSyncTo(conn: ClientConnection, push: ClientConfigPush): void {
+    if (conn.state !== 'ready' || !conn.client) return;
+    conn.send({
+      t: 'config.sync',
+      revision: push.revision,
+      settings: push.settings,
+      ...(push.policy ? { policy: push.policy } : {}),
+      restrictions: push.restrictions,
+      app: push.app,
+      managed: [...push.managed],
+      ...(push.managedBy ? { managedBy: push.managedBy } : {}),
+      ...(push.companionPolicy ? { companionPolicy: push.companionPolicy } : {}),
+    });
+
+    if (conn.client.clientKind === 'phone' && conn.client.abilities.includes('policy')) {
+      const args: Record<string, unknown> = {
+        policy: (push.companionPolicy ?? null) as unknown as Record<string, unknown>,
+        ...(push.managedBy ? { managedBy: push.managedBy } : {}),
+      };
+      void this.call(conn.client.id, 'policy', 'apply', args)
+        .then((res) => {
+          if (res && typeof res === 'object' && conn.client) {
+            const r = res as { guard?: PairedClient['guard'] };
+            if (r.guard) {
+              this.registry.update(conn.client.id, { guard: r.guard });
+              this.deps.onClientsChange?.();
+            }
+          }
+        })
+        .catch((err) => this.deps.logger.debug(`[gateway] policy.apply skipped for ${conn.client?.id}: ${(err as Error).message}`));
+    }
+  }
+
+  private async handleFrame(conn: ClientConnection, client: PairedClient, msg: WireMsg): Promise<void> {
+    switch (msg.t) {
+      case 'ack':
+      case 'pong':
+        return;
+
+      case 'ping':
+        conn.send({ t: 'pong', time: typeof msg.time === 'number' ? msg.time : this.now() });
+        return;
+
+      case 'bye':
+        conn.close(CLOSE_CODES.normal, typeof msg.reason === 'string' ? msg.reason : 'bye');
+        return;
+
+      case 'rpc.request':
+        void this.handleRpcRequest(conn, client, msg);
+        return;
+
+      case 'result':
+        this.handleCallResult(client.id, msg);
+        return;
+
+      case 'sync.request':
+        await this.handleSyncRequest(conn, msg);
+        return;
+
+      case 'send':
+        void this.handleSend(client, String(msg.sessionId ?? ''), String(msg.clientMessageId ?? ''), String(msg.text ?? ''));
+        return;
+
+      case 'presence':
+        this.handlePresence(client, msg);
+        return;
+
+      case 'event':
+        await this.handleClientEvent(client, msg);
+        return;
+
+      case 'blob.request':
+        await this.handleBlobRequest(conn, client, String(msg.id ?? ''), typeof msg.offset === 'number' ? msg.offset : 0);
+        return;
+
+      case 'upload.start': {
+        const res = this.uploads.start(client.id, msg as never);
+        if (res.ok) conn.send({ t: 'upload.ack', id: msg.id, offset: res.offset, complete: res.complete });
+        else conn.send({ t: 'upload.error', id: msg.id, error: { code: res.code, message: res.error } });
+        return;
+      }
+
+      case 'upload.chunk': {
+        const res = this.uploads.chunk(client.id, msg as never);
+        if (res.ok) conn.send({ t: 'upload.ack', id: msg.id, offset: res.offset, complete: res.complete });
+        else conn.send({ t: 'upload.error', id: msg.id, error: { code: res.code, message: res.error } });
+        return;
+      }
+
+      case 'upload.done': {
+        const res = this.uploads.finish(client.id, msg as never);
+        if (!res.ok) {
+          conn.send({ t: 'upload.error', id: msg.id, error: { code: res.code, message: res.error } });
+          return;
+        }
+        conn.send({ t: 'upload.ack', id: msg.id, offset: res.upload.size, complete: true });
+        await this.deps.onUploadComplete?.(res.upload, client);
+        return;
+      }
+
+      default:
+        this.deps.logger.debug(`[gateway] ignoring frame type "${msg.t}" from ${client.id}`);
+    }
+  }
+
+  private async handleRpcRequest(conn: ClientConnection, client: PairedClient, msg: WireMsg): Promise<void> {
+    const id = typeof msg.id === 'string' ? msg.id : '';
+    const method = typeof msg.method === 'string' ? msg.method : '';
+    const args = Array.isArray(msg.args) ? msg.args : [];
+    try {
+      const result = await this.deps.onRpc(method, args, client);
+      conn.send({
+        t: 'rpc.response',
+        id,
+        ok: true,
+        ...(result !== undefined ? { value: result } : {}),
+      });
+    } catch (err) {
+      const rp = RpError.from(err);
+      conn.send({
+        t: 'rpc.response',
+        id,
+        ok: false,
+        error: {
+          code: rp.code,
+          message: rp.message,
+          ...(rp.details !== undefined ? { details: rp.details } : {}),
+        },
+      });
+    }
+  }
+
+  private handleCallResult(deviceId: string, msg: WireMsg): void {
+    const id = typeof msg.id === 'string' ? msg.id : '';
+    const pending = this.pendingCalls.get(id);
+    if (!pending || pending.deviceId !== deviceId) return;
+    this.pendingCalls.delete(id);
+    clearTimeout(pending.timer);
+    if (msg.ok === true) {
+      pending.resolve(msg.value);
+    } else {
+      const err = (msg.error && typeof msg.error === 'object' ? msg.error : undefined) as { code?: string; message?: string; details?: unknown } | undefined;
+      pending.reject(
+        new RpError(
+          (err?.code as RpError['code']) ?? 'CAPABILITY_FAILED',
+          err?.message ?? 'Client ability call failed',
+          err?.details,
+        ),
+      );
+    }
+  }
+
+  private async handleSyncRequest(conn: ClientConnection, msg: WireMsg): Promise<void> {
+    const sessions = await this.deps.sessions.list();
+    const requestId = typeof msg.requestId === 'string' ? msg.requestId : null;
+    const cursor = typeof msg.cursor === 'string' ? msg.cursor : null;
+    const limit = typeof msg.limit === 'number' ? msg.limit : undefined;
+    const sessionId = typeof msg.sessionId === 'string' ? msg.sessionId : undefined;
+    const page = await syncPage({
+      requestId,
+      cursor: decodeCursor(cursor),
+      ...(limit !== undefined ? { limit } : {}),
+      sessions,
+      messagesOf: (id) => this.deps.sessions.messages(id),
+      journal: this.journal,
+      ...(sessionId ? { sessionId } : {}),
+      now: this.now(),
+    });
+    conn.lastCursor = page.cursor;
+    conn.send(page as unknown as Record<string, unknown>);
+  }
+
+  private async handleSend(client: PairedClient, sessionId: string, clientMessageId: string, text: string): Promise<void> {
+    if (!sessionId || !clientMessageId) return;
+    if (!this.stateStore.rememberClientMessage(client.id, clientMessageId)) return;
+    try {
+      await this.deps.send(sessionId, text, { kind: 'companion', channel: client.name, ref: clientMessageId });
+    } catch (err) {
+      this.deps.logger.warn(`[gateway] send failed for ${client.id}: ${(err as Error).message}`);
+    }
+  }
+
+  private handlePresence(client: PairedClient, msg: WireMsg): void {
+    this.presence.set(client.id, {
+      foreground: Boolean(msg.foreground),
+      chatVisible: typeof msg.chatVisible === 'string' ? msg.chatVisible : null,
+      screenOn: msg.screenOn !== false,
+      ...(msg.battery && typeof msg.battery === 'object' ? { battery: msg.battery as Battery } : {}),
+      ...(typeof msg.driving === 'boolean' ? { driving: msg.driving } : {}),
+      ...(typeof msg.drivingSource === 'string' ? { drivingSource: msg.drivingSource as DrivingSource } : {}),
+      ...(typeof msg.onCall === 'boolean' ? { onCall: msg.onCall } : {}),
+      ...(typeof msg.headphones === 'boolean' ? { headphones: msg.headphones } : {}),
+      ...(msg.nowPlaying && typeof msg.nowPlaying === 'object' ? { nowPlaying: msg.nowPlaying as ProtocolNowPlaying } : {}),
+      at: this.now(),
+    });
+  }
+
+  private async handleClientEvent(client: PairedClient, msg: WireMsg): Promise<void> {
+    const eventId = typeof msg.id === 'string' ? msg.id : '';
+    if (eventId && !this.stateStore.rememberEvent(client.id, eventId)) return;
+
+    const name = typeof msg.name === 'string' ? msg.name : '';
+    const atMs = typeof msg.at === 'number' ? msg.at : this.now();
+    const at = new Date(atMs).toISOString();
+    const data = (msg.data && typeof msg.data === 'object' ? msg.data : {}) as Record<string, unknown>;
+
+    if (name === 'host-event') {
+      const innerName = typeof data.name === 'string' ? data.name : '';
+      if (innerName === 'presence-snapshot' && data.data && typeof data.data === 'object') {
+        this.deps.onDesktopPresence?.(data.data as Record<string, unknown>);
+        return;
+      }
+      if (innerName) {
+        const inner = (data.data && typeof data.data === 'object' ? data.data : {}) as Record<string, Json>;
+        this.deps.emit({ name: innerName as HostEventName, data: inner, at });
+      }
+      return;
+    }
+    if (name === 'safe-stop') {
+      await this.deps.safeStop?.({ at, source: 'client', device: client.name });
+      return;
+    }
+    if (name === 'todo-action') {
+      const characterRef = typeof data.characterRef === 'string' ? data.characterRef : '';
+      const id = typeof data.id === 'string' ? data.id : '';
+      const action = data.action as 'done' | 'snooze' | 'decline' | 'open';
+      if (characterRef && id && (action === 'done' || action === 'snooze' || action === 'decline' || action === 'open')) {
+        await this.deps.todoAction?.({ characterRef, id, action, device: client.name, deviceId: client.id });
+      }
+      return;
+    }
+    if (name === 'notify-action') {
+      const notifId = typeof data.notificationId === 'string' ? data.notificationId : '';
+      const actionId = typeof data.actionId === 'string' ? data.actionId : '';
+      const shown = notifId ? this.stateStore.notification(client.id, notifId) : undefined;
+      const action = shown?.actions.find((a) => a.id === actionId);
+      this.deps.emit({
+        name: 'notify-action',
+        data: {
+          notificationId: notifId,
+          id: actionId,
+          ...(action ? { label: action.label } : {}),
+          ...(shown ? { characterRef: shown.characterRef } : {}),
+          by: 'phone',
+          device: client.name,
+        },
+        at,
+      });
+      return;
+    }
+    if (name) {
+      this.deps.emit({
+        name: name as HostEventName,
+        data: { ...(data as Record<string, Json>), device: client.name },
+        at,
+      });
+    }
+  }
+
+  private async handleBlobRequest(conn: ClientConnection, client: PairedClient, blobId: string, offset: number): Promise<void> {
+    this.pruneSharedBlobs();
+    let blob: { data: Uint8Array; mime?: string } | undefined;
+    const shared = this.sharedBlobs.get(blobId);
+    if (shared && (!shared.deviceId || shared.deviceId === client.id)) {
+      blob = await shared.read().catch(() => undefined);
+    } else {
+      blob = await this.deps.blob(blobId).catch(() => undefined);
+    }
+    if (!blob || blob.data.byteLength > MAX_BLOB_BYTES) {
+      conn.send({
+        t: 'blob.chunk',
+        id: blobId,
+        offset: 0,
+        total: 0,
+        data: '',
+        last: true,
+        error: { code: blob ? 'TOO_LARGE' : 'NOT_FOUND', message: blob ? 'blob too large' : 'not found' },
+      });
+      return;
+    }
+    const chunks = blobChunks(blobId, blob.data, blob.mime, offset);
+    for (const c of chunks) {
+      conn.send(c as unknown as Record<string, unknown>);
+    }
+  }
+
+  private handleChatEvent(event: ChatEvent): void {
+    this.broadcastEvent('chat:event', event);
+
+    const now = this.now();
+    if (event.type === 'message-added') {
+      if (!isVisibleMessage(event.message)) return;
+      const wire = wireMessage(event.message);
+      for (const conn of this.live.values()) {
+        if (conn.state !== 'ready' || conn.client?.clientKind !== 'phone') continue;
+        conn.send({
+          t: 'sync.batch',
+          requestId: null,
+          sessions: [],
+          messages: [wire],
+          cursor: encodeCursor({ t: now }),
+          more: false,
+        });
+      }
+      return;
+    }
+    if (event.type === 'message-updated') {
+      this.journal.changed(event.message.id, event.sessionId, now);
+      if (!isVisibleMessage(event.message)) return;
+      const wire = wireMessage(event.message);
+      for (const conn of this.live.values()) {
+        if (conn.state !== 'ready' || conn.client?.clientKind !== 'phone') continue;
+        conn.send({
+          t: 'sync.batch',
+          requestId: null,
+          sessions: [],
+          messages: [wire],
+          cursor: encodeCursor({ t: now }),
+          more: false,
+        });
+      }
+      return;
+    }
+    if (event.type === 'message-removed') {
+      this.journal.removed(event.messageId, event.sessionId, now);
+      for (const conn of this.live.values()) {
+        if (conn.state !== 'ready' || conn.client?.clientKind !== 'phone') continue;
+        conn.send({
+          t: 'sync.batch',
+          requestId: null,
+          sessions: [],
+          messages: [],
+          removedMessageIds: [event.messageId],
+          cursor: encodeCursor({ t: now }),
+          more: false,
+        });
+      }
+      return;
+    }
+    if (event.type === 'session-updated') {
+      const ws = wireSession(event.session);
+      for (const conn of this.live.values()) {
+        if (conn.state !== 'ready' || conn.client?.clientKind !== 'phone') continue;
+        conn.send({
+          t: 'sync.batch',
+          requestId: null,
+          sessions: [ws],
+          messages: [],
+          cursor: encodeCursor({ t: now }),
+          more: false,
+        });
+      }
+      return;
+    }
+    if (event.type === 'session-removed') {
+      this.journal.sessionRemoved(event.sessionId, now);
+      for (const conn of this.live.values()) {
+        if (conn.state !== 'ready' || conn.client?.clientKind !== 'phone') continue;
+        conn.send({
+          t: 'sync.batch',
+          requestId: null,
+          sessions: [],
+          messages: [],
+          removedSessionIds: [event.sessionId],
+          cursor: encodeCursor({ t: now }),
+          more: false,
+        });
+      }
+      return;
+    }
+    if (event.type === 'text-delta' && event.delta.length > 0) {
+      const text = event.delta.length > DELTA_MAX ? event.delta.slice(0, DELTA_MAX) : event.delta;
+      for (const conn of this.live.values()) {
+        if (conn.state !== 'ready' || conn.client?.clientKind !== 'phone') continue;
+        conn.send({ t: 'stream.delta', sessionId: event.sessionId, messageId: event.messageId, delta: text });
+      }
+    }
+  }
+
+  private onClose(conn: ClientConnection): void {
+    conn.close();
+    this.allConns.delete(conn);
+    const client = conn.client;
+    if (!client) return;
+    if (this.live.get(client.id) === conn) {
+      this.live.delete(client.id);
+      this.registry.update(client.id, { lastSeen: new Date(this.now()).toISOString() });
+      this.uploads.abortAllForDevice(client.id);
+      for (const [callId, pending] of this.pendingCalls) {
+        if (pending.deviceId === client.id) {
+          clearTimeout(pending.timer);
+          this.pendingCalls.delete(callId);
+          pending.reject(new RpError('CAPABILITY_FAILED', `Client "${client.name}" disconnected`, { reason: 'device-offline', deviceId: client.id }));
+        }
+      }
+      this.deps.logger.info(`[gateway] ${client.clientKind} client "${client.name}" (${client.id}) disconnected`);
+      this.deps.onClientsChange?.();
+    }
+  }
+
+  private pickClient(kind: ClientKind, ability?: string): PairedClient | undefined {
+    for (const conn of this.live.values()) {
+      if (conn.state !== 'ready' || !conn.client) continue;
+      if (conn.client.clientKind !== kind) continue;
+      if (ability && !conn.client.abilities.includes(ability)) continue;
+      return conn.client;
+    }
+    return undefined;
+  }
+
+  private pickPhone(device: string | undefined, ability?: string): PairedClient | undefined {
+    for (const conn of this.live.values()) {
+      if (conn.state !== 'ready' || !conn.client) continue;
+      if (conn.client.clientKind !== 'phone') continue;
+      if (device && conn.client.id !== device && conn.client.name !== device) continue;
+      if (ability && !conn.client.abilities.includes(ability)) continue;
+      return conn.client;
+    }
+    return undefined;
+  }
+
+  private pruneSharedBlobs(): void {
+    const now = this.now();
+    for (const [k, v] of this.sharedBlobs) {
+      if (v.expires <= now) this.sharedBlobs.delete(k);
+    }
+  }
+}

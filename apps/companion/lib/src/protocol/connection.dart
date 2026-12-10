@@ -96,11 +96,24 @@ class ConnectionTimings {
   final Duration fastPongTimeout;
 }
 
-/// Where to connect: the desktop's static key and its endpoints, best first.
+/// Where to connect: the server endpoints, TLS fingerprint (for self-signed certs), and auth.
 class ConnectionTarget {
-  const ConnectionTarget({required this.desktopKey, required this.endpoints});
-  final Uint8List desktopKey;
+  const ConnectionTarget({
+    Uint8List? desktopKey,
+    required this.endpoints,
+    this.bearerToken,
+    this.pairCode,
+    this.tlsFingerprint,
+  }) : desktopKey = desktopKey ?? const <int>[];
+
+  /// Legacy v1 Noise static public key (empty for v2 TLS + bearer token connections).
+  final List<int> desktopKey;
   final List<String> endpoints;
+  final String? bearerToken;
+  final String? pairCode;
+  final String? tlsFingerprint;
+
+  bool get usesBearerAuth => (bearerToken != null && bearerToken!.isNotEmpty) || (pairCode != null && pairCode!.isNotEmpty) || desktopKey.isEmpty;
 }
 
 class NotOnlineException implements Exception {
@@ -120,6 +133,7 @@ class Connection {
     this.timings = const ConnectionTimings(),
     this.onEndpoint,
     this.onAcked,
+    this.onTokenIssued,
     Random? random,
     int Function()? now,
   })  : _random = random ?? Random(),
@@ -146,10 +160,13 @@ class Connection {
   /// Called after an ack removed frames from the outbox.
   final void Function()? onAcked;
 
+  /// Called when `@rp/server` issues a persistent bearer token in `welcome` during v2 pairing.
+  final void Function(String token)? onTokenIssued;
+
   final Random _random;
   final int Function() _now;
 
-  bool get pairing => pairingPayload != null;
+  bool get pairing => pairingPayload != null || (target.pairCode != null && target.pairCode!.isNotEmpty);
 
   final _phase = StreamController<ConnectionPhase>.broadcast(sync: true);
   final _frames = StreamController<Frame>.broadcast(sync: true);
@@ -308,10 +325,23 @@ class Connection {
       TransportSocket? sock;
       var stage = 'connect';
       try {
-        sock = await transport.connect(Uri.parse(ep), timeout: timings.connectTimeout);
-        stage = 'handshake';
-        _set(ConnectionPhase.handshaking);
-        final s = await _handshake(sock).timeout(timings.handshakeTimeout);
+        final headers = target.bearerToken != null && target.bearerToken!.isNotEmpty
+            ? {'Authorization': 'Bearer ${target.bearerToken!}'}
+            : null;
+        sock = await transport.connect(
+          Uri.parse(ep),
+          timeout: timings.connectTimeout,
+          tlsFingerprint: target.tlsFingerprint,
+          headers: headers,
+        );
+        final _Session s;
+        if (target.usesBearerAuth) {
+          s = _Session.tls(this, sock, StreamIterator(sock.messages));
+        } else {
+          stage = 'handshake';
+          _set(ConnectionPhase.handshaking);
+          s = await _handshake(sock).timeout(timings.handshakeTimeout);
+        }
         _preferred = ep;
         onEndpoint?.call(ep);
         return s;
@@ -330,7 +360,7 @@ class Connection {
   }
 
   Future<_Session> _handshake(TransportSocket sock) async {
-    final hs = await HandshakeState.initiator(s: identity, rs: target.desktopKey);
+    final hs = await HandshakeState.initiator(s: identity, rs: Uint8List.fromList(target.desktopKey));
     final it = StreamIterator(sock.messages);
     sock.send(await hs.writeMessage(pairingPayload ?? const <int>[]));
     if (!await it.moveNext()) throw NoiseException('closed during the handshake');
@@ -348,18 +378,26 @@ class _RunResult {
 
 /// One live socket after a completed handshake.
 class _Session {
-  _Session(this.c, this.sock, this.it, this.noise) : failedCode = null;
+  _Session(this.c, this.sock, this.it, this.noise)
+      : failedCode = null,
+        tlsJsonMode = false;
+  _Session.tls(this.c, this.sock, this.it)
+      : noise = null,
+        failedCode = null,
+        tlsJsonMode = true;
   _Session.failed(this.c, int code)
       : sock = null,
         it = null,
         noise = null,
-        failedCode = code;
+        failedCode = code,
+        tlsJsonMode = false;
 
   final Connection c;
   final TransportSocket? sock;
   final StreamIterator<Uint8List>? it;
   final NoiseTransport? noise;
   final int? failedCode;
+  final bool tlsJsonMode;
 
   Future<void> _tx = Future.value();
   ByeReason? _bye;
@@ -369,11 +407,25 @@ class _Session {
   Timer? _pingTimer;
   Timer? _pongTimer;
   Timer? _welcomeTimer;
+  final _FrameAssembler _assembler = _FrameAssembler();
 
-  /// Persists [state], then encrypts and sends [frame], in call order.
-  Future<void> transmit(Frame frame, OutboxState state) {
+  /// Persists [state], then sends [frame] (plain UTF-8 JSON over TLS, or Noise-encrypted binary).
+  Future<void> transmit(Frame frame, OutboxState state, {Map<String, Object?>? extraFields}) {
     final next = _tx.then((_) async {
       await c._savePersist(state);
+      if (tlsJsonMode) {
+        final String text;
+        if (extraFields != null && extraFields.isNotEmpty) {
+          final map = Map<String, Object?>.from(jsonDecode(frame.encode()) as Map);
+          map.addAll(extraFields);
+          text = jsonEncode(map);
+        } else {
+          text = frame.encode();
+        }
+        if (_closing) return;
+        sock!.sendText(text);
+        return;
+      }
       final bytes = utf8.encode(frame.encode());
       if (bytes.length > maxFrameBytes) throw StateError('frame over $maxFrameBytes bytes');
       final sealed = await noise!.send.encrypt(bytes);
@@ -407,18 +459,45 @@ class _Session {
         () => close(CloseCodes.normal));
     try {
       final h = await c.hello();
-      await transmit(c.outbox.send(h), c.outbox.state());
+      final authExtra = tlsJsonMode
+          ? <String, Object?>{
+              if (c.target.bearerToken != null && c.target.bearerToken!.isNotEmpty) 'token': c.target.bearerToken,
+              if (c.target.pairCode != null && c.target.pairCode!.isNotEmpty) 'pairCode': c.target.pairCode,
+            }
+          : null;
+      await transmit(c.outbox.send(h), c.outbox.state(), extraFields: authExtra);
       while (await it!.moveNext()) {
-        final Frame f;
+        final Frame? decoded;
         try {
-          final plain = await noise!.receive.decrypt(it!.current);
-          f = Frame.decode(utf8.decode(plain));
-          if (f.info.direction == FrameDirection.phoneToDesktop) throw const FormatException('wrong direction');
+          final String text;
+          if (tlsJsonMode) {
+            text = utf8.decode(it!.current);
+          } else {
+            final plain = await noise!.receive.decrypt(it!.current);
+            text = utf8.decode(plain);
+          }
+          final Object? parsedJson = jsonDecode(text);
+          if (tlsJsonMode && parsedJson is Map && parsedJson['t'] == 'welcome' && parsedJson['token'] is String) {
+            final issued = parsedJson['token'] as String;
+            c.onTokenIssued?.call(issued);
+            final cleaned = Map<String, Object?>.from(parsedJson)..remove('token');
+            decoded = Frame.fromJson(cleaned);
+          } else {
+            final raw = Frame.fromJson(parsedJson);
+            if (raw is ChunkFrame) {
+              decoded = _assembler.push(raw);
+            } else {
+              decoded = raw;
+            }
+          }
+          if (decoded != null && decoded.info.direction == FrameDirection.phoneToDesktop) {
+            throw const FormatException('wrong direction');
+          }
         } on Object {
           await close(CloseCodes.protocolError);
           break;
         }
-        await _handle(f);
+        if (decoded != null) await _handle(decoded);
       }
     } on Object {
       // A socket error ends the session like a close.
@@ -498,6 +577,59 @@ class _Session {
       unawaited(transmit(c.outbox.ackFrame(), c.outbox.state()).catchError((_) {}));
     });
   }
+}
+
+/// Reassembles incoming [ChunkFrame] slices into a complete inner [Frame].
+class _FrameAssembler {
+  static const int _maxBytes = 16 * 1024 * 1024;
+  static const int _maxInFlight = 8;
+
+  final Map<String, _InFlightChunk> _inFlight = {};
+
+  Frame? push(ChunkFrame chunk) {
+    if (chunk.index < 0 || chunk.index >= chunk.total || chunk.total < 1) {
+      throw const FormatException('invalid chunk index or total');
+    }
+    var entry = _inFlight[chunk.id];
+    if (entry == null) {
+      if (_inFlight.length >= _maxInFlight) {
+        _inFlight.remove(_inFlight.keys.first);
+      }
+      entry = _InFlightChunk(chunk.total);
+      _inFlight[chunk.id] = entry;
+    } else if (entry.total != chunk.total) {
+      _inFlight.remove(chunk.id);
+      throw const FormatException('mismatched chunk total');
+    }
+    final bytes = base64Decode(chunk.data);
+    if (entry.parts[chunk.index] == null) {
+      entry.receivedCount += 1;
+      entry.totalBytes += bytes.length;
+      if (entry.totalBytes > _maxBytes) {
+        _inFlight.remove(chunk.id);
+        throw const FormatException('chunked frame exceeds max assembled size');
+      }
+      entry.parts[chunk.index] = bytes;
+    }
+    if (entry.receivedCount < entry.total) return null;
+    _inFlight.remove(chunk.id);
+    final builder = BytesBuilder(copy: false);
+    for (final part in entry.parts) {
+      if (part == null) throw const FormatException('missing chunk part');
+      builder.add(part);
+    }
+    final inner = Frame.decode(utf8.decode(builder.toBytes()));
+    if (inner is ChunkFrame) throw const FormatException('nested chunk frame');
+    return inner;
+  }
+}
+
+class _InFlightChunk {
+  _InFlightChunk(this.total) : parts = List<Uint8List?>.filled(total, null);
+  final int total;
+  final List<Uint8List?> parts;
+  int receivedCount = 0;
+  int totalBytes = 0;
 }
 
 /// Pure: a short, readable reason for a failed connect or handshake (what kind of failure, then

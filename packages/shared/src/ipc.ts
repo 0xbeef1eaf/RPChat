@@ -17,6 +17,7 @@ import type { UpdatePackaging, UpdateStatus } from './updates.js';
 import type { SandboxRunRequest, SandboxRunResult } from './sandbox.js';
 import type { WebCallbackStatus } from './web-callbacks.js';
 import type { CompanionPairing, CompanionPushInput, CompanionStatus } from './companion.js';
+import type { ConnectedClientInfo, ServerConnectionStatus, ServerPolicyStatus } from './server.js';
 
 export type Unsubscribe = () => void;
 
@@ -579,6 +580,31 @@ export interface IpcApi {
     reload(id: string): Promise<PluginInfo>;
     openFolder(): Promise<void>;
   };
+  /** Server connection & remote policy management for the desktop thin client. */
+  server: {
+    /** Current connection state to the rpchat server. */
+    status(): Promise<ServerConnectionStatus>;
+    /** Pair with a server using the QR/pairing JSON payload (from `rpchat-server --pair` or another paired client). */
+    pair(pairingPayload: string): Promise<ServerConnectionStatus>;
+    /** Connect (or reconnect) to the currently paired server, optionally overriding endpoint URLs. */
+    connect(endpoints?: string[]): Promise<ServerConnectionStatus>;
+    /** Disconnect cleanly from the server (keeps pairing keys). */
+    disconnect(): Promise<ServerConnectionStatus>;
+    /** Forget the paired server and clear local pairing keys. */
+    unpair(): Promise<ServerConnectionStatus>;
+    /** List all clients (desktops & phones) paired with the server. */
+    clients(): Promise<ConnectedClientInfo[]>;
+    /** Read the server's active policy state. */
+    getPolicy(): Promise<ServerPolicyStatus>;
+    /** Replace the server's policy (JSON text); server validates, enforces, and pushes to all clients. */
+    setPolicy(text: string): Promise<ServerPolicyStatus>;
+    /** Clear the server's active policy and push the permissive state to all clients. */
+    clearPolicy(): Promise<ServerPolicyStatus>;
+    /** Live updates when the server connection state changes. */
+    onStatus(listener: (status: ServerConnectionStatus) => void): Unsubscribe;
+    /** Live updates when the server pushes new effective settings. */
+    onSettingsChanged(listener: (settings: AppSettings) => void): Unsubscribe;
+  };
   /** Pack editor: projects are pack folders; every write goes straight to disk. */
   editor: {
     workspaceDir(): Promise<string>;
@@ -676,6 +702,8 @@ export const IPC_EVENT_CHANNELS = {
   browserStatus: 'browser:status',
   todoChanged: 'todo:changed',
   calendarChanged: 'calendar:changed',
+  serverStatus: 'server:status',
+  settingsChanged: 'settings:changed',
 } as const;
 
 declare global {

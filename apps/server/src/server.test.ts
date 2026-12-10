@@ -1,0 +1,440 @@
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type * as tls from 'node:tls';
+import { afterEach, describe, expect, it } from 'vitest';
+import WebSocket from 'ws';
+import { PROTOCOL_VERSION } from '@rp/companion-protocol';
+import { parseServerPairPayload, type CompanionPairing, type LlmProvider, type ProviderConfig } from '@rp/shared';
+import { sendControlRequest } from './control.js';
+import { renderTerminalQr } from './qr.js';
+import { createServer, type RpServer } from './server.js';
+
+type WireMsg = Record<string, unknown> & { t: string };
+
+/** Minimal TLS `wss://` + Bearer Token JSON WebSocket test client with SHA-256 cert pinning. */
+class TestTlsClient {
+  token: string | undefined;
+  readonly configSyncs: WireMsg[] = [];
+  readonly serverEvents: WireMsg[] = [];
+  readonly calls: WireMsg[] = [];
+  welcome: WireMsg | undefined;
+  private ws: WebSocket | undefined;
+  private readonly rpcWaiters = new Map<string, { resolve: (r: WireMsg) => void; reject: (e: Error) => void }>();
+  private readonly frameWaiters: Array<{ pred: (f: WireMsg) => boolean; resolve: (f: WireMsg) => void }> = [];
+  private callHandler?: (call: WireMsg) => Promise<unknown> | unknown;
+
+  constructor(
+    readonly opts: {
+      deviceId: string;
+      name: string;
+      platform: 'linux' | 'android' | 'ios' | 'macos' | 'windows' | 'web';
+      clientKind?: 'desktop' | 'phone' | 'web';
+      abilities: string[];
+      token?: string;
+    },
+  ) {
+    this.token = opts.token;
+  }
+
+  onCall(handler: (call: WireMsg) => Promise<unknown> | unknown): void {
+    this.callHandler = handler;
+  }
+
+  async connect(url: string, opts: { pairCode?: string; tlsFingerprint?: string } = {}): Promise<WireMsg> {
+    const pinnedFp = opts.tlsFingerprint?.toLowerCase();
+    const ws = new WebSocket(url, {
+      ...(pinnedFp
+        ? {
+            rejectUnauthorized: false,
+            checkServerIdentity: () => undefined,
+          }
+        : {}),
+    });
+    this.ws = ws;
+
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => {
+        if (pinnedFp && url.startsWith('wss://')) {
+          const sock = (ws as unknown as { _socket?: tls.TLSSocket })._socket;
+          const cert = sock?.getPeerCertificate?.(true);
+          const got = cert?.raw ? createHash('sha256').update(cert.raw).digest('hex') : '';
+          if (got !== pinnedFp) {
+            ws.terminate();
+            reject(new Error(`TLS fingerprint mismatch: expected ${pinnedFp}, got ${got}`));
+            return;
+          }
+        }
+        resolve();
+      });
+      ws.once('error', reject);
+    });
+
+    ws.on('message', (data) => {
+      const text = typeof data === 'string' ? data : Buffer.from(data as ArrayBuffer).toString('utf8');
+      const frame = JSON.parse(text) as WireMsg;
+      this.dispatch(frame);
+    });
+
+    const welcomePromise = this.waitFor((f) => f.t === 'welcome');
+    this.send({
+      t: 'hello',
+      deviceId: this.opts.deviceId,
+      name: this.opts.name,
+      platform: this.opts.platform,
+      ...(this.opts.clientKind ? { clientKind: this.opts.clientKind } : {}),
+      appVersion: '0.1.0',
+      protocol: PROTOCOL_VERSION,
+      abilities: this.opts.abilities,
+      ...(this.token ? { token: this.token } : {}),
+      ...(opts.pairCode ? { pairCode: opts.pairCode } : {}),
+    });
+
+    this.welcome = await welcomePromise;
+    if (typeof this.welcome.token === 'string') {
+      this.token = this.welcome.token;
+    }
+    return this.welcome;
+  }
+
+  send(body: Record<string, unknown>): void {
+    this.ws!.send(JSON.stringify(body));
+  }
+
+  async rpc<T = unknown>(method: string, ...args: unknown[]): Promise<T> {
+    const id = `rpc-${Math.random().toString(36).slice(2)}`;
+    const p = new Promise<WireMsg>((resolve, reject) => {
+      this.rpcWaiters.set(id, { resolve, reject });
+    });
+    this.send({ t: 'rpc.request', id, method, args });
+    const res = await p;
+    if (res.ok !== true) {
+      const e = res.error as { code?: string; message?: string } | undefined;
+      const err = new Error(e?.message ?? 'RPC error') as Error & { code?: string };
+      err.code = e?.code;
+      throw err;
+    }
+    return res.value as T;
+  }
+
+  waitFor(pred: (f: WireMsg) => boolean, timeoutMs = 5000): Promise<WireMsg> {
+    return new Promise<WireMsg>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for frame')), timeoutMs);
+      this.frameWaiters.push({
+        pred,
+        resolve: (f) => {
+          clearTimeout(timer);
+          resolve(f);
+        },
+      });
+    });
+  }
+
+  close(): void {
+    this.ws?.close();
+  }
+
+  private dispatch(frame: WireMsg): void {
+    if (frame.t === 'config.sync') this.configSyncs.push(frame);
+    if (frame.t === 'server.event') this.serverEvents.push(frame);
+    if (frame.t === 'rpc.response') {
+      const w = this.rpcWaiters.get(String(frame.id ?? ''));
+      if (w) {
+        this.rpcWaiters.delete(String(frame.id ?? ''));
+        w.resolve(frame);
+      }
+    }
+    if (frame.t === 'call') {
+      this.calls.push(frame);
+      if (this.callHandler) {
+        void Promise.resolve(this.callHandler(frame))
+          .then((value) => this.send({ t: 'result', id: frame.id, ok: true, value }))
+          .catch((err: unknown) =>
+            this.send({ t: 'result', id: frame.id, ok: false, error: { code: 'CAPABILITY_FAILED', message: (err as Error).message } }),
+          );
+      }
+    }
+    for (let i = this.frameWaiters.length - 1; i >= 0; i--) {
+      const w = this.frameWaiters[i]!;
+      if (w.pred(frame)) {
+        this.frameWaiters.splice(i, 1);
+        w.resolve(frame);
+      }
+    }
+  }
+}
+
+function createTempPack(dir: string): string {
+  const packDir = path.join(dir, 'sample-pack');
+  fs.mkdirSync(path.join(packDir, 'characters', 'aria'), { recursive: true });
+  fs.writeFileSync(
+    path.join(packDir, 'pack.json'),
+    JSON.stringify({
+      formatVersion: 1,
+      id: 'com.test.sample',
+      name: 'Sample Pack',
+      version: '1.0.0',
+      description: 'Test pack for server-client architecture',
+      author: { name: 'test' },
+      characters: ['characters/aria'],
+    }),
+  );
+  fs.writeFileSync(
+    path.join(packDir, 'characters', 'aria', 'character.json'),
+    JSON.stringify({
+      id: 'aria',
+      name: 'Aria',
+      tagline: 'Test character',
+      persona: 'persona.md',
+      greeting: 'Hello from server!',
+    }),
+  );
+  fs.writeFileSync(path.join(packDir, 'characters', 'aria', 'persona.md'), 'You are Aria.');
+  return packDir;
+}
+
+function mockProviderFactory(): (config: ProviderConfig) => LlmProvider {
+  return () => ({
+    name: 'mock',
+    async *chat() {
+      yield { type: 'text-delta' as const, delta: 'Hi from the TLS server!' };
+      yield { type: 'done' as const, stopReason: 'stop' as const };
+    },
+  });
+}
+
+describe('@rp/server TLS (wss://) + Bearer Token architecture', () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()!();
+    }
+  });
+
+  async function startTestServer(): Promise<{ server: RpServer; tmpDir: string }> {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-server-tls-test-'));
+    const server = await createServer({
+      dataDir: path.join(tmpDir, 'server'),
+      host: '127.0.0.1',
+      port: 0,
+      serverName: 'Test-RP-Server',
+      providerFactory: mockProviderFactory(),
+      logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
+    });
+    cleanups.push(async () => {
+      await server.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+    return { server, tmpDir };
+  }
+
+  it('serves encrypted wss:// with pinned TLS fingerprint, pairs desktop & phone, pushes config.sync, and enforces policy', async () => {
+    const { server, tmpDir } = await startTestServer();
+    expect(server.wsUrl.startsWith('wss://')).toBe(true);
+    expect(server.tlsFingerprint).toMatch(/^[0-9a-f]{64}$/);
+
+    const packDir = createTempPack(tmpDir);
+    await server.engine.packs.install(packDir);
+
+    // 0. Reject mismatched TLS fingerprint
+    const badPair = parseServerPairPayload(server.pair().qr);
+    const badClient = new TestTlsClient({ deviceId: 'bad', name: 'Bad', platform: 'linux', clientKind: 'desktop', abilities: [] });
+    await expect(
+      badClient.connect(badPair.endpoints[0]!, { pairCode: badPair.code, tlsFingerprint: '0'.repeat(64) }),
+    ).rejects.toThrow(/fingerprint mismatch/i);
+
+    // 1. Pair desktop client over encrypted wss://
+    const desktopPair = parseServerPairPayload(server.pair().qr);
+    expect(desktopPair.v).toBe(2);
+    expect(desktopPair.tlsFingerprint).toBe(server.tlsFingerprint);
+
+    const desktop = new TestTlsClient({
+      deviceId: 'desk-1',
+      name: 'Workstation',
+      platform: 'linux',
+      clientKind: 'desktop',
+      abilities: ['media', 'ui', 'display', 'wallpaper'],
+    });
+    cleanups.push(() => desktop.close());
+
+    const initialConfigP = desktop.waitFor((f) => f.t === 'config.sync');
+    const welcome = await desktop.connect(desktopPair.endpoints[0]!, {
+      pairCode: desktopPair.code,
+      tlsFingerprint: desktopPair.tlsFingerprint,
+    });
+    expect(welcome.name).toBe('Test-RP-Server');
+    expect(typeof desktop.token).toBe('string');
+    expect((welcome.characters as Array<{ ref: string }>).some((c) => c.ref === 'com.test.sample/aria')).toBe(true);
+
+    const initialConfig = await initialConfigP;
+    expect(initialConfig.revision).toBeGreaterThanOrEqual(1);
+
+    // 2. Pair phone client over encrypted wss://
+    const phonePair = parseServerPairPayload(server.pair().qr);
+    const phone = new TestTlsClient({
+      deviceId: 'phone-1',
+      name: 'Pixel',
+      platform: 'android',
+      clientKind: 'phone',
+      abilities: ['notifications', 'policy'],
+    });
+    phone.onCall(async (call) => {
+      if (call.ability === 'policy' && call.method === 'apply') {
+        return { ok: true, guard: { deviceOwner: false, uninstallBlocked: false, permissionsPinned: false } };
+      }
+      return { ok: true };
+    });
+    cleanups.push(() => phone.close());
+
+    const phoneConfigP = phone.waitFor((f) => f.t === 'config.sync');
+    await phone.connect(phonePair.endpoints[0]!, {
+      pairCode: phonePair.code,
+      tlsFingerprint: phonePair.tlsFingerprint,
+    });
+    await phoneConfigP;
+
+    // 3. Verify server lists both connected clients
+    const clients = await desktop.rpc<Array<{ deviceId: string; clientKind: string; online: boolean }>>('server:clients');
+    expect(clients).toHaveLength(2);
+    expect(clients.every((c) => c.online)).toBe(true);
+
+    // 4. Set server policy -> both desktop and phone receive live config.sync
+    const desktopNextConfig = desktop.waitFor((f) => f.t === 'config.sync' && Number(f.revision) > Number(initialConfig.revision));
+    const phoneNextConfig = phone.waitFor((f) => f.t === 'config.sync' && Number(f.revision) > Number(initialConfig.revision));
+    await desktop.rpc(
+      'server:setPolicy',
+      JSON.stringify({
+        version: 1,
+        managedBy: 'Server Admin',
+        settings: { closeToTray: true },
+        app: { allowQuit: false, allowPackRemove: false, allowSandbox: false },
+        companion: { allowUnpair: false, settings: { desktopNotifications: true } },
+      }),
+    );
+
+    const deskPush = await desktopNextConfig;
+    const phonePush = await phoneNextConfig;
+    expect(deskPush.managedBy).toBe('Server Admin');
+    expect((deskPush.restrictions as { allowPackRemove: boolean }).allowPackRemove).toBe(false);
+    expect((deskPush.app as { allowQuit: boolean }).allowQuit).toBe(false);
+    expect(phonePush.companionPolicy).toMatchObject({ allowUnpair: false, settings: { desktopNotifications: true } });
+
+    // 5. Server enforces policy on RPCs & strips managed settings
+    await expect(desktop.rpc('packs:uninstall', 'com.test.sample')).rejects.toThrow(/Server Admin|policy/i);
+    await expect(desktop.rpc('sandbox:run', { packId: 'com.test.sample', characterId: 'aria', code: '1+1' })).rejects.toThrow(/Server Admin|policy/i);
+    const updated = await desktop.rpc<{ closeToTray: boolean }>('settings:update', { closeToTray: false });
+    expect(updated.closeToTray).toBe(true);
+
+    // 6. Desktop reconnects seamlessly using its bearer token (no pairing code!)
+    const savedToken = desktop.token!;
+    desktop.close();
+    const reconnected = new TestTlsClient({
+      deviceId: 'desk-1',
+      name: 'Workstation',
+      platform: 'linux',
+      clientKind: 'desktop',
+      abilities: ['media', 'ui', 'display', 'wallpaper'],
+      token: savedToken,
+    });
+    cleanups.push(() => reconnected.close());
+    const reconnectConfig = reconnected.waitFor((f) => f.t === 'config.sync');
+    await reconnected.connect(desktopPair.endpoints[0]!, { tlsFingerprint: desktopPair.tlsFingerprint });
+    const synced = await reconnectConfig;
+    expect(synced.managedBy).toBe('Server Admin');
+  });
+
+  it('handles large RPC responses (>64 KiB) natively and dispatches sandbox SDK calls to connected desktop client', async () => {
+    const { server, tmpDir } = await startTestServer();
+    const packDir = createTempPack(tmpDir);
+    await server.engine.packs.install(packDir);
+
+    const pair = parseServerPairPayload(server.pair().qr);
+    const desktop = new TestTlsClient({
+      deviceId: 'desk-cap',
+      name: 'CapabilityDesktop',
+      platform: 'linux',
+      clientKind: 'desktop',
+      abilities: ['display', 'ui', 'media'],
+    });
+    cleanups.push(() => desktop.close());
+
+    desktop.onCall(async (call) => {
+      if (call.ability === 'display' && call.method === 'monitors') {
+        return [{ id: 'DP-1', width: 2560, height: 1440, primary: true }];
+      }
+      return null;
+    });
+
+    await desktop.connect(pair.endpoints[0]!, { pairCode: pair.code, tlsFingerprint: pair.tlsFingerprint });
+
+    // Large RPC response (>64 KiB) over TLS JSON WebSocket in one clean frame
+    const typings = await desktop.rpc<string>('capabilities:typings');
+    expect(Buffer.byteLength(typings, 'utf8')).toBeGreaterThan(65_535);
+    expect(typings).toContain('interface Sdk');
+
+    // Sandbox script on server calls desktop ability over encrypted WSS
+    const session = await desktop.rpc<{ id: string }>('sessions:create', { characterRef: 'com.test.sample/aria' });
+    const run = await desktop.rpc<{ result: { ok: boolean; returnValue?: unknown } }>('sandbox:run', {
+      packId: 'com.test.sample',
+      characterId: 'aria',
+      sessionId: session.id,
+      code: 'return await sdk.display.monitors();',
+    });
+    expect(run.result.ok).toBe(true);
+    expect(run.result.returnValue).toEqual([{ id: 'DP-1', width: 2560, height: 1440, primary: true }]);
+
+    // Memories stored on server
+    const mem = await desktop.rpc<{ id: string; text: string }>('memories:add', 'com.test.sample/aria', 'User likes TLS', { importance: 4 });
+    const list = await desktop.rpc<Array<{ id: string }>>('memories:list', 'com.test.sample/aria');
+    expect(list.some((m) => m.id === mem.id)).toBe(true);
+  });
+
+  it('syncs sessions and messages with a phone client via sync.request over wss://', async () => {
+    const { server, tmpDir } = await startTestServer();
+    const packDir = createTempPack(tmpDir);
+    await server.engine.packs.install(packDir);
+    const session = await server.engine.sessions.create({ characterRef: 'com.test.sample/aria' });
+
+    const pair = parseServerPairPayload(server.pair().qr);
+    const phone = new TestTlsClient({
+      deviceId: 'phone-sync',
+      name: 'Pixel Sync',
+      platform: 'android',
+      clientKind: 'phone',
+      abilities: ['notifications'],
+    });
+    cleanups.push(() => phone.close());
+
+    await phone.connect(pair.endpoints[0]!, { pairCode: pair.code, tlsFingerprint: pair.tlsFingerprint });
+
+    const batchP = phone.waitFor((f) => f.t === 'sync.batch' && f.requestId === 'sync-1');
+    phone.send({ t: 'sync.request', requestId: 'sync-1', cursor: null });
+    const batch = await batchP;
+    expect((batch.sessions as Array<{ id: string }>).some((s) => s.id === session.id)).toBe(true);
+    expect((batch.messages as Array<{ content: string }>).some((m) => m.content === 'Hello from server!')).toBe(true);
+  });
+
+  it('serves live pairing QR codes and status over the local Unix control socket', async () => {
+    const { server } = await startTestServer();
+    const status = await sendControlRequest<{ serverName: string; wsUrl: string; tlsFingerprint: string | null }>(server.dataDir, { cmd: 'status' });
+    expect(status.serverName).toBe('Test-RP-Server');
+    expect(status.wsUrl).toBe(server.wsUrl);
+    expect(status.tlsFingerprint).toBe(server.tlsFingerprint);
+
+    const pairing = await sendControlRequest<CompanionPairing>(server.dataDir, { cmd: 'pair' });
+    const parsed = parseServerPairPayload(pairing.qr);
+    expect(parsed.v).toBe(2);
+    expect(parsed.endpoints).toContain(server.wsUrl);
+
+    const qrArt = renderTerminalQr(pairing.qr);
+    expect(qrArt.split('\n').length).toBeGreaterThan(15);
+
+    // Pair a client using the code obtained via the control socket
+    const client = new TestTlsClient({ deviceId: 'ctrl-desk', name: 'CtrlDesktop', platform: 'linux', clientKind: 'desktop', abilities: [] });
+    cleanups.push(() => client.close());
+    await client.connect(parsed.endpoints[0]!, { pairCode: parsed.code, tlsFingerprint: parsed.tlsFingerprint });
+    expect(client.token).toBeTruthy();
+  });
+});
