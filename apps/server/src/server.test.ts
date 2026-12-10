@@ -521,4 +521,40 @@ describe('@rp/server TLS (wss://) + Bearer Token architecture', () => {
     await client.connect(parsed.endpoints[0]!, { pairCode: parsed.code, tlsFingerprint: parsed.tlsFingerprint });
     expect(client.token).toBeTruthy();
   });
+
+  it('returns a valid ToysStatus from toys:status RPC with and without phone clients', async () => {
+    const { server } = await startTestServer();
+    const pair = parseServerPairPayload(server.pair({ grantAdmin: true }).qr);
+    const desktop = new TestTlsClient({
+      deviceId: 'desk-toys',
+      name: 'Desktop Toys',
+      platform: 'linux',
+      clientKind: 'desktop',
+      abilities: [],
+    });
+    cleanups.push(() => desktop.close());
+    await desktop.connect(pair.endpoints[0]!, { pairCode: pair.code, tlsFingerprint: pair.tlsFingerprint });
+
+    const empty = await desktop.rpc<{
+      enabled: boolean;
+      connected: boolean;
+      devices: unknown[];
+      phones: unknown[];
+      playing: number;
+      maxStrength: number;
+      maxDurationMs: number;
+    }>('toys:status');
+    expect(empty).toMatchObject({
+      enabled: false,
+      connected: false,
+      devices: [],
+      phones: [],
+      playing: 0,
+    });
+    expect(typeof empty.maxStrength).toBe('number');
+    expect(typeof empty.maxDurationMs).toBe('number');
+
+    const stopEmpty = await desktop.rpc<{ stopped: number; phones: number }>('toys:stopAll');
+    expect(stopEmpty).toEqual({ stopped: 0, phones: 0 });
+  });
 });

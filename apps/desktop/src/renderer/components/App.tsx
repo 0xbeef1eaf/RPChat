@@ -15,6 +15,7 @@ import { CliInstallModal } from './packs/CliInstallModal';
 import { PermissionModal } from './modals/PermissionModal';
 import { UiPromptModal } from './modals/UiPromptModal';
 import { Sidebar } from './Sidebar';
+import { ErrorBoundary } from './common/ErrorBoundary';
 import { Toasts } from './common/Toasts';
 
 const SHORTCUTS: Record<string, Parameters<typeof navigate>[0]> = { '1': 'chat', '2': 'packs', '3': 'editor', '4': 'settings', '5': 'log', '6': 'sdk', '7': 'sandbox' };
@@ -92,13 +93,15 @@ export function App() {
             Some data failed to load: {bootError}
           </div>
         ) : null}
-        {route === 'chat' ? <ChatView /> : null}
-        {route === 'packs' ? <PacksView /> : null}
-        {editorVisited ? <EditorView active={route === 'editor'} /> : null}
-        {route === 'settings' ? <SettingsView /> : null}
-        {route === 'log' ? <ActionLogView /> : null}
-        {route === 'sdk' ? <SdkReferenceView /> : null}
-        {route === 'sandbox' ? <SandboxView /> : null}
+        <ErrorBoundary label="This view" resetKey={route}>
+          {route === 'chat' ? <ChatView /> : null}
+          {route === 'packs' ? <PacksView /> : null}
+          {editorVisited ? <EditorView active={route === 'editor'} /> : null}
+          {route === 'settings' ? <SettingsView /> : null}
+          {route === 'log' ? <ActionLogView /> : null}
+          {route === 'sdk' ? <SdkReferenceView /> : null}
+          {route === 'sandbox' ? <SandboxView /> : null}
+        </ErrorBoundary>
       </main>
       <MemoriesPanel />
       <PermissionModal />

@@ -90,7 +90,7 @@ export function ToysSection({ settings, onPatch }: ToysSectionProps) {
         <p className="small" style={{ margin: '0 0 8px' }}>
           {statusLine(status)}
         </p>
-        {status && status.devices.length > 0 ? (
+        {status && Array.isArray(status.devices) && status.devices.length > 0 ? (
           <ul className="stack small" style={{ listStyle: 'none', padding: 0, margin: 0, gap: 6 }}>
             {status.devices.map((toy) => (
               <li key={toy.id} className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -98,7 +98,7 @@ export function ToysSection({ settings, onPatch }: ToysSectionProps) {
                   {toy.name}
                   <span className="muted">
                     {toy.device ? ` · ${toy.device}` : ''}
-                    {toy.features.length > 0 ? ` · ${toy.features.join(', ')}` : ''}
+                    {Array.isArray(toy.features) && toy.features.length > 0 ? ` · ${toy.features.join(', ')}` : ''}
                     {toy.battery !== undefined ? ` · ${toy.battery}% battery` : ''}
                   </span>
                 </span>
