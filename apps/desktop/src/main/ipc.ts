@@ -30,6 +30,7 @@ import type {
   UiSnapshot,
 } from '@rp/shared';
 import { IPC_EVENT_CHANNELS, RpError, formatQuestionContent, parseCharacterRef } from '@rp/shared';
+import { PINNED_MESSAGE } from './browser/bridge.js';
 import type { Engine, Logger } from '@rp/core';
 import { chatButtonEvent } from './chat-buttons.js';
 import { resolveAssetUrl } from './asset-protocol.js';
@@ -631,6 +632,7 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
       updateExtension: () => services.browser.updateExtension(),
       untrust: async (_e, id) => {
         const wanted = requireString(id, 'id');
+        if ((await services.policy.current()).managed.includes('browser.trustedExtensionIds')) throw new RpError('PERMISSION_DENIED', PINNED_MESSAGE);
         const current = (await engine.settings.get()).browser;
         await engine.settings.update({ browser: { ...current, trustedExtensionIds: current.trustedExtensionIds.filter((x) => x !== wanted) } });
         services.browser.untrust(wanted);

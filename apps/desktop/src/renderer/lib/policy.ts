@@ -7,14 +7,14 @@
  * its own switch (`forced`) next to the value that would be written (`values`). The `app`,
  * `inputLock`, `vtLock` and `guard` blocks have meaningful defaults of their own and are always written.
  */
-import type { AppRestrictions, CompanionDeviceOwnerPolicy, CompanionPolicy, CompanionPolicySettingKey, DevRules, GuardCompositorIpc, GuardIpcGuard, GuardMode, GuardShell, PackSource, PolicyFile } from '@rp/shared';
-import { COMPANION_POLICY_SETTINGS, DEFAULT_APP_RESTRICTIONS, DEFAULT_COMPANION_DEVICE_OWNER, DEFAULT_DEV_RULES, companionPolicyActive, RESTART_COUNTDOWN_MAX_SECONDS, RESTART_COUNTDOWN_MIN_SECONDS, UNLIMITED } from '@rp/shared';
+import type { AppRestrictions, CompanionDeviceOwnerPolicy, CompanionPolicy, CompanionPolicySettingKey, DevRules, GuardCompositorIpc, GuardIpcGuard, GuardMode, GuardShell, PackSource, PolicyFetchOrigin, PolicyFile } from '@rp/shared';
+import { ANY_PACK, EXTENSION_ID_RE, normaliseFetchPattern, COMPANION_POLICY_SETTINGS, DEFAULT_APP_RESTRICTIONS, DEFAULT_COMPANION_DEVICE_OWNER, DEFAULT_DEV_RULES, companionPolicyActive, RESTART_COUNTDOWN_MAX_SECONDS, RESTART_COUNTDOWN_MIN_SECONDS, UNLIMITED } from '@rp/shared';
 
-export type PolicyValue = number | boolean | string | string[] | Record<string, boolean>;
+export type PolicyValue = number | boolean | string | string[] | Record<string, boolean> | PolicyFetchOrigin[];
 export type PolicyEmergencyKey = NonNullable<NonNullable<PolicyFile['inputLock']>['emergencyKey']>;
 
 /** Which control the Forced settings tab renders for a key. */
-export type PolicySettingKind = 'number' | 'duration' | 'boolean' | 'list' | 'functions' | 'choice';
+export type PolicySettingKind = 'number' | 'duration' | 'boolean' | 'list' | 'functions' | 'choice' | 'sites';
 
 export interface PolicySettingSpec {
   /** Dotted path under `settings` in the policy file, e.g. `autonomy.minDelayMs`. */
@@ -35,6 +35,8 @@ export interface PolicySettingSpec {
   choices?: readonly string[];
   /** `list`: placeholder for the add field. */
   placeholder?: string;
+  /** `list`: why an entry is not one `parsePolicy` accepts, or null. */
+  validate?: (value: string) => string | null;
 }
 
 export type PolicyGroupId = 'general' | 'sandbox' | 'autonomy' | 'access' | 'memory' | 'senses' | 'browser' | 'updates' | 'display' | 'media';
@@ -94,6 +96,25 @@ export const POLICY_SETTINGS: readonly PolicySettingSpec[] = [
   { path: 'browser.allowBlocking', group: 'browser', kind: 'boolean', label: 'Block pages', hint: 'sdk.browser.block may keep a page shut for a while.', fallback: true },
   { path: 'browser.allowEval', group: 'browser', kind: 'boolean', label: 'Run JavaScript in pages', hint: 'sdk.browser.eval runs code in the open tab.', fallback: true },
   { path: 'browser.allowHistory', group: 'browser', kind: 'boolean', label: 'Read browsing history', hint: 'sdk.browser.history reads what the user visited.', fallback: true },
+  { path: 'browser.autoLaunch', group: 'browser', kind: 'boolean', label: 'Start the browser when a character needs it', hint: 'With no browser running, rpchat runs the browser command and waits for the extension. Off, those calls fail instead.', fallback: true },
+  {
+    path: 'browser.trustedExtensionIds',
+    group: 'browser',
+    kind: 'list',
+    label: 'Allowed extensions',
+    hint: 'Browser extension ids that may connect to rpchat. Any other is turned away without asking the user. An empty list allows none.',
+    fallback: [],
+    placeholder: 'extension id (32 letters a–p)',
+    validate: extensionIdProblem,
+  },
+  {
+    path: 'browser.fetchOrigins',
+    group: 'browser',
+    kind: 'sites',
+    label: 'Sites read with your sign-in',
+    hint: 'Sites a pack may read in the background with the user’s browser sign-in (sdk.browser.fetchAs). A pack asking for any other is refused without a question. An empty list allows none.',
+    fallback: [],
+  },
 
   { path: 'updates.enabled', group: 'updates', kind: 'boolean', label: 'Update checks', hint: 'Off switches updating off entirely — no check, no download, no install.', fallback: true },
   { path: 'updates.automatic', group: 'updates', kind: 'boolean', label: 'Check in the background', hint: 'Pins the background-check switch users see in Settings → Updates.', fallback: true },
@@ -112,8 +133,12 @@ export const POLICY_SETTINGS: readonly PolicySettingSpec[] = [
   { path: 'media.maxQueued.audio', group: 'media', kind: 'number', label: 'Sounds waiting', hint: 'Audio tracks that may queue behind the limit above. 0 refuses the call instead of queueing it; -1 = unlimited.', fallback: 8, min: 0, unlimited: true },
 ];
 
-/** The `app` restrictions, phrased as the switches the form shows (on = the app may do it). */
-export const POLICY_RESTRICTIONS: ReadonlyArray<{ key: keyof AppRestrictions; label: string; hint: string }> = [
+/**
+ * The `app` restrictions, phrased as the switches the form shows (on = the app may do it).
+ * `serverOnly` ones govern a desktop's link to its rpchat server, so only the server policy
+ * carries them: a thin-client desktop takes its restrictions from the server, not from the machine.
+ */
+export const POLICY_RESTRICTIONS: ReadonlyArray<{ key: keyof AppRestrictions; label: string; hint: string; serverOnly?: boolean }> = [
   { key: 'allowPackEditor', label: 'Pack editor', hint: 'Open the editor and author packs. Off hides the tab and refuses the whole editor:* namespace.' },
   { key: 'allowPackInstall', label: 'Install packs', hint: 'Add, replace or rewrite packs in the store. Off freezes what is installed.' },
   { key: 'allowPackRemove', label: 'Remove packs', hint: 'Uninstall a pack.' },
@@ -129,6 +154,18 @@ export const POLICY_RESTRICTIONS: ReadonlyArray<{ key: keyof AppRestrictions; la
   },
   { key: 'allowDeleteMemories', label: 'Delete memories', hint: 'Remove what a character remembers.' },
   { key: 'allowRemoveEvents', label: 'Remove event handlers', hint: 'Unsubscribe a character’s handlers by hand.' },
+  {
+    key: 'allowServerUnpair',
+    label: 'Desktops may unpair',
+    hint: 'Off takes Unpair this desktop away on connected desktops, and pairing an already-paired desktop with a different server. A desktop the server revokes can still pair again.',
+    serverOnly: true,
+  },
+  {
+    key: 'allowServerDisconnect',
+    label: 'Desktops may disconnect',
+    hint: 'Off takes Disconnect away on connected desktops. A connection that drops still reconnects on its own.',
+    serverOnly: true,
+  },
   { key: 'allowCloseMedia', label: 'Close media', hint: 'Sweep a character’s open overlays off the screen by hand. Off hides the button; the character’s own scripts still close their media.' },
   { key: 'requireCharacterSession', label: 'Always keep a conversation open', hint: 'The app opens a session with a character and offers no way to sit on an empty chat. This one adds a rule rather than removing one, so it reads the other way round.' },
 ];
@@ -281,9 +318,26 @@ function assignAt(target: Record<string, unknown>, path: string, value: PolicyVa
   node[leaf] = value;
 }
 
+/** Why a string is not a browser extension id. */
+export function extensionIdProblem(id: string): string | null {
+  return EXTENSION_ID_RE.test(id) ? null : 'An extension id is 32 letters a–p.';
+}
+
+/**
+ * A site typed into the policy form for `browser.fetchOrigins`, checked as `parsePolicy` checks it:
+ * the entry (normalised) or why it is refused.
+ */
+export function fetchOriginEntry(site: string, packId: string): { entry: PolicyFetchOrigin } | { problem: string } {
+  const pack = packId.trim() || ANY_PACK;
+  if (pack !== ANY_PACK && !/^[a-z0-9._-]{1,64}$/.test(pack)) return { problem: `"${pack}" is not a pack id (lower-case letters, digits, -, . and _), or * for every pack.` };
+  const origin = normaliseFetchPattern(site);
+  if (!origin) return { problem: `"${site.trim()}" is not a site: use example.com, *.example.com, or * for every website (not a path, a top-level domain or this computer).` };
+  return { entry: { packId: pack, origin } };
+}
+
 /** Copied so the draft never shares a list or map with the policy it was seeded from. */
 function copyValue(value: PolicyValue): PolicyValue {
-  if (Array.isArray(value)) return [...value];
+  if (Array.isArray(value)) return value.map((v) => (typeof v === 'string' ? v : { ...v })) as PolicyValue;
   if (value && typeof value === 'object') return { ...value };
   return value;
 }
@@ -495,6 +549,18 @@ export function policyDraftProblems(draft: PolicyDraft): string[] {
       } else if (spec.max !== undefined && value > spec.max) problems.push(`${spec.label} must be at most ${spec.max}.`);
     }
     if (spec.kind === 'choice' && !(spec.choices ?? []).includes(String(value))) problems.push(`${spec.label} must be one of ${(spec.choices ?? []).join(', ')}.`);
+    if (spec.kind === 'list' && spec.validate && Array.isArray(value)) {
+      for (const item of value) {
+        const problem = typeof item === 'string' ? spec.validate(item) : 'not text';
+        if (problem) problems.push(`${spec.label}: ${problem} (${String(item)})`);
+      }
+    }
+    if (spec.kind === 'sites' && Array.isArray(value)) {
+      for (const item of value) {
+        const checked = typeof item === 'object' ? fetchOriginEntry(item.origin, item.packId) : { problem: 'not a site entry' };
+        if ('problem' in checked) problems.push(`${spec.label}: ${checked.problem}`);
+      }
+    }
   }
   for (const spec of COMPANION_POLICY_SETTINGS) {
     if (!draft.companion.pinned[spec.key] || spec.kind !== 'number') continue;

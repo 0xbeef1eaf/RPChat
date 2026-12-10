@@ -17,6 +17,7 @@ import { EXTENSION_ID_RE, RpError } from '@rp/shared';
 export const BRIDGE_PATH = '/bridge';
 export const REQUEST_TIMEOUT_MS = 15_000;
 export const HELLO_TIMEOUT_MS = 5_000;
+export const PINNED_MESSAGE = 'The allowed browser extensions are set by the system policy';
 export const NOT_CONNECTED_MESSAGE = 'The browser extension is not connected (Settings → Browser: install the extension policy or load it unpacked)';
 
 /** Close codes the bridge uses (4000–4999 are application-defined). */
@@ -43,6 +44,11 @@ export interface BrowserBridgeDeps {
   trusted(): Promise<string[]>;
   /** Persist a newly allowed id. */
   remember(id: string): Promise<void>;
+  /**
+   * Whether the system policy pins the trusted ids (`browser.trustedExtensionIds`): then an id not
+   * on the list is turned away without asking, and `trust` refuses.
+   */
+  pinned?(): Promise<boolean>;
   /** Ask the user; resolves false when they decline or the question could not be shown. */
   confirm(id: string, browser: string): Promise<boolean>;
   /** Loopback port facts for `status()`. */
@@ -106,6 +112,8 @@ export class BrowserBridge {
   private readonly eventListeners = new Set<(event: BrowserBridgeEvent) => void>();
   private readonly statusListeners = new Set<(status: BrowserBridgeStatus) => void>();
   private readonly denied = new Set<string>();
+  /** Ids turned away because the policy's list leaves them out (logged once each). */
+  private readonly policyRefused = new Set<string>();
   private readonly asking = new Map<string, Promise<boolean>>();
   private wss: WebSocketServer | undefined;
   private closed = false;
@@ -207,6 +215,12 @@ export class BrowserBridge {
         await this.deps.remember(conn.id);
         this.deps.logger.info(`[browser] auto-trusted extension ${conn.id} (${conn.browser})`);
         allowed = true;
+      }
+      if (!allowed && (await this.deps.pinned?.())) {
+        if (!this.policyRefused.has(conn.id)) this.deps.logger.info(`[browser] extension ${conn.id} (${conn.browser}) is not on the system policy's list of allowed extensions`);
+        this.policyRefused.add(conn.id);
+        this.drop(conn, CLOSE_CODES.refused, 'not allowed by the system policy');
+        return;
       }
       if (!allowed && this.denied.has(conn.id)) {
         this.drop(conn, CLOSE_CODES.refused, 'refused by the user');
@@ -424,6 +438,7 @@ export class BrowserBridge {
   /** Allow an id (also clears a refusal so the extension's next retry connects). */
   async trust(id: string): Promise<void> {
     if (!EXTENSION_ID_RE.test(id)) throw new RpError('INVALID_ARGUMENT', 'an extension id is 32 letters a–p');
+    if (await this.deps.pinned?.()) throw new RpError('PERMISSION_DENIED', PINNED_MESSAGE);
     this.denied.delete(id);
     if (!(await this.deps.trusted()).includes(id)) await this.deps.remember(id);
     this.emitStatus();

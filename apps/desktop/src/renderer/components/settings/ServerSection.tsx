@@ -8,6 +8,10 @@ import { QrCode } from '../common/QrCode';
 
 export function ServerSection() {
   const status = useAppState((s) => s.serverStatus);
+  const restrictions = useAppState((s) => s.restrictions);
+  // A desktop the server revoked may pair again whatever the policy says: nothing else gets it back.
+  const canUnpair = restrictions.allowServerUnpair || status?.revoked === true;
+  const canDisconnect = restrictions.allowServerDisconnect;
   const [pairingInput, setPairingInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [clients, setClients] = useState<ConnectedClientInfo[]>([]);
@@ -262,40 +266,49 @@ export function ServerSection() {
             Connect
           </button>
         ) : null}
-        {connected ? (
+        {connected && canDisconnect ? (
           <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void handleDisconnect()}>
             Disconnect
           </button>
         ) : null}
-        {status?.paired ? (
+        {status?.paired && canUnpair ? (
           <button type="button" className="btn btn-danger btn-sm" disabled={busy} onClick={() => void handleUnpair()}>
             Unpair this desktop
           </button>
         ) : null}
       </div>
 
-      <details className="callout" open={!status?.paired} style={{ marginBottom: 16 }}>
-        <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
-          {status?.paired ? 'Pair with a different server' : 'Pair this desktop with a server'}
-        </summary>
-        <div className="field" style={{ marginTop: 10 }}>
-          <label htmlFor="server-pair-json">
-            Paste pairing JSON from <code>rpchat-server pair</code> (use <code>rpchat-server pair --admin</code> to grant this desktop admin access)
-          </label>
-          <textarea
-            id="server-pair-json"
-            rows={3}
-            placeholder='{"v":2,"endpoints":["wss://rpchat-server.tailXXXX.ts.net:47841/ws"],"code":"...","name":"...","tlsFingerprint":"..."}'
-            value={pairingInput}
-            onChange={(e) => setPairingInput(e.target.value)}
-          />
-          <div className="row" style={{ marginTop: 8 }}>
-            <button type="button" className="btn btn-primary btn-sm" disabled={busy || !pairingInput.trim()} onClick={() => void handlePair()}>
-              Pair &amp; Connect
-            </button>
+      {status?.paired && (!canUnpair || !canDisconnect) ? (
+        <p className="muted small" style={{ marginTop: -8, marginBottom: 16 }}>
+          The server policy keeps this desktop {!canUnpair && !canDisconnect ? 'paired and connected' : !canUnpair ? 'paired' : 'connected'}
+          {status.managedBy ? ` (managed by ${status.managedBy})` : ''}.
+        </p>
+      ) : null}
+
+      {status?.paired && !canUnpair ? null : (
+        <details className="callout" open={!status?.paired} style={{ marginBottom: 16 }}>
+          <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
+            {status?.paired ? 'Pair with a different server' : 'Pair this desktop with a server'}
+          </summary>
+          <div className="field" style={{ marginTop: 10 }}>
+            <label htmlFor="server-pair-json">
+              Paste pairing JSON from <code>rpchat-server pair</code> (use <code>rpchat-server pair --admin</code> to grant this desktop admin access)
+            </label>
+            <textarea
+              id="server-pair-json"
+              rows={3}
+              placeholder='{"v":2,"endpoints":["wss://rpchat-server.tailXXXX.ts.net:47841/ws"],"code":"...","name":"...","tlsFingerprint":"..."}'
+              value={pairingInput}
+              onChange={(e) => setPairingInput(e.target.value)}
+            />
+            <div className="row" style={{ marginTop: 8 }}>
+              <button type="button" className="btn btn-primary btn-sm" disabled={busy || !pairingInput.trim()} onClick={() => void handlePair()}>
+                Pair &amp; Connect
+              </button>
+            </div>
           </div>
-        </div>
-      </details>
+        </details>
+      )}
 
       {connected ? (
         <>

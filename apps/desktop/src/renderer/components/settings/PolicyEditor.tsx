@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { PolicyFile, SystemIntegrationStatus } from '@rp/shared';
-import { COMPANION_POLICY_SETTINGS, GUARD_SHELLS, UNLIMITED, functionKey, isAlwaysAvailableModule, parseFunctionKey } from '@rp/shared';
+import type { PolicyFetchOrigin, PolicyFile, SystemIntegrationStatus } from '@rp/shared';
+import { ANY_PACK, ANY_SITE, COMPANION_POLICY_SETTINGS, GUARD_SHELLS, UNLIMITED, functionKey, isAlwaysAvailableModule, parseFunctionKey } from '@rp/shared';
 import { api, errorMessage } from '../../api';
 import { prettyJson } from '../../lib/format';
 import { CodeEditor } from '../common/CodeEditor';
@@ -12,6 +12,7 @@ import {
   POLICY_GROUPS,
   POLICY_RESTRICTIONS,
   POLICY_SETTINGS,
+  fetchOriginEntry,
   guardPathProblem,
   packSourceProblem,
   policyDraftFrom,
@@ -197,13 +198,84 @@ function FunctionAllowEditor({ value, onChange, disabled }: { value: Record<stri
   );
 }
 
+/** `browser.fetchOrigins` in the form: a site or pattern, and the pack it is for (`*` = every pack). */
+function FetchOriginsEditor({ id, value, disabled, onChange }: { id: string; value: PolicyFetchOrigin[]; disabled?: boolean; onChange: (next: PolicyFetchOrigin[]) => void }) {
+  const [site, setSite] = useState('');
+  const [pack, setPack] = useState('');
+  const [problem, setProblem] = useState<string | null>(null);
+  const add = () => {
+    if (!site.trim()) return;
+    const checked = fetchOriginEntry(site, pack);
+    if ('problem' in checked) {
+      setProblem(checked.problem);
+      return;
+    }
+    const { entry } = checked;
+    if (!value.some((v) => v.packId === entry.packId && v.origin === entry.origin)) onChange([...value, entry]);
+    setSite('');
+    setProblem(null);
+  };
+  return (
+    <div className="stack" style={{ gap: 6 }}>
+      {value.length === 0 ? <span className="muted small">Empty — the policy allows nothing here.</span> : null}
+      {value.map((v) => (
+        <div key={`${v.packId} ${v.origin}`} className="row list-row">
+          <span className="mono grow" style={{ overflowWrap: 'anywhere' }}>
+            {v.origin === ANY_SITE ? '* (every website)' : v.origin}
+          </span>
+          <span className="muted small">{v.packId === ANY_PACK ? 'every pack' : v.packId}</span>
+          <button type="button" className="btn btn-sm btn-ghost" aria-label={`Remove ${v.origin} for ${v.packId}`} disabled={disabled} onClick={() => onChange(value.filter((x) => !(x.packId === v.packId && x.origin === v.origin)))}>
+            ×
+          </button>
+        </div>
+      ))}
+      <div className="input-with-btn">
+        <input
+          id={id}
+          type="text"
+          className="mono"
+          value={site}
+          placeholder="example.com, *.example.com or *"
+          disabled={disabled}
+          spellCheck={false}
+          aria-label="Site or pattern"
+          onChange={(e) => {
+            setSite(e.target.value);
+            setProblem(null);
+          }}
+          onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), add())}
+        />
+        <input
+          type="text"
+          className="mono"
+          style={{ width: 140 }}
+          value={pack}
+          placeholder="pack id, or * for all"
+          disabled={disabled}
+          spellCheck={false}
+          aria-label="For which pack"
+          onChange={(e) => {
+            setPack(e.target.value);
+            setProblem(null);
+          }}
+          onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), add())}
+        />
+        <button type="button" className="btn btn-sm" onClick={add} disabled={disabled || !site.trim()}>
+          Add
+        </button>
+      </div>
+      {problem ? <span className="field-hint msg-error">{problem}</span> : null}
+    </div>
+  );
+}
+
 /** One forcible settings key: the switch that decides whether it is written, and the value it is written with. */
 function SettingRow({ spec, draft, onDraft, disabled }: { spec: PolicySettingSpec; draft: PolicyDraft; onDraft: (next: PolicyDraft) => void; disabled?: boolean }) {
   const on = draft.forced[spec.path] === true;
   const value = draft.values[spec.path];
   const setForced = (forced: boolean) => onDraft({ ...draft, forced: { ...draft.forced, [spec.path]: forced } });
   const setValue = (next: PolicyValue) => onDraft({ ...draft, values: { ...draft.values, [spec.path]: next } });
-  const wide = spec.kind === 'list' || spec.kind === 'functions';
+  const wide = spec.kind === 'list' || spec.kind === 'functions' || spec.kind === 'sites';
 
   let control: ReactNode = null;
   if (spec.kind === 'boolean') control = <Toggle checked={value === true} disabled={!on || disabled} onChange={setValue} aria-label={spec.label} />;
@@ -226,13 +298,16 @@ function SettingRow({ spec, draft, onDraft, disabled }: { spec: PolicySettingSpe
     control = (
       <StringListEditor
         id={`policy-${spec.path}`}
-        values={Array.isArray(value) ? value : []}
+        values={Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []}
         placeholder={spec.placeholder}
         disabled={!on || disabled}
+        validate={spec.validate}
         emptyLabel="Empty — the policy allows nothing here."
         onChange={setValue}
       />
     );
+  } else if (spec.kind === 'sites') {
+    control = <FetchOriginsEditor id={`policy-${spec.path}`} value={Array.isArray(value) ? (value.filter((v) => typeof v === 'object') as PolicyFetchOrigin[]) : []} disabled={!on || disabled} onChange={setValue} />;
   } else if (spec.kind === 'functions') control = <FunctionAllowEditor value={(value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, boolean>} disabled={!on || disabled} onChange={setValue} />;
 
   return (
@@ -548,7 +623,7 @@ export function PolicyForm({
                 than failing at it.
               </p>
               <div className="stack" style={{ gap: 2 }}>
-                {POLICY_RESTRICTIONS.map(({ key, label, hint }) => (
+                {POLICY_RESTRICTIONS.filter((r) => scope === 'server' || !r.serverOnly).map(({ key, label, hint }) => (
                   <SwitchRow
                     key={key}
                     label={label}

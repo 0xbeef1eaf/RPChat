@@ -161,6 +161,8 @@ export class DesktopServerClient {
   private reconnectTimer: NodeJS.Timeout | undefined;
   private reconnectDelayMs = RECONNECT_MIN_MS;
   private manualDisconnect = false;
+  /** The server revoked our token (close code or `bye`); cleared by pairing again. */
+  private revoked = false;
   private stopped = false;
 
   private readonly abilityHandlers = new Map<string, LocalAbilityHandler>();
@@ -237,6 +239,7 @@ export class DesktopServerClient {
       ...(this.cachedConfig.managedBy ? { managedBy: this.cachedConfig.managedBy } : {}),
       ...(this.connConfig?.tlsFingerprint ? { tlsFingerprint: this.connConfig.tlsFingerprint } : {}),
       isAdmin: this.cachedConfig.isAdmin === true,
+      ...(this.revoked ? { revoked: true } : {}),
     };
   }
 
@@ -288,6 +291,7 @@ export class DesktopServerClient {
         throw new Error('Server did not issue a client bearer token during pairing');
       }
       draft.token = issuedToken;
+      this.revoked = false;
       this.connConfig = draft;
       this.persistConnection();
       return this.status();
@@ -341,6 +345,7 @@ export class DesktopServerClient {
     this.connectedAt = undefined;
     this.lastError = undefined;
     this.tailnetAuthUrl = undefined;
+    this.revoked = false;
     this.cachedConfig = defaultConfigPush();
     try {
       fs.rmSync(this.connFile, { force: true });
@@ -790,6 +795,7 @@ export class DesktopServerClient {
       case 'bye':
         if (frame.reason === 'revoked') {
           this.manualDisconnect = true;
+          this.revoked = true;
           this.lastError = 'This desktop client was revoked by the server';
         }
         this.closeSocket();
@@ -1013,6 +1019,7 @@ export class DesktopServerClient {
 
     if (code === CLOSE_CODES.revoked) {
       this.manualDisconnect = true;
+      this.revoked = true;
       this.lastError = 'Client revoked by server';
     } else if (reason && !this.manualDisconnect) {
       this.lastError = reason;
