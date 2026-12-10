@@ -13,6 +13,7 @@ export const ROUTE_NEEDS: Partial<Record<RouteName, keyof AppRestrictions>> = { 
 const ROUTES: readonly RouteName[] = ['chat', 'packs', 'settings', 'log', 'sdk', 'editor', 'sandbox'];
 const SETTINGS_TABS: readonly SettingsTab[] = [
   'server',
+  'policy',
   'providers',
   'engine',
   'permissions',
