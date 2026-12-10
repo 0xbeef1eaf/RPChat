@@ -80,7 +80,7 @@ class AlarmAbility with AbilityHooks implements Ability {
   }
 
   Future<Object?> _set(Map<String, Object?> args) async {
-    if (!on()) switchedOff('Alarms from the desktop');
+    if (!on()) switchedOff('Alarms from the server');
     if (!caps().exactAlarms) notPermitted('Android does not allow this app to set alarms', 'exact-alarms');
     drivingGuard.check(name);
     final t = now();

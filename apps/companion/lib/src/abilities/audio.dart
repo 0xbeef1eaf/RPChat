@@ -134,7 +134,7 @@ class AudioAbility with AbilityHooks implements Ability {
 
   /// Throws when the rules forbid playing now. Returns where sound goes.
   Future<String> _check() async {
-    if (!rules.on()) throw const AbilityError(ErrorCodes.permissionDenied, 'audio from the desktop is switched off on the phone');
+    if (!rules.on()) throw const AbilityError(ErrorCodes.permissionDenied, 'audio from the server is switched off on the phone');
     driving.check(name);
     final headphones = await _headphones();
     if (headphones) return 'headphones';

@@ -213,7 +213,7 @@ Osci, and others as "Lovense" plus their code).
 
 - **Pairing.** Switch the toy on, close the Lovense app (a toy talks to one app at a time), tap **Scan
   for toys**, then **Pair**. The phone remembers it. **Try it** gives a short buzz; **Forget** removes it.
-- **Let the desktop use these toys** is off by default. While it is off the desktop is not offered
+- **Let characters use these toys** is off by default. While it is off the desktop is not offered
   the toys at all, and the phone does not hold the connection, so other apps can use the toy.
 - **Caps.** **Strongest** and **Longest run** are the phone's own. The desktop's caps (Settings →
   Toys there) come with every command, and the stricter of the two always wins.

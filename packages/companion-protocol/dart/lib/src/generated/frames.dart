@@ -3310,7 +3310,7 @@ final class SendMediaFrame extends Frame {
 
 /// Authoritative settings and policy pushed from the server to connected clients on connect and on change.
 final class ConfigSyncFrame extends Frame {
-  const ConfigSyncFrame({required this.seq, this.ack, required this.revision, this.settings, this.policy, this.restrictions, this.app, this.managed, this.managedBy, this.companionPolicy});
+  const ConfigSyncFrame({required this.seq, this.ack, required this.revision, this.settings, this.policy, this.restrictions, this.app, this.managed, this.managedBy, this.companionPolicy, this.isAdmin});
 
   static const type = 'config.sync';
 
@@ -3347,11 +3347,14 @@ final class ConfigSyncFrame extends Frame {
   /// Phone-specific companion policy block, omitted when none is active.
   final Map<String, Object?>? companionPolicy;
 
+  /// Whether the receiving client is a server administrator.
+  final bool? isAdmin;
+
   @override
   ConfigSyncFrame withHeader({required int seq, int? ack}) =>
-      ConfigSyncFrame(seq: seq, ack: ack, revision: revision, settings: settings, policy: policy, restrictions: restrictions, app: app, managed: managed, managedBy: managedBy, companionPolicy: companionPolicy);
+      ConfigSyncFrame(seq: seq, ack: ack, revision: revision, settings: settings, policy: policy, restrictions: restrictions, app: app, managed: managed, managedBy: managedBy, companionPolicy: companionPolicy, isAdmin: isAdmin);
 
-  static const _keys = <String>{'t', 'seq', 'ack', 'revision', 'settings', 'policy', 'restrictions', 'app', 'managed', 'managedBy', 'companionPolicy'};
+  static const _keys = <String>{'t', 'seq', 'ack', 'revision', 'settings', 'policy', 'restrictions', 'app', 'managed', 'managedBy', 'companionPolicy', 'isAdmin'};
   static const _required = <String>{'t', 'seq', 'revision'};
 
   factory ConfigSyncFrame.fromJson(Object? json, [String path = r'$']) {
@@ -3368,6 +3371,7 @@ final class ConfigSyncFrame extends Frame {
       managed: m.containsKey('managed') ? checkList(m['managed'], '$path.managed', (e, ep) => checkString(e, ep, minLength: 1, maxLength: 200), maxItems: 512) : null,
       managedBy: m.containsKey('managedBy') ? checkString(m['managedBy'], '$path.managedBy', maxLength: 200) : null,
       companionPolicy: m.containsKey('companionPolicy') ? checkMap(m['companionPolicy'], '$path.companionPolicy') : null,
+      isAdmin: m.containsKey('isAdmin') ? checkBool(m['isAdmin'], '$path.isAdmin') : null,
     );
   }
 
@@ -3384,6 +3388,7 @@ final class ConfigSyncFrame extends Frame {
         if (managed != null) 'managed': managed!,
         if (managedBy != null) 'managedBy': managedBy!,
         if (companionPolicy != null) 'companionPolicy': companionPolicy!,
+        if (isAdmin != null) 'isAdmin': isAdmin!,
       };
 }
 

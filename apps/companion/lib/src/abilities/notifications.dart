@@ -27,7 +27,7 @@ class NotificationsAbility implements Ability {
   @override
   Future<Object?> call(String method, Map<String, Object?> args) async {
     if (method != 'show') throw AbilityError(ErrorCodes.capabilityUnknown, 'no method "$method" in $name');
-    if (!on()) throw const AbilityError(ErrorCodes.permissionDenied, 'notifications from the desktop are switched off on the phone');
+    if (!on()) throw const AbilityError(ErrorCodes.permissionDenied, 'notifications from the server are switched off on the phone');
     final DesktopNotice notice;
     try {
       notice = parseShowArgs(args);

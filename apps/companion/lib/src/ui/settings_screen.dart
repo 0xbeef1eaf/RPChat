@@ -22,7 +22,7 @@ String _drivingText(bool on, DrivingMode mode) {
 }
 
 String _mediaText(bool on, MediaMode mode) {
-  const base = 'Tell the desktop what music, videos or podcasts are playing on this phone.';
+  const base = 'Tell the server what music, videos or podcasts are playing on this phone.';
   if (!on) return base;
   return switch (mode) {
     MediaMode.active => '$base Reads active media sessions.',
@@ -32,7 +32,7 @@ String _mediaText(bool on, MediaMode mode) {
 }
 
 String _phoneNotificationsText(bool on, NotificationForwardMode mode) {
-  const base = 'Forward notifications from other apps on this phone to characters on the desktop.';
+  const base = 'Forward notifications from other apps on this phone to characters on the server.';
   if (!on) return base;
   return switch (mode) {
     NotificationForwardMode.active => '$base Characters receive them as events and can read active notifications.',
@@ -61,7 +61,7 @@ class SettingsScreen extends StatelessWidget {
                 title: const Text('Push'),
                 subtitle: Text(core.pushToken == null
                     ? 'Off: this phone has no push token yet. Allow notifications for Companion in iOS Settings, then open the app again.'
-                    : 'On. While the app is closed, your desktop sends "New message" and the app fetches the text.'),
+                    : 'On. While the app is closed, your server sends "New message" and the app fetches the text.'),
               )
             else
               SwitchListTile(
@@ -73,7 +73,7 @@ class SettingsScreen extends StatelessWidget {
               ),
             SwitchListTile(
               key: const Key('setting-desktop-notifications'),
-              title: const Text('Notifications from the desktop'),
+              title: const Text('Notifications from the server'),
               subtitle: const Text('Characters can send notifications with buttons to this phone.'),
               value: s.desktopNotifications,
               onChanged: unlessPinned(core, 'desktopNotifications', core.setDesktopNotifications),
@@ -88,7 +88,7 @@ class SettingsScreen extends StatelessWidget {
             ),
             SwitchListTile(
               key: const Key('setting-driving'),
-              title: const Text('Tell the desktop when I drive'),
+              title: const Text('Tell the server when I drive'),
               subtitle: Text(_drivingText(s.drivingDetection, core.drivingMode)),
               value: s.drivingDetection,
               onChanged: unlessPinned(core, 'drivingDetection', core.setDrivingDetection),
@@ -146,14 +146,14 @@ class SettingsScreen extends StatelessWidget {
               ),
             SwitchListTile(
               key: const Key('setting-calendar'),
-              title: const Text('Calendars from the desktop'),
+              title: const Text('Calendars from the server'),
               subtitle: const Text("Characters can show their plans and your week in the Calendar screen."),
               value: s.calendar,
               onChanged: unlessPinned(core, 'calendar', core.setCalendarEnabled),
             ),
             SwitchListTile(
               key: const Key('setting-phone-audio'),
-              title: const Text('Audio from the desktop'),
+              title: const Text('Audio from the server'),
               subtitle: const Text('Characters can play sounds, music and their voice on this phone. Headphones only, unless you allow the speaker.'),
               value: s.phoneAudio,
               onChanged: unlessPinned(core, 'phoneAudio', core.setPhoneAudio),
@@ -161,7 +161,7 @@ class SettingsScreen extends StatelessWidget {
             SwitchListTile(
               key: const Key('setting-audio-speaker'),
               title: const Text('Allow the speaker'),
-              subtitle: const Text('Play desktop audio out loud when no headphones are connected. Never in silent or vibrate mode.'),
+              subtitle: const Text('Play audio out loud when no headphones are connected. Never in silent or vibrate mode.'),
               value: s.audioSpeaker,
               onChanged: s.phoneAudio ? unlessPinned(core, 'audioSpeaker', (on) => s.update(audioSpeaker: on)) : null,
             ),
@@ -240,21 +240,21 @@ class SettingsScreen extends StatelessWidget {
                 leading: Icon(Icons.link_off),
                 enabled: false,
                 title: Text('Unpair'),
-                subtitle: ManagedNote(text: 'Unpairing is disabled by the desktop\'s system policy.'),
+                subtitle: ManagedNote(text: 'Unpairing is disabled by the server\'s system policy.'),
               )
             else if (core.paired)
               ListTile(
                 key: const Key('unpair'),
                 leading: Icon(Icons.link_off, color: Theme.of(context).colorScheme.error),
                 title: const Text('Unpair'),
-                subtitle: const Text('Forget the desktop and delete the chats on this phone.'),
+                subtitle: const Text('Forget the server and delete the chats on this phone.'),
                 onTap: () async {
                   final nav = Navigator.of(context);
                   final yes = await showDialog<bool>(
                     context: context,
                     builder: (c) => AlertDialog(
                       title: const Text('Unpair this phone?'),
-                      content: const Text('Chats on this phone are deleted. Revoke the phone on the desktop too.'),
+                      content: const Text('Chats on this phone are deleted. Revoke the phone on the server too.'),
                       actions: [
                         TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
                         TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Unpair')),

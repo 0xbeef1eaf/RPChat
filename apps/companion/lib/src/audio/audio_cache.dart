@@ -52,14 +52,14 @@ class AudioCache {
     }
     final got = await blobs.get(t.blob, timeout: timeout);
     if (got == null) {
-      throw const AbilityError(ErrorCodes.capabilityFailed, 'could not fetch the audio from the desktop', details: {'reason': 'fetch-failed'});
+      throw const AbilityError(ErrorCodes.capabilityFailed, 'could not fetch the audio from the server', details: {'reason': 'fetch-failed'});
     }
     final bytes = await got.readAsBytes();
     final hash = await Sha256().hash(bytes);
     final hex = hash.bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
     if (hex != t.sha256 || bytes.length != t.size) {
       await got.delete().catchError((Object _) => got);
-      throw const AbilityError(ErrorCodes.capabilityFailed, 'the audio from the desktop was damaged on the way', details: {'reason': 'hash-mismatch'});
+      throw const AbilityError(ErrorCodes.capabilityFailed, 'the audio from the server was damaged on the way', details: {'reason': 'hash-mismatch'});
     }
     await dir.create(recursive: true);
     try {

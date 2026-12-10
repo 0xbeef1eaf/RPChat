@@ -46,7 +46,7 @@ export function ToysSection({ settings, onPatch }: ToysSectionProps) {
     <div className="stack" style={{ gap: 16 }}>
       <p className="muted small">
         Characters with <code>sdk.toys</code> drive Bluetooth toys paired with your phone in the RPChat companion app. Pair your toys and switch on{' '}
-        <em>Let the desktop use these toys</em> on the phone&rsquo;s Toys screen. The caps below apply on top of your phone&rsquo;s own caps — the stricter one always wins, and a character cannot change them.
+        <em>Let characters use these toys</em> on the phone&rsquo;s Toys screen. The caps below apply on top of your phone&rsquo;s own caps — the stricter one always wins, and a character cannot change them.
       </p>
 
       <div className="row" style={{ gap: 8 }}>

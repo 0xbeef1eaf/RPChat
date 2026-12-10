@@ -48,7 +48,7 @@ void main() {
     final h = await _harness(tester, paired: false);
     await tester.pumpWidget(CompanionApp(core: h.core));
     await tester.pump();
-    expect(find.text('Pair with your desktop'), findsOneWidget);
+    expect(find.text('Pair with your server'), findsOneWidget);
     expect(find.byKey(const Key('scan')), findsOneWidget);
   });
 
@@ -75,7 +75,7 @@ void main() {
       }
     });
     await tester.pump();
-    expect(find.text('Not connected to the desktop.'), findsOneWidget);
+    expect(find.text('Not connected to the server.'), findsOneWidget);
     h.desktop.up = true;
     await tester.tap(find.byKey(const Key('reconnect-button')));
     await tester.runAsync(h.online);
@@ -170,7 +170,7 @@ void main() {
     });
     await tester.pump();
     expect(find.text('On my way'), findsOneWidget);
-    expect(find.text('Waiting for the desktop'), findsOneWidget);
+    expect(find.text('Waiting for the server'), findsOneWidget);
     expect(h.core.chat.pending('s-1').single.text, 'On my way');
   });
 

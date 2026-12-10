@@ -271,7 +271,7 @@ commands.
 
 `sdk.toys` drives Bluetooth toys paired with the phone companion app (`apps/companion`). Open the
 **Toys** screen on your phone to scan, pair toys, set per-toy strength and duration caps, and switch
-on *Let the desktop use these toys*. On the desktop, **Settings → Toys** sets global upper bounds on
+on *Let characters use these toys*. On the desktop, **Settings → Toys** sets global upper bounds on
 strength and run time (the stricter of the desktop caps, the phone's global caps, and each toy's own
 caps always applies), shows connected phone toys, and offers **Stop all toys** (also in the tray
 menu).

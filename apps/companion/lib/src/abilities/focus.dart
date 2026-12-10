@@ -67,7 +67,7 @@ class FocusAbility with AbilityHooks implements Ability {
       await _end();
       return {'on': false, 'was': was};
     }
-    if (!on()) switchedOff('Do Not Disturb from the desktop');
+    if (!on()) switchedOff('Do Not Disturb from the server');
     if (!caps().policyAccess) notPermitted('Do Not Disturb access is not granted (Settings → Do Not Disturb on the phone)', 'policy-access');
     drivingGuard.check(name);
     final ms = intArg(args, 'untilMs', min: focusMinMs, max: focusMaxMs) ?? focusDefaultMs;

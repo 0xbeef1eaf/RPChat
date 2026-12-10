@@ -33,7 +33,7 @@ const _messagesChannel = AndroidNotificationChannel(
 
 const _desktopChannel = AndroidNotificationChannel(
   'desktop',
-  'From the desktop',
+  'From the server',
   description: 'Notifications your characters send to this phone.',
   importance: Importance.high,
 );

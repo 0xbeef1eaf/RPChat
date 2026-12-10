@@ -43,7 +43,7 @@ class _Answers {
       if (_items.isNotEmpty) return _items.removeAt(0);
       if (_error != null) throw _error!;
       final left = deadline.difference(DateTime.now());
-      if (left <= Duration.zero) throw TimeoutException('no upload.ack from the desktop');
+      if (left <= Duration.zero) throw TimeoutException('no upload.ack from the server');
       final w = _wake = Completer<void>();
       await w.future.timeout(left, onTimeout: () {});
     }

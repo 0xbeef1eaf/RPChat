@@ -898,7 +898,8 @@ export class ClientGateway {
       managed: [...push.managed],
       ...(push.managedBy ? { managedBy: push.managedBy } : {}),
       ...(push.companionPolicy ? { companionPolicy: push.companionPolicy } : {}),
-      isAdmin: conn.client.isAdmin === true,
+      // Phones released before `isAdmin` joined the schema reject unknown keys and drop the link.
+      ...(conn.client.clientKind === 'phone' ? {} : { isAdmin: conn.client.isAdmin === true }),
     });
 
     if (conn.client.clientKind === 'phone' && conn.client.abilities.includes('policy')) {
