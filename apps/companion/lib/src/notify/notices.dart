@@ -173,6 +173,7 @@ abstract interface class Notifier {
   Future<void> showMessage(MessageNotice n);
   Future<void> showDesktop(DesktopNotice n);
   Future<void> cancelSession(String sessionId);
+  Future<void> cancelCharacter(String characterRef);
 
   /// The tap that launched the app, if it was launched from a notification.
   Future<NoticeTap?> launchTap();

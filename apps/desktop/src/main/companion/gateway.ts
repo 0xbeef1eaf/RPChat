@@ -1420,6 +1420,7 @@ export class CompanionGateway {
         this.deps.emit({
           name: 'phone-notification',
           data: {
+            ...(d.id !== undefined ? { id: d.id } : {}),
             packageName: d.packageName,
             ...(d.app !== undefined ? { app: d.app } : {}),
             ...(d.title !== undefined ? { title: d.title } : {}),
@@ -1427,6 +1428,27 @@ export class CompanionGateway {
             ...(d.subText !== undefined ? { subText: d.subText } : {}),
             ...(d.category !== undefined ? { category: d.category } : {}),
             postedAt: new Date(d.postedAt).toISOString(),
+            device: device.name,
+          },
+          at,
+        });
+        return;
+      }
+      case 'phone-notification-removed': {
+        if (this.now() - event.at > PHONE_NOTIFICATION_MAX_AGE_MS) return;
+        const d = event.data;
+        this.deps.emit({
+          name: 'phone-notification-removed',
+          data: {
+            id: d.id,
+            packageName: d.packageName,
+            ...(d.app !== undefined ? { app: d.app } : {}),
+            ...(d.title !== undefined ? { title: d.title } : {}),
+            ...(d.text !== undefined ? { text: d.text } : {}),
+            ...(d.category !== undefined ? { category: d.category } : {}),
+            reason: d.reason,
+            ...(d.postedAt !== undefined ? { postedAt: new Date(d.postedAt).toISOString() } : {}),
+            removedAt: new Date(d.removedAt).toISOString(),
             device: device.name,
           },
           at,

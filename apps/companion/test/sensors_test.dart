@@ -331,6 +331,7 @@ void main() {
 
     test('phone notification forwarding stays off until enabled, emits notifications, and stops when turned off', () async {
       const sample = PhoneNotificationEventData(
+        id: '0|com.whatsapp|1',
         packageName: 'com.whatsapp',
         app: 'WhatsApp',
         title: 'Alex',
@@ -338,32 +339,55 @@ void main() {
         category: 'msg',
         postedAt: 1765044125000,
       );
+      const removedSample = PhoneNotificationRemovedEventData(
+        id: '0|com.whatsapp|1',
+        packageName: 'com.whatsapp',
+        app: 'WhatsApp',
+        title: 'Alex',
+        text: 'Dinner at 8?',
+        category: 'msg',
+        reason: PhoneNotificationRemoveReason.click,
+        postedAt: 1765044125000,
+        removedAt: 1765044190000,
+      );
       bridge.activeNotifs = [sample];
       await sensors.start(drivingDetection: false, phoneNotifications: false);
       expect(sensors.notificationMode, NotificationForwardMode.off);
       expect(await sensors.activeNotifications(), isEmpty);
 
       final received = <PhoneNotificationEventData>[];
+      final removed = <PhoneNotificationRemovedEventData>[];
       final sub = sensors.notifications.listen(received.add);
+      final removedSub = sensors.notificationsRemoved.listen(removed.add);
       bridge.emit(const NotificationReceived(sample));
+      bridge.emit(const NotificationRemoved(removedSample));
       await _wait();
       expect(received, isEmpty, reason: 'ignored while off');
+      expect(removed, isEmpty, reason: 'ignored while off');
 
       expect(await sensors.setPhoneNotifications(true), NotificationForwardMode.active);
       expect((await sensors.activeNotifications()).single.title, 'Alex');
       bridge.emit(const NotificationReceived(sample));
+      bridge.emit(const NotificationRemoved(removedSample));
       await _wait();
       expect(received, hasLength(1));
+      expect(received.single.id, '0|com.whatsapp|1');
       expect(received.single.packageName, 'com.whatsapp');
       expect(received.single.text, 'Dinner at 8?');
+      expect(removed, hasLength(1));
+      expect(removed.single.id, '0|com.whatsapp|1');
+      expect(removed.single.reason, PhoneNotificationRemoveReason.click);
 
       expect(await sensors.setPhoneNotifications(false), NotificationForwardMode.off);
       expect(await sensors.activeNotifications(), isEmpty);
       bridge.emit(const NotificationReceived(sample));
+      bridge.emit(const NotificationRemoved(removedSample));
       await _wait();
       expect(received, hasLength(1));
+      expect(removed, hasLength(1));
       expect(bridge.notificationUpdates, [true, false]);
       await sub.cancel();
+      await removedSub.cancel();
     });
 
     test('phone notification forwarding without notification access reports noPermission until granted and refreshed', () async {
@@ -462,12 +486,24 @@ void main() {
 
     test('phone notifications are forwarded as events when online and active notifications are served via phone-notifications.list', () async {
       const sample = PhoneNotificationEventData(
+        id: '0|com.whatsapp|1',
         packageName: 'com.whatsapp',
         app: 'WhatsApp',
         title: 'Alex',
         text: 'On my way',
         category: 'msg',
         postedAt: 1765044125000,
+      );
+      const removedSample = PhoneNotificationRemovedEventData(
+        id: '0|com.whatsapp|1',
+        packageName: 'com.whatsapp',
+        app: 'WhatsApp',
+        title: 'Alex',
+        text: 'On my way',
+        category: 'msg',
+        reason: PhoneNotificationRemoveReason.click,
+        postedAt: 1765044125000,
+        removedAt: 1765044190000,
       );
       final bridge = FakeSensorBridge()..activeNotifs = [sample];
       final sensors = PhoneSensors(bridge: bridge, speed: FakeSpeedSource(), debounce: const Duration(milliseconds: 20));
@@ -485,11 +521,21 @@ void main() {
       final frame = await ev;
       expect(frame.name, EventName.phoneNotification);
       final data = frame.data as PhoneNotificationEventData;
+      expect(data.id, '0|com.whatsapp|1');
       expect(data.packageName, 'com.whatsapp');
       expect(data.app, 'WhatsApp');
       expect(data.title, 'Alex');
       expect(data.text, 'On my way');
       expect(data.postedAt, 1765044125000);
+
+      final remEv = h.desktop.next<EventFrame>();
+      bridge.emit(const NotificationRemoved(removedSample));
+      final remFrame = await remEv;
+      expect(remFrame.name, EventName.phoneNotificationRemoved);
+      final remData = remFrame.data as PhoneNotificationRemovedEventData;
+      expect(remData.id, '0|com.whatsapp|1');
+      expect(remData.reason, PhoneNotificationRemoveReason.click);
+      expect(remData.removedAt, 1765044190000);
 
       final res = h.desktop.next<ResultFrame>();
       await h.desktop.sendLive(const CallFrame(seq: 0, id: 'pn-list', ability: 'phone-notifications', method: 'list', args: {}));
@@ -498,6 +544,7 @@ void main() {
       expect(answer.value, {
         'notifications': [
           {
+            'id': '0|com.whatsapp|1',
             'packageName': 'com.whatsapp',
             'app': 'WhatsApp',
             'title': 'Alex',
@@ -511,6 +558,12 @@ void main() {
 
     test('phone notifications arriving offline are not queued into the outbox', () async {
       const sample = PhoneNotificationEventData(packageName: 'com.whatsapp', title: 'Alex', text: 'Offline ping', postedAt: 1765044125000);
+      const removedSample = PhoneNotificationRemovedEventData(
+        id: '0|com.whatsapp|1',
+        packageName: 'com.whatsapp',
+        reason: PhoneNotificationRemoveReason.dismissed,
+        removedAt: 1765044190000,
+      );
       final bridge = FakeSensorBridge();
       final sensors = PhoneSensors(bridge: bridge, speed: FakeSpeedSource(), debounce: const Duration(milliseconds: 20));
       h = await Harness.create(sensors: sensors);
@@ -519,6 +572,7 @@ void main() {
       await h.core.settings.update(phoneNotifications: true);
       await h.core.init();
       bridge.emit(const NotificationReceived(sample));
+      bridge.emit(const NotificationRemoved(removedSample));
       await h.settle();
       expect(h.core.queuedCount, 0);
     });

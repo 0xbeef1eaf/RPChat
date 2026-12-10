@@ -182,6 +182,7 @@
       "additionalProperties": false,
       "required": ["packageName", "postedAt"],
       "properties": {
+        "id": { "description": "Stable identifier for this notification on the phone, matching phone-notification-removed and sdk.phone.notifications().", "type": "string", "minLength": 1, "maxLength": 200 },
         "packageName": { "description": "Android package name of the app that posted the notification, e.g. com.whatsapp.", "type": "string", "minLength": 1, "maxLength": 200 },
         "app": { "description": "Human-readable app name resolved on the phone, e.g. WhatsApp.", "type": "string", "minLength": 1, "maxLength": 200 },
         "title": { "description": "Notification title (or conversation title).", "type": "string", "minLength": 1, "maxLength": 500 },
@@ -189,6 +190,23 @@
         "subText": { "description": "Secondary header text, e.g. account or group.", "type": "string", "minLength": 1, "maxLength": 500 },
         "category": { "description": "Android notification category, e.g. msg, email, call, event, alarm.", "type": "string", "minLength": 1, "maxLength": 64 },
         "postedAt": { "description": "When the notification was posted on the phone (ms since epoch).", "$ref": "defs.json#/$defs/Timestamp" }
+      }
+    },
+    "phone-notification-removed": {
+      "description": "A notification disappeared from the phone (tapped, dismissed, or cleared by its app).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "packageName", "reason", "removedAt"],
+      "properties": {
+        "id": { "description": "Stable identifier matching the earlier phone-notification event or sdk.phone.notifications().", "type": "string", "minLength": 1, "maxLength": 200 },
+        "packageName": { "description": "Android package name of the app whose notification disappeared.", "type": "string", "minLength": 1, "maxLength": 200 },
+        "app": { "description": "Human-readable app name resolved on the phone, e.g. WhatsApp.", "type": "string", "minLength": 1, "maxLength": 200 },
+        "title": { "description": "Notification title at removal time (when available).", "type": "string", "minLength": 1, "maxLength": 500 },
+        "text": { "description": "Notification body text at removal time (when available).", "type": "string", "minLength": 1, "maxLength": 2000 },
+        "category": { "description": "Android notification category, e.g. msg, email, call.", "type": "string", "minLength": 1, "maxLength": 64 },
+        "reason": { "$ref": "defs.json#/$defs/PhoneNotificationRemoveReason" },
+        "postedAt": { "description": "When the notification was originally posted (ms since epoch).", "$ref": "defs.json#/$defs/Timestamp" },
+        "removedAt": { "description": "When the notification disappeared on the phone (ms since epoch).", "$ref": "defs.json#/$defs/Timestamp" }
       }
     },
     "host-event": {

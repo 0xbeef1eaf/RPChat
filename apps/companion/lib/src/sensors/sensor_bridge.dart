@@ -4,7 +4,7 @@
 library;
 
 import 'package:flutter/services.dart';
-import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart' show NowPlaying, PhoneNotificationEventData;
+import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart' show NowPlaying, PhoneNotificationEventData, PhoneNotificationRemovedEventData;
 
 /// What activity recognition reports. Only [vehicle] and [bicycle] count as driving.
 enum Activity { vehicle, bicycle, other }
@@ -42,6 +42,12 @@ class MediaChanged extends SensorEvent {
 class NotificationReceived extends SensorEvent {
   const NotificationReceived(this.notification);
   final PhoneNotificationEventData notification;
+}
+
+/// A notification disappeared from the phone (tapped, dismissed, or cleared by its app).
+class NotificationRemoved extends SensorEvent {
+  const NotificationRemoved(this.notification);
+  final PhoneNotificationRemovedEventData notification;
 }
 
 class SensorSnapshot {
@@ -120,6 +126,20 @@ NotificationReceived? _notificationEvent(Object? raw) {
   return n == null ? null : NotificationReceived(n);
 }
 
+PhoneNotificationRemovedEventData? _phoneNotificationRemoved(Object? raw) {
+  if (raw is! Map) return null;
+  try {
+    return PhoneNotificationRemovedEventData.fromJson(raw);
+  } on Object {
+    return null;
+  }
+}
+
+NotificationRemoved? _notificationRemovedEvent(Object? raw) {
+  final n = _phoneNotificationRemoved(raw);
+  return n == null ? null : NotificationRemoved(n);
+}
+
 class PlatformSensorBridge implements SensorBridge {
   static const _methods = MethodChannel('app.rpchat.companion/sensors');
   static const _events = EventChannel('app.rpchat.companion/sensor-events');
@@ -133,6 +153,7 @@ class PlatformSensorBridge implements SensorBridge {
       'headphones' => HeadphonesChanged(m['on'] == true),
       'media' => MediaChanged(_nowPlaying(m['nowPlaying'])),
       'notification' => _notificationEvent(m['notification']),
+      'notification-removed' => _notificationRemovedEvent(m['notification']),
       _ => null,
     };
   }).where((e) => e != null).cast<SensorEvent>();

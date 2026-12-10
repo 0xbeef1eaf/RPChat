@@ -29,9 +29,13 @@ class MediaNotificationListener : NotificationListenerService() {
         if (sbn != null) SensorsChannel.onNotificationPosted(sbn)
     }
 
-    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-        super.onNotificationRemoved(sbn)
-        if (sbn != null) SensorsChannel.onNotificationRemoved(sbn)
+    override fun onNotificationRemoved(
+        sbn: StatusBarNotification?,
+        rankingMap: RankingMap?,
+        reason: Int,
+    ) {
+        super.onNotificationRemoved(sbn, rankingMap, reason)
+        if (sbn != null) SensorsChannel.onNotificationRemoved(sbn, reason)
     }
 
     companion object {
