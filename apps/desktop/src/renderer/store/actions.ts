@@ -333,7 +333,13 @@ function watchUiSnapshot(): void {
     const json = JSON.stringify(snapshot);
     if (json === sent) return;
     sent = json;
-    void api().app.saveUiState(snapshot).catch((err: unknown) => console.warn('app.saveUiState failed', err));
+    // `api()` throws synchronously when the bridge is gone (a window closing, or a test torn down
+    // before this debounce fired), which `.catch` would not see.
+    try {
+      void api().app.saveUiState(snapshot).catch((err: unknown) => console.warn('app.saveUiState failed', err));
+    } catch (err) {
+      console.warn('app.saveUiState failed', err);
+    }
   };
   appStore.subscribe(() => {
     if (timer === null) timer = window.setTimeout(flush, 300);

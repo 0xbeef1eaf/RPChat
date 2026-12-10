@@ -12,6 +12,7 @@
  *   live updates on every settings/policy change.
  */
 import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as https from 'node:https';
 import type { AddressInfo } from 'node:net';
@@ -68,6 +69,14 @@ export const GATEWAY_PATH = '/ws';
 export const LEGACY_COMPANION_PATH = '/companion';
 export const DEFAULT_SERVER_PORT = 47841;
 export const CALL_TIMEOUT_MS = 30_000;
+/** How long `call.busy` can keep one client call alive in all (a slow download of a huge video). */
+export const MAX_BUSY_CALL_MS = 30 * 60_000;
+/** Raw bytes per `blob.chunk` when streaming a file to a desktop (larger than phones' chunks). */
+const FILE_BLOB_CHUNK_BYTES = 256 * 1024;
+/** Socket backlog above which file streaming waits. */
+const FILE_BLOB_MAX_BUFFERED = 4 * 1024 * 1024;
+/** The largest file streamed to a desktop. */
+const MAX_FILE_BLOB_BYTES = 16 * 1024 * 1024 * 1024;
 export const REACHABLE_GRACE_MS = 2 * 60_000;
 export const SHARED_BLOB_TTL_MS = 5 * 60_000;
 export const SHARED_BLOB_MAX = 32;
@@ -104,6 +113,11 @@ export interface ClientGatewayDeps {
   characters(): Character[];
   configPush(): Promise<ClientConfigPush>;
   blob(id: string): Promise<{ data: Uint8Array; mime?: string } | undefined>;
+  /**
+   * The file behind a blob id, when it is one on disk. Such blobs are streamed to a desktop in
+   * ranges straight from the file, with no size cap; phones still get them whole from `blob`.
+   */
+  blobFile?(id: string): Promise<{ file: string; size: number; mime?: string } | undefined>;
   sessions: {
     list(): Promise<Session[]>;
     get(id: string): Promise<Session | undefined>;
@@ -149,6 +163,8 @@ interface PendingCall {
   resolve(value: unknown): void;
   reject(err: unknown): void;
   timer: NodeJS.Timeout;
+  /** Re-arms the timeout: a client that is still working on the call says so with `call.busy`. */
+  extend(): void;
 }
 
 interface SharedBlob {
@@ -542,13 +558,31 @@ export class ClientGateway {
       );
     }
     const id = randomUUID();
+    const startedAt = this.now();
     return new Promise<unknown>((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const expire = (): void => {
         this.pendingCalls.delete(id);
         reject(new RpError('CAPABILITY_FAILED', `Client call ${ability}.${method} timed out after ${timeoutMs}ms`, { reason: 'timeout', deviceId }));
-      }, timeoutMs);
-      timer.unref?.();
-      this.pendingCalls.set(id, { deviceId, resolve, reject, timer });
+      };
+      const arm = (): NodeJS.Timeout => {
+        const t = setTimeout(expire, timeoutMs);
+        t.unref?.();
+        return t;
+      };
+      const pending: PendingCall = {
+        deviceId,
+        resolve,
+        reject,
+        timer: arm(),
+        // A client fetching a large asset before it can act keeps the call alive, up to a hard limit.
+        extend: () => {
+          if (this.now() - startedAt > MAX_BUSY_CALL_MS) return;
+          clearTimeout(pending.timer);
+          pending.timer = arm();
+        },
+      };
+      const timer = pending.timer;
+      this.pendingCalls.set(id, pending);
       try {
         conn.send({ t: 'call', id, ability, method, args });
       } catch (err) {
@@ -943,6 +977,12 @@ export class ClientGateway {
         this.handleCallResult(client.id, msg);
         return;
 
+      case 'call.busy': {
+        const pending = this.pendingCalls.get(typeof msg.id === 'string' ? msg.id : '');
+        if (pending && pending.deviceId === client.id) pending.extend();
+        return;
+      }
+
       case 'sync.request':
         await this.handleSyncRequest(conn, msg);
         return;
@@ -960,7 +1000,7 @@ export class ClientGateway {
         return;
 
       case 'blob.request':
-        await this.handleBlobRequest(conn, client, String(msg.id ?? ''), typeof msg.offset === 'number' ? msg.offset : 0);
+        void this.handleBlobRequest(conn, client, String(msg.id ?? ''), typeof msg.offset === 'number' ? msg.offset : 0);
         return;
 
       case 'upload.start': {
@@ -1149,6 +1189,16 @@ export class ClientGateway {
 
   private async handleBlobRequest(conn: ClientConnection, client: PairedClient, blobId: string, offset: number): Promise<void> {
     this.pruneSharedBlobs();
+    if (client.clientKind === 'desktop' && !this.sharedBlobs.has(blobId) && this.deps.blobFile) {
+      const file = await this.deps.blobFile(blobId).catch(() => undefined);
+      if (file) {
+        await this.streamBlobFile(conn, blobId, file, offset).catch((err: unknown) => {
+          this.deps.logger.warn(`[gateway] streaming ${blobId} to ${client.id} failed: ${(err as Error).message}`);
+          conn.send({ t: 'blob.chunk', id: blobId, offset, total: file.size, data: '', last: true, error: { code: 'READ_FAILED', message: (err as Error).message } });
+        });
+        return;
+      }
+    }
     let blob: { data: Uint8Array; mime?: string } | undefined;
     const shared = this.sharedBlobs.get(blobId);
     if (shared && (!shared.deviceId || shared.deviceId === client.id)) {
@@ -1171,6 +1221,46 @@ export class ClientGateway {
     const chunks = blobChunks(blobId, blob.data, blob.mime, offset);
     for (const c of chunks) {
       conn.send(c as unknown as Record<string, unknown>);
+    }
+  }
+
+  /**
+   * Send a file as `blob.chunk` frames read from disk one range at a time, waiting while the socket
+   * has a backlog, so a multi-gigabyte video neither sits in memory nor starves other frames.
+   */
+  private async streamBlobFile(conn: ClientConnection, blobId: string, file: { file: string; size: number; mime?: string }, offset: number): Promise<void> {
+    if (file.size > MAX_FILE_BLOB_BYTES) {
+      conn.send({ t: 'blob.chunk', id: blobId, offset: 0, total: 0, data: '', last: true, error: { code: 'TOO_LARGE', message: 'blob too large' } });
+      return;
+    }
+    const total = file.size;
+    let at = Math.min(Math.max(0, Math.floor(offset)), total);
+    const handle = await fs.promises.open(file.file, 'r');
+    try {
+      const buf = Buffer.alloc(FILE_BLOB_CHUNK_BYTES);
+      do {
+        while (conn.ws.bufferedAmount > FILE_BLOB_MAX_BUFFERED) {
+          if (conn.state === 'closed') return;
+          await new Promise((r) => setTimeout(r, 5));
+        }
+        if (conn.state === 'closed') return;
+        const want = Math.min(FILE_BLOB_CHUNK_BYTES, total - at);
+        const { bytesRead } = want > 0 ? await handle.read(buf, 0, want, at) : { bytesRead: 0 };
+        if (want > 0 && bytesRead === 0) throw new Error('file shrank while it was being sent');
+        const end = at + bytesRead;
+        conn.send({
+          t: 'blob.chunk',
+          id: blobId,
+          offset: at,
+          total,
+          ...(file.mime ? { mime: file.mime } : {}),
+          data: buf.subarray(0, bytesRead).toString('base64'),
+          last: end >= total,
+        });
+        at = end;
+      } while (at < total);
+    } finally {
+      await handle.close().catch(() => undefined);
     }
   }
 

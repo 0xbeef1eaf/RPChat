@@ -228,6 +228,20 @@ export interface LoadedCharacter {
   avatarPath?: string;
 }
 
+/**
+ * What a thin desktop client needs of a server-installed pack (`packs:clientView`): the manifest,
+ * the character definitions (avatar sets, voice, …) and the asset index, but not the persona,
+ * scripts or library. The desktop caches it beside the pack's lazily fetched assets so its local
+ * capability handlers (`avatar`, `media`, `widgets`, …) can resolve paths as they did in-process.
+ */
+export interface ClientPackView {
+  packId: PackId;
+  manifest: PackManifest;
+  characters: Array<{ dir: string; definition: CharacterDefinition; avatarPath?: string }>;
+  assets: AssetEntry[];
+  tagDescriptions?: Record<string, string>;
+}
+
 /** Record kept by the app for an installed pack. */
 export interface InstalledPackRecord {
   packId: PackId;

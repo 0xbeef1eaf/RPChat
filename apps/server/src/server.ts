@@ -24,7 +24,7 @@ import type {
   Storage,
   TailnetAdminStatus,
 } from '@rp/shared';
-import { IPC_EVENT_CHANNELS, RpError } from '@rp/shared';
+import { IPC_EVENT_CHANNELS, RpError, parseCharacterRef } from '@rp/shared';
 import { ControlServer, controlSocketPath } from './control.js';
 import { ClientGateway, DEFAULT_SERVER_PORT } from './gateway.js';
 import type { GatewayTiming } from './gateway.js';
@@ -42,6 +42,7 @@ import { ServerSecretStore } from './secrets.js';
 import { ServerTailnet, formatTailscaleSetupGuide, type TailnetStatus } from './tailnet.js';
 import { TailnetAdminClient, tailnetAdminConfigFromEnv, type TailnetAdminConfig } from './tailnet-api.js';
 import { loadOrCreateTls, type TlsMaterial } from './tls.js';
+import { ServerTrayMenus } from './tray-menus.js';
 import {
   readServerPackageVersion,
   ServerUpdateManager,
@@ -209,6 +210,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
   const files = new ServerFilesStore(charactersDir);
   const todo = new ServerTodoStore(todoDir, (event) => engine.hostEvents.emit(event));
   const calendars = new ServerCalendarStore(calendarsDir);
+  const trayMenus = new ServerTrayMenus(path.join(opts.dataDir, 'data'));
 
   const characterName = (ref: string): string => {
     try {
@@ -230,6 +232,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     settings: () => engine.settings.get(),
     packRoot,
     characterName,
+    trayMenus,
     allowNotify: (ref) => engine.hush.allowNotify(ref),
     describeImage: (sessionId, pngBase64, question) => engine.llm.describeImage(sessionId, pngBase64, question),
     look: (sessionId, images, request, subject) =>
@@ -375,6 +378,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     revokeClient,
     tailnetAdmin: () => tailnetAdmin,
     updates,
+    trayMenus,
   });
 
   const listWireCharacters = (): Character[] =>
@@ -383,6 +387,39 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
       name: c.name,
       ...(c.avatarUrl ? { avatar: `avatar:${c.ref}` } : {}),
     }));
+
+  /**
+   * A pack file (or a character's card avatar) by blob id, for streaming to a desktop straight from
+   * disk: pack videos run to gigabytes, far past what `resolveBlob` can hold in memory.
+   */
+  const resolveBlobFile = async (blobId: string): Promise<{ file: string; size: number; mime?: string } | undefined> => {
+    let root: string | undefined;
+    let relPath: string | undefined;
+    if (blobId.startsWith('pack:')) {
+      const rest = blobId.slice('pack:'.length);
+      const slash = rest.indexOf('/');
+      if (slash <= 0) return undefined;
+      root = packRoot(rest.slice(0, slash));
+      relPath = rest.slice(slash + 1);
+    } else if (blobId.startsWith('avatar:')) {
+      try {
+        const { pack, character } = engine.packs.getCharacter(blobId.slice('avatar:'.length));
+        root = pack.root;
+        relPath = character.definition.avatar;
+      } catch {
+        return undefined;
+      }
+    }
+    if (!root || !relPath) return undefined;
+    try {
+      const file = resolveAssetPath(root, relPath);
+      const stat = await fs.promises.stat(file);
+      if (!stat.isFile()) return undefined;
+      return { file, size: stat.size, mime: mimeFor(relPath) };
+    } catch {
+      return undefined;
+    }
+  };
 
   const resolveBlob = async (blobId: string): Promise<{ data: Uint8Array; mime?: string } | undefined> => {
     if (blobId.startsWith('avatar:')) {
@@ -431,6 +468,19 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     return undefined;
   };
 
+  // A desktop that connects gets every character's tray menu, set while it was away or not.
+  const replayTrayMenus = (deviceId: string): void => {
+    for (const menu of trayMenus.list()) {
+      const { packId, characterId } = parseCharacterRef(menu.characterRef);
+      gateway
+        ?.call(deviceId, 'ui', 'tray.setMenu', {
+          args: [menu.items],
+          context: { packId, characterId, sessionId: '', trigger: { kind: 'sandbox', runId: 'tray-replay' } },
+        })
+        .catch((err: unknown) => logger.warn(`[tray] could not hand ${menu.characterRef}'s tray menu to the desktop: ${(err as Error).message}`));
+    }
+  };
+
   const tlsDir = path.join(opts.dataDir, 'tls');
   let tls: TlsMaterial | undefined;
   if (opts.tls !== false) {
@@ -460,6 +510,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     characters: listWireCharacters,
     configPush: async () => policy.configPush(await rawGet()),
     blob: resolveBlob,
+    blobFile: resolveBlobFile,
     sessions: {
       list: () => engine.sessions.list(),
       get: (id) => engine.sessions.get(id),
@@ -476,6 +527,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     onRpc: rpcHandler,
     onClientReady: (client) => {
       void updates.notifyClientIfOutdated(client.id, client.appVersion);
+      if (client.clientKind === 'desktop') replayTrayMenus(client.id);
     },
     ...(opts.confirmPairing ? { confirmPairing: opts.confirmPairing } : {}),
     safeStop: async (info) => {

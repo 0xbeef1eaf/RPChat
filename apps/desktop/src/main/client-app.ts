@@ -23,6 +23,7 @@ import type {
   AppSettings,
   CapabilityHandler,
   ClientConfigPush,
+  ClientPackView,
   DevRules,
   Json,
   LoadedPack,
@@ -69,6 +70,7 @@ import { detectWindowSystem, isHyprland } from './display/layers.js';
 import { ProjectRegistry, keyFromAssetHost } from './editor/registry.js';
 import { EditorService } from './editor/service.js';
 import { LoopbackServer } from './loopback.js';
+import { PackViews, avatarFilesOf } from './pack-views.js';
 import { PendingPrompts } from './prompts.js';
 import { QuitGuard } from './quit-guard.js';
 import { createSenses } from './senses/index.js';
@@ -180,15 +182,26 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
     return cachedDir;
   };
 
+  /** A pack id the server installed (not an editor project, a character home or an app-made root). */
+  const isServerPack = (packId: string): boolean => !keyFromAssetHost(packId) && !homes.rootFor(packId) && !extraRoots[packId];
+
   const ensurePackAsset = async (packId: string, relPath: string): Promise<string | undefined> => {
-    if (keyFromAssetHost(packId) || homes.rootFor(packId) || extraRoots[packId]) return undefined;
+    if (!isServerPack(packId)) return undefined;
     return server.ensureCachedPackAsset(packId, relPath);
   };
 
-  // Stub pack lookup for local capability handlers that inspect pack root paths
+  // The server's packs as the local handlers need them (characters, avatar sets, asset index),
+  // cached on disk beside each pack's fetched assets.
+  const packViews = new PackViews({
+    cacheDir: server.assetCacheDir,
+    fetch: async (packId) => (server.isConnected() ? server.rpc<ClientPackView>('packs:clientView', packId) : undefined),
+    logger,
+  });
   const packs = {
     getLoaded: (packId: string): LoadedPack => {
       const root = packRootFor(packId) ?? path.join(server.assetCacheDir, packId);
+      const view = isServerPack(packId) ? packViews.get(packId) : undefined;
+      if (view) return view;
       return {
         manifest: { formatVersion: 1, id: packId, name: packId, version: '0.0.0', characters: [] },
         root,
@@ -196,6 +209,16 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
         assets: [],
       } as unknown as LoadedPack;
     },
+  };
+  const characterNameOf = (packId: string, characterId: string): string =>
+    packViews.get(packId)?.characters.find((c) => c.definition.id === characterId)?.definition.name ?? characterId;
+
+  /** Fetch the pack's view and a character's avatar images, so the avatar overlay can show any expression. */
+  const prepareAvatar = async (packId: string, characterId: string): Promise<void> => {
+    if (!isServerPack(packId)) return;
+    const pack = await packViews.ensure(packId);
+    if (!pack) return;
+    await Promise.all(avatarFilesOf(pack, characterId).map((rel) => ensurePackAsset(packId, rel).catch(() => undefined)));
   };
 
   // ---- loopback server (overlay media pages + browser extension bridge) ------
@@ -205,6 +228,7 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
     rendererDir: windows.rendererDir,
     ...(env.ELECTRON_RENDERER_URL ? { devServerUrl: env.ELECTRON_RENDERER_URL } : {}),
     assets: { packRootFor, logger },
+    ensureAsset: ensurePackAsset,
     logger,
     port: Number.isInteger(bridgePortEnv) && bridgePortEnv > 0 ? bridgePortEnv : initialSettings.browser.bridgePort,
   });
@@ -323,7 +347,7 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
     emit: (event) => server.sendHostEvent(event.name, event.data as Record<string, unknown>, Date.parse(event.at) || Date.now()),
     trayMenu,
     deliver: (request: UiPromptRequest) => windows.openPromptWindow({ kind: 'ui', prompt: request }) || windows.sendToMain(IPC_EVENT_CHANNELS.uiPrompt, request),
-    characterName: (context) => context.characterId,
+    characterName: (context) => characterNameOf(context.packId, context.characterId),
     logger,
   });
 
@@ -401,7 +425,7 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
     allowlist: async () => (await settingsOf()).web.allowlist,
     browserSettings: async () => (await settingsOf()).browser,
     setHomePage,
-    characterName: (context) => context.characterId,
+    characterName: (context) => characterNameOf(context.packId, context.characterId),
     packs,
     assetUrl: (packId, asset) => loopback.rewriteAssetUrl(assetUrl(packId, asset)),
     startUrl: () => startUrlFor(loopback.listeningPort),
@@ -430,7 +454,18 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
   const cryptoHandler = new CryptoHandler(cryptoManager);
 
   const displayHandler = new DisplayHandler(() => backend);
-  const avatarHandler = new AvatarHandler({ backend: () => backend, packs, emit, logger, store: new AvatarFileStore(path.join(dataDir, AVATAR_STATE_FILENAME)) });
+  const avatarStore = new AvatarFileStore(path.join(dataDir, AVATAR_STATE_FILENAME));
+  const avatarHandler = new AvatarHandler({ backend: () => backend, packs, emit, logger, store: avatarStore });
+  /**
+   * Put back the avatars that were up when the app last closed. Their character and images come
+   * from the server (or its cache here), so this waits for a connection: `restore()` forgets a
+   * record it cannot show, and an avatar must not be lost to the app starting before the server answers.
+   */
+  const restoreAvatars = async (): Promise<void> => {
+    const records = await avatarStore.load().catch(() => []);
+    await Promise.all(records.map((r) => prepareAvatar(r.packId, r.characterId)));
+    await avatarHandler.restore();
+  };
   const widgetsHandler = new WidgetsHandler({ backend: () => backend, emit, packs, logger, defaultLayer: async () => ((await settingsOf()).mediaAlwaysOnTop ? 'top' : 'bottom') });
   senses.provider.setWindowClassifier((window) =>
     classifyWindow(window, {
@@ -483,6 +518,8 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
       const charRef = `${packId}/${characterId}`;
       const root = packRootFor(packId) ?? path.join(server.assetCacheDir, packId);
       const context = defaultActionContext(rawCtx, root);
+      if (isServerPack(packId)) await packViews.ensure(packId);
+      if (handler.moduleId === 'avatar') await prepareAvatar(packId, characterId);
 
       // Ensure referenced server pack or character-home assets are cached locally before invoking desktop handlers
       if (handler.moduleId === 'files' && method === 'open' && typeof args[0] === 'string') {
@@ -680,6 +717,18 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
     void applyConfigPush(push);
   });
 
+  // Each connection: packs may have changed on the server, and remembered avatars can come back.
+  let wasConnected = false;
+  let desktopRestored = false;
+  const offStatus = server.onStatus((status) => {
+    const connected = status.state === 'connected';
+    if (connected && !wasConnected) {
+      packViews.markStale();
+      if (desktopRestored) void restoreAvatars().catch((err) => logger.warn('[avatar] restoring after connecting failed', err));
+    }
+    wasConnected = connected;
+  });
+
   const offUpdateDirectives = server.onServerEvent((channel, payload) => {
     if (channel === 'updates:apply') {
       const version = payload && typeof payload === 'object' ? (payload as { version?: string }).version : undefined;
@@ -739,7 +788,8 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
     },
     sampleImage,
     restoreDesktop: async (saved) => {
-      await avatarHandler.restore().catch(() => undefined);
+      desktopRestored = true;
+      if (server.isConnected()) await restoreAvatars().catch(() => undefined);
       if (saved.media.length > 0) {
         await media
           .restore(saved.media, async (rec) => ({
@@ -767,6 +817,7 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
       clearInterval(presenceTimer);
       offSenses();
       offConfig();
+      offStatus();
       offUpdateDirectives();
       await server.stop();
       await media.closeAll().catch(() => undefined);

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -160,4 +161,77 @@ describe('DesktopServerClient end-to-end with @rp/server', () => {
     expect(reconnected.state).toBe('connected');
     expect(reconnected.serverName).toBe('RP-Home-Server');
   });
+
+  it('streams pack files past the in-memory blob cap, serves pack views, keeps busy calls alive and replays tray menus', async () => {
+    const { server, tmpDir, clientDir } = await setup();
+
+    // A pack whose file is bigger than any blob the server would hold in memory (64 MiB).
+    const packDir = createTempPack(tmpDir);
+    const big = path.join(packDir, 'assets', 'big.dat');
+    const block = Buffer.alloc(1024 * 1024);
+    for (let i = 0; i < block.length; i++) block[i] = (i * 31 + 7) & 0xff;
+    const fd = fs.openSync(big, 'w');
+    const hash = createHash('sha256');
+    for (let i = 0; i < 65; i++) {
+      fs.writeSync(fd, block);
+      hash.update(block);
+    }
+    const tail = Buffer.from('the-last-bytes');
+    fs.writeSync(fd, tail);
+    hash.update(tail);
+    fs.closeSync(fd);
+    await server.engine.packs.install(packDir);
+
+    // An admin desktop without a tray sets a character's menu: kept on the server for later.
+    const admin = new DesktopServerClient({ userData: path.join(clientDir, 'admin'), appVersion: '0.1.0', deviceName: 'Admin', autoReconnect: false });
+    cleanups.push(() => admin.stop());
+    await admin.pair(server.pair({ grantAdmin: true }).qr);
+    const session = await admin.rpc<{ id: string }>('sessions:create', { characterRef: 'com.test.nova/nova' });
+    const run = await admin.rpc<{ result: { ok: boolean; returnValue?: unknown } }>('sandbox:run', {
+      packId: 'com.test.nova',
+      characterId: 'nova',
+      sessionId: session.id,
+      code: 'return await sdk.ui.tray.setMenu([{ id: "kiss", label: "Kiss me" }]);',
+    });
+    expect(run.result.ok).toBe(true);
+    expect(run.result.returnValue).toMatchObject({ shown: false });
+
+    // A desktop with a tray connects later and is handed the menu.
+    const client = new DesktopServerClient({ userData: clientDir, appVersion: '0.1.0', deviceName: 'Tray', autoReconnect: false, callBusyIntervalMs: 50 });
+    cleanups.push(() => client.stop());
+    const trayCalls: Array<Record<string, unknown>> = [];
+    const gotTray = new Promise<void>((resolve) => {
+      client.registerAbility('ui', async (method, payload) => {
+        if (method === 'tray.setMenu') {
+          trayCalls.push(payload);
+          resolve();
+        }
+        return { shown: true };
+      });
+    });
+    client.registerAbility('slow', async () => {
+      await new Promise((r) => setTimeout(r, 400));
+      return 'done';
+    });
+    await client.pair(server.pair().qr);
+    await gotTray;
+    expect(trayCalls[0]).toMatchObject({ args: [[{ id: 'kiss', label: 'Kiss me' }]], context: { packId: 'com.test.nova', characterId: 'nova' } });
+
+    // The pack as the desktop's handlers need it: characters and assets, no persona or scripts.
+    const view = await client.rpc<Record<string, unknown> & { characters: Array<Record<string, unknown>> }>('packs:clientView', 'com.test.nova');
+    expect(view.packId).toBe('com.test.nova');
+    expect(view.characters[0]).toMatchObject({ dir: 'characters/nova', definition: { id: 'nova', name: 'Nova' } });
+    expect(view.characters[0]).not.toHaveProperty('personaText');
+
+    // The big file arrives whole, written to disk as it streams.
+    const cached = await client.ensureCachedPackAsset('com.test.nova', 'assets/big.dat');
+    expect(cached).toBeDefined();
+    expect(fs.statSync(cached!).size).toBe(65 * block.length + tail.length);
+    expect(createHash('sha256').update(fs.readFileSync(cached!)).digest('hex')).toBe(hash.digest('hex'));
+    expect(fs.readdirSync(path.dirname(cached!)).filter((f) => f.endsWith('.part'))).toEqual([]);
+
+    // A call that outlasts the server's timeout still completes while the desktop reports it busy.
+    const deviceId = client.status().deviceId!;
+    await expect(server.gateway.call(deviceId, 'slow', 'go', {}, 150)).resolves.toBe('done');
+  }, 60_000);
 });
