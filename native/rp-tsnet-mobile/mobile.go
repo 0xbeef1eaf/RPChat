@@ -13,12 +13,15 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"tailscale.com/ipn"
+	"tailscale.com/net/netmon"
 	"tailscale.com/tsnet"
 )
 
@@ -28,6 +31,133 @@ type EventListener interface {
 	OnAuthURL(url string)
 	OnReady(localAddr string, dnsName string, ipsCsv string)
 	OnError(message string)
+}
+
+// InterfaceProvider supplies OS network interfaces from Android's Java NetworkInterface API
+// because Android 11+ SELinux blocks Go's NETLINK_ROUTE (netlinkrib) socket for app UIDs.
+// Each newline-separated entry has the format:
+//
+//	name|index|mtu|flagsCsv|cidr1,cidr2,...
+//
+// where flagsCsv is a comma-separated list of: up,loopback,broadcast,multicast,p2p.
+type InterfaceProvider interface {
+	GetInterfaces() string
+}
+
+// SetInterfacesProvider registers a Java/Swift-backed network interface enumerator with
+// Tailscale's netmon. When the provider returns at least one interface, Tailscale uses those
+// real interfaces (enabling direct LAN peer-to-peer WireGuard on Wi-Fi); otherwise it falls
+// back to androidbin's synthetic outbound-route interface.
+func SetInterfacesProvider(provider InterfaceProvider) {
+	if provider == nil {
+		netmon.RegisterInterfaceGetter(nil)
+		return
+	}
+	netmon.RegisterInterfaceGetter(func() ([]netmon.Interface, error) {
+		ifaces := parseInterfacesSpec(provider.GetInterfaces())
+		if len(ifaces) > 0 {
+			return ifaces, nil
+		}
+		if fb, ok := netmon.HookInterfacesFallback.GetOk(); ok {
+			if ret, err := fb(); err == nil && len(ret) > 0 {
+				return ret, nil
+			}
+		}
+		stdIfaces, err := net.Interfaces()
+		if err != nil {
+			return nil, err
+		}
+		ret := make([]netmon.Interface, len(stdIfaces))
+		for i := range stdIfaces {
+			ret[i].Interface = &stdIfaces[i]
+		}
+		return ret, nil
+	})
+}
+
+func parseInterfacesSpec(spec string) []netmon.Interface {
+	var out []netmon.Interface
+	for _, rawLine := range strings.Split(spec, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "|")
+		if len(parts) < 5 {
+			continue
+		}
+		name := strings.TrimSpace(parts[0])
+		if name == "" {
+			continue
+		}
+		idx, _ := strconv.Atoi(strings.TrimSpace(parts[1]))
+		mtu, _ := strconv.Atoi(strings.TrimSpace(parts[2]))
+		if mtu <= 0 {
+			mtu = 1500
+		}
+		var flags net.Flags
+		for _, tok := range strings.Split(parts[3], ",") {
+			switch strings.TrimSpace(strings.ToLower(tok)) {
+			case "up":
+				flags |= net.FlagUp | net.FlagRunning
+			case "loopback":
+				flags |= net.FlagLoopback
+			case "broadcast":
+				flags |= net.FlagBroadcast
+			case "multicast":
+				flags |= net.FlagMulticast
+			case "p2p":
+				flags |= net.FlagPointToPoint
+			}
+		}
+		var addrs []net.Addr
+		for _, rawCidr := range strings.Split(parts[4], ",") {
+			cidr := strings.TrimSpace(rawCidr)
+			if cidr == "" {
+				continue
+			}
+			// Strip IPv6 zone suffix (e.g. "fe80::1%wlan0/64") if present.
+			if pct := strings.IndexByte(cidr, '%'); pct >= 0 {
+				if slash := strings.IndexByte(cidr[pct:], '/'); slash >= 0 {
+					cidr = cidr[:pct] + cidr[pct+slash:]
+				} else {
+					cidr = cidr[:pct]
+				}
+			}
+			if pfx, err := netip.ParsePrefix(cidr); err == nil {
+				ip := pfx.Addr().Unmap()
+				bits := ip.BitLen()
+				ones := pfx.Bits()
+				if ones < 0 || ones > bits {
+					ones = bits
+				}
+				addrs = append(addrs, &net.IPNet{
+					IP:   ip.AsSlice(),
+					Mask: net.CIDRMask(ones, bits),
+				})
+			} else if ip, err := netip.ParseAddr(cidr); err == nil {
+				ip = ip.Unmap()
+				bits := ip.BitLen()
+				addrs = append(addrs, &net.IPNet{
+					IP:   ip.AsSlice(),
+					Mask: net.CIDRMask(bits, bits),
+				})
+			}
+		}
+		if len(addrs) == 0 {
+			continue
+		}
+		out = append(out, netmon.Interface{
+			Interface: &net.Interface{
+				Index: idx,
+				MTU:   mtu,
+				Name:  name,
+				Flags: flags,
+			},
+			AltAddrs: addrs,
+		})
+	}
+	return out
 }
 
 // Dialer owns an in-process userspace tsnet node and a loopback TCP forwarder to a single
