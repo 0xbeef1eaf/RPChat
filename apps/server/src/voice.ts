@@ -8,9 +8,10 @@
  * the delivery of its clip as well as the voice). `speak(text, { emotion })` sets the starting mood
  * and `[emotion: name]` markers switch it; each stretch is said with its clip, into one file.
  *
- * Without the server's speech engine, or for a character whose voice the server cannot make (no
- * reference clip, a `.qvoice` profile, or `speak(text, { voice })` naming another model), the call
- * goes to a desktop as before. `listen` and `listenFor` need a microphone and stay on the desktop.
+ * Voice is the server's alone: the desktop has none. Without the server's speech engine, or for a
+ * character whose voice the server cannot make (no wav reference clip, or `speak(text, { voice })`
+ * naming another model), `speak` fails with CAPABILITY_FAILED saying what is missing; so does
+ * `transcribe` without the engine.
  */
 import { createHash, randomInt } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -27,18 +28,19 @@ export const VOICE_DIR = 'voice';
 const KEEP_LINES = 200;
 /** Longest line `speak` takes, in characters. */
 export const MAX_SPEAK_CHARS = 2000;
-/** Reference clips the server can read (a `.qvoice` is a Qwen3-TTS speaker profile, not audio). */
+/** Reference clips the server can read (a legacy `.qvoice` is a Qwen3-TTS speaker profile, not audio). */
 const REFERENCE_AUDIO = /\.(wav|flac|mp3|m4a|ogg)$/i;
+/** What to tell the author about giving a character a voice. */
+const REFERENCE_HINT = 'give the character a 5-10 second wav recording of its voice as voice.reference in character.json';
 
 export interface ServerVoiceDeps {
-  speech: SpeechService;
+  /** The speech engine; absent (RP_SPEECH=0, tests) fails `speak` and `transcribe`. */
+  speech?: SpeechService;
   /** The character's voice and its folder on disk (absolute), or undefined when unknown. */
   character(ref: string): { voice?: CharacterVoice; dir: string } | undefined;
   files: AssetFiles;
   /** `sdk.media` (routes `playAudio` to a phone or a desktop, closes handles). */
   media: CapabilityHandler;
-  /** `sdk.voice` on a desktop: everything the server does not do itself. */
-  desktop: CapabilityHandler;
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -60,41 +62,47 @@ export class ServerVoiceHandler implements CapabilityHandler {
 
   async invoke(method: string, args: Json[] = [], context: ActionContext): Promise<Json | void> {
     switch (method) {
-      case 'speak': {
-        const reference = this.reference(args, context);
-        if (!reference) return this.deps.desktop.invoke(method, withoutEmotions(args), context);
-        return this.speak(args, context, reference);
-      }
+      case 'speak':
+        return this.speak(args, context, this.reference(args, context));
       case 'emotions':
         return Object.keys(this.deps.character(refOf(context))?.voice?.emotions ?? {}).sort();
       case 'stop': {
         const handle = this.playing.get(refOf(context));
         this.playing.delete(refOf(context));
         if (handle) await this.deps.media.invoke('close', [handle], context).catch(() => undefined);
-        // A desktop may be speaking for this character too (the fallback path).
-        await Promise.resolve(this.deps.desktop.invoke('stop', [], context)).catch(() => undefined);
         return;
       }
       case 'transcribe':
         return this.transcribe(args, context);
       default:
-        return this.deps.desktop.invoke(method, args, context);
+        throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.voice.${method}`);
     }
   }
 
-  /** The character's reference clip when the server can speak for it, else undefined. */
-  private reference(args: Json[], context: ActionContext): string | undefined {
-    if (!this.deps.speech.available) return undefined;
-    if (typeof optionsAt(args, 1).voice === 'string') return undefined;
+  /** The character's reference clip; fails, naming what is missing, when the server cannot speak for it. */
+  private reference(args: Json[], context: ActionContext): string {
+    const cannot = (why: string): RpError => new RpError('CAPABILITY_FAILED', `sdk.voice.speak: ${why}`);
+    if (!this.deps.speech?.available) throw cannot('the server has no speech engine: build it with `pnpm build:speech` or set RP_SPEECH_BIN');
+    const named = optionsAt(args, 1).voice;
+    if (typeof named === 'string') throw cannot(`there is no voice "${named}": the server speaks only in the character's own voice (voice.reference), so leave \`voice\` unset`);
     const character = this.deps.character(refOf(context));
     const rel = character?.voice?.reference;
-    if (!character || !rel || !REFERENCE_AUDIO.test(rel)) return undefined;
+    if (!character || !rel) throw cannot(`the character has no voice: ${REFERENCE_HINT}`);
+    if (!REFERENCE_AUDIO.test(rel)) throw cannot(`voice.reference "${rel}" is not an audio recording: ${REFERENCE_HINT}`);
+    let file: string;
     try {
-      const file = resolveAssetPath(character.dir, rel);
-      return fs.statSync(file).isFile() ? file : undefined;
-    } catch {
-      return undefined;
+      file = resolveAssetPath(character.dir, rel);
+    } catch (err) {
+      throw cannot(`voice.reference "${rel}" cannot be used (${(err as Error).message}): ${REFERENCE_HINT}`);
     }
+    let isFile = false;
+    try {
+      isFile = fs.statSync(file).isFile();
+    } catch {
+      /* missing */
+    }
+    if (!isFile) throw cannot(`voice.reference "${rel}" is not in the pack: ${REFERENCE_HINT}`);
+    return file;
   }
 
   private async speak(args: Json[], context: ActionContext, reference: string): Promise<Json> {
@@ -135,7 +143,7 @@ export class ServerVoiceHandler implements CapabilityHandler {
     const file = path.join(home, VOICE_DIR, `${key}.wav`);
     if (!fs.existsSync(file)) {
       await fs.promises.mkdir(path.dirname(file), { recursive: true });
-      await this.deps.speech.speak(
+      await this.deps.speech!.speak(
         parts.map((p) => ({ text: p.text, reference: p.reference })),
         file,
         { seed, ...(temperature !== undefined ? { temperature } : {}) },
@@ -166,12 +174,13 @@ export class ServerVoiceHandler implements CapabilityHandler {
   }
 
   private async transcribe(args: Json[], context: ActionContext): Promise<Json> {
-    if (!this.deps.speech.available) throw new RpError('CAPABILITY_FAILED', 'the server has no speech engine: build it with `pnpm build:speech` or set RP_SPEECH_BIN');
+    const speech = this.deps.speech;
+    if (!speech?.available) throw new RpError('CAPABILITY_FAILED', 'the server has no speech engine: build it with `pnpm build:speech` or set RP_SPEECH_BIN');
     const asset = typeof args[0] === 'string' && args[0].startsWith('home:') ? { source: 'home', path: args[0].slice('home:'.length) } : args[0];
     const { file } = assetFile(asset, context, this.deps.files);
     if (!fs.existsSync(file)) throw new RpError('NOT_FOUND', `${path.basename(file)} is not a file`);
     const language = optionsAt(args, 1).language;
-    const r = await this.deps.speech.transcribe(file, typeof language === 'string' && language ? { language } : {});
+    const r = await speech.transcribe(file, typeof language === 'string' && language ? { language } : {});
     return { text: r.text, language: r.language, durationMs: r.durationMs };
   }
 }
@@ -217,18 +226,6 @@ function emotionClip(character: { voice?: CharacterVoice; dir: string } | undefi
   } catch {
     return undefined;
   }
-}
-
-/** A speak call for a desktop: markers out of the text (they would be read aloud), no `emotion`. */
-function withoutEmotions(args: Json[]): Json[] {
-  return args.map((a, i) => {
-    if (i === 0 && typeof a === 'string') return a.replace(EMOTION_MARKER, ' ').replace(/\s+/g, ' ').trim();
-    if (i === 1 && a && typeof a === 'object' && !Array.isArray(a) && 'emotion' in a) {
-      const { emotion: _e, ...rest } = a as Record<string, Json>;
-      return rest;
-    }
-    return a;
-  });
 }
 
 /** The length of a PCM wav, from its header (0 when it is not one). */

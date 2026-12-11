@@ -446,8 +446,6 @@ interface CalendarEvent {
  * the chat text is "[voice: companion/….m4a]" plus the transcript, or "(not transcribed)" when it could not be; a shared location's coordinates are only here — the chat says "[location shared]"; raised before the message is queued, but its
  * handler runs on its own, so it may finish before or after onUserMessage, whose input carries the same origin as source; it also reaches your chat as an ordinary user message and your
  * answer to it is sent back to that thread automatically, so do not notify() in reply; filter { channel? });
- * 'voice-heard' { id, heard, hits: Array<{ phrase, count }>, text } (a background sdk.voice.listenFor({ background: true })
- * heard one of its phrases; one event per chunk of speech with a hit, count says how often; filter { id?, heard? }),
  * 'app-started' { downSince: string | null, downMs: number | null } (the app just started; downSince is when it was last
  * seen running, null the very first time — settle what should have happened while it was off),
  * 'message-button' { characterRef, channel, kind, id, label, messageId, threadId? } (the user tapped a button you put under a
@@ -552,7 +550,6 @@ type HostEventName =
   | 'guard-attempt'
   | 'vt-changed'
   | 'message-received'
-  | 'voice-heard'
   | 'app-started'
   | 'message-button'
   | 'notify-action'

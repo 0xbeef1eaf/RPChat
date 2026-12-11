@@ -191,81 +191,6 @@ function buildDaemon() {
   console.log(`[build-native] copied ${files.length} installer file(s) to ${systemDir}`);
 }
 
-/**
- * Qwen3-TTS, the second voice engine. Upstream publishes no releases or tags — only source — so
- * there is nothing to download at runtime and the binary is built here and shipped in
- * resources/bin, where `findQwenTts` already looks. It is ~1.3 MB, so it costs the installer
- * almost nothing whether or not the user ever turns the engine on.
- *
- * Pinned to a commit rather than a branch: the flag names in `qwen-engine.ts` are this build's,
- * and a silent upstream rename would surface as a non-zero exit when a character tries to speak.
- */
-const QWEN_REPO = 'https://github.com/gabriele-mastrapasqua/qwen3-tts.git';
-const QWEN_COMMIT = 'e56ec7e6eabbed608b13bfbd3fba431708b2077f';
-const QWEN_MAKE_ARGS = ['blas', 'SIMD=portable', 'LDLIBS=-lm -lpthread -l:libopenblas.a -lgfortran'];
-
-function buildQwenTts() {
-  const buildDir = resolve(nativeDir, 'qwen3-tts');
-  if (!has('git', ['--version'])) return skip('qwen_tts', 'git is not on PATH');
-  if (!has('make', ['--version'])) return skip('qwen_tts', 'make is not on PATH');
-  if (!has('cc', ['--version'])) return skip('qwen_tts', 'no C compiler on PATH');
-  // The upstream Makefile's Linux branch links OpenBLAS unconditionally, so without it the build
-  // gets all the way to the final link and fails there. Checked up front so the reason is legible.
-  if (!has('pkg-config', ['--exists', 'openblas'])) return skip('qwen_tts', 'openblas development files not found (pkg-config)');
-
-  const target = resolve(appDir, 'resources/bin/qwen_tts');
-  const key = cacheDir ? cacheKey('qwen_tts', [QWEN_COMMIT, QWEN_MAKE_ARGS.join(' '), versionOf('cc', ['--version']), versionOf('pkg-config', ['--modversion', 'openblas'])]) : '';
-  if (key && fromCache(key, target)) return;
-
-  try {
-    if (!existsSync(join(buildDir, 'Makefile'))) {
-      console.log(`[build-native] cloning qwen3-tts at ${QWEN_COMMIT}`);
-      mkdirSync(buildDir, { recursive: true });
-      execFileSync('git', ['init', '-q'], { cwd: buildDir, stdio: 'inherit' });
-      execFileSync('git', ['remote', 'add', 'origin', QWEN_REPO], { cwd: buildDir, stdio: 'inherit' });
-      execFileSync('git', ['fetch', '-q', '--depth', '1', 'origin', QWEN_COMMIT], { cwd: buildDir, stdio: 'inherit' });
-      execFileSync('git', ['checkout', '-q', 'FETCH_HEAD'], { cwd: buildDir, stdio: 'inherit' });
-    }
-    // Two overrides, both mandatory for a binary that leaves this machine.
-    //
-    // `SIMD=portable`: the Makefile otherwise detects the *build* host and compiles for it — a CI
-    // runner with AVX-512 produced an `avx512bf16` binary, which is an illegal instruction on most
-    // consumer CPUs the moment a character speaks.
-    //
-    // Static OpenBLAS: the Makefile links `-lopenblas`, which resolves on a machine with the dev
-    // package and nowhere else. A dynamically linked build ships fine and then dies at startup
-    // with `libopenblas.so.0: cannot open shared object file`. Dropping BLAS instead is not an
-    // option — measured RTF 31 without it against ~2.5 with it, i.e. three minutes for a
-    // six-second line.
-    console.log('[build-native] make blas SIMD=portable (qwen_tts, static OpenBLAS)');
-    execFileSync('make', QWEN_MAKE_ARGS, {
-      cwd: buildDir,
-      stdio: 'inherit',
-    });
-  } catch (err) {
-    // Never fatal by default: this engine is opt-in, and a machine without the toolchain (or
-    // without the network, on a clone) should still get a working app with Pocket TTS.
-    return skip('qwen_tts', err.message);
-  }
-
-  const built = join(buildDir, 'qwen_tts');
-  if (!existsSync(built)) return skip('qwen_tts', `expected a binary at ${built}`);
-  // Refuse to ship one that needs a library the user will not have. This is the check that was
-  // missing when a dynamically linked build reached a machine without OpenBLAS and died at startup.
-  // Under RP_REQUIRE_NATIVE=1 — which CI and the release both set — this fails the build rather
-  // than quietly shipping something that cannot start.
-  const linked = spawnSync('ldd', [built], { encoding: 'utf8' });
-  const unshippable = /libopenblas|libgfortran|libquadmath|liblapack/.exec(linked.stdout ?? '');
-  if (linked.status === 0 && unshippable) {
-    return skip('qwen_tts', `it links ${unshippable[0]} dynamically, which most machines do not have`);
-  }
-  if (key) toCache(key, built);
-  mkdirSync(dirname(target), { recursive: true });
-  copyFileSync(built, target);
-  chmodSync(target, 0o755);
-  console.log(`[build-native] copied to ${target}`);
-}
-
 function buildTsnet() {
   const tsnetDir = resolve(nativeDir, 'rp-tsnet');
   if (!existsSync(join(tsnetDir, 'go.mod'))) return skip('rp-tsnet', `${tsnetDir}/go.mod not found`);
@@ -292,7 +217,7 @@ function buildTsnet() {
 }
 
 if (process.platform !== 'linux') {
-  skip('rp-media-gpui, rp-overlay-wlr, rpchatd and qwen_tts', `only built on Linux (this is ${process.platform})`);
+  skip('rp-media-gpui, rp-overlay-wlr and rpchatd', `only built on Linux (this is ${process.platform})`);
 } else {
   if (!has('cargo', ['--version'])) {
     skip('rp-media-gpui, rp-overlay-wlr and rpchatd', 'cargo is not on PATH (install Rust to build the native helpers)');
@@ -301,7 +226,6 @@ if (process.platform !== 'linux') {
     buildOverlayHelper();
     buildDaemon();
   }
-  buildQwenTts();
   buildTsnet();
 }
 // Only after a complete run: a part that was skipped must not lose its cached binary.

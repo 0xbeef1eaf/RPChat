@@ -30,14 +30,14 @@ all mirroring `@rp/shared` (add them to the structural-identity test where they 
 | `events` | trusted | `on(event: HostEventName, handler: Handler, opts?: { filter?: Record<string, Json>; input?: Json; once?: boolean; label?: string }): EventSubscriptionInfo`; `off(id): boolean`; `list(): EventSubscriptionInfo[]`; `emit(name: string, data?: Json): void` (custom `custom:<name>` events a character can raise for its own subscriptions) |
 | `avatar` | pack | `show(opts?: { expression?; size?; monitor?; position?; x?; y?; layer?; opacity?; clickThrough?; lookAtCursor? }): AvatarStateInfo`; `set(patch: { expression?; size?; lookAtCursor?; opacity?; clickThrough? }): AvatarStateInfo`; `say(text, opts?: { durationMs? }): void` (speech bubble); `animate(name: AvatarAnimation): void`; `moveTo(target: { monitor?; position?; x?; y? }, opts?: { durationMs? }): void`; `hide(): void`; `state(): AvatarStateInfo \| null`; `expressions(): string[]` |
 | `widgets` | pack | `show(spec: { id?; title?; html; width?; height? } & OverlayOptions): WidgetInfo`; `update(id, patch: { html?; title?; postMessage?: Json }): void`; (1.4) `navigate(id, { html; transition?: 'fade' \| 'slide' \| 'none'; title? }): void` (docs/spec/overlay.md §7); `close(id): void`; `closeAll(): void`; `list(): WidgetInfo[]` — `html` may embed pack images as `{{asset:<path>}}` placeholders, substituted by the host (docs/spec/overlay.md §5; a bad path → INVALID_ARGUMENT) |
-| `voice` | pack | `speak(text, opts?: { rate?: number; voice?: string; wait?: boolean }): void`; `stop(): void`; `listen(opts?: { maxSeconds?: number }): { text: string }` (D); `listenFor(phrases: string[], opts?: { timeoutMs?, chunkSeconds?, background?, once? }): { heard: string \| null; text; hits: Array<{ phrase; count }>; elapsedMs } \| { id; timeoutMs }` (D; `capabilities/voice-listen.ts`: runs the `stt` template again and again for `chunkSeconds` (1..15, default 3) and looks for the phrases with `findPhrases` (`transcript-match.ts`: normalised words in order, each ≥ 75% similar, at most one filler word between two of them; occurrences counted, never overlapping); `newPhraseHits` matches the previous chunk and this one joined, minus what the previous chunk had alone, so a phrase cut by a chunk boundary is caught once. Foreground: resolves on the first hit or at `timeoutMs` (1 s..5 min, default 10 s) with `heard: null` and everything heard. `background: true` (up to 30 min): returns `{ id, timeoutMs }` at once and raises `voice-heard` `{ characterRef, id, heard, hits, text }` per chunk with a hit (an interaction event: never debounced) until the timeout, `once`'s first hit, `stopListening(id?)` (→ boolean) or a newer background listen by the same character; a failing `stt` run ends it with a warning in the log. No `stt` template: CAPABILITY_FAILED telling the user to install a local recogniser (whisper-cli, vosk) and set Settings → Commands → Listen) |
+| `voice` | pack | Server only (§4a; the desktop has no voice capability): `speak(text, opts?: { emotion?: string; wait?: boolean; device? }): { device?; file: AssetRef; durationMs; emotions: string[]; unknownEmotions? }`; `stop(): void`; `emotions(): string[]`; `transcribe(file: AssetRef \| string, opts?: { language? }): { text; language: string \| null; durationMs }`. No microphone listening. Without the server's speech engine `speak`/`transcribe` fail with CAPABILITY_FAILED naming what is missing |
 | `desktop` | pack | `launch(app: string, args?: string[]): { pid?: number }` (D; restricted to launchAllowlist when one is set); `listWindows(): Array<{ id; title; app; monitor?; workspace?; focused }>`; `focusWindow(match: { id?; title?; app? }): boolean`; `moveWindow(match, to: { monitor?; x?; y?; width?; height?; workspace? }): boolean`; `closeWindow(match): boolean` (D; a close *request*, as the close button sends — the app may prompt to save or refuse; rpchat's own windows throw PERMISSION_DENIED); `workspace(target: string \| number): void`; `currentWorkspace(): { id; name }`; `setVolume(level: number): void`; `getVolume(): number \| null`; `setBrightness(level): void` |
 | `input` (v1.1) | pack | existing lock/unlock/status + `type(text)`, `key(combo)`, `click(x, y, button?)`, `moveMouse(x, y)` (all D; no per-call prompt) |
 | `files` | pack | character home dir: `write(path, text): void`; `append(path, text): void`; `read(path, maxBytes?): string`; `list(prefix?): Array<{ path; bytes; modifiedAt }>`; `delete(path): boolean`; `open(path): void` (open with the default app, D); `homePath(): string` |
 | `mood` | trusted | `get(): MoodState`; `nudge(delta: { mood?: number; energy?: number }, reason: string): MoodState` (deltas clamped ±0.5); `set(state: { mood?; energy?; tags? }, reason: string): MoodState` |
 | `routine` | trusted | `set(entries: RoutineEntry[]): RoutineStatus`; `get(): { entries: RoutineEntry[]; status: RoutineStatus }`; `now(): RoutineStatus`; `override(state: RoutineStateName, opts?: { minutes?: number; label? }): RoutineStatus` |
 | `messaging` | pack | `send(channel: string, text: string, opts?: MessageOptions): { ok: boolean; messageId?; buttons? }` (D); `notify(text: string, opts?: MessageOptions): { ok: boolean; channel: string; messageId?; buttons? }` (D; `MessageOptions { buttons?: Array<{ id; label }>; keepButtons?: boolean }` — up to 8 buttons, id `[A-Za-z0-9_.:-]{1,48}`, label ≤ 40. On the caller's own telegram channel that the inbox reads they become an inline keyboard (callback data `rpb:<id>`, or `rpk:<id>` with `keepButtons`) and `buttons: 'inline'`; anywhere else the labels are appended to the text and `buttons: 'text'`. `messageId` is Telegram's `message_id` as a string. The inbox asks `getUpdates` for `callback_query` (`allowed_updates`); a tap from the channel's own chat is answered with `answerCallbackQuery`, raises `message-button` `{ characterRef, channel, kind, id, label, messageId }` (label read back from the message's keyboard; no model turn; scoped to the character, so it reaches `onEvent` when no subscription handles it), and unless `rpk:` the message is edited to end with `✓ <label>` and lose its keyboard. Taps from other chats are answered and dropped; the character's own channel — one whose `character` is its `<packId>/<characterId>` — and never a shared one, NOT_FOUND without one); `channels(): Array<{ name; kind; own: boolean }>` (own channels first, then shared; channels tied to another character are hidden from `channels`, `send` and its errors alike). Replies: the desktop app long-polls each character-tied telegram channel's bot (`receive !== false`; `apps/desktop/src/main/capabilities/telegram-inbox.ts`); a text message from the channel's own chat is delivered with `chat.send(session, text, { via: { kind, channel } })` into the character's session (a character with no session is never started from a message: the thread is told to start a chat in the app first), raises `message-received` `{ characterRef, channel, kind, text, photos: Array<{ path, mime, bytes, asFile, caption? }>, location?: { lat, lon, accuracyM?, live } }` (a location pin or the first position of a live one; the text says only `[location shared]`) (dispatched before the message is queued; its handlers run independently of `onUserMessage`, which receives `{ text, source: { kind, channel, photos? } }`), (photos — compressed ones at their largest size, and images sent as files with their EXIF — are downloaded to `<home>/telegram/` and named in the text as `[photo: telegram/<file>]`, albums as one message), and the turn's assistant messages (those with a `turnId`) are sent back to the thread. Other chats and bots are ignored; the read position is kept per bot id in `data/telegram-inbox.json`, and a bot's first read skips its backlog |
-| `webcam` | pack | `takeImage(): AssetRef` (D); `takeVideo(seconds: number, { transcribe?, expect? }): AssetRef & { transcript?, matched?, matchScore?, transcribeError? }` (D; 1..60; transcription runs the `sttFile` command template on the clip, `matched` is `matchTranscript`: the expected words in order, each ≥ 75% similar, ≥ 80% of them found; no template or a failing one leaves the clip and sets `transcribeError`); `motion(opts?: { durationMs?, fps?, stillBelow?, keep? }): { samples: number[]; max; mean; still; movedAt: number \| null; durationMs; frames; clip? }` (D; `capabilities/webcam-motion.ts`: records `ceil(durationMs / 1000) + 1` s with `webcamVideo` (durationMs 1 s..5 min, default 5 s), ffmpeg decodes it from 1 s in (the camera's warm-up) to 64×48 `gray` raw frames at `fps` (1..10, default 4); a sample per second is the largest `frameDiff` of neighbouring frames in it — the share of pixels that changed by more than 24 grey levels after the mean brightness shift is taken out; `still` = no sample above `stillBelow` (default 0.02), `movedAt` the first that is; the clip and the raw frames are deleted unless `keep`, which returns the clip. No ffmpeg: CAPABILITY_FAILED before the camera is touched. No model is involved) — both write into the character home under `webcam/` and return a `source: 'home'` ref, which `sdk.media` takes as `home:<path>` |
+| `webcam` | pack | `takeImage(): AssetRef` (D); `takeVideo(seconds: number, { transcribe?, expect? }): AssetRef & { transcript?, matched?, matchScore?, transcribeError? }` (D; 1..60; the desktop records the clip and the server transcribes it with its speech engine (`RemoteDesktopHandler.takeVideo`, which strips `transcribe`/`expect` before forwarding), `matched` is `matchTranscript` (`apps/server/src/transcript-match.ts`): the expected words in order, each ≥ 75% similar, ≥ 80% of them found; no speech engine or a failing one leaves the clip and sets `transcribeError`); `motion(opts?: { durationMs?, fps?, stillBelow?, keep? }): { samples: number[]; max; mean; still; movedAt: number \| null; durationMs; frames; clip? }` (D; `capabilities/webcam-motion.ts`: records `ceil(durationMs / 1000) + 1` s with `webcamVideo` (durationMs 1 s..5 min, default 5 s), ffmpeg decodes it from 1 s in (the camera's warm-up) to 64×48 `gray` raw frames at `fps` (1..10, default 4); a sample per second is the largest `frameDiff` of neighbouring frames in it — the share of pixels that changed by more than 24 grey levels after the mean brightness shift is taken out; `still` = no sample above `stillBelow` (default 0.02), `movedAt` the first that is; the clip and the raw frames are deleted unless `keep`, which returns the clip. No ffmpeg: CAPABILITY_FAILED before the camera is touched. No model is involved) — both write into the character home under `webcam/` and return a `source: 'home'` ref, which `sdk.media` takes as `home:<path>` |
 | `crypto` | pack | `encrypt(path: string): void` (D); `decrypt(path: string): void` (D) — one of the user's own files, in place, under an app-managed AES-256-GCM key (`docs/spec/system.md` "`sdk.crypto` key storage"); paths outside the home directory or that look like a system/session file (`.service`, `.desktop`, `.conf`, ...) are refused before anything is touched |
 | `todo` | pack | `add({ id?, title, notes?, due?, steps?, proof?, locked?, discreetTitle?, snooze? }): { id, created }`; `update(id, patch): TodoItem`; `complete(id): { completed }`; `remove(id): { removed }`; `list({ open? }): TodoItem[]` — a per-character to-do list the host stores (`userData/todo/<pack>-<character>.json`, 200 open items max) and shows under the character, in the tray and on the phone; the user's actions raise `todo-done` / `todo-snoozed` / `todo-declined` / `todo-opened`; see docs/spec/companion.md §7.1 |
 | `phone` | pack | `health({ since, kinds?: ('steps' \| 'workouts')[], device? }): { since, steps?: { total, days: [{ date, steps }] }, workouts?: [{ type, start, end, durationMin, energyKcal?, distanceKm? }] }` (D) — Health Connect on the paired phone, off until the user switches it on in the app; `since` at most 30 days back; see "Phone companion" below |
@@ -131,8 +131,7 @@ manifest, characters, README and asset summary (no permission information).
   filter keys; the duration says how long it had been away or up and is absent for the first transition after a
   start. `vt-changed` (data `{ vt, previous, ourVt, ours }`, the user switched virtual terminal):
   no special keys either, so `{ ours: false }` / `{ ours: true }` / `{ vt }` match through the
-  generic path. `voice-heard` (data `{ characterRef, id, heard, hits, text }`, a background `sdk.voice.listenFor` heard a
-  phrase; scoped to that character): `{ id }` / `{ heard }` match through the generic path.
+  generic path.
   `call-started` `{ apps, mic, camera }` / `call-ended` `{ durationMs? }`,
   `screen-share-started` `{ apps }` / `screen-share-ended` `{ durationMs? }` and `camera-started`
   `{ app, previous? }` / `camera-ended` `{ app, durationMs? }` (host-sampled, see §4): generic path too,
@@ -312,13 +311,7 @@ transitions + wake, mood decay/nudge/prompt words, senses line rendering.
   or character is gone, or that the backend will not show, is logged and forgotten, and an avatar
   placed at `random` gets a new spot), `widgets` (kind `widget`; `html` sanitised
   only by the iframe sandbox; `postMessage` → page → iframe; iframe messages → `widget-message` events),
-  `voice` (four tiers, first available wins: (1) a `tts` template the **user** set (`{text}`/`{file}`:
-  if it writes `{file}` play that in the audio window); (2) a neural voice model under
-  `<userData>/voices/`, spoken in process by the sherpa-onnx addon (command line as fallback)
-  — see §4a; (3) the platform default
-  `tts` (Linux `espeak-ng "{text}"` if on PATH, macOS `say "{text}"`, Windows PowerShell SAPI
-  one-liner); (4) `speechSynthesis` in the hidden audio window. `wait` awaits
-  completion; `stop` kills/cancels; `listen`: `stt` template printing the transcript), `desktop`
+  `desktop`
   (Hyprland: `j/clients`, `dispatch focuswindow address:`, `movewindow`, `resizewindowpixel`,
   `movetoworkspace`, `workspace`, `j/activeworkspace`; other platforms: only what templates provide;
   `launch` via template or direct spawn with `preauthorize` = executable name in `launchAllowlist`;
@@ -360,64 +353,33 @@ transitions + wake, mood decay/nudge/prompt words, senses line rendering.
 
 ### 4a. Voice
 
-Neural TTS runs on the CPU, deliberately: the GPU is for text generation. All of it is optional —
-with no engine and no model, `sdk.voice.speak` behaves as it always did (espeak-ng and friends).
+`sdk.voice` is the server's alone (`apps/server/src/voice.ts`, `native/speech` → `rp-speech`, built
+with `pnpm build:speech`). The desktop has no voice capability: no text to speech, no microphone
+listening, no speech-to-text command templates.
 
-This section is the design. `docs/voice.md` is the companion: what was measured, which assumptions
-turned out to be wrong, and the traps worth knowing before touching any of it — most importantly
-that voice bugs must be reproduced under Electron, because the addon behaves differently there.
-
-- **Engine** (`capabilities/voice-engine.ts`): the `sherpa-onnx-node` addon, held in process. The
-  model is loaded once (~450 ms) instead of on every utterance, and generation goes through
-  `generateAsync` so it runs on a worker thread — `generate()` would block Electron's main process
-  for over a second per line and freeze the window. The addon is required lazily and every failure
-  caught: a prebuilt native module that will not load somewhere must fall back, not take the app
-  down. `MAX_RESIDENT_MODELS` bounds how many sets of weights stay in memory.
-- **Why in process at all.** `sherpa-onnx-offline-tts` forwards only `emotion_id` and `lang` to the
-  model, so `seed` and `temperature` are unreachable from the command line. Without a seed the model
-  resamples its delivery every time and a character cannot sound like itself twice. The CLI path
-  (`voice-models.ts`, `sherpa-install.ts`) is kept as a fallback for machines where the addon will
-  not load, and the command-line engine is only downloaded when the addon is unavailable.
-- **Models**: directories unpacked under `<userData>/voices/`, straight from the k2-fsa
-  `tts-models` releases with nothing renamed. `detectVoiceModel` recognises them from the filenames
-  those archives contain: `pocket` (Pocket TTS, clones from reference audio), `kokoro`, `kitten`,
-  `vits`/Piper. Kokoro and Kitten have identical file shapes, so the directory name decides and an
-  `rp-voice.json` `{ "engine": … }` marker overrides it. `flagToConfigPath` maps a CLI flag onto the
-  addon's config key (`pocket-text-conditioner` → `pocket.textConditioner`), so one table serves
-  both paths.
-- **Fetching** (`sherpa-install.ts`, `voice-model-install.ts`, sharing `archive-install.ts`): the
-  default Pocket TTS model is fetched in the background on first start under
-  `settings.voice.autoDownload`, never awaited and never fatal, and skipped when any cloning model
-  is already installed. Size is checked against what the release publishes — the only integrity
-  signal, as neither release ships checksums — and the unpack goes to a `.incoming` directory that
-  is renamed into place, so a crash cannot leave a half install that `installed()` would trust.
-- **Per character**: `character.json` → `voice: { model?, reference?, emotions?, referenceText?, speaker?,
-  rate?, steps?, seed?, temperature?, referenceSource?, attribution? }`. `reference` is a 16-bit PCM
-  wav **inside the character directory**, so a published pack carries the voice it speaks with.
-  Model resolution: `speak({ voice })` → the character's `voice.model` → `settings.voice.defaultModel`
-  → the only installed model when there is exactly one. A model named but missing, or a model with
-  no engine at all, is a `CAPABILITY_FAILED` — never a silent drop to espeak.
-- **The 10-second rule.** Pocket TTS reads only the first 10 seconds of the reference and discards
-  the rest (`max_reference_audio_len` in `offline-tts-pocket-impl.h`; passing it through the addon's
-  `extra` was measured to have no effect). A longer clip is not better — the opening ten seconds are
-  the entire voice, so silence or throat-clearing at the head is spent budget.
-- **The server's voice** (`apps/server/src/voice.ts`, `native/speech`): with `rp-speech` built,
-  `sdk.voice.speak` is made on the server with Chatterbox Turbo, cloned from `voice.reference` (a
-  wav), and played where the user is. Chatterbox copies the *delivery* of its clip as well as the
-  voice, so moods are clips: `voice.emotions` maps a mood name to a wav of the same speaker in that
-  mood. `speak(text, { emotion })` sets the starting mood and `[emotion: name]` markers switch it
-  inside the text (`[emotion: default]` returns to `reference`); each stretch is rendered with its clip
-  and the stretches are joined into one file. A mood the character does not have is said in the
-  default voice and named in the result (`unknownEmotions`) rather than failing the line;
-  `sdk.voice.emotions()` lists the ones there are. Delivery tags (`[laugh]`, `[sigh]`…) work in any mood.
-- **Editor** (`voice-studio.ts`, `renderer/views/editor/VoicePicker.tsx`): `editor.voiceStudio`
-  lists installed models and download progress; `editor.pickVoice` copies a chosen recording into the
-  character (validating it is readable 16-bit PCM first, since the engine would otherwise fail
-  later and less clearly); `editor.previewVoice` renders a line with the *draft* settings so an
-  author can audition a seed before saving it. A preview always uses a real seed and reports it
-  back, because an unseeded take cannot be recovered once it has played — that is what makes
-  "pin this seed" possible, and it is the only way to give a character a consistent voice.
-  Previews are served over `rp-asset://` as `app.rpchat.voice-preview` and pruned to `MAX_PREVIEWS`.
+- **Speaking**: `sdk.voice.speak` is made on the server with Chatterbox Turbo, cloned from the
+  character's `voice.reference` (a 5-10 s wav inside the character directory, so a published pack
+  carries the voice it speaks with; only the first 10 s are used), saved under `voice/` in the
+  character home and played where the user is, like `sdk.media.playAudio`. `seed` (unset or any
+  seed: the same delivery every time; -1 varies) and `temperature` (default 0.8) come from the
+  character's `voice` block. Without `rp-speech`, without a wav `voice.reference`, or with a
+  `voice` option naming another model, `speak` fails with CAPABILITY_FAILED saying what is missing.
+- **Moods**: Chatterbox copies the *delivery* of its clip as well as the voice, so moods are clips:
+  `voice.emotions` maps a mood name to a wav of the same speaker in that mood. `speak(text, { emotion })`
+  sets the starting mood and `[emotion: name]` markers switch it inside the text (`[emotion: default]`
+  returns to `reference`); each stretch is rendered with its clip and the stretches are joined into
+  one file. A mood the character does not have is said in the default voice and named in the result
+  (`unknownEmotions`) rather than failing the line; `sdk.voice.emotions()` lists the ones there are.
+  Delivery tags (`[laugh]`, `[sigh]`…) work in any mood.
+- **Transcribing**: `sdk.voice.transcribe`, phone voice messages and `sdk.webcam.takeVideo({ transcribe,
+  expect })` all use the server's speech to text (Parakeet through `rp-speech`).
+- **Legacy fields**: `voice.model`, `referenceText`, `speaker`, `rate`, `steps` and a `.qvoice`
+  reference belonged to the removed desktop voice engine. Packs that carry them still load (the schema
+  still validates them); nothing reads them.
+- **Editor** (`renderer/views/editor/VoicePicker.tsx`): `editor.pickVoice` copies a chosen wav into the
+  character and points `voice.reference` at it, after checking its header (16-bit PCM, at least a
+  second); `seed` and `temperature` are plain number fields. There is no preview: speech is made on
+  the server.
 
 ## 5. Renderer
 
@@ -434,7 +396,7 @@ that voice bugs must be reproduced under Electron, because the addon behaves dif
   `capabilities.list()`, grouped by permission level, with the note that packs get the intersection),
   Senses section (poll, idle threshold, calendar sources, watch dirs, include-in-prompt, live snapshot
   from `senses.snapshot()`), Web allowlist, Desktop launch allowlist, Messaging channels editor,
-  and the new command templates in the Commands section (grouped: senses, voice, desktop, input).
+  and the new command templates in the Commands section (grouped: senses, desktop, input).
 - **Packs**: no per-pack permission UI (permissions are app-wide, Settings → Permissions; each card
   links there); "Inspect" button on the install picker showing `PackInspection` before confirming install.
 - **Chat**: character header shows mood word + energy and routine state (from `characters.status`,
@@ -536,8 +498,8 @@ The phone app talks to the desktop's `CompanionGateway` (docs/spec/companion.md)
   `kind: 'companion'` and `photos: []`. A tap on a button under a message raises `message-button` with
   `kind: 'companion'`. The label comes from the message's own buttons (`ChatMessage.buttons`).
 - **Voice messages** (M2): saved as `companion/<time>-<id>.m4a` in the character home and transcribed
-  with the `sttFile` command. The chat text is `[voice: companion/….m4a]` and the transcript on the next
-  line, or `(not transcribed)` when there is no command or it failed. `via.voice` holds the path, and
+  with the server's speech engine. The chat text is `[voice: companion/….m4a]` and the transcript on the next
+  line, or `(not transcribed)` when there is no speech engine or it failed. `via.voice` holds the path, and
   `message-received` has `voice: { path, mime, bytes, durationMs?, transcript? }`.
 - **Photos in the chat** (M2): taken with the app's own camera (the same trusted capture as
   `sdk.phone.capture`), saved as `companion/<time>-<id>.jpg`, named in the text as `[photo: companion/….jpg]`
@@ -588,8 +550,7 @@ The phone app talks to the desktop's `CompanionGateway` (docs/spec/companion.md)
   start, so a restart inside the 15 minutes keeps the characters quiet.
 - **Audio on the phone** (media 1.9.0, voice 1.2.0). `sdk.media.playAudio(asset, { device: "phone", volume?, loop?, durationMs?, fadeOutMs? })`
   and `sdk.media.playPlaylist(assets, { device: "phone", crossfadeMs?, loop?, volume? })` play on the phone;
-  `sdk.voice.speak(text, { device: "phone" })` synthesises here and plays there (it needs a voice model or a
-  `tts` command that writes `{file}`). The phone refuses without headphones (unless the user allows the
+  `sdk.voice.speak(text, { device: "phone" })` is made on the server and plays there. The phone refuses without headphones (unless the user allows the
   speaker), in silent or vibrate mode without headphones, and while driving: `CAPABILITY_FAILED` or
   `PERMISSION_DENIED` with `details.reason` (`headphones`, `silent`, `driving`, `busy`, `fetch-failed`, …).
   Handles carry `device`; `media-closed`, `media-track` and `media-playlist-ended` carry `device` too, and

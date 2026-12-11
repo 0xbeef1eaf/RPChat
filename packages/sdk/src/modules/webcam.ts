@@ -24,8 +24,8 @@ interface WebcamApi {
    * Record a short clip, optionally with a transcript of what was said in it.
    * @param seconds How long to record, 1..60. The call returns once the clip is saved; the wait
    *   does not count against your action's time budget (only your own code's running time does).
-   * @param opts transcribe: also transcribe the clip's audio (needs the user's "Transcribe file"
-   *   command, Settings → Commands); expect: a phrase the user should have said — implies transcribe
+   * @param opts transcribe: also transcribe the clip's audio (done by the server's speech engine);
+   *   expect: a phrase the user should have said — implies transcribe
    *   and adds matched, a forgiving compare (word order kept, small STT mistakes and extra words
    *   around it tolerated; matchScore 0..1 is the share of expected words heard).
    * @returns The saved file: home-relative path, mime and size; with transcribe/expect also transcript

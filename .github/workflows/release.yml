@@ -105,7 +105,7 @@ jobs:
           key: ${{ runner.os }}-rp-tsnet-${{ hashFiles('native/rp-tsnet/go.sum') }}
           restore-keys: |
             ${{ runner.os }}-rp-tsnet-
-      - name: Install system packages (native helper build, clang and libbpf for the IPC guard's BPF program, OpenBLAS for the Qwen voice engine)
+      - name: Install system packages (native helper build, clang and libbpf for the IPC guard's BPF program)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -113,7 +113,7 @@ jobs:
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-shape0-dev libvulkan-dev \
-            libopenblas-dev clang libbpf-dev
+            clang libbpf-dev
       - run: pnpm install --frozen-lockfile
       - name: Stamp version
         run: |

@@ -41,22 +41,17 @@ export interface ExampleDialogueTurn {
 }
 
 /**
- * How a character sounds in `sdk.voice.speak()`. Every field is optional: a character with no
- * `voice` block speaks with the app's default voice model (Settings → Voice), and a character
- * with one still falls back to it for anything it leaves out.
+ * How a character sounds in `sdk.voice.speak()`, which the server makes with Chatterbox Turbo,
+ * cloning the voice from `reference`. Without a `reference` the character cannot speak.
  */
 export interface CharacterVoice {
-  /**
-   * Directory name of an installed voice model (under the app's `voices` folder), e.g.
-   * `sherpa-onnx-pocket-tts-int8-2026-01-26`. Overridden per call by `speak(text, { voice })`.
-   */
+  /** @deprecated Ignored: a model of the removed desktop voice engine. Still accepted so older packs load. */
   model?: string;
   /**
-   * Reference audio for zero-shot cloning models (PocketTTS, ZipVoice, and the server's Chatterbox
-   * Turbo): a few seconds of clean speech (wav; the server also reads flac, mp3, m4a, ogg), relative
-   * to the character directory. The server speaks with it whenever it is an audio file (5 to 10 s is
-   * best; only the first 10 s are used). This is what makes the character sound like itself;
-   * without it a cloning model falls back to the sample shipped with the model.
+   * The recording the server's Chatterbox voice clones: 5 to 10 seconds of clean speech by one
+   * speaker (only the first 10 s are used), relative to the character directory. A 16-bit PCM wav
+   * (the server also reads flac, mp3, m4a and ogg, but the pack format takes wav). This is what makes
+   * the character sound like itself. A legacy `.qvoice` profile is still accepted but not spoken with.
    */
   reference?: string;
   /**
@@ -65,10 +60,10 @@ export interface CharacterVoice {
    * relative to the character directory. Chatterbox copies the delivery of its clip as well as the
    * voice, so these are how a character sounds happy or sad and still like itself.
    * `sdk.voice.speak(text, { emotion })` and `[emotion: name]` markers in the text pick one; anything
-   * else (and `[emotion: default]`) is said with `reference`, which these need. Other engines ignore them.
+   * else (and `[emotion: default]`) is said with `reference`, which these need.
    */
   emotions?: Record<string, string>;
-  /** Transcript of `reference`. ZipVoice requires it; PocketTTS ignores it. */
+  /** @deprecated Ignored: the transcript of `reference` for the removed desktop voice engine. */
   referenceText?: string;
   /**
    * Where `reference` came from, for authors who want the provenance recorded alongside the clip.
@@ -77,22 +72,20 @@ export interface CharacterVoice {
   referenceSource?: string;
   /** Credit line for `reference`, when its licence asks for attribution. */
   attribution?: string;
-  /** Speaker id for multi-speaker models (Kokoro, VITS/VCTK). Ignored by cloning models. */
+  /** @deprecated Ignored: a speaker id of the removed desktop voice engine. */
   speaker?: number;
-  /** Baseline speed multiplier; `speak(text, { rate })` overrides it. */
+  /** @deprecated Ignored: a speed of the removed desktop voice engine. */
   rate?: number;
-  /** Flow-matching steps for PocketTTS/Supertonic: fewer is faster, more is smoother. */
+  /** @deprecated Ignored: flow-matching steps of the removed desktop voice engine. */
   steps?: number;
   /**
-   * Sampling seed. The model samples, so the same line comes out with different pacing and
-   * emphasis every time; pinning a seed makes a character sound like itself from one run to the
-   * next. Omit (or -1) to let every utterance vary. The server keeps a line's delivery the same
-   * unless this is -1.
+   * Sampling seed for the server's voice. Unset (or any seed) says a line with the same delivery
+   * every time it is spoken; -1 lets every utterance vary.
    */
   seed?: number;
   /**
-   * Sampling temperature (model default 0.7). Lower is steadier and flatter, higher is more
-   * expressive and less predictable.
+   * Sampling temperature for the server's voice (default 0.8). Lower is steadier and flatter,
+   * higher is more expressive and less predictable.
    */
   temperature?: number;
 }

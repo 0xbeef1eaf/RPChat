@@ -173,8 +173,8 @@ await sdk.avatar.moveTo({ monitor: "cursor", x: 0.1, y: 0.9 }, { durationMs: 500
 const avs = await sdk.avatar.state();
 const wi = await sdk.widgets.show({ id: "note", html: "<b>hi</b>", width: 200, height: 100, position: "top-left", opacity: 0.9 });
 await sdk.widgets.update(wi.id, { postMessage: { n: 1 } });
-await sdk.voice.speak("hello", { rate: 1.2, wait: true });
-const heard = await sdk.voice.listen({ maxSeconds: 5 });
+const said = await sdk.voice.speak("hello [emotion: happy] there", { emotion: "sad", wait: true });
+const heard = await sdk.voice.transcribe(said.file, { language: "en" });
 const wins = await sdk.desktop.listWindows();
 await sdk.desktop.focusWindow({ id: wins[0]?.id });
 await sdk.desktop.moveWindow({ app: "mpv" }, { monitor: 1, workspace: 2, width: 800 });

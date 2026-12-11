@@ -150,8 +150,6 @@ export interface OverlayWindowLike {
   blur(): void;
   isDestroyed(): boolean;
   destroy(): void;
-  /** Run JavaScript in the page (voice fallback via speechSynthesis). */
-  runScript?(script: string): Promise<unknown>;
 }
 
 const POSITIONS: ReadonlySet<string> = new Set(['random', 'center', 'top-left', 'top-right', 'bottom-left', 'bottom-right']);
