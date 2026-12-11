@@ -1,7 +1,7 @@
 /**
- * Fetching the Qwen weights.
+ * Fetching a pinned Hugging Face model (`HfModelInstaller`, used for the memory embedder).
  *
- * The things worth pinning are all about a 2.5 GB download going wrong halfway: a part-finished
+ * The things worth pinning are all about a large download going wrong halfway: a part-finished
  * tree must never look like an installed model, a retry must not start from zero, and a file that
  * comes back the wrong size must fail rather than be handed to the engine.
  */
@@ -9,7 +9,9 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { QWEN_MODEL, QWEN_MODEL_FILES, QwenModelInstaller, qwenFileUrl, qwenModelBytes } from './qwen-install.js';
+import { HfModelInstaller, hfFileUrl, modelBytes } from './hf-install.js';
+
+const SPEC = { name: 'tiny-model', repo: 'acme/tiny-model', revision: 'main', label: 'Tiny model' } as const;
 
 const FILES = [
   { path: 'config.json', bytes: 4 },
@@ -32,23 +34,23 @@ const server = (sizeFor: (file: string) => number) => {
 
 const sizeOf = (file: string): number => FILES.find((f) => f.path === file)?.bytes ?? 0;
 
-describe('QwenModelInstaller', () => {
-  let voicesDir = '';
+describe('HfModelInstaller', () => {
+  let rootDir = '';
 
   beforeEach(async () => {
-    voicesDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-install-'));
+    rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hf-install-'));
   });
   afterEach(async () => {
-    await fs.rm(voicesDir, { recursive: true, force: true });
+    await fs.rm(rootDir, { recursive: true, force: true });
   });
 
-  const make = (fetchImpl: typeof fetch) => new QwenModelInstaller({ voicesDir, logger: silent, fetchImpl, files: FILES });
+  const make = (fetchImpl: typeof fetch) => new HfModelInstaller({ ...SPEC, files: FILES }, { rootDir, logger: silent, tag: 'test-model', fetchImpl });
 
   it('fetches every file and reports ready', async () => {
     const { asked, fetchImpl } = server(sizeOf);
     const installer = make(fetchImpl);
     const dir = await installer.ensure();
-    expect(dir).toBe(path.join(voicesDir, QWEN_MODEL.name));
+    expect(dir).toBe(path.join(rootDir, SPEC.name));
     expect(asked.sort()).toEqual(FILES.map((f) => f.path).sort());
     expect(installer.status()).toMatchObject({ state: 'ready' });
     // Including the nested one, which the model will not load without.
@@ -69,7 +71,7 @@ describe('QwenModelInstaller', () => {
     const installer = make(fetchImpl);
     expect(await installer.ensure()).toBeUndefined();
     expect(installer.status().state).toBe('failed');
-    await expect(fs.stat(path.join(voicesDir, QWEN_MODEL.name))).rejects.toThrow();
+    await expect(fs.stat(path.join(rootDir, SPEC.name))).rejects.toThrow();
     expect(await installer.installed()).toBeUndefined();
   });
 
@@ -129,26 +131,15 @@ describe('QwenModelInstaller', () => {
   });
 });
 
-describe('the real manifest', () => {
-  it('names the files the engine loads, weights included', () => {
-    const paths = QWEN_MODEL_FILES.map((f) => f.path);
-    // voice-models.ts detects the engine from exactly these three.
-    expect(paths).toContain('config.json');
-    expect(paths).toContain('model.safetensors');
-    expect(paths).toContain('speech_tokenizer/model.safetensors');
-  });
-
-  it('is the ~2.5 GB the panel warns about', () => {
-    expect(qwenModelBytes()).toBeGreaterThan(2.4e9);
-    expect(qwenModelBytes()).toBeLessThan(2.6e9);
-  });
+describe('hfFileUrl / modelBytes', () => {
+  const spec = { ...SPEC, files: FILES };
 
   it('builds a Hugging Face url, nested paths included', () => {
-    expect(qwenFileUrl('model.safetensors')).toBe('https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice/resolve/main/model.safetensors');
-    expect(qwenFileUrl('speech_tokenizer/config.json')).toContain('/resolve/main/speech_tokenizer/config.json');
+    expect(hfFileUrl(spec, 'model.safetensors')).toBe('https://huggingface.co/acme/tiny-model/resolve/main/model.safetensors');
+    expect(hfFileUrl(spec, 'speech_tokenizer/config.json')).toContain('/resolve/main/speech_tokenizer/config.json');
   });
 
-  it('pins a size for every file, since there are no checksums to fall back on', () => {
-    for (const f of QWEN_MODEL_FILES) expect(f.bytes).toBeGreaterThan(0);
+  it('adds up every file', () => {
+    expect(modelBytes(spec)).toBe(28);
   });
 });

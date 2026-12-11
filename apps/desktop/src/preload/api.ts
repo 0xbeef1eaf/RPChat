@@ -65,7 +65,7 @@ export const INVOKE_METHODS: { [K in Namespaces]: ReadonlyArray<keyof IpcApi[K] 
   editor: [
     'workspaceDir', 'listProjects', 'create', 'open', 'importInstalled', 'forget', 'read', 'saveManifest', 'saveCharacter', 'saveLibraryFile', 'removeLibraryFile', 'libraryFileTemplate',
     'pickAvatar', 'pickExpression', 'addMedia', 'addMediaFiles', 'removeMedia', 'saveMediaManifest', 'suggestMediaTags', 'saveReadme', 'validate', 'checkScript', 'exportPack', 'installToApp',
-    'revealInFolder', 'behaviourTemplates', 'voiceStudio', 'installVoiceModel', 'pickVoice', 'previewVoice',
+    'revealInFolder', 'behaviourTemplates', 'pickVoice',
   ],
   media: ['report', 'closeAll'],
   display: ['backend', 'monitors'],

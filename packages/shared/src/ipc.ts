@@ -3,7 +3,6 @@ import type { AuditEntry, ChatEvent, ChatMessage, CreateSessionInput, QueuedMess
 import type { ModelInfo, ProviderConfig } from './llm.js';
 import type { DisplayBackendInfo, MediaCommand, MediaWindowEvent, MonitorInfo } from './media.js';
 import type { CharacterSummary, InstalledPackRecord, MediaManifest, PackManifest, TagSummary } from './pack.js';
-import type { VoicePreview, VoiceStudioState } from './voice.js';
 import type { AppSettings, CommandTemplate, CommandTemplates, ToysStatus } from './settings.js';
 import type { TodoList, TodoUserAction } from './todo.js';
 import type { EmbeddingStatus, MemoryEntry, MemoryImportance } from './memory.js';
@@ -673,36 +672,13 @@ export interface IpcApi {
     installToApp(key: string): Promise<InstalledPackView>;
     revealInFolder(key: string): Promise<void>;
     behaviourTemplates(): Promise<BehaviourTemplate[]>;
-    /** Installed voice models, plus how the engine and default model downloads are getting on. */
-    voiceStudio(): Promise<VoiceStudioState>;
-    /**
-     * Start fetching the Qwen3-TTS weights, returning as soon as the download is under way rather
-     * than when it completes — it is ~2.5 GB. Progress arrives through `voiceStudio()`.
-     */
-    installVoiceModel(): Promise<VoiceStudioState>;
     /**
      * Native picker → copies the chosen recording into the character directory and points
-     * `voice.reference` at it, so the pack carries the voice it speaks with. The file must be a
-     * 16-bit PCM wav, which is what the models read.
+     * `voice.reference` at it, so the pack carries the voice the server clones (Chatterbox, a
+     * 5-10 second clip). The file must be a 16-bit PCM wav.
      */
     pickVoice(key: string, dir: string): Promise<EditorProject>;
-    /**
-     * Speak a line in the character's voice and return the `rp-asset://` URL of the result, so an
-     * author can hear a `seed` or `temperature` change before saving it. Values in `opts` override
-     * the saved ones for this preview only; nothing is written.
-     */
-    previewVoice(key: string, dir: string, opts?: VoicePreviewOptions): Promise<VoicePreview>;
   };
-}
-
-/** Per-preview overrides, so the editor can audition unsaved settings. */
-export interface VoicePreviewOptions {
-  text?: string;
-  model?: string;
-  seed?: number;
-  temperature?: number;
-  steps?: number;
-  rate?: number;
 }
 
 /** Channel names. Request/response calls use `${ns}:${method}`; push events use these constants. */

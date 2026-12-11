@@ -63,7 +63,7 @@ jobs:
           key: ${{ runner.os }}-rp-tsnet-${{ hashFiles('native/rp-tsnet/go.sum') }}
           restore-keys: |
             ${{ runner.os }}-rp-tsnet-
-      - name: Install system packages (helper build, Xvfb and nested Sway for smoke tests, apparmor_parser for the guard profiles, clang and libbpf for the IPC guard's BPF program, OpenBLAS for the Qwen voice engine)
+      - name: Install system packages (helper build, Xvfb and nested Sway for smoke tests, apparmor_parser for the guard profiles, clang and libbpf for the IPC guard's BPF program)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -72,7 +72,7 @@ jobs:
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-shape0-dev libvulkan-dev \
             mesa-vulkan-drivers libegl1 libgles2 \
-            libopenblas-dev clang libbpf-dev \
+            clang libbpf-dev \
             xvfb x11-apps xdotool imagemagick sway grim apparmor
       - run: pnpm install --frozen-lockfile
       - name: Companion protocol code is up to date with its schema
@@ -102,13 +102,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/native-bin
           key: native-bin-v1-${{ github.run_id }}
-      - name: The shipped voice engine must actually start
-        run: |
-          bin=apps/desktop/resources/bin/qwen_tts
-          test -x "$bin"
-          ldd "$bin"
-          "$bin" --help > /dev/null
-          echo "qwen_tts starts and carries no unshippable library dependency"
       - run: pnpm typecheck
       - run: pnpm test
       # The Rust unit tests and clippy run in the `native` job below, in parallel with this one;

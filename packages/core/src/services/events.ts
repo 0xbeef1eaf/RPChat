@@ -10,7 +10,7 @@ export const HOST_EVENT_NAMES: readonly HostEventName[] = [
   'user-idle', 'user-back', 'app-idle', 'app-back', 'window-changed', 'app-launched', 'file-added', 'battery-low', 'screen-locked',
   'screen-unlocked', 'song-changed', 'time', 'widget-message', 'avatar-clicked', 'chat-shown', 'chat-hidden',
   'routine-changed', 'browser-navigated', 'browser-message', 'media-clicked', 'media-started', 'media-closed', 'media-track', 'media-playlist-ended', 'guard-attempt', 'vt-changed', 'message-received',
-  'voice-heard', 'app-started', 'web-callback',
+  'app-started', 'web-callback',
   'message-button', 'notify-action', 'tray-action',
   'call-started', 'call-ended', 'screen-share-started', 'screen-share-ended', 'camera-started', 'camera-ended',
   'toy-connected', 'toy-disconnected',
@@ -29,7 +29,7 @@ export const HOST_EVENT_NAMES: readonly HostEventName[] = [
  */
 export const INTERACTION_EVENTS: ReadonlySet<string> = new Set([
   'widget-message', 'avatar-clicked', 'media-clicked', 'media-started', 'media-closed', 'chat-shown', 'chat-hidden', 'browser-message', 'message-received',
-  'voice-heard', 'app-started', 'web-callback',
+  'app-started', 'web-callback',
   'message-button', 'notify-action', 'tray-action',
   'todo-declined', 'todo-done', 'todo-opened', 'todo-snoozed',
   'geofence', 'phone-notification', 'phone-notification-removed',

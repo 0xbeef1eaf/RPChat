@@ -95,7 +95,7 @@ export interface RegisterIpcOptions {
 }
 
 const COMMAND_NAMES: ReadonlySet<string> = new Set<keyof CommandTemplates>([
-  'wallpaper', 'browser', 'activeWindow', 'nowPlaying', 'callState', 'mediaControl', 'screenshot', 'tts', 'stt', 'sttFile', 'launch', 'volumeSet', 'volumeGet', 'brightness', 'webcamImage', 'webcamVideo',
+  'wallpaper', 'browser', 'activeWindow', 'nowPlaying', 'callState', 'mediaControl', 'screenshot', 'launch', 'volumeSet', 'volumeGet', 'brightness', 'webcamImage', 'webcamVideo',
 ]);
 
 function requireString(v: unknown, what: string): string {
@@ -500,8 +500,6 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
           button: 'left',
           buttonNum: '1',
           buttonHex: '0xC0',
-          rate: '',
-          voice: '',
         };
         // A browser (or an app) the test just opened keeps running: wait for it to start, not to
         // finish, or the test would hang until the user closes it — and then be SIGKILLed.
@@ -584,10 +582,7 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
       installToApp: (_e, key) => services.editor.installToApp(requireString(key, 'key')),
       revealInFolder: (_e, key) => services.editor.revealInFolder(requireString(key, 'key')),
       behaviourTemplates: async () => services.editor.behaviourTemplates(),
-      voiceStudio: () => services.editor.voiceStudio(),
-      installVoiceModel: () => services.editor.installVoiceModel(),
       pickVoice: (_e, key, dir) => services.editor.pickVoice(requireString(key, 'key'), requireString(dir, 'dir')),
-      previewVoice: (_e, key, dir, opts) => services.editor.previewVoice(requireString(key, 'key'), requireString(dir, 'dir'), opts ?? {}),
     },
     system: {
       status: () => services.system.status(),

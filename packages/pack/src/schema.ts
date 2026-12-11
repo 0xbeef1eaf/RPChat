@@ -149,17 +149,15 @@ function dropIgnoredKeys<T extends object>(value: T): T {
 
 export const packManifestSchema: z.ZodType<PackManifest> = packManifestObject.transform(dropIgnoredKeys);
 
-/** Directory name of an installed voice model: one path segment, no separators or `..`. */
+/** Legacy `voice.model` (ignored since the desktop voice engine was removed): one path segment, no separators or `..`. */
 export const VOICE_MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /**
  * What `voice.reference` may point at.
  *
- * `wav` is reference audio for the sherpa engines, which clone from a recording. `qvoice` is a
- * Qwen3-TTS speaker profile — not audio at all, but a graft built from a recording by a separate
- * model, because that engine cannot clone from a wav directly. Which of the two is usable depends
- * on the engine behind `voice.model`; the schema accepts either, and the engine ignores the one it
- * cannot read rather than failing the line.
+ * `wav` is the recording the server's Chatterbox voice clones. `qvoice` is a legacy Qwen3-TTS
+ * speaker profile, ignored since the desktop voice engine was removed; it is still accepted so packs
+ * that ship one keep loading, but a character with one cannot speak.
  */
 export const VOICE_REFERENCE_EXTENSIONS = ['wav', VOICE_PROFILE_EXTENSION] as const;
 
@@ -186,20 +184,21 @@ const emotionClipSchema = relativePathSchema.check((ctx) => {
 
 const voiceSchema = z
   .object({
+    // Legacy (ignored since the desktop voice engine was removed); still validated so older packs load as before.
     model: z.string().regex(VOICE_MODEL_PATTERN, 'voice.model must be the directory name of an installed voice model').optional(),
     reference: referencePathSchema.optional(),
     emotions: z.record(z.string().regex(VOICE_EMOTION_PATTERN, 'voice emotion names are lower-case slugs'), emotionClipSchema).optional(),
+    // Legacy, ignored (the transcript of `reference` for the removed desktop voice engine).
     referenceText: z.string().min(1).optional(),
     referenceSource: z.string().min(1).max(300).optional(),
     attribution: z.string().min(1).max(300).optional(),
+    // Legacy, ignored since the desktop voice engine was removed: speaker id, speed, flow-matching steps.
     speaker: z.number().int().min(0).optional(),
     rate: z.number().min(0.5).max(2).optional(),
     steps: z.number().int().min(1).max(64).optional(),
-    // -1 is the model's own "random each time"; anything below that is meaningless.
+    // -1 is "random each time"; anything below that is meaningless.
     seed: z.number().int().min(-1).optional(),
-    // Up to 10 because Qwen3-TTS is usable well above 2 — its tuned default is 2.5 — and capping
-    // here would silently re-impose the clamp that made its own server mode useless. Pocket's own
-    // default is 0.7, so the wider range costs it nothing.
+    // Up to 10, as packs written for the old desktop engines (Qwen3-TTS used 2.5) still load.
     temperature: z.number().min(0).max(10).optional(),
   })
   .check((ctx) => {

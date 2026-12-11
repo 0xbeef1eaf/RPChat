@@ -233,8 +233,8 @@ with no per-character opt-in (user decision, 2026-12-06).
   `onUserMessage` sees `source.kind === 'companion'`, and the reply goes back to the phone.
 - **Avatar and expressions** come from the same avatar store as the desktop chat. Images are served
   through the gateway, never from the loopback asset server.
-- **Voice messages** (built in M2). Recorded on the phone and sent as audio. The desktop transcribes them with
-  the `sttFile` command (as `webcam.takeVideo({ transcribe })` does) and keeps the clip in the
+- **Voice messages** (built in M2). Recorded on the phone and sent as audio. The server transcribes them with
+  its speech engine (as `webcam.takeVideo({ transcribe })` does) and keeps the clip in the
   character home.
 - **Photos taken in the app** (§6.2, built in M2) carry trusted metadata and are saved under `companion/` in the
   character home, named in the message like Telegram photos are.
@@ -296,7 +296,7 @@ next).
 | Phone notifications (**built**) | `phone-notification` / `phone-notification-removed` events, `sdk.phone.notifications({ device? })` | Android, off by default; forwards notifications from other apps (and when they are tapped, dismissed or cleared) through `MediaNotificationListener` |
 | Presence | `sdk.presence.status().devices[]`, `sdk.presence.nowPlaying({ device: "phone" })` | `{ id, kind: 'phone', online, lastSeen, chatVisible, foreground, screenOn, driving, onCall, headphones, nowPlaying, battery }` (**built**) |
 | Audio | `sdk.media.playAudio(asset, { device: "phone", fadeOutMs? })`, `playPlaylist` too | **Built (M5, "Audio on the phone" below).** headphones-only by default; respects silent mode; volume cap |
-| TTS voice | `sdk.voice.speak(text, { device: "phone" })` | **Built (M5).** synthesised on the desktop, played on the phone (same rules as audio) |
+| TTS voice | `sdk.voice.speak(text, { device: "phone" })` | **Built (M5).** synthesised on the server, played on the phone (same rules as audio) |
 | Vibration patterns | `sdk.phone.vibrate(steps, { repeat? })` | **built**; the pulse code; same step format as `sdk.toys.pattern`; capped by the phone |
 | Wallpaper | `sdk.wallpaper.set(asset, { device: "phone", screen: "home" \| "lock" \| "both" })` | **built**; Android only; the lock screen has its own switch, off by default; `restore({ device })` puts the old one back |
 | Alarms | `sdk.phone.alarm({ at, label })`, `cancelAlarm(id)` | **built**; opt-in; the label is discreet |
@@ -629,8 +629,8 @@ The design is §7.2. What was built:
   character home, and keeps the proof by SHA-256 in `userData/companion/captures/`.
   `sdk.vision.meta()` reports `capture: { takenAt, location, device, verified }` and checks the
   signature again.
-- **Voice messages** (§5.1): hold to record (AAC in .m4a). The desktop saves the clip under
-  `companion/`, runs the `sttFile` command, and sends `[voice: companion/<file>]` plus the transcript
+- **Voice messages** (§5.1): hold to record (AAC in .m4a). The server saves the clip under
+  `companion/`, transcribes it with its speech engine, and sends `[voice: companion/<file>]` plus the transcript
   (or "(not transcribed)") as the user's message, with `via.voice`. `message-received` gets `voice`.
 - **Photos in the chat**: the composer's camera button uses the same trusted capture. The message is
   `[photo: companion/<file>]` plus the caption, with `via.photos`, like a Telegram photo.
@@ -832,8 +832,8 @@ device id or name).
 
 - **API.** `sdk.media.playAudio(asset, { device, volume?, loop?, durationMs?, fadeOutMs? })`,
   `sdk.media.playPlaylist(assets, { device, crossfadeMs?, loop?, volume? })`, `close`, `closeAll`,
-  `stopPlaylist` and `list` work as on the desktop. `sdk.voice.speak(text, { device })` synthesises
-  here and plays the file on the phone; it returns `{ device }`. Handles and events carry `device`
+  `stopPlaylist` and `list` work as on the desktop. `sdk.voice.speak(text, { device })` is synthesised
+  on the server and plays on the phone; the result names the `device`. Handles and events carry `device`
   (the phone's name). A phone playlist is one media item, so every `media-track` has its `mediaId`.
   The desktop's audio caps do not count phone audio.
 - **Getting the file there.** The desktop never sends a path. `CompanionGateway.offerBlob(path, mime,

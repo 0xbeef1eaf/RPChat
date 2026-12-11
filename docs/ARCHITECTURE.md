@@ -37,8 +37,8 @@ Non-goals (v1)
 
 - Cloud sync, accounts, marketplace backend. Sharing is file-based.
 - Mobile. The desktop app is Electron (Windows, macOS, Linux).
-- Voice input / TTS (the SDK's `media.playAudio` is enough for packs that ship
-  audio; TTS can be a later capability module).
+- Speech on the desktop. Text to speech and speech to text (`sdk.voice`) run on the
+  server only (`native/speech`, `rp-speech`); the desktop has no voice capability.
 
 ---
 
@@ -90,11 +90,10 @@ Tooling: pnpm workspaces, TypeScript 5.9 (ESM, `NodeNext`), vitest 3, zod 4,
 esbuild (transpile only), quickjs-emscripten 0.32, Electron 44 + electron-vite
 5 + React 19, fflate for zip, Monaco 0.56 for the app's code boxes (loaded on
 demand, its language workers served as `file://` chunks — see
-`apps/desktop/src/renderer/lib/monaco.ts`). The sandbox is wasm, and the two
-native modules the app does load — `sherpa-onnx-node` for speech and
-`onnxruntime-node` for the on-device memory embedder (docs/spec/memory.md),
-both imported on demand — ship prebuilt N-API binaries, so there is still no
-`electron-rebuild` step (`npmRebuild: false`). `onnxruntime-node` carries every
+`apps/desktop/src/renderer/lib/monaco.ts`). The sandbox is wasm, and the one
+native module the app does load — `onnxruntime-node` for the on-device memory
+embedder (docs/spec/memory.md), imported on demand — ships prebuilt N-API binaries,
+so there is still no `electron-rebuild` step (`npmRebuild: false`). `onnxruntime-node` carries every
 platform's runtime in one package, so the packaging config drops the ones that
 are not being built.
 
@@ -207,7 +206,7 @@ Standard modules (v1), all in `@rp/sdk/modules`:
 | `browser`| pack       | `open(url, { newWindow? })` via the user's browser command; with the browser extension connected also `status`, `tabs`, `openTab`, `activate`, `close`, `navigate`, `back/forward/reload`, `read`, `query`, `click`, `type`, `scroll`, `screenshot`, `find` (docs/browser-extension.md) |
 | `input`  | pack       | `lock(durationMs, { reason?, devices? })`, `unlock()`, `status()`, `type`, `key`, `click`, `moveMouse` — daemon-only (`rpchatd`, Linux), duration capped; `CAPABILITY_FAILED` without the daemon |
 | `mediaSources` | pack | `list()`, `search(source, { text?, tags?, kind?, limit?, page? })` — the remote media sources plugins provide (docs/spec/plugins.md); registered only while at least one source is, and its typings name them. Results are `source: 'remote'` AssetRefs for `sdk.media` |
-| `webcam` | pack       | `takeImage()`, `takeVideo(seconds, { transcribe?, expect? })` (optional transcript via the `sttFile` template and a fuzzy `matched` against `expect`) — via the user's camera command templates; the capture is saved under `webcam/` in the character home and returned as a `source: 'home'` AssetRef, which `sdk.media` can show |
+| `webcam` | pack       | `takeImage()`, `takeVideo(seconds, { transcribe?, expect? })` (optional transcript by the server's speech engine and a fuzzy `matched` against `expect`) — via the user's camera command templates; the capture is saved under `webcam/` in the character home and returned as a `source: 'home'` AssetRef, which `sdk.media` can show |
 | `vision` | pack       | `look(asset, { question?, answer?, frames?, maxSize? })` — describe an image or evenly spaced video frames with the vision model chosen under Settings → Providers → Vision (optionally local only), with `answer` held to the asked-for boolean/number/string types; `meta(asset)` — EXIF size, capture time, GPS and camera read locally, no model, plus the signed facts of a trusted phone capture (`capture`) |
 | `web`    | pack       | `fetch(url, { method?, headers?, body?, auth?, maxBytes? })` (GET/HEAD/POST/PUT/PATCH/DELETE; `{{secret:NAME}}` placeholders in header values are filled from `sdk.secrets` and scrubbed out of the response; `auth` adds an `sdk.oauth` connection's bearer token; a literal `Authorization` header is refused), `rss(url, limit?)`, `weather(place)` — subject to `settings.web.allowlist`; `callbackUrl(id, opts?)` (D: a public URL from the user's tunnel or a cloudflared quick tunnel; requests arrive as `web-callback` for that character), `revokeCallback(id)`, `listCallbacks()` |
 | `secrets`| pack       | `request(name, { question?, placeholder? })` (masked host prompt; the value never enters the sandbox), `set(name, value)`, `has`, `delete`, `list` — per-character, encrypted with the OS keyring (`safeStorage`) in `userData/secrets.json`; values are write-only: only the web/OAuth handlers read them. `secrets.set`'s value argument is redacted from the sandbox call log and the audit trail (`redactCallArgs`). Cleared on a character reset and on uninstall |
@@ -559,6 +558,19 @@ and `docs/spec/media-gpui.md`.
 - New LLM provider: implement `LlmProvider` in `@rp/llm/providers`.
 - New behaviour hook: add to `BehaviourHook` union in shared, call from engine.
 - New storage backend: implement `Storage`.
+
+### Changing dependencies
+
+CI installs with `--frozen-lockfile`, so adding a dependency to a `package.json` without
+regenerating `pnpm-lock.yaml` fails the build before any test runs. `pnpm` may not be on PATH
+locally; the repo pins a version in `packageManager`:
+
+```bash
+npx --yes pnpm@10.33.0 install --lockfile-only
+```
+
+A hand-spliced `node_modules` (see the worktree notes) sidesteps the lockfile entirely, so a green
+local run says nothing about whether CI will install.
 
 ---
 

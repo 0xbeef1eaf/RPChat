@@ -39,14 +39,6 @@ import { CloudflaredInstaller } from './capabilities/cloudflared-install.js';
 import { PhoneAudio } from './companion/phone-audio.js';
 import { PresenceHandler } from './capabilities/presence.js';
 import { ScreenHandler } from './capabilities/screen.js';
-import { SYNTH_TIMEOUT_MS, TTS_PACK_ID, VOICES_DIRNAME, VoiceHandler, readVoiceModels } from './capabilities/voice.js';
-import { findQwenTts, findSherpaTts } from './capabilities/voice-models.js';
-import { VOICE_PREVIEW_DIRNAME, VOICE_PREVIEW_PACK_ID, VoiceStudio } from './capabilities/voice-studio.js';
-import { SHERPA_INSTALL_DIRNAME, SherpaInstaller } from './capabilities/sherpa-install.js';
-import { VoiceModelInstaller } from './capabilities/voice-model-install.js';
-import { VoiceEngine } from './capabilities/voice-engine.js';
-import { QwenRunner } from './capabilities/qwen-engine.js';
-import { QwenModelInstaller } from './capabilities/qwen-install.js';
 import { EmbedModelInstaller } from './memory/embed-model.js';
 import { LocalEmbedder } from './memory/local-embedder.js';
 import { WebHandler } from './capabilities/web.js';
@@ -226,19 +218,12 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   const stored = mergeSettings(await storage.settings.get().catch(() => defaultSettings()));
   const hypr: HyprTransport | undefined = process.platform === 'linux' && isHyprland(env) ? createHyprTransport(env, logger) : undefined;
   const windowSystem = detectWindowSystem(env);
-  /** Extra roots served by rp-asset:// besides installed packs (generated speech files). */
-  const ttsDir = path.join(opts.userData, 'tts');
-  /** Unpacked sherpa-onnx voice models, one subdirectory each (docs/spec/living.md §4). */
-  const voicesDir = path.join(opts.userData, VOICES_DIRNAME);
-  /** Voice previews rendered for the pack editor. */
-  const voicePreviewDir = path.join(opts.userData, VOICE_PREVIEW_DIRNAME);
   /** Playable copies of videos Chromium cannot decode (video-compat.ts). */
   const videoCacheDir = path.join(opts.userData, VIDEO_CACHE_DIRNAME);
   /** Items of plugins' remote media sources, downloaded when shown (remote-media.ts). */
   const remoteMediaDir = path.join(opts.userData, REMOTE_MEDIA_DIRNAME);
+  /** Extra roots served by rp-asset:// besides installed packs. */
   const extraRoots: Record<string, string> = {
-    [TTS_PACK_ID]: ttsDir,
-    [VOICE_PREVIEW_PACK_ID]: voicePreviewDir,
     [VIDEO_CACHE_PACK_ID]: videoCacheDir,
     [REMOTE_MEDIA_PACK_ID]: remoteMediaDir,
   };
@@ -342,7 +327,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   const remote = new RemoteMediaCache({ dir: remoteMediaDir, locate: (assetPath, context) => engine.mediaSources.locate(assetPath, context), logger });
   // The phone companion's gateway; created once the engine runs, used through these closures before that.
   let companion: CompanionGateway | undefined;
-  // Audio on a paired phone: `sdk.media.playAudio`/`playPlaylist` and `sdk.voice.speak` with `{ device }`.
+  // Audio on a paired phone: `sdk.media.playAudio`/`playPlaylist` with `{ device }`.
   const phoneAudio = new PhoneAudio({ gateway: () => companion, logger });
   const media = new MediaManager({ backend: () => backend, audioWindow: () => windows.audioWindow(), packs, homes, remote, settings: settingsOf, logger, emit, video, phone: phoneAudio });
   const trayMenu = new TrayMenuStore({
@@ -554,70 +539,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     },
     logger,
   });
-  const sherpa = new SherpaInstaller({ dir: path.join(opts.userData, SHERPA_INSTALL_DIRNAME), logger });
-  const findSherpa = (): string | undefined =>
-    findSherpaTts({
-      env,
-      resourcesDirs,
-      managed: sherpa.binaryPath(),
-      exists: (file) => {
-        try {
-          return fs.statSync(file).isFile();
-        } catch {
-          return false;
-        }
-      },
-      onPath: (name) => hasExecutable(name, env),
-    });
-  // Qwen ships no upstream builds, so there is nothing for the app to fetch yet: it is found
-  // through RP_QWEN_TTS, a build bundled into resources, or PATH.
-  const qwenRunner = new QwenRunner({
-    findBinary: () =>
-      findQwenTts({
-        env,
-        resourcesDirs,
-        exists: (file) => {
-          try {
-            return fs.statSync(file).isFile();
-          } catch {
-            return false;
-          }
-        },
-        onPath: (name) => hasExecutable(name, env),
-      }),
-    spawn: (file, args, o) => spawnCapture(file, args, o),
-    timeoutMs: SYNTH_TIMEOUT_MS,
-    logger,
-  });
-  // Not fetched on start like the Pocket model: 2.5 GB is a choice, not a default.
-  const qwenModel = new QwenModelInstaller({ voicesDir, logger });
-  const voiceEngine = new VoiceEngine({ logger });
-  const voice = new VoiceHandler({
-    commands,
-    emit: (event) => engine.hostEvents.emit(event),
-    audioWindow: () => windows.audioWindow(),
-    ttsDir,
-    voicesDir,
-    packs,
-    voiceSettings: async () => (await settingsOf()).voice,
-    findSherpa,
-    qwen: qwenRunner,
-    engine: voiceEngine,
-    phone: phoneAudio,
-    logger,
-  });
-  const voiceModel = new VoiceModelInstaller({ voicesDir, logger });
-  const voiceStudio = new VoiceStudio({
-    dir: voicePreviewDir,
-    models: () => readVoiceModels(voicesDir),
-    engine: voiceEngine,
-    qwen: qwenRunner,
-    qwenModel,
-    engineStatus: () => sherpa.status(),
-    modelStatus: () => voiceModel.status(),
-    numThreads: async () => (await settingsOf()).voice.numThreads,
-    logger,
-  });
   const desktop = new DesktopHandler({ commands, ...(hypr ? { hypr } : {}), launchAllowlist: async () => (await settingsOf()).desktop.launchAllowlist, logger });
   const files = new FilesHandler({ userData: opts.userData, openPath: (p) => shell.openPath(p) });
   const webcam = new WebcamHandler({ commands, userData: opts.userData });
@@ -825,7 +746,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     reveal: (absolute) => shell.showItemInFolder(absolute),
     logger,
     tagger,
-    voiceStudio,
   });
 
   // The fallback for a provider with no embeddings endpoint. Resolved on demand and only when the
@@ -890,7 +810,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       oauth,
       avatar,
       widgets,
-      voice,
       desktop,
       files,
       messaging,
@@ -951,32 +870,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     if (patch && 'messaging' in patch) telegramTopics.reset();
     return engine.settings.get();
   };
-  // Fetch the speech engine and a voice model in the background on start. The engine cannot say
-  // anything without weights, so fetching one without the other leaves the feature just as
-  // unreachable as fetching neither. Never awaited and never fatal: voices are optional, startup is
-  // not. Sequential rather than parallel — together they are ~125 MB, and the model is useless until
-  // the engine can run it anyway. It sits here, below the Engine, and not up with the rest of the
-  // voice wiring: the first thing it does is read the settings, and it does that synchronously, so
-  // from up there it would read `engine` while it is still undefined and report the TypeError as a
-  // failed install.
-  void (async () => {
-    const auto = (await settingsOf()).voice.autoDownload;
-    // The bundled addon speaks in process, so the command-line engine is only worth fetching when
-    // the addon will not load here — otherwise it would be 25 MB nothing ever runs.
-    if (voiceEngine.available()) sherpa.markPresent('bundled (sherpa-onnx-node)');
-    else {
-      const existingEngine = findSherpa();
-      if (existingEngine) sherpa.markPresent(existingEngine);
-      else if (!auto) sherpa.markDisabled();
-      else await sherpa.ensure();
-    }
-
-    // Anything the user unpacked themselves counts, so long as it can clone a voice.
-    const cloning = (await readVoiceModels(voicesDir)).find((m) => m.clones);
-    if (cloning) voiceModel.markPresent(cloning.name);
-    else if (!auto) voiceModel.markDisabled();
-    else await voiceModel.ensure();
-  })().catch((err: unknown) => logger.warn(`[voice] startup install failed: ${(err as Error).message}`));
   // System install (docs/system-integration.md): the executable runs from /opt/rpchat/current
   // (realpath, so a launch through the /usr/local/bin symlink counts) and the daemon applies updates.
   const execPathReal = realExecPath(process.execPath);
@@ -1196,11 +1089,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     send: (sessionId, text, via) => engine.chat.send(sessionId, text, { via }),
     emit: (event) => engine.hostEvents.emit(event),
     homeDir: (characterRef) => characterHomeDir(opts.userData, characterRef),
-    // Voice messages: the user's "Transcribe file" command, as webcam.takeVideo({ transcribe }) uses.
-    transcribe: async (file) => {
-      if (!(await commands.isConfigured('sttFile'))) return { error: 'no "Transcribe file" command (Settings → Commands)' };
-      return { transcript: (await commands.runChecked('sttFile', { file }, { timeoutMs: 120_000 })).stdout.trim() };
-    },
     confirmPairing: (device) => {
       const promptId = `companion-pair-${Date.now()}`;
       const abilities = device.abilities.length ? device.abilities.join(', ') : 'none yet';

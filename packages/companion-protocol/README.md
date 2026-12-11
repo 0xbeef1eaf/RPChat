@@ -336,11 +336,11 @@ The phone uploads the file first and waits for `upload.ack` with `complete: true
 - `kind: "photo"`: `upload` is a `photo` upload taken with the app's own camera, and `capture` is its
   signed proof (see below). `caption` is optional text.
 
-The desktop saves the file under `companion/` in the character's home and puts a user message in
+The server saves the file under `companion/` in the character's home and puts a user message in
 the chat:
 
-- voice: `[voice: companion/<file>]`, then the transcript on the next line (the desktop's
-  `sttFile` command), or `(not transcribed)`;
+- voice: `[voice: companion/<file>]`, then the transcript on the next line (the server's speech
+  engine), or `(not transcribed)`;
 - photo: `[photo: companion/<file>]`, then the caption if there is one.
 
 The phone shows its own pending copy until a sync brings the message back with its `clientMessageId`.

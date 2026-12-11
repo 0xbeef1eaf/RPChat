@@ -287,7 +287,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
   const packRoot = (packId: string): string | undefined => engine.packs.tryGetLoaded(packId)?.root;
   const speech =
     opts.speech === false ? undefined : new SpeechService({ modelsDir: path.join(opts.dataDir, 'speech', 'models'), logger, ...(opts.speech ?? {}) });
-  if (speech && !speech.available) logger.info('[speech] rp-speech not found: voice messages stay untranscribed and sdk.voice.speak goes to a desktop (pnpm build:speech)');
+  if (speech && !speech.available) logger.info('[speech] rp-speech not found: voice messages stay untranscribed and sdk.voice.speak fails (pnpm build:speech)');
   const characterVoice = (ref: string): { voice?: CharacterVoice; dir: string } | undefined => {
     try {
       const { pack, character } = engine.packs.getCharacter(ref);

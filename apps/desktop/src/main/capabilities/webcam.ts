@@ -3,6 +3,7 @@
  * own home directory (the same folder `sdk.files` exposes) and returned as an `AssetRef` with
  * `source: 'home'`. Capture itself is whatever the user's `webcamImage` / `webcamVideo` command
  * template does; this handler only picks the destination, runs it and checks that a file appeared.
+ * `takeVideo`'s `transcribe`/`expect` are done by the server, which strips them before forwarding.
  */
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
@@ -15,11 +16,8 @@ import type { CommandResult } from '../commands.js';
 import { hasExecutable, notConfigured, spawnCapture, templateLocation } from '../commands.js';
 import type { CommandRunner } from './commands-runner.js';
 import { characterHomeDir } from './files.js';
-import { matchTranscript } from './transcript-match.js';
 import type { MotionSummary } from './webcam-motion.js';
 import { MOTION_WARMUP_SECONDS, decodeArgs, motionSamples, parseMotionOptions, splitFrames, summariseMotion } from './webcam-motion.js';
-
-export { TRANSCRIPT_MATCH_THRESHOLD, matchTranscript, normaliseWords } from './transcript-match.js';
 
 /** Folder inside the character home that captures are written to. */
 export const WEBCAM_DIR = 'webcam';
@@ -56,9 +54,6 @@ export function validateSeconds(value: unknown): number {
   return rounded;
 }
 
-/** Room for the transcriber over the clip length. */
-const TRANSCRIBE_TIMEOUT_MS = 120_000;
-
 export class WebcamHandler implements CapabilityHandler {
   readonly moduleId = 'webcam';
 
@@ -74,12 +69,7 @@ export class WebcamHandler implements CapabilityHandler {
         return (await this.capture(context, 'webcamImage', 'jpg', {})) as unknown as Json;
       case 'takeVideo': {
         const seconds = validateSeconds(args[0]);
-        const opts = args[1] && typeof args[1] === 'object' && !Array.isArray(args[1]) ? (args[1] as Record<string, Json>) : {};
-        if (opts.expect !== undefined && opts.expect !== null && typeof opts.expect !== 'string') throw new RpError('INVALID_ARGUMENT', 'opts.expect must be a string');
-        const expect = typeof opts.expect === 'string' && opts.expect.trim().length > 0 ? opts.expect.trim() : undefined;
-        const clip = await this.capture(context, 'webcamVideo', 'mp4', { seconds: String(seconds) }, seconds * 1000 + VIDEO_OVERHEAD_MS);
-        if (opts.transcribe !== true && expect === undefined) return clip as unknown as Json;
-        return { ...clip, ...(await this.transcribe(path.join(this.homeFor(context), clip.path), expect)) } as unknown as Json;
+        return (await this.capture(context, 'webcamVideo', 'mp4', { seconds: String(seconds) }, seconds * 1000 + VIDEO_OVERHEAD_MS)) as unknown as Json;
       }
       case 'motion':
         return (await this.motion(args[0], context)) as unknown as Json;
@@ -120,24 +110,6 @@ export class WebcamHandler implements CapabilityHandler {
       await fs.rm(raw, { force: true }).catch(() => undefined);
       if (!opts.keep) await fs.rm(clipFile, { force: true }).catch(() => undefined);
     }
-  }
-
-  /**
-   * Run the `sttFile` template over a saved clip. Never throws: a missing template or a failing
-   * transcriber leaves `transcript`/`matched` out and says why in `transcribeError`, so the clip
-   * itself is not lost and the character can fall back (e.g. to typed text).
-   */
-  private async transcribe(file: string, expect: string | undefined): Promise<{ transcript?: string; matched?: boolean; matchScore?: number; transcribeError?: string }> {
-    if (!(await this.deps.commands.isConfigured('sttFile'))) return { transcribeError: notConfigured('sttFile').message };
-    let transcript: string;
-    try {
-      transcript = (await this.deps.commands.runChecked('sttFile', { file }, { timeoutMs: TRANSCRIBE_TIMEOUT_MS })).stdout.trim();
-    } catch (err) {
-      return { transcribeError: `Transcription failed: ${err instanceof Error ? err.message : String(err)}` };
-    }
-    if (expect === undefined) return { transcript };
-    const { matched, score } = matchTranscript(transcript, expect);
-    return { transcript, matched, matchScore: score };
   }
 
   private async capture(

@@ -136,14 +136,14 @@ describe('characterDefinitionSchema', () => {
     expect(BEHAVIOUR_HOOKS).toEqual(['onInstall', 'onSessionStart', 'onUserMessage', 'onTimer', 'onEvent', 'onSessionEnd']);
   });
 
-  it('validates the voice block', () => {
-    const voice = { model: 'sherpa-onnx-pocket-tts-int8-2026-01-26', reference: 'voice/luna.wav', speaker: 2, rate: 1.1, steps: 8, attribution: 'VCTK (CC-BY-4.0)' };
+  it('validates the voice block, legacy fields of the removed desktop engine included', () => {
+    const voice = { model: 'pocket-tts-int8', reference: 'voice/luna.wav', speaker: 2, rate: 1.1, steps: 8, attribution: 'VCTK (CC-BY-4.0)' };
     const parsed = characterDefinitionSchema.parse({ ...goodCharacter(), voice });
     expect(parsed.voice?.reference).toBe('voice/luna.wav');
-    expect(parsed.voice?.model).toBe('sherpa-onnx-pocket-tts-int8-2026-01-26');
+    expect(parsed.voice?.model).toBe('pocket-tts-int8');
 
     const bad = (v: unknown) => characterDefinitionSchema.safeParse({ ...goodCharacter(), voice: v }).success;
-    // A model name is a directory under the voices folder, never a path.
+    // A (legacy, ignored) model name was a directory under the voices folder, never a path.
     expect(bad({ model: '../escape' })).toBe(false);
     expect(bad({ model: 'nested/dir' })).toBe(false);
     // A reference stays inside the character directory, whichever kind it is.
@@ -172,10 +172,8 @@ describe('characterDefinitionSchema', () => {
     expect(bad({ reference: 'voice/luna.wav', emotions: many })).toBe(false);
   });
 
-  it('takes a .qvoice profile as a reference, not only a recording', () => {
-    // Qwen3-TTS cannot clone from a wav: its voice is a profile built by a separate model, so the
-    // editor writes one here and the schema has to accept it.
-    const voice = { model: 'qwen3-tts-0.6b', reference: 'voice/nyx.qvoice' };
+  it('still takes a legacy .qvoice profile as a reference, so older packs load', () => {
+    const voice = { model: 'legacy-model', reference: 'voice/nyx.qvoice' };
     const parsed = characterDefinitionSchema.parse({ ...goodCharacter(), voice });
     expect(parsed.voice?.reference).toBe('voice/nyx.qvoice');
 
@@ -184,10 +182,8 @@ describe('characterDefinitionSchema', () => {
     expect(bad({ reference: '../nyx.qvoice' })).toBe(false);
   });
 
-  it('allows a voice temperature above 2, which Qwen3-TTS needs', () => {
+  it('allows a voice temperature up to 10, so packs written for the old desktop engines still load', () => {
     const ok = (t: number) => characterDefinitionSchema.safeParse({ ...goodCharacter(), voice: { temperature: t } }).success;
-    // 2.5 is the tuned default; capping at 2 would re-impose the clamp that made the engine's own
-    // server mode useless.
     expect(ok(2.5)).toBe(true);
     expect(ok(10)).toBe(true);
     expect(ok(0)).toBe(true);

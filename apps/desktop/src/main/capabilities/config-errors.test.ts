@@ -17,10 +17,9 @@ import { MessagingHandler } from './messaging.js';
 import { ScreenHandler } from './screen.js';
 import { SystemHandler } from './system.js';
 import { NOTIFICATIONS_UNSUPPORTED_MESSAGE, UiHandler } from './ui.js';
-import { VoiceHandler } from './voice.js';
 import { WallpaperHandler } from './wallpaper.js';
 import { PendingPrompts } from '../prompts.js';
-import type { DisplayBackend, OverlayWindowLike } from '../display/backend.js';
+import type { DisplayBackend } from '../display/backend.js';
 
 vi.mock('electron', () => ({
   Notification: { isSupported: () => false },
@@ -44,27 +43,6 @@ function runner(templates: Partial<AppSettings['commandTemplates']> = {}): Comma
 }
 
 const backend = { name: 'fake', monitors: async () => monitors, info: () => ({ name: 'fake', supports: { layers: ['top'] } }) } as unknown as DisplayBackend;
-
-function fakeAudioWindow(runScript: (() => Promise<unknown>) | undefined): OverlayWindowLike {
-  return {
-    id: 'audio',
-    title: 'audio',
-    whenReady: async () => undefined,
-    send: () => undefined,
-    onReport: () => () => undefined,
-    onClosed: () => () => undefined,
-    setBounds: () => undefined,
-    getBounds: () => ({ x: 0, y: 0, width: 1, height: 1 }),
-    setAlwaysOnTop: () => undefined,
-    setIgnoreMouseEvents: () => undefined,
-    setOpacity: () => undefined,
-    setFocusable: () => undefined,
-    show: () => undefined,
-    hide: () => undefined,
-    isDestroyed: () => false,
-    ...(runScript ? { runScript } : {}),
-  } as unknown as OverlayWindowLike;
-}
 
 let tmp: string;
 beforeAll(() => {
@@ -98,7 +76,7 @@ describe('CommandRunner', () => {
     expect(describeSpawnFailure(enoent, 'test:wallpaper')).toBe(enoent);
     const other = new RpError('CAPABILITY_FAILED', 'Cannot run "x": EACCES', { file: 'x', args: [] });
     expect(describeSpawnFailure(other, 'wallpaper')).toBe(other);
-    expect((describeSpawnFailure(enoent, 'tts') as RpError).message).toContain('Settings → Commands → Speak');
+    expect((describeSpawnFailure(enoent, 'volumeGet') as RpError).message).toContain('Settings → Commands → Get volume');
   });
 
   it('runChecked reports a non-zero exit with the command and settings row', async () => {
@@ -229,38 +207,6 @@ describe('desktop', () => {
     await expect(desktop.invoke('workspace', [2], ctx)).rejects.toMatchObject({ message: HYPRLAND_REQUIRED_MESSAGE });
     await expect(desktop.invoke('closeWindow', [{ app: 'mpv' }], ctx)).rejects.toMatchObject({ message: HYPRLAND_REQUIRED_MESSAGE });
     expect(HYPRLAND_REQUIRED_MESSAGE).toContain('nothing to configure');
-  });
-});
-
-describe('voice', () => {
-  const voice = (commands: CommandRunner, runScript?: () => Promise<unknown>) =>
-    new VoiceHandler({ commands, audioWindow: () => fakeAudioWindow(runScript), ttsDir: path.join(tmp, 'tts'), logger, startGraceMs: 100 });
-
-  it('listen: no stt command and no platform default', async () => {
-    await expect(voice(runner()).invoke('listen', [{}], ctx)).rejects.toMatchObject({
-      code: 'CAPABILITY_FAILED',
-      message: 'No listen command is configured for sdk.voice.listen; set one in Settings → Commands → Listen (platform default: none (no platform default; a recorder/transcriber command is required))',
-    });
-  });
-
-  it('speak: no tts command and no built-in voice', async () => {
-    await expect(voice(runner(), async () => false).invoke('speak', ['hi'], ctx)).rejects.toMatchObject({
-      code: 'CAPABILITY_FAILED',
-      message: expect.stringMatching(/^No speak command is configured for sdk\.voice\.speak; set one in Settings → Commands → Speak \(platform default: .*\); the built-in speech synthesis is unavailable here too$/),
-    });
-    await expect(voice(runner(), undefined).invoke('speak', ['hi'], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_FAILED' });
-  });
-
-  it('speak: a fire-and-forget command that cannot start is still reported', async () => {
-    await expect(voice(runner({ tts: { command: `${MISSING} {text}` } })).invoke('speak', ['hi'], ctx)).rejects.toMatchObject({
-      code: 'CAPABILITY_FAILED',
-      message: expect.stringContaining(`The tts command needs "${MISSING}", which is not installed or not on PATH; install it or set another command in Settings → Commands → Speak`),
-    });
-    await expect(voice(runner({ tts: { command: `${NODE} -e "process.exit(2)" {text}` } })).invoke('speak', ['hi'], ctx)).rejects.toMatchObject({
-      message: expect.stringContaining('exited with 2; check it in Settings → Commands → Speak'),
-    });
-    // A slow but healthy command resolves once playback started.
-    await expect(voice(runner({ tts: { command: `${NODE} -e "setTimeout(()=>{},400)" {text}` } })).invoke('speak', ['hi'], ctx)).resolves.toBeUndefined();
   });
 });
 

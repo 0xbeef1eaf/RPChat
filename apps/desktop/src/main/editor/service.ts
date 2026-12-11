@@ -26,10 +26,6 @@ import type {
   TagMediaOptions,
 } from '@rp/shared';
 import { CHARACTER_MANIFEST_FILENAME, MEDIA_MANIFEST_FILENAME, PACK_MANIFEST_FILENAME, RpError, assetUrl } from '@rp/shared';
-import type { VoicePreview, VoicePreviewOptions, VoiceStudioState } from '@rp/shared';
-import type { VoicePreviewRequest } from '../capabilities/voice-studio.js';
-import { readWavFile } from '../capabilities/voice-engine.js';
-import { QVOICE_VERSIONS, QWEN_PROFILE_EXT, readQvoiceVersion } from '../capabilities/qwen-engine.js';
 import {
   ASSET_KIND_BY_EXTENSION,
   CHARACTER_ID_PATTERN,
@@ -90,39 +86,47 @@ export interface EditorServiceDeps {
   writers?: PackWriters;
   /** Vision-model tagging for the Media section; absent in builds/tests without an LLM. */
   tagger?: MediaTagger;
-  /** Renders voice previews for the character's voice panel; absent in tests. */
-  voiceStudio?: VoiceStudioLike;
-}
-
-/** The slice of `VoiceStudio` the editor uses. */
-export interface VoiceStudioLike {
-  state(): Promise<VoiceStudioState>;
-  preview(req: VoicePreviewRequest): Promise<VoicePreview>;
-  installQwenModel(): Promise<void>;
 }
 
 /** Assets asked for in one `suggestMediaTags` call, so a stray loop cannot hammer the model. */
 export const MAX_TAG_BATCH = 25;
 
-/**
- * What the voice picker offers, by engine.
- *
- * Qwen cannot clone from audio at all — it speaks from a `.qvoice` profile built by a separate
- * model — so offering a wav there would let an author pick a file the engine silently ignores.
- * The sherpa engines are the other way round. With no model chosen yet, both are offered.
- */
-export function voicePickFilters(engine?: string): Array<{ name: string; extensions: string[] }> {
-  if (engine === 'qwen') return [{ name: 'Voice profiles', extensions: ['qvoice'] }];
-  if (engine) return [{ name: 'Audio', extensions: ['wav'] }];
-  return [
-    { name: 'Voice reference', extensions: ['wav', 'qvoice'] },
-    { name: 'Audio', extensions: ['wav'] },
-    { name: 'Voice profiles', extensions: ['qvoice'] },
-  ];
-}
+/** What the voice picker offers: a wav recording, which is what the server's voice clones from. */
+export const VOICE_PICK_FILTERS = [{ name: 'Voice recording', extensions: ['wav'] }];
+export const VOICE_PICK_TITLE = 'Choose a voice recording';
 
-export function voicePickTitle(engine?: string): string {
-  return engine === 'qwen' ? 'Choose a voice profile' : 'Choose a voice recording';
+/**
+ * The format of a wav, from its chunk headers alone (the audio itself is not read). Throws when the
+ * file is not a wav or has no format or data chunk.
+ */
+export async function readWavHeader(file: string): Promise<{ sampleRate: number; channels: number; bits: number; format: number; dataBytes: number }> {
+  const name = path.basename(file);
+  const fh = await fs.open(file, 'r');
+  try {
+    const { size } = await fh.stat();
+    const head = Buffer.alloc(12);
+    await fh.read(head, 0, 12, 0);
+    if (size < 44 || head.toString('latin1', 0, 4) !== 'RIFF' || head.toString('latin1', 8, 12) !== 'WAVE') throw new Error(`${name} is not a wav file`);
+    let fmt: { sampleRate: number; channels: number; bits: number; format: number } | undefined;
+    const chunk = Buffer.alloc(24);
+    // `at + 8 <= size`: a chunk header ending exactly at EOF is still a header.
+    for (let at = 12; at + 8 <= size; ) {
+      await fh.read(chunk, 0, 24, at);
+      const id = chunk.toString('latin1', 0, 4);
+      const length = chunk.readUInt32LE(4);
+      if (id === 'fmt ') {
+        fmt = { format: chunk.readUInt16LE(8), channels: chunk.readUInt16LE(10), sampleRate: chunk.readUInt32LE(12), bits: chunk.readUInt16LE(22) };
+      } else if (id === 'data') {
+        if (!fmt) break;
+        return { ...fmt, dataBytes: Math.min(length, size - at - 8) };
+      }
+      at += 8 + length + (length & 1);
+    }
+    if (!fmt) throw new Error(`${name} has no format chunk`);
+    throw new Error(`${name} has no readable audio`);
+  } finally {
+    await fh.close();
+  }
 }
 
 const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'apng'];
@@ -571,74 +575,32 @@ export class EditorService {
   // published pack carries the voice it speaks with (docs/spec/living.md §4a).
 
   /**
-   * The engine behind the character's chosen model, so the picker can offer the right files. A
-   * model that is not installed, or no studio at all, leaves it undecided rather than guessing —
-   * the picker then offers both kinds.
-   */
-  private async voiceEngineOf(model?: string): Promise<string | undefined> {
-    try {
-      const models = (await this.deps.voiceStudio?.state())?.models ?? [];
-      if (model) return models.find((m) => m.name === model)?.engine;
-      return models.length === 1 ? models[0]?.engine : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
-  /**
-   * Reject a file that cannot be a voice reference before it is copied into the pack.
-   *
-   * A `.qvoice` is an opaque profile — nothing to decode or measure — so it is checked by its
-   * header. A recording is read in full, because a model can only use 16-bit PCM and failing here
-   * with a clear message beats failing later inside the engine.
+   * Reject a file that cannot be a voice reference before it is copied into the pack. Only the
+   * header is read: a 16-bit PCM wav of at least a second.
    */
   private async checkVoiceReference(file: string): Promise<void> {
-    if (file.toLowerCase().endsWith(QWEN_PROFILE_EXT)) {
-      const version = await readQvoiceVersion(file);
-      if (version === undefined) {
-        throw new RpError('INVALID_ARGUMENT', 'That file is not a voice profile; a .qvoice starts with QVCE');
-      }
-      if (!QVOICE_VERSIONS.includes(version)) {
-        throw new RpError('INVALID_ARGUMENT', `That voice profile is version ${version}; this build reads ${QVOICE_VERSIONS.join(', ')}`);
-      }
-      return;
-    }
-    let seconds: number;
+    let wav: Awaited<ReturnType<typeof readWavHeader>>;
     try {
-      const audio = await readWavFile(file);
-      seconds = audio.samples.length / audio.sampleRate;
+      if (!file.toLowerCase().endsWith('.wav')) throw new Error(`${path.basename(file)} is not a .wav file`);
+      wav = await readWavHeader(file);
+      // 1 is PCM; 0xFFFE (extensible) also carries PCM at 16 bits.
+      if ((wav.format !== 1 && wav.format !== 0xfffe) || wav.bits !== 16) throw new Error(`${path.basename(file)} is not 16-bit PCM (${wav.bits}-bit, format ${wav.format})`);
     } catch (err) {
       throw new RpError('INVALID_ARGUMENT', `That file cannot be used as a voice reference: ${(err as Error).message}`);
     }
+    const seconds = wav.sampleRate > 0 && wav.channels > 0 ? wav.dataBytes / (wav.sampleRate * wav.channels * 2) : 0;
     if (seconds < 1) throw new RpError('INVALID_ARGUMENT', `That recording is ${seconds.toFixed(1)}s; a voice reference needs at least a second of speech`);
-  }
-
-  private studio(): VoiceStudioLike {
-    const studio = this.deps.voiceStudio;
-    if (!studio) throw new RpError('CAPABILITY_FAILED', 'Voice previews are not available in this build');
-    return studio;
-  }
-
-  async voiceStudio(): Promise<VoiceStudioState> {
-    return this.studio().state();
-  }
-
-  /** Start the Qwen model download. Returns as soon as it is under way, not when it finishes. */
-  async installVoiceModel(): Promise<VoiceStudioState> {
-    await this.studio().installQwenModel();
-    return this.studio().state();
   }
 
   /**
    * Copy a recording the author picks into the character directory and point `voice.reference` at
-   * it. The file is read before it is copied: a model can only use 16-bit PCM, and failing here
-   * with a clear message beats failing later inside the engine.
+   * it, for the server's voice to clone. The file is checked before it is copied: failing here with
+   * a clear message beats failing later on the server.
    */
   async pickVoice(key: string, charDir: string): Promise<EditorProject> {
     const { dir } = this.entry(key);
     const ch = await this.characterOf(dir, charDir, key);
-    const engine = await this.voiceEngineOf(ch.definition.voice?.model);
-    const [file] = await this.deps.dialogs.openFiles(voicePickTitle(engine), voicePickFilters(engine), false);
+    const [file] = await this.deps.dialogs.openFiles(VOICE_PICK_TITLE, VOICE_PICK_FILTERS, false);
     if (!file) return this.read(key);
     await this.checkVoiceReference(file);
     const rel = await this.copyIntoCharacter(dir, ch.dir, file);
@@ -647,30 +609,6 @@ export class EditorService {
     delete (voice as { attribution?: string }).attribution;
     await this.writers.writeCharacter(dir, ch.dir, { ...ch.definition, voice }, ch.personaText, ch.behaviours);
     return this.read(key);
-  }
-
-  /**
-   * Speak a line in the character's voice. `opts` overrides the saved settings for this render
-   * only, so an author can audition a seed or temperature before committing to it.
-   */
-  async previewVoice(key: string, charDir: string, opts: VoicePreviewOptions = {}): Promise<VoicePreview> {
-    const { dir } = this.entry(key);
-    const ch = await this.characterOf(dir, charDir, key);
-    const saved = ch.definition.voice ?? {};
-    const o = opts && typeof opts === 'object' ? opts : {};
-    const reference = saved.reference ? path.join(dir, ...ch.dir.split('/'), saved.reference) : undefined;
-    const merged: VoicePreviewRequest = {
-      ...(o.text !== undefined ? { text: o.text } : {}),
-      ...(reference ? { reference } : {}),
-      ...(saved.referenceText ? { referenceText: saved.referenceText } : {}),
-      ...(o.model ?? saved.model ? { model: o.model ?? saved.model } : {}),
-      ...(o.seed ?? saved.seed) !== undefined ? { seed: (o.seed ?? saved.seed) as number } : {},
-      ...(o.temperature ?? saved.temperature) !== undefined ? { temperature: (o.temperature ?? saved.temperature) as number } : {},
-      ...(o.steps ?? saved.steps) !== undefined ? { steps: (o.steps ?? saved.steps) as number } : {},
-      ...(o.rate ?? saved.rate) !== undefined ? { rate: (o.rate ?? saved.rate) as number } : {},
-      ...(saved.speaker !== undefined ? { speaker: saved.speaker } : {}),
-    };
-    return this.studio().preview(merged);
   }
 
   async addMedia(key: string, options: AddMediaOptions = {}): Promise<EditorProject> {
@@ -759,7 +697,7 @@ export class EditorService {
       pack = absorbSuggestion(pack, { tags, vocabulary });
     }
     const frames = o.frames && typeof o.frames === 'object' ? o.frames : {};
-    // A `.qvoice` is the character's voice, not media: opaque, with nothing to look at or read, and
+    // A `.qvoice` (a legacy Qwen3-TTS voice profile) is not media: opaque, with nothing to look at or read, and
     // nothing reads tags on it afterwards. It is dropped from the batch rather than failing it, so
     // "Auto-tag…" over a whole list still tags the list.
     const wanted = paths.filter((p) => !isVoiceProfile(String(p ?? '')));

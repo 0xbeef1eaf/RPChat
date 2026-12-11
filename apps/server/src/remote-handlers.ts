@@ -4,9 +4,11 @@
  * - Server-local capabilities: `presence`, `secrets`, `files`, `web`, `todo`, `calendar`, `oauth`,
  *   `messaging`, `vision` (uses server LLM), and `screen.look` (captures on desktop, describes on server).
  * - Desktop-proxied capabilities: `display`, `media`, `ui`, `wallpaper`, `browser`, `input`,
- *   `avatar`, `widgets`, `voice`, `desktop`, `webcam`, `crypto`, `system` — dispatched
- *   over encrypted WebSocket `call` / `result` frames to a connected desktop client. With the
- *   server's speech engine, `voice.speak` and `voice.transcribe` run here instead (`voice.ts`).
+ *   `avatar`, `widgets`, `desktop`, `webcam`, `crypto`, `system` — dispatched
+ *   over encrypted WebSocket `call` / `result` frames to a connected desktop client. A webcam
+ *   clip's `transcribe`/`expect` is done here, with the server's speech engine.
+ * - `voice` is the server's alone (`voice.ts`): speech is made and transcribed here, and the
+ *   desktop has no voice capability.
  * - Phone capabilities: `location` (the shared handler, fence ids kept per character), and
  *   `phone`, `toys`, `lock` forwarded as they are (plus `wallpaper` when targeting
  *   `{ device: 'phone' }`). `ui.notify` runs here: the phone (named, or when no desktop is
@@ -28,6 +30,7 @@ import type {
 } from '@rp/shared';
 import { RpError, parseCharacterRef } from '@rp/shared';
 import { CameraHandler, type CameraService } from './camera.js';
+import { matchTranscript } from './transcript-match.js';
 import { assetFile, closePhoneMedia, deviceOption, withoutDevice, phoneAudio, phoneOverlay, type AssetFiles } from './routing.js';
 import type { ClientGateway } from './gateway.js';
 import type { ServerPresenceProvider } from './presence.js';
@@ -46,7 +49,6 @@ export const DESKTOP_PROXY_MODULES = [
   'input',
   'avatar',
   'widgets',
-  'voice',
   'desktop',
   'webcam',
   'crypto',
@@ -144,6 +146,11 @@ export interface RemoteDesktopHandlerOptions {
   presence?: ServerPresenceProvider;
   /** The character home folder, for `AssetRef`s from `sdk.files` shown on a phone. */
   homeDir?: (characterRef: string) => string;
+  /**
+   * The server's speech to text, for `sdk.webcam.takeVideo({ transcribe, expect })`: the desktop
+   * records the clip, the server transcribes it. Absent: no speech engine, so `transcribeError`.
+   */
+  transcribe?: (file: string) => Promise<string>;
 }
 
 /** The status ability a desktop-module call needs, for routing and guards. */
@@ -258,7 +265,47 @@ export class RemoteDesktopHandler implements CapabilityHandler {
     // Routed here by the server: the desktop must not route again. Other calls keep their device
     // (playPlaylist's "phone" is still the desktop's own business), but never 'auto'.
     const routed = PHONE_CAPABLE.has(`${this.moduleId}.${method}`) || deviceOption(args) === 'auto';
-    return this.onDesktop(gw, target?.id, method, routed ? withoutDevice(args) : args, context);
+    const wire = routed ? withoutDevice(args) : args;
+    if (this.moduleId === 'webcam' && method === 'takeVideo') return this.takeVideo(gw, target?.id, wire, context);
+    return this.onDesktop(gw, target?.id, method, wire, context);
+  }
+
+  /**
+   * `sdk.webcam.takeVideo(seconds, { transcribe?, expect? })`: the desktop records the clip (and
+   * uploads it to the character home before answering); the server transcribes it with its own
+   * speech engine and, with `expect`, checks the transcript against the phrase. Transcription never
+   * fails the call: without a speech engine, or when it fails, the clip comes back with
+   * `transcribeError` instead of `transcript`/`matched`.
+   */
+  private async takeVideo(gw: ClientGateway, deviceId: string | undefined, args: Json[], context: ActionContext): Promise<Json | void> {
+    const opts = args[1] && typeof args[1] === 'object' && !Array.isArray(args[1]) ? (args[1] as Record<string, Json>) : undefined;
+    if (!opts) return this.onDesktop(gw, deviceId, 'takeVideo', args, context);
+    if (opts.expect !== undefined && opts.expect !== null && typeof opts.expect !== 'string') throw new RpError('INVALID_ARGUMENT', 'opts.expect must be a string');
+    const expect = typeof opts.expect === 'string' && opts.expect.trim().length > 0 ? opts.expect.trim() : undefined;
+    const { transcribe: wanted, expect: _expect, ...rest } = opts;
+    const forwarded: Json[] = [args[0] ?? null, rest, ...args.slice(2)];
+    const result = await this.onDesktop(gw, deviceId, 'takeVideo', forwarded, context);
+    if (wanted !== true && expect === undefined) return result;
+    if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
+    const clip = result as Record<string, Json>;
+    const nested = clip.clip && typeof clip.clip === 'object' && !Array.isArray(clip.clip) ? (clip.clip as Record<string, Json>) : undefined;
+    const ref = clip.source === 'home' && typeof clip.path === 'string' ? clip : nested?.source === 'home' && typeof nested.path === 'string' ? nested : undefined;
+    return { ...clip, ...(await this.transcribeClip(ref, expect, context)) };
+  }
+
+  private async transcribeClip(ref: Record<string, Json> | undefined, expect: string | undefined, context: ActionContext): Promise<Record<string, Json>> {
+    if (!this.opts.transcribe) return { transcribeError: "The server has no speech engine to transcribe with; build it with `pnpm build:speech` or set RP_SPEECH_BIN" };
+    if (!ref) return { transcribeError: 'The clip did not reach the character home on the server, so it could not be transcribed' };
+    let transcript: string;
+    try {
+      const { file } = assetFile(ref, context, this.files());
+      transcript = (await this.opts.transcribe(file)).trim();
+    } catch (err) {
+      return { transcribeError: `Transcription failed: ${err instanceof Error ? err.message : String(err)}` };
+    }
+    if (expect === undefined) return { transcript };
+    const { matched, score } = matchTranscript(transcript, expect);
+    return { transcript, matched, matchScore: score };
   }
 
   private async phoneWallpaper(gw: ClientGateway, deviceId: string, method: 'set' | 'restore', args: Json[], context: ActionContext): Promise<Json> {
@@ -929,7 +976,7 @@ export function buildServerHostHandlers(opts: {
   describeImage: (sessionId: string, pngBase64: string, question?: string) => Promise<string>;
   /** `sdk.camera` and the phone path of `sdk.phone.capture`. Absent: neither is registered. */
   camera?: CameraService;
-  /** The server's speech engine and how to find a character's voice. Absent: `sdk.voice` all goes to a desktop. */
+  /** The server's speech engine and how to find a character's voice. Absent (tests, RP_SPEECH=0): `sdk.voice` and webcam transcription fail, saying so. */
   speech?: { service: SpeechService; character: ServerVoiceDeps['character'] };
   trayMenus?: ServerTrayMenus;
   cards?: RemoteDesktopHandlerOptions['cards'];
@@ -956,6 +1003,7 @@ export function buildServerHostHandlers(opts: {
     new ServerVisionHandler(opts.packRoot, opts.files, opts.look),
   ];
 
+  const speech = opts.speech?.service;
   const proxies = new Map<string, RemoteDesktopHandler>();
   for (const moduleId of DESKTOP_PROXY_MODULES) {
     proxies.set(
@@ -970,22 +1018,20 @@ export function buildServerHostHandlers(opts: {
         ...(opts.threadOf ? { threadOf: opts.threadOf } : {}),
         presence: opts.presence,
         homeDir: (ref) => opts.files.homeDir(ref),
+        ...(moduleId === 'webcam' && speech?.available ? { transcribe: async (file: string) => (await speech.transcribe(file)).text } : {}),
       }),
     );
   }
-  for (const [moduleId, proxy] of proxies) {
-    if (moduleId === 'voice' && opts.speech) {
-      handlers.push(
-        new ServerVoiceHandler({
-          speech: opts.speech.service,
-          character: opts.speech.character,
-          files: { packRoot: opts.packRoot, homeDir: (ref) => opts.files.homeDir(ref) },
-          media: proxies.get('media')!,
-          desktop: proxy,
-        }),
-      );
-    } else handlers.push(proxy);
-  }
+  // `sdk.voice` is the server's alone; without a speech engine it says so on every call.
+  handlers.push(
+    new ServerVoiceHandler({
+      ...(speech ? { speech } : {}),
+      character: opts.speech?.character ?? (() => undefined),
+      files: { packRoot: opts.packRoot, homeDir: (ref) => opts.files.homeDir(ref) },
+      media: proxies.get('media')!,
+    }),
+  );
+  for (const [, proxy] of proxies) handlers.push(proxy);
 
   for (const moduleId of PHONE_PROXY_MODULES) {
     handlers.push(new RemotePhoneHandler(moduleId, opts.gateway));

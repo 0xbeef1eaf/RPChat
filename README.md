@@ -151,9 +151,8 @@ RPChat runs as a **server–client** system over an **app-local userspace Tailsc
   day, a call or screen share started) that run their code without a turn.
 - **A body and a voice**: a persistent avatar overlay with expressions, speech
   bubbles and animations; on-screen drawing; character-built widgets; text to
-  speech in the character's own cloned voice (or through your own commands) and
-  push-to-talk. See [docs/voice.md](docs/voice.md) for the measured behaviour and
-  the traps.
+  speech in the character's own cloned voice and speech to text of recordings, both
+  on the server (`pnpm build:speech`).
 - **Desktop control**: launch apps, move and focus windows, switch workspaces,
   volume, brightness, do-not-disturb, theme; a per-character home folder; typed
   input and clicks unless you switch them off; outbound messages via webhooks.

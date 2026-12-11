@@ -34,7 +34,6 @@ let voice: CharacterVoice | undefined;
 let spoken: Array<{ text: string; out: string; seed?: number; temperature?: number; reference: string; parts: Array<{ text: string; reference: string }> }>;
 let transcribed: Array<{ file: string; language?: string }>;
 let media: Array<{ method: string; args: Json[] }>;
-let desktop: Array<{ method: string; args: Json[] }>;
 let slept: number[];
 let available: boolean;
 
@@ -65,7 +64,6 @@ function handler(): ServerVoiceHandler {
     character: (ref) => (ref === 'pk/luna' ? { ...(voice ? { voice } : {}), dir: charDir } : undefined),
     files: { packRoot: () => path.join(dir, 'pack'), homeDir: () => home },
     media: recorder(media, (m) => (m === 'playAudio' ? { id: 'phone-audio:ph1:p', kind: 'audio', device: 'ph1' } : undefined)),
-    desktop: recorder(desktop, () => ({ fromDesktop: true })),
     sleep: async (ms) => {
       slept.push(ms);
     },
@@ -82,7 +80,6 @@ beforeEach(() => {
   spoken = [];
   transcribed = [];
   media = [];
-  desktop = [];
   slept = [];
   available = true;
 });
@@ -99,7 +96,6 @@ describe('ServerVoiceHandler.speak', () => {
     const rel = path.relative(home, spoken[0]!.out).split(path.sep).join('/');
     expect(media).toEqual([{ method: 'playAudio', args: [{ path: rel, source: 'home' }, {}] }]);
     expect(r).toEqual({ device: 'ph1', file: { path: rel, source: 'home' }, durationMs: 1500, emotions: ['default'] });
-    expect(desktop).toEqual([]);
   });
 
   it('says the same line again from the saved clip, and honours device and wait', async () => {
@@ -124,22 +120,21 @@ describe('ServerVoiceHandler.speak', () => {
     expect(spoken[0]!.out).not.toBe(spoken[1]!.out);
   });
 
-  it('goes to a desktop when the server cannot make this voice', async () => {
-    const cases: Array<() => void> = [
-      () => (voice = undefined),
-      () => (voice = { reference: 'voice/luna.qvoice' }),
-      () => (voice = { reference: 'voice/missing.wav' }),
-      () => (available = false),
+  it('fails with CAPABILITY_FAILED, saying what is missing, when the server cannot make this voice', async () => {
+    const cases: Array<[() => void, string]> = [
+      [() => (voice = undefined), 'has no voice'],
+      [() => (voice = { reference: 'voice/luna.qvoice' }), 'not an audio recording'],
+      [() => (voice = { reference: 'voice/missing.wav' }), 'not in the pack'],
+      [() => (available = false), 'pnpm build:speech'],
     ];
-    for (const setUp of cases) {
+    for (const [setUp, message] of cases) {
       setUp();
-      expect(await handler().invoke('speak', ['Hi.'], ctx)).toEqual({ fromDesktop: true });
+      await expect(handler().invoke('speak', ['Hi.'], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_FAILED', message: expect.stringContaining(message) });
       voice = { reference: 'voice/luna.wav' };
       available = true;
     }
-    expect(await handler().invoke('speak', ['Hi.', { voice: 'other-model' }], ctx)).toEqual({ fromDesktop: true });
+    await expect(handler().invoke('speak', ['Hi.', { voice: 'other-model' }], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_FAILED', message: expect.stringContaining('"other-model"') });
     expect(spoken).toEqual([]);
-    expect(desktop).toHaveLength(5);
   });
 
   it('refuses empty and overlong text', async () => {
@@ -147,17 +142,24 @@ describe('ServerVoiceHandler.speak', () => {
     await expect(handler().invoke('speak', ['x'.repeat(2001)], ctx)).rejects.toThrow('2000');
   });
 
-  it('stop closes what it is saying and tells the desktop', async () => {
+  it('stop closes what it is saying', async () => {
     const h = handler();
     await h.invoke('speak', ['Hi.'], ctx);
     await h.invoke('stop', [], ctx);
     expect(media.at(-1)).toEqual({ method: 'close', args: [{ id: 'phone-audio:ph1:p', kind: 'audio', device: 'ph1' }] });
-    expect(desktop).toEqual([{ method: 'stop', args: [] }]);
   });
 
-  it('leaves listening to the desktop', async () => {
-    await handler().invoke('listenFor', [['yes']], ctx);
-    expect(desktop).toEqual([{ method: 'listenFor', args: [['yes']] }]);
+  it('has no listening: unknown methods fail with CAPABILITY_UNKNOWN', async () => {
+    for (const method of ['listen', 'listenFor', 'stopListening']) {
+      await expect(handler().invoke(method, [], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_UNKNOWN' });
+    }
+  });
+
+  it('without a speech engine at all, speak and transcribe say so', async () => {
+    const h = new ServerVoiceHandler({ character: () => ({ voice: { reference: 'voice/luna.wav' }, dir: charDir }), files: { packRoot: () => undefined, homeDir: () => home }, media: { moduleId: 'media', invoke: async () => undefined } });
+    await expect(h.invoke('speak', ['Hi.'], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_FAILED', message: expect.stringContaining('pnpm build:speech') });
+    await expect(h.invoke('transcribe', ['home:x.m4a'], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_FAILED', message: expect.stringContaining('no speech engine') });
+    expect(await h.invoke('emotions', [], ctx)).toEqual([]);
   });
 });
 
@@ -236,12 +238,6 @@ describe('voice emotions', () => {
     expect(await handler().invoke('emotions', [], ctx)).toEqual(['happy', 'sad']);
     voice = { reference: 'voice/luna.wav' };
     expect(await handler().invoke('emotions', [], ctx)).toEqual([]);
-  });
-
-  it('takes the markers and the emotion out of a line it hands to a desktop', async () => {
-    available = false;
-    await handler().invoke('speak', ['[emotion: sad] I missed you.', { emotion: 'happy', wait: true }], ctx);
-    expect(desktop).toEqual([{ method: 'speak', args: ['I missed you.', { wait: true }] }]);
   });
 });
 
