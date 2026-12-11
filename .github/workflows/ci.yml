@@ -48,12 +48,13 @@ jobs:
           # Shared with the release workflow: without a shared key the cache key
           # carries the job id, so the two workflows could never reuse each
           # other's artifacts for the same crates. The prefix must match Release's.
-          prefix-key: v2-rust
+          prefix-key: v3-rust
           shared-key: native-linux
           workspaces: |
             native/media-gpui
             native/overlay-wlr
             native/rpchatd
+            native/speech
       - name: Cache Go modules and build cache (rp-tsnet)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -161,12 +162,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
-          prefix-key: v2-rust
+          prefix-key: v3-rust
           shared-key: native-linux
           workspaces: |
             native/media-gpui
             native/overlay-wlr
             native/rpchatd
+            native/speech
       - name: Install system packages (helper build deps, clang and libbpf for the IPC guard's BPF program)
         run: |
           sudo apt-get update
@@ -186,6 +188,10 @@ jobs:
           cargo test --manifest-path native/rpchatd/Cargo.toml
           cargo clippy --manifest-path native/rpchatd/Cargo.toml --all-targets -- -D warnings
           cargo fmt --manifest-path native/rpchatd/Cargo.toml --check
+      - name: Speech engine unit tests and lint
+        run: |
+          cargo test --manifest-path native/speech/Cargo.toml
+          cargo clippy --manifest-path native/speech/Cargo.toml --all-targets -- -D warnings
       # Last: it runs cargo as root, which leaves root-owned files in rpchatd's target directory.
       - name: IPC guard load test (as root; skips itself when the runner's kernel has no BPF LSM)
         run: |
