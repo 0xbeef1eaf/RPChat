@@ -405,7 +405,9 @@ describe('repeating schedule() and every()', () => {
 });
 
 describe('timers scheduled from onInstall', () => {
-  it('runs code timers under the install: session instead of dropping them', async () => {
+  const installCtx = () => ctxFor(`install:${MINIMAL_ID}`, { kind: 'behaviour', hook: 'onInstall' } as ActionContext['trigger']);
+
+  it('runs a code timer sessionless while the character has no conversation', async () => {
     const runs: string[] = [];
     t = await createTestEngine({
       runnerHandler: async (request) => {
@@ -415,17 +417,44 @@ describe('timers scheduled from onInstall', () => {
       },
     });
     await t.engine.packs.install(MINIMAL_DIR);
-    const ctx = ctxFor(`install:${MINIMAL_ID}`, { kind: 'behaviour', hook: 'onInstall' } as ActionContext['trigger']);
-    const created = (await invoke(ctx, 'timers', 'every', 60_000, 'return 1;', { label: 'habits' })) as { ok: boolean; value?: { id: string } };
+    const created = (await invoke(installCtx(), 'timers', 'every', 60_000, 'return 1;', { label: 'habits' })) as { ok: boolean; value?: { id: string } };
     expect(created.ok).toBe(true);
-    const wake = (await invoke(ctx, 'timers', 'schedule', 60_000, { a: 1 })) as { ok: boolean };
-    expect(wake.ok).toBe(true);
-
     t.clock.advance(60_000);
     await t.engine.timers.fireDue();
     await t.engine.chat.idle();
     expect(runs).toEqual([`install:${MINIMAL_ID}`]);
-    // Still armed for the next run.
     expect((await t.engine.timers.get(created.value!.id))?.runs).toBe(1);
+  });
+
+  it('fires install timers in the main session once it has one', async () => {
+    const runs: string[] = [];
+    t = await createTestEngine({
+      runnerHandler: async (request) => {
+        if (request.context.trigger.kind !== 'timer') return;
+        runs.push(request.context.sessionId);
+        return { ok: true, returnValue: null, logs: [], calls: [] };
+      },
+    });
+    await t.engine.packs.install(MINIMAL_DIR);
+    expect((await invoke(installCtx(), 'timers', 'every', 60_000, 'return 1;')).ok).toBe(true);
+    const wake = (await invoke(installCtx(), 'timers', 'schedule', 60_000, { tick: 'her-life' }, { label: 'her-life' })) as { ok: boolean; value?: { id: string } };
+    expect(wake.ok).toBe(true);
+
+    // No conversation yet: the code timer runs sessionless, the wake waits instead of being dropped.
+    t.clock.advance(60_000);
+    await t.engine.timers.fireDue();
+    await t.engine.chat.idle();
+    expect(runs).toEqual([`install:${MINIMAL_ID}`]);
+    expect(await t.engine.timers.get(wake.value!.id)).toBeDefined();
+
+    // Now there is one: both fire there.
+    const session = await t.engine.sessions.create({ characterRef: ECHO_REF });
+    t.clock.advance(60_000);
+    await t.engine.timers.fireDue();
+    await t.engine.chat.idle();
+    expect(runs.at(-1)).toBe(session.id);
+    expect(await t.engine.timers.get(wake.value!.id)).toBeUndefined();
+    const wakes = (await t.engine.sessions.messages(session.id)).filter((m) => m.role === 'system').map((m) => m.content);
+    expect(wakes.some((w) => w.includes('her-life'))).toBe(true);
   });
 });
