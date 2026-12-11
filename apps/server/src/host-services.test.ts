@@ -5,7 +5,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { PROTOCOL_VERSION } from '@rp/companion-protocol';
 import { createStandardRegistry } from '@rp/sdk';
@@ -364,6 +364,40 @@ describe('server host services (todo, calendar, location)', () => {
     expect(events.some((e) => e.name === 'todo-declined')).toBe(false);
     expect((await server.todo.list(REF)).items.find((i) => i.id === 'water')?.status).toBe('open');
     expect(await server.calendars.list({ packId: 'com.test.sample', characterId: 'aria', characterName: 'Aria' })).toHaveLength(1);
+  });
+
+  it('keeps a notification with buttons in the conversation, and saves the first answer from the phone', async () => {
+    const { server, run, events, desktop, sessionId } = await start();
+    const phone = await pairPhone(server, ['notifications'], () => ({}));
+    // Shown on the phone, and kept in the chat as a card.
+    const shown = (await run(`return await sdk.ui.notify('Gym?', 'Coming tonight?', { device: 'phone', actions: [{ id: 'yes', label: "I'm in" }, { id: 'no', label: "Can't" }] });`)).returnValue as { notificationId: string };
+    const show = phone.calls.find((c) => c.ability === 'notifications' && c.method === 'show')!;
+    expect((show.args as { id: string; title: string }).id).toBe(shown.notificationId);
+    const card = async () => (await desktop.rpc<Array<{ id: string; content: string; buttons?: unknown[]; notification?: { chosen?: { id: string; by: string } } }>>('sessions:messages', sessionId)).find((m) => m.notification);
+    const before = await card();
+    expect(before?.buttons).toHaveLength(2);
+
+    // A tap on the card's button in the phone's chat answers it, once.
+    phone.event('button', { messageId: before!.id, buttonId: 'yes' });
+    await vi.waitFor(async () => expect((await card())?.notification?.chosen).toMatchObject({ id: 'yes', by: 'phone' }));
+    const after = await card();
+    expect(after?.buttons).toBeUndefined();
+    expect(after?.content).toContain("> I'm in");
+    expect(events.filter((e) => e.name === 'notify-action')).toHaveLength(1);
+    expect(events.find((e) => e.name === 'notify-action')?.data).toMatchObject({ id: 'yes', notificationId: shown.notificationId, by: 'phone', device: 'Pixel' });
+    phone.event('button', { messageId: before!.id, buttonId: 'no' });
+    await expect(desktop.rpc('chat:tapButton', sessionId, before!.id, 'no')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(events.filter((e) => e.name === 'notify-action')).toHaveLength(1);
+  });
+
+  it("turns a phone tap on a chat message's button into message-button for the character", async () => {
+    const { server, run, events, desktop, sessionId } = await start();
+    const phone = await pairPhone(server, ['chat']);
+    await run(`await sdk.chat.say('Pick one', { buttons: [{ id: 'a', label: 'Apples' }] });`);
+    const msg = (await desktop.rpc<Array<{ id: string; buttons?: unknown[] }>>('sessions:messages', sessionId)).find((m) => m.buttons?.length);
+    phone.event('button', { messageId: msg!.id, buttonId: 'a' });
+    await vi.waitFor(() => expect(events.some((e) => e.name === 'message-button')).toBe(true));
+    expect(events.find((e) => e.name === 'message-button')?.data).toMatchObject({ characterRef: REF, kind: 'companion', channel: 'Pixel', id: 'a', label: 'Apples', messageId: msg!.id });
   });
 
   it('sends geofence calls with dot-free methods and per-character ids, and scopes crossings back to the character', async () => {

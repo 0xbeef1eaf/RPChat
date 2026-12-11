@@ -91,7 +91,7 @@ import { MediaHandler, MediaManager } from './capabilities/media.js';
 import type { MediaRecord } from './capabilities/media.js';
 import { SystemHandler } from './capabilities/system.js';
 import { UiHandler, titleWithThread } from './capabilities/ui.js';
-import { NotificationCards } from './notification-cards.js';
+import { NotificationCards } from '@rp/core';
 import { TrayMenuStore } from './capabilities/tray-menu.js';
 import { VIDEO_CACHE_DIRNAME, VIDEO_CACHE_PACK_ID, VideoCompat } from './capabilities/video-compat.js';
 import { REMOTE_MEDIA_DIRNAME, REMOTE_MEDIA_PACK_ID, RemoteMediaCache } from './capabilities/remote-media.js';

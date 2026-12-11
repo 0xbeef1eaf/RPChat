@@ -7,7 +7,7 @@
  */
 import * as fs from 'node:fs';
 import type { Engine, Logger, OwnCalendarStore, TodoStore } from '@rp/core';
-import { OWN_CALENDAR_ROUTE, webcalUrl } from '@rp/core';
+import { OWN_CALENDAR_ROUTE, chatButtonEvent, webcalUrl } from '@rp/core';
 import type {
   AppSettings,
   CharacterCalendarEvent,
@@ -513,20 +513,11 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
       const buttonId = requireString(args[2], 'buttonId');
       const session = await engine.sessions.require(sessionId);
       const message = (await engine.sessions.messages(sessionId)).find((m) => m.id === messageId);
-      const button = message?.buttons?.find((b) => b.id === buttonId);
-      if (!message || !button) throw new RpError('NOT_FOUND', 'That button is no longer there', { sessionId, messageId, buttonId });
-      engine.hostEvents.emit({
-        name: 'message-button',
-        data: {
-          characterRef: session.characterRef,
-          sessionId,
-          messageId,
-          id: button.id,
-          label: button.label,
-          via: { kind: 'chat', channel: 'app' },
-        },
-        at: new Date().toISOString(),
-      });
+      // A plain button raises `message-button`; a notification card's raises its `notify-action`
+      // (first answer only), which marks the card answered.
+      const event = message ? chatButtonEvent(session, message, buttonId, { kind: 'chat', channel: 'app' }) : undefined;
+      if (!event) throw new RpError('NOT_FOUND', 'That button is no longer there', { sessionId, messageId, buttonId });
+      engine.hostEvents.emit(event);
     },
 
     // ---- permissions -------------------------------------------------------

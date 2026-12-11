@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Character } from '@rp/companion-protocol';
-import { CALENDAR_ABILITY, CalendarSync, Engine, FileStorage, OWN_CALENDAR_ROUTE, OwnCalendarStore, TODO_ABILITY, TodoPhoneSync, TodoStore } from '@rp/core';
+import { CALENDAR_ABILITY, CalendarSync, Engine, FileStorage, NotificationCards, OWN_CALENDAR_ROUTE, OwnCalendarStore, TODO_ABILITY, TodoPhoneSync, TodoStore } from '@rp/core';
 import type { Logger, ProviderFactory } from '@rp/core';
 import { createProvider } from '@rp/llm';
 import { mimeFor, resolveAssetPath } from '@rp/pack';
@@ -258,7 +258,27 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
 
   const packRoot = (packId: string): string | undefined => engine.packs.tryGetLoaded(packId)?.root;
 
+  // Notifications with buttons are kept in the conversation as cards, so every client's chat shows
+  // the question and its answer (the notification itself is gone in seconds).
+  const notificationCards = new NotificationCards({
+    sessions: {
+      get: (id) => engine.sessions.get(id),
+      list: () => engine.sessions.list(),
+      messages: (id) => engine.sessions.messages(id),
+      addMessage: (m) => engine.sessions.addMessage(m),
+      persistMessage: (m) => engine.sessions.persistMessage(m),
+    },
+    resolveThread: (sessionId, threadId) => engine.threads.resolve(sessionId, threadId),
+    updated: (message) => engine.events.emit('chat', { type: 'message-updated', sessionId: message.sessionId, message }),
+    logger,
+  });
+
   const hostHandlers = buildServerHostHandlers({
+    cards: notificationCards,
+    threadOf: async (sessionId, threadId) => {
+      const thread = (await engine.threads.resolve(sessionId, threadId)).thread;
+      return thread ? { id: thread.id, title: thread.title, ...(thread.muted ? { muted: true } : {}) } : null;
+    },
     gateway: () => gateway,
     presence,
     secrets,
@@ -306,6 +326,14 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     logger,
     senses: presence,
   });
+
+  // Every `notify-action` (a click on the desktop notification, a tap on the phone's, a tap on its
+  // card in any chat) also answers the notification's card in the conversation.
+  const rawEmitHostEvent = engine.hostEvents.emit.bind(engine.hostEvents);
+  engine.hostEvents.emit = (event) => {
+    rawEmitHostEvent(event);
+    if (event.name === 'notify-action') void notificationCards.answered(event).catch((err: unknown) => logger.warn('[ui] could not mark a notification answered', err));
+  };
 
   // Authoritative policy-enforced settings wrapper
   const rawGet = engine.settings.get.bind(engine.settings);

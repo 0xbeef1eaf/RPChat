@@ -60,7 +60,7 @@ import { COMPANION_KIND } from '../reply-route.js';
 import { decodeCursor, encodeCursor, isVisibleMessage, syncPage, wireMessage, wireSession } from './sync.js';
 import { parseWireFenceId } from '@rp/core';
 import type { PushNotifier, PushReason } from './push.js';
-import { chatButtonEvent } from '../chat-buttons.js';
+import { chatButtonEvent } from '@rp/core';
 import { CAPTURE_VIDEO_MAX_SECONDS, CompanionMedia, type CaptureInfo, type PhoneCapture } from './media.js';
 
 /** The channel kind of replies and messages that go through the companion (`MessageVia.kind`). */

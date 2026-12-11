@@ -53,7 +53,7 @@ import type {
   Session,
 } from '@rp/shared';
 import { RpError } from '@rp/shared';
-import { parseWireFenceId, tokenFromCalendarPath } from '@rp/core';
+import { chatButtonEvent, parseWireFenceId, tokenFromCalendarPath } from '@rp/core';
 import {
   ChangeJournal,
   ClientRegistry,
@@ -1236,11 +1236,24 @@ export class ClientGateway {
       await this.handleCharacterEvent(client, name, data, at);
       return;
     }
+    if (name === 'button') {
+      await this.handleButton(client, data, at);
+      return;
+    }
     if (name === 'notify-action') {
       const notifId = typeof data.notificationId === 'string' ? data.notificationId : '';
       const actionId = typeof data.actionId === 'string' ? data.actionId : '';
       const shown = notifId ? this.stateStore.notification(client.id, notifId) : undefined;
       const action = shown?.actions.find((a) => a.id === actionId);
+      if (shown?.message) {
+        // A button under a sdk.messaging notify message: the same event as a tap in Telegram.
+        this.deps.emit({
+          name: 'message-button',
+          data: { characterRef: shown.characterRef, channel: client.name, kind: 'companion', id: actionId, label: action?.label ?? actionId, messageId: notifId, threadId: shown.message.threadId },
+          at,
+        });
+        return;
+      }
       this.deps.emit({
         name: 'notify-action',
         data: {
@@ -1262,6 +1275,29 @@ export class ClientGateway {
         at,
       });
     }
+  }
+
+  /**
+   * A tap on a button under a chat message on the phone (`button { messageId, buttonId }`): the
+   * same `message-button` as a tap in the app, or the card's `notify-action` for a notification
+   * kept in the conversation. The label comes from the message; a button it lacks is no tap.
+   */
+  private async handleButton(client: PairedClient, data: Record<string, unknown>, at: string): Promise<void> {
+    const check = validateEventData('button', data);
+    if (!check.ok) {
+      this.deps.logger.info(`[gateway] ${client.name} sent a bad button event: ${check.errors.join('; ')}`);
+      return;
+    }
+    const { messageId, buttonId } = check.value as { messageId: string; buttonId: string };
+    for (const session of await this.deps.sessions.list()) {
+      const message = (await this.deps.sessions.messages(session.id)).find((m) => m.id === messageId);
+      if (!message) continue;
+      const tap = chatButtonEvent(session, message, buttonId, { kind: 'companion', channel: client.name }, at);
+      if (tap) this.deps.emit(tap);
+      else this.deps.logger.info(`[gateway] a tap from ${client.name} on a button the message does not have (or a card already answered)`);
+      return;
+    }
+    this.deps.logger.info(`[gateway] a button tap from ${client.name} on a message that is gone`);
   }
 
   /**

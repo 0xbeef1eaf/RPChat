@@ -7,7 +7,7 @@
  */
 import type { ChatMessage, ChatNotification, HostEvent, Session } from '@rp/shared';
 import { formatNotificationContent } from '@rp/shared';
-import type { Logger } from '@rp/core';
+import type { Logger } from '../types.js';
 
 /** How far back an answer looks for its card in each of the character's conversations. */
 const LOOKBACK = 300;
