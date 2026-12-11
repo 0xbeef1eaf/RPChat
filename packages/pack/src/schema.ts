@@ -173,10 +173,22 @@ const referencePathSchema = relativePathSchema.check((ctx) => {
   }
 });
 
+/** A voice mood name (`voice.emotions`): a lower-case slug, like avatar expression names. */
+export const VOICE_EMOTION_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+/** Most moods one voice may have. */
+export const MAX_VOICE_EMOTIONS = 24;
+
+const emotionClipSchema = relativePathSchema.check((ctx) => {
+  if (extensionOf(ctx.value) !== 'wav') {
+    ctx.issues.push({ code: 'custom', message: `voice.emotions clip "${ctx.value}" must be a .wav recording`, input: ctx.value });
+  }
+});
+
 const voiceSchema = z
   .object({
     model: z.string().regex(VOICE_MODEL_PATTERN, 'voice.model must be the directory name of an installed voice model').optional(),
     reference: referencePathSchema.optional(),
+    emotions: z.record(z.string().regex(VOICE_EMOTION_PATTERN, 'voice emotion names are lower-case slugs'), emotionClipSchema).optional(),
     referenceText: z.string().min(1).optional(),
     referenceSource: z.string().min(1).max(300).optional(),
     attribution: z.string().min(1).max(300).optional(),
@@ -193,6 +205,19 @@ const voiceSchema = z
   .check((ctx) => {
     if (ctx.value.referenceText !== undefined && ctx.value.reference === undefined) {
       ctx.issues.push({ code: 'custom', message: 'voice.referenceText needs a voice.reference to describe', input: ctx.value, path: ['referenceText'] });
+    }
+    const emotions = ctx.value.emotions;
+    if (emotions !== undefined) {
+      const names = Object.keys(emotions);
+      if (ctx.value.reference === undefined || extensionOf(ctx.value.reference) !== 'wav') {
+        ctx.issues.push({ code: 'custom', message: 'voice.emotions needs a .wav voice.reference: the voice when no mood is asked for', input: emotions, path: ['emotions'] });
+      }
+      if (names.length === 0 || names.length > MAX_VOICE_EMOTIONS) {
+        ctx.issues.push({ code: 'custom', message: `voice.emotions must name 1 to ${MAX_VOICE_EMOTIONS} moods`, input: emotions, path: ['emotions'] });
+      }
+      if (names.includes('default')) {
+        ctx.issues.push({ code: 'custom', message: '"default" is reserved: it is voice.reference itself', input: emotions, path: ['emotions', 'default'] });
+      }
     }
   });
 

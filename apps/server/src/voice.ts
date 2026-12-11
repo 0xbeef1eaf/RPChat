@@ -4,6 +4,10 @@
  * under `voice/`, and plays it like `sdk.media.playAudio` would: on the device the user is on, or
  * the one named. `transcribe` turns an audio file (a phone voice message, say) into text.
  *
+ * Moods: `voice.emotions` maps a mood to a clip of the same speaker in that mood (Chatterbox copies
+ * the delivery of its clip as well as the voice). `speak(text, { emotion })` sets the starting mood
+ * and `[emotion: name]` markers switch it; each stretch is said with its clip, into one file.
+ *
  * Without the server's speech engine, or for a character whose voice the server cannot make (no
  * reference clip, a `.qvoice` profile, or `speak(text, { voice })` naming another model), the call
  * goes to a desktop as before. `listen` and `listenFor` need a microphone and stay on the desktop.
@@ -58,9 +62,11 @@ export class ServerVoiceHandler implements CapabilityHandler {
     switch (method) {
       case 'speak': {
         const reference = this.reference(args, context);
-        if (!reference) return this.deps.desktop.invoke(method, args, context);
+        if (!reference) return this.deps.desktop.invoke(method, withoutEmotions(args), context);
         return this.speak(args, context, reference);
       }
+      case 'emotions':
+        return Object.keys(this.deps.character(refOf(context))?.voice?.emotions ?? {}).sort();
       case 'stop': {
         const handle = this.playing.get(refOf(context));
         this.playing.delete(refOf(context));
@@ -93,26 +99,47 @@ export class ServerVoiceHandler implements CapabilityHandler {
 
   private async speak(args: Json[], context: ActionContext, reference: string): Promise<Json> {
     const text = typeof args[0] === 'string' ? args[0].trim() : '';
-    if (!text) throw new RpError('INVALID_ARGUMENT', 'sdk.voice.speak expects the text to say');
+    if (!text.replace(EMOTION_MARKER, '').trim()) throw new RpError('INVALID_ARGUMENT', 'sdk.voice.speak expects the text to say');
     if (text.length > MAX_SPEAK_CHARS) throw new RpError('INVALID_ARGUMENT', `sdk.voice.speak takes at most ${MAX_SPEAK_CHARS} characters`);
     const opts = optionsAt(args, 1);
     const ref = refOf(context);
-    const voice = this.deps.character(ref)?.voice ?? {};
+    const character = this.deps.character(ref);
+    const voice = character?.voice ?? {};
     // A pinned seed (and the default) gives a line the same delivery every time; -1 lets it vary.
     const seed = typeof voice.seed === 'number' && voice.seed >= 0 ? Math.floor(voice.seed) : voice.seed === -1 ? randomInt(2 ** 31) : 0;
     const temperature = typeof voice.temperature === 'number' && voice.temperature >= 0 ? voice.temperature : undefined;
 
+    // Each stretch with the clip of its mood; a mood the character lacks is said in its own voice.
+    const start = typeof opts.emotion === 'string' ? opts.emotion : undefined;
+    const unknown = new Set<string>();
+    const parts: Array<{ text: string; reference: string; emotion?: string }> = [];
+    for (const stretch of splitEmotions(text, start)) {
+      const clip = stretch.emotion ? emotionClip(character, stretch.emotion) : undefined;
+      if (stretch.emotion && !clip) unknown.add(stretch.emotion);
+      const reference_ = clip ?? reference;
+      const last = parts.at(-1);
+      if (last && last.reference === reference_) last.text += ` ${stretch.text}`;
+      else parts.push({ text: stretch.text, reference: reference_, ...(clip ? { emotion: stretch.emotion! } : {}) });
+    }
+
     const home = this.deps.files.homeDir(ref);
-    const stat = fs.statSync(reference);
+    const clips = parts.map((p) => {
+      const st = fs.statSync(p.reference);
+      return [p.text, p.reference, st.size, st.mtimeMs];
+    });
     const key = createHash('sha256')
-      .update(JSON.stringify([text, reference, stat.size, stat.mtimeMs, seed, temperature ?? null]))
+      .update(JSON.stringify([clips, seed, temperature ?? null]))
       .digest('hex')
       .slice(0, 20);
     const rel = `${VOICE_DIR}/${key}.wav`;
     const file = path.join(home, VOICE_DIR, `${key}.wav`);
     if (!fs.existsSync(file)) {
       await fs.promises.mkdir(path.dirname(file), { recursive: true });
-      await this.deps.speech.speak(text, file, { reference, seed, ...(temperature !== undefined ? { temperature } : {}) });
+      await this.deps.speech.speak(
+        parts.map((p) => ({ text: p.text, reference: p.reference })),
+        file,
+        { seed, ...(temperature !== undefined ? { temperature } : {}) },
+      );
       void prune(path.dirname(file), KEEP_LINES);
     } else {
       // Recently used, so pruning keeps it.
@@ -128,7 +155,14 @@ export class ServerVoiceHandler implements CapabilityHandler {
     const durationMs = await wavDurationMs(file);
     if (opts.wait === true && durationMs > 0) await (this.deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))))(durationMs + 250);
     const on = handle && typeof handle === 'object' && !Array.isArray(handle) ? (handle as Record<string, unknown>).device : undefined;
-    return { ...(typeof on === 'string' ? { device: on } : {}), file: { path: rel, source: 'home' }, durationMs };
+    const emotions = [...new Set(parts.map((p) => p.emotion ?? 'default'))];
+    return {
+      ...(typeof on === 'string' ? { device: on } : {}),
+      file: { path: rel, source: 'home' },
+      durationMs,
+      emotions,
+      ...(unknown.size > 0 ? { unknownEmotions: [...unknown] } : {}),
+    };
   }
 
   private async transcribe(args: Json[], context: ActionContext): Promise<Json> {
@@ -140,6 +174,61 @@ export class ServerVoiceHandler implements CapabilityHandler {
     const r = await this.deps.speech.transcribe(file, typeof language === 'string' && language ? { language } : {});
     return { text: r.text, language: r.language, durationMs: r.durationMs };
   }
+}
+
+/** `[emotion: sad]`: switches the mood for what follows. */
+const EMOTION_MARKER = /\[\s*emotion\s*:\s*([^\]]*?)\s*\]/gi;
+
+/**
+ * A line cut where its mood changes: each stretch with the mood it is said in (undefined: the
+ * character's own voice, as `[emotion: default]` asks). Empty stretches are dropped.
+ */
+export function splitEmotions(text: string, start?: string): Array<{ text: string; emotion?: string }> {
+  const norm = (e: string | undefined) => {
+    const v = e?.trim().toLowerCase();
+    return v && v !== 'default' ? v : undefined;
+  };
+  const out: Array<{ text: string; emotion?: string }> = [];
+  let emotion = norm(start);
+  let at = 0;
+  const push = (chunk: string) => {
+    const t = chunk.replace(/\s+/g, ' ').trim();
+    if (!t) return;
+    const last = out.at(-1);
+    if (last && last.emotion === emotion) last.text += ` ${t}`;
+    else out.push({ text: t, ...(emotion ? { emotion } : {}) });
+  };
+  for (const m of text.matchAll(EMOTION_MARKER)) {
+    push(text.slice(at, m.index));
+    emotion = norm(m[1]);
+    at = m.index! + m[0].length;
+  }
+  push(text.slice(at));
+  return out;
+}
+
+/** The clip of a mood the character has, on disk; undefined when it has no such mood. */
+function emotionClip(character: { voice?: CharacterVoice; dir: string } | undefined, emotion: string): string | undefined {
+  const rel = character?.voice?.emotions?.[emotion];
+  if (!character || !rel) return undefined;
+  try {
+    const file = resolveAssetPath(character.dir, rel);
+    return fs.statSync(file).isFile() ? file : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A speak call for a desktop: markers out of the text (they would be read aloud), no `emotion`. */
+function withoutEmotions(args: Json[]): Json[] {
+  return args.map((a, i) => {
+    if (i === 0 && typeof a === 'string') return a.replace(EMOTION_MARKER, ' ').replace(/\s+/g, ' ').trim();
+    if (i === 1 && a && typeof a === 'object' && !Array.isArray(a) && 'emotion' in a) {
+      const { emotion: _e, ...rest } = a as Record<string, Json>;
+      return rest;
+    }
+    return a;
+  });
 }
 
 /** The length of a PCM wav, from its header (0 when it is not one). */
