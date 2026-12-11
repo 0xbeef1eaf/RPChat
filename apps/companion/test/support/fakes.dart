@@ -127,8 +127,22 @@ class FakePhone implements PhoneActions {
 
   @override
   Future<void> openPolicySettings() async {}
+  /// How often the overlay settings were opened; [grantOnOpen] grants it there, like a user would.
+  int overlaySettingsOpened = 0;
+  bool grantOnOpen = false;
   @override
-  Future<void> openOverlaySettings() async {}
+  Future<void> openOverlaySettings() async {
+    overlaySettingsOpened++;
+    if (grantOnOpen) {
+      capsNow = PhoneCaps(
+          hasVibrator: capsNow.hasVibrator,
+          amplitudeControl: capsNow.amplitudeControl,
+          policyAccess: capsNow.policyAccess,
+          canDrawOverlays: true,
+          exactAlarms: capsNow.exactAlarms,
+          wallpaper: capsNow.wallpaper);
+    }
+  }
   @override
   Future<bool> saveWallpaper(String screen) async {
     if (!canSaveWallpaper) return false;

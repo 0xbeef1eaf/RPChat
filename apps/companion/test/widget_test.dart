@@ -1,4 +1,5 @@
 // The screens, driven against a real core with fakes and an unreachable desktop.
+import 'package:companion/src/device/phone_actions.dart';
 import 'package:companion/src/protocol/connection.dart';
 import 'package:companion/src/ui/app.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -44,6 +45,38 @@ Future<void> _openConversation(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('a policy switch without its permission: a home banner, then the gap and its fix in Settings', (tester) async {
+    final h = await _harness(tester);
+    await tester.runAsync(() async {
+      h.phone.capsNow = const PhoneCaps(hasVibrator: true, policyAccess: true, exactAlarms: true, wallpaper: true);
+      await h.core.refreshPhoneCaps();
+      await h.core.applyPolicy({
+        'policy': {
+          'settings': {'phoneOverlay': true},
+        },
+      });
+    });
+    await tester.pumpWidget(CompanionApp(core: h.core));
+    await tester.pump();
+    expect(find.byKey(const Key('permission-gap-banner')), findsOneWidget);
+    expect(find.textContaining('turns on Overlays'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('permission-gap-review')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('permission-gap-phoneOverlay')), findsOneWidget);
+    expect(find.text('Companion may not display over other apps.'), findsOneWidget);
+
+    h.phone.grantOnOpen = true;
+    // The fix talks to the (fake) platform: let it run on real time.
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const Key('permission-fix-phoneOverlay')));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await tester.pump();
+    expect(h.phone.overlaySettingsOpened, 1);
+    expect(find.byKey(const Key('permission-gaps')), findsNothing);
+  });
+
   testWidgets('unpaired: the pairing screen', (tester) async {
     final h = await _harness(tester, paired: false);
     await tester.pumpWidget(CompanionApp(core: h.core));
