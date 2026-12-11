@@ -130,7 +130,10 @@ export interface ClientGatewayDeps {
   onChat(listener: (event: ChatEvent) => void): () => void;
   send(sessionId: string, text: string, via: MessageVia): Promise<void>;
   emit(event: HostEvent): void;
-  onDesktopPresence?(snapshot: Record<string, unknown>): void;
+  /** A desktop's periodic presence sample (`presence-snapshot`), with the desktop that sent it. */
+  onDesktopPresence?(snapshot: Record<string, unknown>, client: PairedClient): void;
+  /** A phone's presence changed (`presence` frame or event). */
+  onPhonePresence?(client: PairedClient): void;
   onRpc(method: string, args: unknown[], client: PairedClient): Promise<unknown>;
   confirmPairing?(client: { name: string; platform: string; clientKind: ClientKind; abilities: string[] }): Promise<boolean>;
   safeStop?(info: { at: string; source: string; device: string }): Promise<void>;
@@ -171,6 +174,43 @@ interface ClientPresence {
   headphones?: boolean;
   nowPlaying?: ProtocolNowPlaying;
   at: number;
+  /** When the user was last seen using the phone (app in front, screen on); undefined when never. */
+  activeAt?: number;
+}
+
+/** One paired desktop or phone, as `sdk.presence.status()` builds its devices from. */
+export interface GatewayDevice {
+  id: string;
+  name: string;
+  kind: 'desktop' | 'phone';
+  online: boolean;
+  lastSeen: string | null;
+  /** What the client offered in `hello` (module ids for a desktop, companion abilities for a phone). */
+  abilities: string[];
+  /** A phone's last presence report (kept while offline; `online` says whether it is current). */
+  phone?: {
+    foreground: boolean;
+    /** The session shown in front, or null. */
+    chatVisible: string | null;
+    screenOn: boolean;
+    driving: boolean | null;
+    onCall: boolean | null;
+    headphones: boolean | null;
+    nowPlaying: { title: string; artist?: string; album?: string } | null;
+    battery: Battery | null;
+    /** When the user last used it (ms), or null. */
+    activeAt: number | null;
+  };
+}
+
+/** What the phones say about the user, for the server's merged presence snapshot. */
+export interface PhoneActivity {
+  /** A connected phone has the app in front with the screen on. */
+  active: boolean;
+  /** A connected phone shows this session's chat (any chat when no session is given). */
+  chatVisible: boolean;
+  /** The latest time any phone was in use (ms), or null when never seen. */
+  lastActiveAt: number | null;
 }
 
 interface PendingCall {
@@ -1225,8 +1265,69 @@ export class ClientGateway {
     }
   }
 
-  private handlePresence(client: PairedClient, msg: WireMsg): void {
+  /** Every paired desktop and phone (web clients are not devices). */
+  deviceList(): GatewayDevice[] {
+    const out: GatewayDevice[] = [];
+    for (const c of this.registry.list()) {
+      if (c.clientKind !== 'desktop' && c.clientKind !== 'phone') continue;
+      const online = this.live.get(c.id)?.state === 'ready';
+      const d: GatewayDevice = { id: c.id, name: c.name, kind: c.clientKind, online, lastSeen: c.lastSeen ?? null, abilities: [...c.abilities] };
+      if (c.clientKind === 'phone') {
+        const p = this.presence.get(c.id);
+        d.phone = {
+          foreground: p?.foreground ?? false,
+          chatVisible: p?.chatVisible ?? null,
+          screenOn: p?.screenOn ?? true,
+          driving: p?.driving ?? null,
+          onCall: p?.onCall ?? null,
+          headphones: p?.headphones ?? null,
+          nowPlaying: p?.nowPlaying
+            ? { title: p.nowPlaying.title, ...(p.nowPlaying.artist ? { artist: p.nowPlaying.artist } : {}), ...(p.nowPlaying.album ? { album: p.nowPlaying.album } : {}) }
+            : null,
+          battery: p?.battery ?? null,
+          activeAt: p?.activeAt ?? null,
+        };
+      }
+      out.push(d);
+    }
+    return out;
+  }
+
+  /** Whether the user is using a phone right now, and when they last did. */
+  phoneActivity(sessionId?: string): PhoneActivity {
+    let active = false;
+    let chatVisible = false;
+    let lastActiveAt: number | null = null;
+    for (const [id, p] of this.presence) {
+      const online = this.live.get(id)?.state === 'ready';
+      if (online && p.foreground && p.screenOn) {
+        active = true;
+        if (p.chatVisible && (!sessionId || p.chatVisible === sessionId)) chatVisible = true;
+      }
+      if (p.activeAt !== undefined && (lastActiveAt === null || p.activeAt > lastActiveAt)) lastActiveAt = p.activeAt;
+    }
+    if (active) lastActiveAt = this.now();
+    return { active, chatVisible, lastActiveAt };
+  }
+
+  /**
+   * A `presence` frame (live), or a `presence` event queued while the phone was offline (`atMs`:
+   * when it happened there). An event older than the state already known only moves `activeAt`.
+   */
+  private handlePresence(client: PairedClient, msg: WireMsg, atMs = this.now()): void {
+    const prev = this.presence.get(client.id);
+    const active = Boolean(msg.foreground) && msg.screenOn !== false;
+    const wasActive = Boolean(prev?.foreground && prev.screenOn);
+    // In use now, or just put down: either way the user was on the phone at this moment.
+    const activeAt = active || wasActive ? Math.max(atMs, prev?.activeAt ?? 0) : prev?.activeAt;
+    if (prev && atMs < prev.at) {
+      if (activeAt !== undefined) this.presence.set(client.id, { ...prev, activeAt });
+      return;
+    }
+    const shownBefore = prev && prev.foreground && prev.screenOn ? prev.chatVisible : null;
+    const shownNow = active && typeof msg.chatVisible === 'string' ? msg.chatVisible : null;
     this.presence.set(client.id, {
+      ...(activeAt !== undefined ? { activeAt } : {}),
       foreground: Boolean(msg.foreground),
       chatVisible: typeof msg.chatVisible === 'string' ? msg.chatVisible : null,
       screenOn: msg.screenOn !== false,
@@ -1236,8 +1337,14 @@ export class ClientGateway {
       ...(typeof msg.onCall === 'boolean' ? { onCall: msg.onCall } : {}),
       ...(typeof msg.headphones === 'boolean' ? { headphones: msg.headphones } : {}),
       ...(msg.nowPlaying && typeof msg.nowPlaying === 'object' ? { nowPlaying: msg.nowPlaying as ProtocolNowPlaying } : {}),
-      at: this.now(),
+      at: atMs,
     });
+    if (shownBefore !== shownNow) {
+      const at = new Date(atMs).toISOString();
+      if (shownBefore) this.deps.emit({ name: 'chat-hidden', data: { device: client.id, sessionId: shownBefore, reason: active ? 'switched' : 'hidden' }, at });
+      if (shownNow) this.deps.emit({ name: 'chat-shown', data: { device: client.id, sessionId: shownNow }, at });
+    }
+    this.deps.onPhonePresence?.(client);
   }
 
   private async handleClientEvent(client: PairedClient, msg: WireMsg): Promise<void> {
@@ -1252,13 +1359,19 @@ export class ClientGateway {
     if (name === 'host-event') {
       const innerName = typeof data.eventName === 'string' ? data.eventName : typeof data.name === 'string' ? data.name : '';
       if (innerName === 'presence-snapshot' && data.data && typeof data.data === 'object') {
-        this.deps.onDesktopPresence?.(data.data as Record<string, unknown>);
+        this.deps.onDesktopPresence?.(data.data as Record<string, unknown>, client);
         return;
       }
       if (innerName) {
         const inner = (data.data && typeof data.data === 'object' ? data.data : {}) as Record<string, Json>;
-        this.deps.emit({ name: innerName as HostEventName, data: inner, at });
+        // Which device it happened on: packs adjust per device (user-idle on the PC, chat-shown…).
+        this.deps.emit({ name: innerName as HostEventName, data: { ...inner, device: typeof inner.device === 'string' ? inner.device : client.id }, at });
       }
+      return;
+    }
+    if (name === 'presence') {
+      // A change that happened while the phone was offline; the live frame after welcome follows.
+      this.handlePresence(client, data as WireMsg, Math.min(atMs, this.now()));
       return;
     }
     if (name === 'safe-stop') {

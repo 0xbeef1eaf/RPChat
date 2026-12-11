@@ -738,7 +738,7 @@ export class ChatService {
   private completeSnapshot(snapshot: import('@rp/shared').PresenceSnapshot, transcript: ChatMessage[]): import('@rp/shared').PresenceSnapshot {
     const now = this.o.now();
     const out = { ...snapshot };
-    if (out.sinceLastMessageMs === undefined) {
+    if (out.sinceLastMessageMs == null) {
       const lastUser = [...transcript].reverse().find((m) => m.role === 'user');
       out.sinceLastMessageMs = lastUser ? now.getTime() - Date.parse(lastUser.createdAt) : null;
     }
