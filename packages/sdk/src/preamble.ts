@@ -307,8 +307,9 @@ interface StatusDevice {
    * What can run here now: module names ("ui", "media", "wallpaper", "phone", "toys", "lock",
    * "location", "webcam"…) and finer abilities: "notify", "image", "overlay", "video", "audio",
    * "camera-silent" (a desktop webcam shot without the user acting), "motion" (sdk.webcam.motion),
-   * "camera-ask" (sdk.camera.ask: the user takes it). Guards are already applied (driving, calls,
-   * screen sharing, offline); an offline phone keeps "camera-ask" (delivered when it is back).
+   * "camera-ask" (sdk.camera.ask: the user takes it), "voice-ask" (sdk.voice.ask: the user records
+   * it). Guards are already applied (driving, calls, screen sharing, offline); an offline phone
+   * keeps "camera-ask" and "voice-ask" (delivered when it is back).
    */
   can: string[];
   /** Abilities it has but cannot use now, and why. */
@@ -473,7 +474,11 @@ interface CalendarEvent {
  * 'camera-taken' { characterRef, id, requestId, asset, kind, device, capture?, takenAt } (they took what your
  * sdk.camera.ask asked for; capture is the phone's signed facts { takenAt, location?, device, verified }),
  * 'camera-declined' { characterRef, id, requestId, device } (they said not now) and 'camera-expired' { characterRef,
- * id, requestId } (not answered in time); only the asking character gets them, filter { id? }; 'todo-snoozed' { characterRef, id, by, device?,
+ * id, requestId } (not answered in time); only the asking character gets them, filter { id? };
+ * 'voice-recorded' { characterRef, id, requestId, asset, durationMs, device, text, language?, transcribeError?, capture?,
+ * recordedAt } (they recorded what your sdk.voice.ask asked for; text is the server's transcript, '' with
+ * transcribeError when it could not be made; capture is a phone's signed facts), 'voice-declined' { characterRef, id,
+ * requestId, device } and 'voice-expired' { characterRef, id, requestId }; only the asking character gets them, filter { id? }; 'todo-snoozed' { characterRef, id, by, device?,
  * until, times } (they pushed it back, within your snooze rule); 'todo-declined' { characterRef, id, by, device? } (they
  * said they can't do it); 'todo-opened' { characterRef, id, by, device? } (they opened it). Only you get them; no model turn;
  * 'toy-connected' { server, devices: Array<{ id, name, features, transport }>, transport: 'phone', device } (a toy
@@ -538,6 +543,9 @@ type HostEventName =
   | 'camera-taken'
   | 'camera-declined'
   | 'camera-expired'
+  | 'voice-recorded'
+  | 'voice-declined'
+  | 'voice-expired'
   | 'todo-proof'
   | 'routine-changed'
   | 'browser-navigated'

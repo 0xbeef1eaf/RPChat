@@ -641,6 +641,29 @@ The design is §7.2. What was built:
   storage yet.
 
 
+## Voice requests (built)
+
+`sdk.voice.ask` (docs/spec/living.md §4a) asks the user for a recording. On the phone it is the
+`record` ability (`apps/companion/lib/src/abilities/record.dart`, protocol README "`record.take`"):
+
+- **`record.take { reason, maxSeconds, characterRef, waitMs? }`** opens the recording screen
+  (`ui/record_screen.dart`): who asks and why, a big Record button, Stop (the timer stops at
+  `maxSeconds`), then Send / Re-record / Cancel. In the background a notification comes first, as
+  for a photo request. The clip (AAC in .m4a, `VoiceRecorder`) is signed with the same capture proof
+  as photos (`RecordService` reuses `CaptureService.sign`), uploaded with `purpose: "voice"`, and
+  answered as `{ upload, proof, durationMs }`. Cancel answers `reason: "cancelled"`; no microphone
+  permission (asked for first) answers `reason: "microphone"`. Stop (`onSafeStop`) closes an open
+  recording screen. `record` is in the driving guard's list.
+- **Switch.** Settings → "Voice requests" (`voiceRequests`, on by default), separate from photo
+  requests, with per-character overrides and pinnable by the policy (`companion.settings`). Off:
+  `record` is not offered and calls answer `PERMISSION_DENIED`; turning it off closes an open screen.
+- **Permission.** The switch needs the microphone. When the policy pins it on (like every permission gap) and the permission is missing, the
+  permission gaps list "Voice requests: Companion has no microphone access." with a button that
+  asks for it (`PermissionFix.microphone`).
+- **Server.** `VoiceAskService` checks the proof as for photos, saves the clip under `companion/`,
+  transcribes it and raises `voice-recorded` for the asking character (`capture` holds the signed
+  facts). Presence offers `voice-ask` on a phone with `record`, kept while offline.
+
 ## What `sdk.todo` built (§7.1)
 
 - **SDK:** `sdk.todo` 1.0.0 (`pack`): `add`, `update`, `complete`, `remove`, `list({ open? })`.

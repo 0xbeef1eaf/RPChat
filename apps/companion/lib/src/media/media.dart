@@ -91,3 +91,56 @@ abstract interface class VoiceRecorder {
   Future<String?> stop();
   Future<void> cancel();
 }
+
+/// The longest reason a `record.take` may give.
+const maxRecordReasonChars = 200;
+
+/// The longest voice recording a character may ask for.
+const maxRecordSeconds = 120;
+
+/// A `record.take` request: a character asks the user for a voice recording.
+class RecordRequest {
+  const RecordRequest({required this.reason, this.maxSeconds = 30, this.characterRef, this.waitMs});
+
+  /// Why the character asks, shown on the record screen.
+  final String reason;
+
+  /// The recording stops by itself after this many seconds (1..120).
+  final int maxSeconds;
+
+  /// Who asks, for the screen's title and the notification.
+  final String? characterRef;
+
+  /// How long to wait for the user to open the app, ms (null: the phone's default).
+  final int? waitMs;
+
+  /// Parses `record.take` args. Throws [FormatException] with a message for the server.
+  factory RecordRequest.fromArgs(Map<String, Object?> args) {
+    final reason = args['reason'] ?? '';
+    if (reason is! String || reason.length > maxRecordReasonChars) throw const FormatException('reason must be a string of at most 200 characters');
+    var maxSeconds = 30;
+    final m = args['maxSeconds'];
+    if (m != null) {
+      if (m is! num || !m.isFinite || m.round() < 1 || m.round() > maxRecordSeconds) throw const FormatException('maxSeconds must be 1..120');
+      maxSeconds = m.round();
+    }
+    final ref = args['characterRef'];
+    if (ref != null && ref is! String) throw const FormatException('characterRef must be a string');
+    final w = args['waitMs'];
+    if (w != null && (w is! num || !w.isFinite || w < 0)) throw const FormatException('waitMs must be a non-negative number');
+    return RecordRequest(
+      reason: reason.trim(),
+      maxSeconds: maxSeconds,
+      characterRef: ref as String?,
+      waitMs: (w as num?)?.round(),
+    );
+  }
+}
+
+/// The record screen. Null: the user cancelled.
+abstract interface class RecordUi {
+  Future<CapturedMedia?> record(RecordRequest request);
+
+  /// Closes the record screen if it is open (Stop); the open [record] then returns null.
+  void cancel();
+}

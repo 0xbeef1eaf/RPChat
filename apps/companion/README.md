@@ -94,6 +94,11 @@ If the desktop revokes the phone, the app forgets the desktop, deletes its chats
   camera screen shows who asks and their text (for example "hold up three fingers"). You take it,
   look at it, and send it or cancel. If the app is in the background, a notification asks you to
   open it. You can switch photo requests off in Settings.
+- **Voice requests.** A character can ask you for a voice recording (the `record` ability). The
+  record screen shows who asks and why. You record (it stops by itself at the length asked for,
+  at most two minutes), then send it, record again, or cancel. It is signed like a photo request.
+  If the app is in the background, a notification asks you to open it. You can switch voice
+  requests off in Settings, apart from photo requests.
 - **Stop.** The red Stop button in every screen, the Stop action on the "Connected" notification
   and the **Stop** Quick Settings tile all send Stop to the desktop. Offline, Stop is queued and
   delivered as soon as the desktop is reachable.
@@ -269,7 +274,7 @@ Android:
 |---|---|
 | Notifications (asked after pairing, Android 13+) | To show messages and the "Connected" notification. |
 | Camera (asked when you scan or take a photo) | To read the pairing QR code, and for photos you take in the app. |
-| Microphone (asked the first time you record) | For voice messages, and the sound of videos you take in the app. |
+| Microphone (asked the first time you record) | For voice messages, voice requests, and the sound of videos you take in the app. |
 | Internet, network state | To reach the desktop. |
 | Foreground service, `remoteMessaging` type | To keep the connection open in the background. |
 | Run at startup | To reconnect after a reboot, if the background connection is on. |
@@ -439,11 +444,11 @@ upload a debug-signed APK as a workflow artifact only.
 | `lib/main.dart` | Start-up: stores, core, UI. |
 | `lib/src/protocol/` | `outbox.dart` (seq, ack, replay, dedupe), `connection.dart` (WebSocket, Noise, hello/welcome, ping, reconnect), `transport.dart`. |
 | `lib/src/core/` | `companion.dart` (what each frame does, the media queue), `calls.dart` (desktop calls), `presence.dart`, `settings.dart`, `driving_guard.dart`. |
-| `lib/src/abilities/` | One file per ability (`notifications.dart`, `health.dart`, `audio.dart`, `capture.dart`), listed in `registry.dart`. |
+| `lib/src/abilities/` | One file per ability (`notifications.dart`, `health.dart`, `audio.dart`, `capture.dart`, `record.dart`), listed in `registry.dart`. |
 | `lib/src/sensors/` | Driving, calls and headphones: `driving_detector.dart` (the rules), `phone_sensors.dart` (debounce, guard), `sensor_bridge.dart` (Kotlin side), `speed_source.dart` (geolocator). |
 | `lib/src/health/` | Health Connect (the `health` plugin). |
 | `lib/src/audio/` | The audio ability's parts: `audio_play.dart` (fades, playlists, crossfade), `audio_cache.dart` (files by hash), `audio_platform.dart` (just_audio and audio_session). |
-| `lib/src/media/` | `uploader.dart` (resumable uploads), `capture_service.dart` (take, sign, upload), `media.dart` (interfaces), `plugin_recorder.dart` (the `record` plugin). |
+| `lib/src/media/` | `uploader.dart` (resumable uploads), `capture_service.dart` (take or record, sign, upload), `media.dart` (interfaces), `plugin_recorder.dart` (the `record` plugin). |
 | `lib/src/chat/` | The synced chats and pending sends; the avatar (blob) cache. |
 | `lib/src/todo/` | The to-do lists (`todo_model.dart`: the lists, the rules, reminders) and the set timer (`set_timer.dart`). |
 | `lib/src/notify/` | What becomes a notification (`notices.dart`) and the Android side (`local_notifier.dart`). |
@@ -459,7 +464,7 @@ upload a debug-signed APK as a workflow artifact only.
 | `android/app/src/main/kotlin/` | The foreground service, the Stop tile and receiver, boot restart, the device channel, geofences (`GeofenceChannel.kt` around `GeofencingClient`, `GeofenceReceiver.kt`, `GeofenceQueue.kt`), and the phone actions (`PhoneChannel.kt`, `PhoneAlarms.kt`, `OverlayWindow.kt`). |
 | `ios/Runner/AppDelegate.swift` | The app's own Flutter engine (started at launch, so a push can run Dart with no window), the device channel, APNs registration, push wakes and background refresh. |
 | `ios/Runner/SceneDelegate.swift` | Shows that engine when the app opens. |
-| `lib/src/ui/` | The screens; `camera_screen.dart` is the camera for photos and photo requests. |
+| `lib/src/ui/` | The screens; `camera_screen.dart` is the camera for photos and photo requests, `record_screen.dart` the recorder for voice requests. |
 | `lib/src/lock/` | The combination lock: `lock_model.dart` (the session, proposals, the code being set, the reveal; one encrypted document), `memory_clear.dart` (the numbers to flash and say, and the speech bridge). The `lock` ability is `lib/src/abilities/lock.dart`; the screen is `lib/src/ui/lock_screen.dart`; speech is `SpeechChannel.kt` (Android `TextToSpeech`) and `SpeechChannel` in `AppDelegate.swift` (`AVSpeechSynthesizer`). |
 
 The Dart side runs in a Flutter engine that starts with the process (`MainApplication`), not with

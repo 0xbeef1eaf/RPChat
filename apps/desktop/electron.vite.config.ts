@@ -62,7 +62,7 @@ export default defineConfig(async () => ({
     plugins: [externalizeDepsPlugin({ exclude: WORKSPACE_PACKAGES })],
     build: {
       rollupOptions: {
-        input: { index: resolve(__dirname, 'src/preload/index.ts') },
+        input: { index: resolve(__dirname, 'src/preload/index.ts'), recorder: resolve(__dirname, 'src/preload/recorder.ts') },
         external: ['electron'],
       },
     },
@@ -75,6 +75,7 @@ export default defineConfig(async () => ({
           index: resolve(__dirname, 'src/renderer/index.html'),
           media: resolve(__dirname, 'src/renderer/media.html'),
           prompt: resolve(__dirname, 'src/renderer/prompt.html'),
+          recorder: resolve(__dirname, 'src/renderer/recorder.html'),
         },
       },
     },

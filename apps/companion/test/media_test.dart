@@ -3,6 +3,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:companion/src/core/driving_guard.dart';
 import 'package:companion/src/location/location_service.dart';
 import 'package:companion/src/media/media.dart';
 import 'package:companion/src/media/uploader.dart';
@@ -221,6 +222,129 @@ void main() {
       await h.settle(100);
       expect(ui.requests, isEmpty);
       expect(h.notifier.messages.where((m) => m.messageId == 'capture').single.body, contains('asks for a photo'));
+      h.core.setForeground(true);
+      expect((await result).ok, isTrue);
+    });
+  });
+
+  group('record.take', () {
+    Future<ResultFrame> rec(Harness h, Map<String, Object?> args) async {
+      final result = h.desktop.next<ResultFrame>(timeout: const Duration(seconds: 10));
+      await h.desktop.sendLive(CallFrame(seq: 0, id: 'rec-${DateTime.now().microsecondsSinceEpoch}', ability: 'record', method: 'take', args: args, timeoutMs: 300000));
+      return result;
+    }
+
+    Future<(FakeRecordUi, UploadServer, FakeRecorder)> ready({bool allowed = true}) async {
+      final mic = FakeRecorder()..allowed = allowed;
+      h = h0(await Harness.create(voiceRecorder: mic));
+      final server = UploadServer(h.desktop);
+      final ui = FakeRecordUi(Directory('${h.tmp.path}/rec'));
+      h.core.recordUi = ui;
+      await h.core.init();
+      await h.online();
+      h.core.setForeground(true);
+      return (ui, server, mic);
+    }
+
+    test('records, signs like a photo, uploads as voice audio/mp4, and answers upload, proof and durationMs', () async {
+      final (ui, server, _) = await ready();
+      final r = await rec(h, {'reason': 'Tell me about your day', 'maxSeconds': 45, 'characterRef': 'p/luna'});
+      expect(r.ok, isTrue, reason: '${r.error?.message}');
+      final v = r.value! as Map<String, Object?>;
+      expect(v.keys, unorderedEquals(['upload', 'proof', 'durationMs']));
+      expect(v['durationMs'], ui.durationMs);
+      final proof = CaptureProof.fromJson(v['proof']);
+      final hello = h.desktop.received.whereType<HelloFrame>().last;
+      expect(await verifyCapture(proof, hello.signingKey!), isTrue);
+      expect(proof.takenAt, ui.takenAt);
+      expect(proof.sha256, await sha256Hex(ui.bytes!));
+      final up = server.uploads[v['upload']! as String]!;
+      expect(up.start.purpose, UploadPurpose.voice);
+      expect(up.start.mime, 'audio/mp4');
+      expect(server.bytesOf(v['upload']! as String), ui.bytes);
+      final req = ui.requests.single;
+      expect((req.reason, req.maxSeconds, req.characterRef), ('Tell me about your day', 45, 'p/luna'));
+      expect(Directory('${h.tmp.path}/rec').listSync(), isEmpty, reason: 'the local file is gone once uploaded');
+    });
+
+    test('a cancel answers CAPABILITY_FAILED with reason cancelled', () async {
+      final (ui, _, _) = await ready();
+      ui.bytes = null;
+      final r = await rec(h, {'reason': 'Sing'});
+      expect(r.error!.code, 'CAPABILITY_FAILED');
+      expect(r.error!.details, {'reason': 'cancelled'});
+    });
+
+    test('no microphone access answers CAPABILITY_FAILED with reason microphone, without opening the screen', () async {
+      final (ui, _, _) = await ready(allowed: false);
+      final r = await rec(h, {'reason': 'Sing'});
+      expect(r.error!.code, 'CAPABILITY_FAILED');
+      expect(r.error!.details, {'reason': 'microphone'});
+      expect(ui.requests, isEmpty);
+    });
+
+    test('switched off: not offered, and refused; on: offered', () async {
+      await ready();
+      expect(h.core.calls.abilities(), contains('record'));
+      expect(h.desktop.received.whereType<HelloFrame>().last.abilities, contains('record'));
+      await h.dispose();
+      h = h0(await Harness.create(voiceRecorder: FakeRecorder()));
+      await h.core.init();
+      await h.core.settings.update(voiceRequests: false);
+      expect(h.core.calls.abilities(), isNot(contains('record')));
+      await h.online();
+      final r = await rec(h, {'reason': 'Sing'});
+      expect(r.error!.code, 'PERMISSION_DENIED');
+      expect(r.error!.message, 'voice requests are switched off on the phone');
+    });
+
+    test('a hello while switched off does not offer record', () async {
+      h = h0(await Harness.create(voiceRecorder: FakeRecorder()));
+      await h.docs.write('settings', {'voiceRequests': false});
+      await h.core.init();
+      await h.online();
+      expect(h.desktop.received.whereType<HelloFrame>().last.abilities, isNot(contains('record')));
+      expect(h.desktop.received.whereType<HelloFrame>().last.abilities, contains('capture'));
+    });
+
+    test('Stop and switching voice requests off close an open record screen', () async {
+      h = h0(await Harness.create(voiceRecorder: FakeRecorder()));
+      final ui = FakeRecordUi(Directory('${h.tmp.path}/rec'));
+      h.core.recordUi = ui;
+      await h.core.init();
+      await h.core.safeStop(SafeStopSource.app);
+      expect(ui.cancels, 1);
+      await h.core.setVoiceRequests(false);
+      expect(ui.cancels, 2);
+      expect(h.core.settings.voiceRequests, isFalse);
+      expect(h.core.calls.abilities(), isNot(contains('record')));
+    });
+
+    test('bad args are INVALID_ARGUMENT', () async {
+      expect(() => RecordRequest.fromArgs({'reason': 'x' * 201}), throwsFormatException);
+      expect(() => RecordRequest.fromArgs({'reason': 'a', 'maxSeconds': 0}), throwsFormatException);
+      expect(() => RecordRequest.fromArgs({'reason': 'a', 'maxSeconds': 121}), throwsFormatException);
+      expect(() => RecordRequest.fromArgs({'reason': 'a', 'waitMs': -1}), throwsFormatException);
+      final d = RecordRequest.fromArgs({'reason': ' hi ', 'characterRef': 'p/luna', 'waitMs': 5000});
+      expect((d.reason, d.maxSeconds, d.characterRef, d.waitMs), ('hi', 30, 'p/luna', 5000));
+      await ready();
+      final r = await rec(h, {'reason': 'a', 'maxSeconds': 500});
+      expect(r.error!.code, 'INVALID_ARGUMENT');
+    });
+
+    test('is refused while driving', () {
+      expect(drivingBlockedAbilities, contains('record'));
+    });
+
+    test('asked in the background: a notification, then the screen once the app is in front', () async {
+      final (ui, _, _) = await ready();
+      await h.core.chat.applyBatch(const SyncBatchFrame(seq: 1, requestId: null, sessions: [session1], messages: [], cursor: 'c1', more: false));
+      h.core.setForeground(false);
+      await h.settle(100);
+      final result = rec(h, {'reason': 'Say goodnight', 'characterRef': 'p/luna'});
+      await h.settle(100);
+      expect(ui.requests, isEmpty);
+      expect(h.notifier.messages.where((m) => m.messageId == 'record').single.body, contains('voice recording'));
       h.core.setForeground(true);
       expect((await result).ok, isTrue);
     });

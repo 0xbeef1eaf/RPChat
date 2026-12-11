@@ -62,8 +62,8 @@ export interface StatusDevice {
   /**
    * What can run on this device now: SDK module names ("ui", "media", "audio", "wallpaper",
    * "phone", "toys", "lock", "location", "webcam"…) and finer abilities ("notify", "overlay",
-   * "image", "camera-silent", "camera-ask", "motion"). Empty while offline (except "camera-ask"
-   * on a phone, which is delivered when it reconnects).
+   * "image", "camera-silent", "camera-ask", "voice-ask", "motion"). Empty while offline (except
+   * "camera-ask" and "voice-ask" on a phone, which are delivered when it reconnects).
    */
   can: string[];
   /** Abilities the device has but cannot use now, and why. */
@@ -211,6 +211,9 @@ export type HostEventName =
   | 'camera-taken'       // data: { characterRef, id, requestId, asset, kind, device, capture?: { takenAt, location?, device, verified }, takenAt }  the user took the photo or clip sdk.camera.ask asked for; only that character gets it
   | 'camera-declined'    // data: { characterRef, id, requestId, device }  the user said not now to an sdk.camera.ask; only that character gets it
   | 'camera-expired'     // data: { characterRef, id, requestId }  an sdk.camera.ask was not answered in time; only that character gets it
+  | 'voice-recorded'     // data: { characterRef, id, requestId, asset, durationMs, device, text, language?, transcribeError?, capture?: { takenAt, location?, device, verified }, recordedAt }  the user recorded what sdk.voice.ask asked for (text: the server's transcript, '' with transcribeError when it could not be made); only that character gets it
+  | 'voice-declined'     // data: { characterRef, id, requestId, device }  the user said not now to an sdk.voice.ask; only that character gets it
+  | 'voice-expired'      // data: { characterRef, id, requestId }  an sdk.voice.ask was not answered in time; only that character gets it
   | 'todo-proof'         // data: { characterRef, id, proof: AssetRef, device }  the photo proof of a ticked to-do item arrived after todo-done; only that character gets it
   | 'routine-changed'    // data: { from, to, label? }
   | 'browser-navigated'  // data: { tabId, url, title }   a browser tab finished loading a page (needs the browser extension)

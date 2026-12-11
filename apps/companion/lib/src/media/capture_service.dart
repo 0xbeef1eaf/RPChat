@@ -60,12 +60,7 @@ class CaptureService {
   /// `capture.take`: take, sign, upload; the `result` value. The file is deleted once uploaded.
   Future<Map<String, Object?>> take(CaptureRequest request) async {
     final s = await takeAndSign(request);
-    final id = newUploadId();
-    try {
-      await uploads.upload(id: id, data: s.bytes, mime: s.media.mime, purpose: UploadPurpose.capture, sha256: s.proof.sha256);
-    } finally {
-      await _delete(s.media.path);
-    }
+    final id = await upload(s, UploadPurpose.capture);
     return {
       'upload': id,
       'proof': s.proof.toJson(),
@@ -73,11 +68,47 @@ class CaptureService {
     };
   }
 
-  Future<void> _delete(String path) async {
+  /// Uploads a signed file as [purpose] and deletes it (uploaded or not). Returns the upload id.
+  Future<String> upload(SignedCapture s, UploadPurpose purpose) async {
+    final id = newUploadId();
     try {
-      await File(path).delete();
-    } on Object {
-      // Gone already.
+      await uploads.upload(id: id, data: s.bytes, mime: s.media.mime, purpose: purpose, sha256: s.proof.sha256);
+    } finally {
+      await deleteQuietly(s.media.path);
     }
+    return id;
+  }
+}
+
+/// `record.take`: a voice recording a character asked for, signed with the same proof as a photo
+/// ([CaptureService.sign]) and uploaded as a voice upload.
+class RecordService {
+  RecordService({required this.ui, required this.signer});
+
+  /// Opens the record screen (waiting for the app to be in front, and the microphone, first).
+  final Future<CapturedMedia?> Function(RecordRequest request) ui;
+  final CaptureService signer;
+
+  /// Record, sign, upload; the `result` value. Throws [CaptureCancelled]. The file is deleted once uploaded.
+  Future<Map<String, Object?>> take(RecordRequest request) async {
+    final media = await ui(request);
+    if (media == null) throw CaptureCancelled();
+    final SignedCapture s;
+    try {
+      s = await signer.sign(media);
+    } on Object {
+      await deleteQuietly(media.path);
+      rethrow;
+    }
+    final id = await signer.upload(s, UploadPurpose.voice);
+    return {'upload': id, 'proof': s.proof.toJson(), 'durationMs': media.durationMs ?? 0};
+  }
+}
+
+Future<void> deleteQuietly(String path) async {
+  try {
+    await File(path).delete();
+  } on Object {
+    // Gone already.
   }
 }
