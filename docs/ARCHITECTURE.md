@@ -67,6 +67,7 @@ Non-goals (v1)
 │   ├── media-gpui/         rp-media-gpui   Rust + GPUI GPU-accelerated image/video overlay player
 │   ├── overlay-wlr/        rp-overlay-wlr  Rust wlr-layer-shell HTML overlay helper (Hyprland & co.)
 │   ├── rp-tsnet/           rp-tsnet        Go userspace Tailscale (`tsnet`) sidecar for server & desktop (default transport)
+│   ├── speech/             rp-speech       Rust server speech over JSON lines: speech to text (Parakeet TDT, transcribe-rs) and character voices (Chatterbox Turbo, ONNX Runtime)
 │   └── rp-tsnet-mobile/    rptsnet         gomobile-bindable Go userspace Tailscale (`tsnet`) library for Android AAR & iOS XCFramework
 ├── deploy/systemd/         Headless systemd service units (system + user), env.example, and installer
 ├── examples/packs/         Sample packs used by tests and as user documentation

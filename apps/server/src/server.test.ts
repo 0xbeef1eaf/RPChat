@@ -223,6 +223,7 @@ describe('@rp/server TLS (wss://) + Bearer Token architecture', () => {
       port: 0,
       serverName: 'Test-RP-Server',
       updates: false,
+      speech: false,
       providerFactory: mockProviderFactory(),
       logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
     });

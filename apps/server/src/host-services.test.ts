@@ -139,7 +139,7 @@ describe('server host services (todo, calendar, location)', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-host-services-'));
     const dataDir = path.join(tmpDir, 'server');
     seed?.(dataDir);
-    const server = await createServer({ dataDir, host: '127.0.0.1', port: 0, serverName: 'Test', updates: false, providerFactory: mockProviderFactory(), logger: silent });
+    const server = await createServer({ dataDir, host: '127.0.0.1', port: 0, serverName: 'Test', updates: false, speech: false, providerFactory: mockProviderFactory(), logger: silent });
     cleanups.push(async () => {
       await server.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
