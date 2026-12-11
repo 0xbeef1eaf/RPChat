@@ -15,6 +15,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:ui';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:path_provider/path_provider.dart';
@@ -78,6 +79,10 @@ class LocalNotifier implements Notifier {
   final _plugin = FlutterLocalNotificationsPlugin();
   final _port = ReceivePort();
   final Map<String, Set<int>> _desktopByCharacter = {};
+
+  /// Shortcuts pushed this run: id → name and picture, so an unchanged one is not pushed again.
+  final Map<String, String> _conversations = {};
+  static const _conversationsChannel = MethodChannel('app.rpchat.companion/conversations');
 
   AndroidFlutterLocalNotificationsPlugin? get _android =>
       _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
@@ -147,31 +152,61 @@ class LocalNotifier implements Notifier {
     return NoticeTap.parse(r.payload, r.actionId);
   }
 
+  /// Pushes the conversation's sharing shortcut (Android 11+), once per name and picture.
+  /// True when the notification can name it.
+  Future<bool> _publishConversation(String id, String name, String? iconPath) async {
+    if (!Platform.isAndroid) return false;
+    final key = '$name\u0000${iconPath ?? ''}';
+    final pushed = _conversations[id];
+    // A notice without the picture (not fetched yet) keeps the shortcut that has one.
+    if (pushed == key || (iconPath == null && pushed != null && pushed.startsWith('$name\u0000'))) return true;
+    try {
+      final ok = await _conversationsChannel.invokeMethod<bool>('publish', {'id': id, 'name': name, 'iconPath': iconPath}) ?? false;
+      if (ok) _conversations[id] = key;
+      return ok;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// A message notification is a conversation with the character: Android 11+ shows the
+  /// character's picture in place of the app icon (the app icon becomes a small badge on it).
+  /// Before that, or when the shortcut cannot be pushed, the picture shows next to the message.
   @override
-  Future<void> showMessage(MessageNotice n) async => _plugin.show(
-        id: n.notificationId,
-        title: n.title,
-        body: n.body,
-        payload: n.payload,
-        notificationDetails: NotificationDetails(
-          android: AndroidNotificationDetails(
-            _messagesChannel.id,
-            _messagesChannel.name,
-            channelDescription: _messagesChannel.description,
-            importance: Importance.high,
-            priority: Priority.high,
-            category: AndroidNotificationCategory.message,
-            visibility: NotificationVisibility.private,
-            styleInformation: BigTextStyleInformation(n.body),
-            largeIcon: n.avatarPath == null ? null : FilePathAndroidBitmap(n.avatarPath!),
-            autoCancel: true,
+  Future<void> showMessage(MessageNotice n) async {
+    final shortcutId = 'session:${n.sessionId}';
+    final hasShortcut = await _publishConversation(shortcutId, n.sender, n.avatarPath);
+    final character = Person(key: shortcutId, name: n.sender, icon: n.avatarPath == null ? null : BitmapFilePathAndroidIcon(n.avatarPath!));
+    await _plugin.show(
+      id: n.notificationId,
+      title: n.title,
+      body: n.body,
+      payload: n.payload,
+      notificationDetails: NotificationDetails(
+        android: AndroidNotificationDetails(
+          _messagesChannel.id,
+          _messagesChannel.name,
+          channelDescription: _messagesChannel.description,
+          importance: Importance.high,
+          priority: Priority.high,
+          category: AndroidNotificationCategory.message,
+          visibility: NotificationVisibility.private,
+          styleInformation: MessagingStyleInformation(
+            const Person(name: 'You', key: 'me'),
+            conversationTitle: n.title == n.sender ? null : n.title,
+            groupConversation: false,
+            messages: [Message(n.body, DateTime.now(), character)],
           ),
-          iOS: DarwinNotificationDetails(
-            threadIdentifier: 'session:${n.sessionId}',
-            attachments: await _attachment(n.avatarPath, n.notificationId),
-          ),
+          shortcutId: hasShortcut ? shortcutId : null,
+          autoCancel: true,
         ),
-      );
+        iOS: DarwinNotificationDetails(
+          threadIdentifier: 'session:${n.sessionId}',
+          attachments: await _attachment(n.avatarPath, n.notificationId),
+        ),
+      ),
+    );
+  }
 
   @override
   Future<void> showDesktop(DesktopNotice n) async {

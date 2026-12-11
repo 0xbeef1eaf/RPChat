@@ -12,12 +12,16 @@ import '../core/ids.dart';
 
 /// A new assistant message, shown while its conversation is not on screen.
 class MessageNotice {
-  const MessageNotice({required this.sessionId, required this.messageId, required this.title, required this.body, this.avatarPath});
+  const MessageNotice({required this.sessionId, required this.messageId, required this.title, required this.body, this.avatarPath, String? sender})
+      : sender = sender ?? title;
   final String sessionId;
   final String messageId;
 
-  /// The character's name.
+  /// The character's name, followed by the thread's title in a thread.
   final String title;
+
+  /// The character's name alone: who the message is from.
+  final String sender;
 
   /// The message text, as it is.
   final String body;
@@ -124,7 +128,7 @@ MessageNotice? noticeFor(
   final body = m.content.trim();
   if (body.isEmpty) return null;
   final title = thread == null ? characterName : '$characterName · ${thread.title}';
-  return MessageNotice(sessionId: m.sessionId, messageId: m.id, title: title, body: body, avatarPath: avatarPath);
+  return MessageNotice(sessionId: m.sessionId, messageId: m.id, title: title, sender: characterName, body: body, avatarPath: avatarPath);
 }
 
 /// What a notification tap means.

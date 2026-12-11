@@ -1145,8 +1145,12 @@ class Companion extends ChangeNotifier {
       if (session != null) {
         final name = chat.character(ref!)?.name ?? 'Your character';
         final what = request.video ? 'a video' : 'a photo';
+        // Only an avatar already on the phone: the user should not wait for the notification.
+        final avatarId = chat.character(ref)?.avatar;
+        final avatar = avatarId == null ? null : blobs.cached(avatarId)?.path;
         await _safe(
-            () => notifier.showMessage(MessageNotice(sessionId: session.id, messageId: 'capture', title: name, body: 'asks for $what. Open Companion to take it.')),
+            () => notifier.showMessage(
+                MessageNotice(sessionId: session.id, messageId: 'capture', title: name, body: 'asks for $what. Open Companion to take it.', avatarPath: avatar)),
             null);
       }
       final w = Completer<void>();
