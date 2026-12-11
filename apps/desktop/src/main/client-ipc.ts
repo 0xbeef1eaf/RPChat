@@ -53,7 +53,7 @@ export interface RegisterClientIpcOptions {
 }
 
 const COMMAND_NAMES: ReadonlySet<string> = new Set<keyof CommandTemplates>([
-  'wallpaper', 'browser', 'activeWindow', 'nowPlaying', 'callState', 'mediaControl', 'screenshot', 'tts', 'stt', 'sttFile', 'launch', 'volumeSet', 'volumeGet', 'brightness', 'webcamImage', 'webcamVideo',
+  'wallpaper', 'browser', 'activeWindow', 'nowPlaying', 'callState', 'mediaControl', 'screenshot', 'launch', 'volumeSet', 'volumeGet', 'brightness', 'webcamImage', 'webcamVideo',
 ]);
 
 function requireString(v: unknown, what: string): string {
@@ -314,8 +314,6 @@ export function registerClientIpc(opts: RegisterClientIpcOptions): () => void {
           button: 'left',
           buttonNum: '1',
           buttonHex: '0xC0',
-          rate: '',
-          voice: '',
         };
         if (LAUNCHING_TEMPLATES.has(name)) {
           const launched = await services.commands.launchTemplate(effective, vars, `test:${name}`);
@@ -372,10 +370,7 @@ export function registerClientIpc(opts: RegisterClientIpcOptions): () => void {
       installToApp: (_e, key) => services.editor.installToApp(requireString(key, 'key')),
       revealInFolder: (_e, key) => services.editor.revealInFolder(requireString(key, 'key')),
       behaviourTemplates: async () => services.editor.behaviourTemplates(),
-      voiceStudio: () => services.editor.voiceStudio(),
-      installVoiceModel: () => services.editor.installVoiceModel(),
       pickVoice: (_e, key, dir) => services.editor.pickVoice(requireString(key, 'key'), requireString(dir, 'dir')),
-      previewVoice: (_e, key, dir, opts) => services.editor.previewVoice(requireString(key, 'key'), requireString(dir, 'dir'), opts ?? {}),
     },
     system: {
       status: async () => {

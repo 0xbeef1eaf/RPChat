@@ -35,7 +35,7 @@ export interface MediaDeps {
   dir: string;
   /** The character's home folder (`sdk.files`). */
   homeDir(characterRef: string): string;
-  /** The user's `sttFile` command over a file; undefined or an error when there is none. */
+  /** Transcribes a file; absent, or an error, when nothing can. */
   transcribe?(file: string): Promise<{ transcript?: string; error?: string }>;
   sessions: { get(id: string): Promise<Session | undefined> };
   send(sessionId: string, text: string, via: MessageVia): Promise<void>;

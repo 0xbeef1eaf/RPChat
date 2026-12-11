@@ -1,7 +1,7 @@
 /**
  * Fetching the on-device embedding model.
  *
- * The installer itself is `hf-install.ts`, tested through the Qwen model; what is checked here is
+ * The installer itself is `hf-install.ts`, tested in `hf-install.test.ts`; what is checked here is
  * this model's own wiring — that the files land where `LocalEmbedder` looks for them, nested path
  * and all, and that nothing is fetched until someone asks.
  */

@@ -174,7 +174,6 @@ export function defaultTemplates(
   // `{value}` is dropped when empty (buildArgv), so one template covers `playerctl next` and `playerctl volume 0.4`.
   const mediaControl = probe('playerctl') ? { command: 'playerctl {action} {value}' } : empty;
   let screenshot: CommandTemplate = empty;
-  let tts: CommandTemplate = empty;
   let volumeSet: CommandTemplate = empty;
   let volumeGet: CommandTemplate = empty;
   let brightness: CommandTemplate = empty;
@@ -183,7 +182,6 @@ export function defaultTemplates(
   if (linux) {
     if (hyprland) screenshot = pick(['grim', 'grim -o {monitor} {file}']);
     else screenshot = pick(['grim', 'grim {file}'], ['scrot', 'scrot -o {file}'], ['import', 'import -window root {file}']);
-    tts = pick(['espeak-ng', 'espeak-ng "{text}"'], ['espeak', 'espeak "{text}"'], ['spd-say', 'spd-say -w "{text}"']);
     volumeSet = pick(['wpctl', 'wpctl set-volume @DEFAULT_AUDIO_SINK@ {level}%'], ['pactl', 'pactl set-sink-volume @DEFAULT_SINK@ {level}%']);
     volumeGet = pick(['wpctl', 'wpctl get-volume @DEFAULT_AUDIO_SINK@'], ['pactl', 'pactl get-sink-volume @DEFAULT_SINK@']);
     brightness = pick(['brightnessctl', 'brightnessctl set {level}%']);
@@ -195,16 +193,10 @@ export function defaultTemplates(
     webcamVideo = pick(['ffmpeg', 'ffmpeg -y -loglevel error -f v4l2 -i /dev/video0 -t {seconds} {file}']);
   } else if (platform === 'darwin') {
     screenshot = { command: 'screencapture -x {file}' };
-    tts = { command: 'say "{text}"' };
     volumeSet = { command: `osascript -e 'set volume output volume {level}'` };
     volumeGet = { command: `osascript -e 'output volume of (get volume settings)'` };
     webcamImage = pick(['ffmpeg', 'ffmpeg -y -loglevel error -f avfoundation -i "0" -vframes 3 -update 1 {file}']);
     webcamVideo = pick(['ffmpeg', 'ffmpeg -y -loglevel error -f avfoundation -i "0" -t {seconds} {file}']);
-  } else if (platform === 'win32') {
-    tts = {
-      command:
-        'powershell -NoProfile -NonInteractive -Command "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak(\'{text}\')"',
-    };
   }
   return {
     wallpaper,
@@ -215,9 +207,6 @@ export function defaultTemplates(
     callState: empty,
     mediaControl,
     screenshot,
-    tts,
-    stt: empty,
-    sttFile: empty,
     launch: empty,
     volumeSet,
     volumeGet,
@@ -340,9 +329,8 @@ export interface SpawnCaptureOptions extends Omit<RunTemplateOptions, 'platform'
 
 /**
  * Spawn `file` with an explicit argv and capture its output. This is what `runTemplate` runs after
- * substitution, and what callers that build their own argv (the sherpa-onnx TTS invocation, whose
- * flags are far too many to ask a user to type into a command template) use directly. Taking argv
- * as an array means arbitrary speech text needs no quoting: nothing re-parses it.
+ * substitution, and what callers that build their own argv (ffprobe, version checks) use
+ * directly. Taking argv as an array means arbitrary text needs no quoting: nothing re-parses it.
  *
  * Rejects only when the process cannot be started; a non-zero exit is a resolved `CommandResult`.
  */

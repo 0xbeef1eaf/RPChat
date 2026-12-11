@@ -10,6 +10,9 @@ describe('mergeSettings commandTemplates', () => {
         browser: { command: 'firefox {url}' },
         inputLock: { command: 'my-lock {seconds}' },
         inputType: { command: 'ydotool type -- "{text}"' },
+        tts: { command: 'espeak-ng {text}' },
+        stt: { command: 'whisper-rec {seconds}' },
+        sttFile: { command: 'whisper {file}' },
         bogus: { command: 'x' },
       },
     } as unknown as Partial<AppSettings>;
@@ -20,13 +23,21 @@ describe('mergeSettings commandTemplates', () => {
     expect(merged.commandTemplates).not.toHaveProperty('inputLock');
     expect(merged.commandTemplates).not.toHaveProperty('inputType');
     expect(merged.commandTemplates).not.toHaveProperty('bogus');
+    expect(merged.commandTemplates).not.toHaveProperty('tts');
+    expect(merged.commandTemplates).not.toHaveProperty('stt');
+    expect(merged.commandTemplates).not.toHaveProperty('sttFile');
+  });
+
+  it('drops the voice settings of the removed desktop voice engine', () => {
+    const merged = mergeSettings({ voice: { defaultModel: 'pocket', numThreads: 2 } } as unknown as Partial<AppSettings>);
+    expect(merged).not.toHaveProperty('voice');
   });
 
   it('ignores non-object entries and leaves the defaults intact', () => {
-    const stored = { commandTemplates: { browser: 'firefox', tts: null } } as unknown as Partial<AppSettings>;
+    const stored = { commandTemplates: { browser: 'firefox', screenshot: null } } as unknown as Partial<AppSettings>;
     const merged = mergeSettings(stored);
     expect(merged.commandTemplates.browser).toEqual({ command: '' });
-    expect(merged.commandTemplates.tts).toEqual({ command: '' });
+    expect(merged.commandTemplates.screenshot).toEqual({ command: '' });
     expect(defaultSettings().commandTemplates.browser).toEqual({ command: '' });
   });
 });

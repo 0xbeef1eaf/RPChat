@@ -87,7 +87,7 @@ describe('indexAssets', () => {
           name: 'A',
           persona: 'persona.md',
           avatar: 'avatar.png',
-          voice: { model: 'qwen3-tts', reference: 'a.qvoice' },
+          voice: { model: 'legacy-model', reference: 'a.qvoice' },
         }),
         'characters/a/persona.md': 'You are A.',
         'characters/a/avatar.png': 'p',

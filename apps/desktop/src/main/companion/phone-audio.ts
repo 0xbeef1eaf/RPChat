@@ -1,6 +1,6 @@
 /**
- * Audio on a paired phone (docs/spec/companion.md §6.1): `sdk.media.playAudio`/`playPlaylist` and
- * `sdk.voice.speak` with `{ device: "phone" }`.
+ * Audio on a paired phone (docs/spec/companion.md §6.1): `sdk.media.playAudio`/`playPlaylist` with
+ * `{ device: "phone" }`.
  *
  * - The desktop never sends a path. Each file is offered to that one phone for a while
  *   (`gateway.offerBlob`), and the call carries the blob id with the file's SHA-256 and size. The
