@@ -34,8 +34,89 @@ export interface PresenceSnapshot {
   sinceLastMessageMs: number | null;
   /** Paired companion devices (the phone app) and what they report. Empty when none is paired. */
   devices: PresenceDevice[];
+
   localTime: string;
   dayPart: 'night' | 'early-morning' | 'morning' | 'afternoon' | 'evening' | 'late-evening';
+}
+
+/** Why a device cannot run an ability right now (`StatusDevice.blocked`). */
+export type DeviceBlockReason = 'driving' | 'call' | 'screen-share' | 'offline';
+
+/** One device the user has: a desktop client or a paired phone (`sdk.presence.status().devices`). */
+export interface StatusDevice {
+  id: string;
+  name: string;
+  kind: 'desktop' | 'phone';
+  /** Connected to the server right now. */
+  online: boolean;
+  /** When it was last connected (ISO), or null when never. */
+  lastSeen: string | null;
+  /** The user is using it right now (desktop: input within the idle threshold; phone: app open, screen on). */
+  active: boolean;
+  /** Milliseconds since the user last used it, or null when unknown. */
+  idleMs: number | null;
+  /** 'locked' is the desktop's lock screen; null when unknown (offline). */
+  screen: 'on' | 'off' | 'locked' | null;
+  /** This character's chat is open and in front on this device. */
+  chatOpen: boolean;
+  /**
+   * What can run on this device now: SDK module names ("ui", "media", "audio", "wallpaper",
+   * "phone", "toys", "lock", "location", "webcam"…) and finer abilities ("notify", "overlay",
+   * "image", "camera-silent", "camera-ask", "motion"). Empty while offline (except "camera-ask"
+   * on a phone, which is delivered when it reconnects).
+   */
+  can: string[];
+  /** Abilities the device has but cannot use now, and why. */
+  blocked?: Record<string, DeviceBlockReason>;
+  /** Desktop-only detail; null fields while it is offline or cannot tell. */
+  desktop?: {
+    activeWindow: { title: string; app: string; class?: string } | null;
+    screenSharing: boolean | null;
+    cameraInUseBy: string | null;
+    inCall: boolean | null;
+    battery: { percent: number; charging: boolean } | null;
+    nowPlaying: NowPlaying | null;
+    /** Milliseconds since the user last did something in rpchat on this desktop. */
+    appIdleMs: number | null;
+  };
+  /** Phone-only detail; null fields while it is offline or cannot tell. */
+  phone?: {
+    foreground: boolean | null;
+    headphones: boolean | null;
+    driving: boolean | null;
+    onCall: boolean | null;
+    nowPlaying: NowPlaying | null;
+    battery: { level: number; charging: boolean } | null;
+  };
+}
+
+/** `sdk.presence.status()`: the person, and each of their devices. */
+export interface PresenceStatus {
+  user: {
+    /** Using any device right now. */
+    active: boolean;
+    /** The device id of the most recent input, or null when none was ever seen. */
+    activeOn: string | null;
+    /** Milliseconds since the last input on any device. */
+    idleMs: number;
+    /** The device showing this character's chat in front, or null. */
+    chatOpenOn: string | null;
+    /** On a call on any device (desktop microphone/camera in use, or a phone call). */
+    onCall: boolean;
+    /** A phone says they are driving (null-reporting phones count as not driving). */
+    driving: boolean;
+    /** The user's local wall-clock time, e.g. "22:41". */
+    localTime: string;
+    dayPart: PresenceSnapshot['dayPart'];
+  };
+  devices: StatusDevice[];
+}
+
+/** A device `device: 'auto'` would pick (`sdk.presence.where`). */
+export interface DevicePick {
+  id: string;
+  name: string;
+  kind: 'desktop' | 'phone';
 }
 
 /** One paired companion device, as `PresenceSnapshot.devices` lists it. */
@@ -110,10 +191,10 @@ export interface OwnCalendarInfo {
 
 /** Host-level events characters can subscribe to with `sdk.events.on`. */
 export type HostEventName =
-  | 'user-idle'          // data: { idleMs }        fires once when idle crosses the subscription's idleMs (default 5 min)
-  | 'user-back'          // data: { idleMs }        first input after user-idle
-  | 'app-idle'           // data: { appIdleMs }     the user stopped using rpchat (they may well still be at the machine)
-  | 'app-back'           // data: { appIdleMs }     first interaction with rpchat after app-idle
+  | 'user-idle'          // data: { idleMs, device }  fires once when idle crosses the subscription's idleMs (default 5 min); device: the desktop's id
+  | 'user-back'          // data: { idleMs, device }  first input after user-idle
+  | 'app-idle'           // data: { appIdleMs, device }  the user stopped using rpchat on that desktop (they may well still be at the machine)
+  | 'app-back'           // data: { appIdleMs, device }  first interaction with rpchat after app-idle
   | 'window-changed'     // data: { title, app, class?, workspace?, own, kind: 'chat'|'dialog'|'widget'|'other', widgetId?, packId?, characterId? }
   | 'app-launched'       // data: { app }           app seen for the first time since the last window-changed sequence
   | 'file-added'         // data: { path, dir, name } in a watched directory
@@ -124,8 +205,13 @@ export type HostEventName =
   | 'time'               // data: { hour, minute, weekday, iso }  matches filter { hour?, minute?, weekday? } evaluated each minute
   | 'widget-message'     // data: { widgetId, message }
   | 'avatar-clicked'     // data: {}
-  | 'chat-shown'         // data: { hiddenMs? }  the rpchat window became visible (started, tray, notification click)
-  | 'chat-hidden'        // data: { shownMs?, reason }  the rpchat window went away (reason: 'hidden' to the tray, 'minimized', 'closed')
+  | 'chat-shown'         // data: { device, hiddenMs?, sessionId? }  the rpchat window became visible on a desktop (started, tray, notification click), or a chat came in front on a phone (sessionId: which)
+  | 'chat-hidden'        // data: { device, shownMs?, reason, sessionId? }  the rpchat window went away (reason: 'hidden' to the tray, 'minimized', 'closed'), or a phone's chat left the front ('hidden', 'switched')
+  | 'user-active-on'     // data: { from: string | null, to }  the device the user is using changed (device ids; e.g. from the PC to the phone)
+  | 'camera-taken'       // data: { characterRef, id, requestId, asset, kind, device, capture?: { takenAt, location?, device, verified }, takenAt }  the user took the photo or clip sdk.camera.ask asked for; only that character gets it
+  | 'camera-declined'    // data: { characterRef, id, requestId, device }  the user said not now to an sdk.camera.ask; only that character gets it
+  | 'camera-expired'     // data: { characterRef, id, requestId }  an sdk.camera.ask was not answered in time; only that character gets it
+  | 'todo-proof'         // data: { characterRef, id, proof: AssetRef, device }  the photo proof of a ticked to-do item arrived after todo-done; only that character gets it
   | 'routine-changed'    // data: { from, to, label? }
   | 'browser-navigated'  // data: { tabId, url, title }   a browser tab finished loading a page (needs the browser extension)
   | 'browser-message'    // data: { tabId, url, message }  code you injected with sdk.browser.eval called window.__rpchat.post(message)

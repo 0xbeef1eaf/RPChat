@@ -64,6 +64,9 @@ type OverlayLayer = 'background' | 'bottom' | 'top' | 'overlay';
 /** 'primary', 'cursor' (monitor under the pointer), a zero-based index, or a monitor name such as 'DP-1'. */
 type MonitorSelector = 'random' | 'primary' | 'cursor' | number | string;
 
+/** 'auto' (default: the device the user is on), "desktop", "phone", or a device id or name. */
+type DeviceTarget = 'auto' | 'desktop' | 'phone' | string;
+
 interface OverlayPlacement {
   /** Which monitor to use (see sdk.display.monitors()). Default 'primary'. */
   monitor?: MonitorSelector;
@@ -100,6 +103,12 @@ interface ShowImageOptions extends OverlayOptions {
    * closes by itself. Either way a click raises the 'media-clicked' host event.
    */
   closeOnClick?: boolean;
+  /**
+   * Where to show it (default 'auto'). On a phone it is the phone's overlay: at most 5 s (default
+   * 1.5 s), opacity at most 0.8, placement ignored; the handle says device and clamped: true when a
+   * value was cut down.
+   */
+  device?: DeviceTarget;
 }
 
 interface PlayVideoOptions extends OverlayOptions {
@@ -136,6 +145,11 @@ interface MediaOverlayOptions {
   loop?: boolean;
   /** Start the video muted. Default false. */
   muted?: boolean;
+  /**
+   * Where to show it (default 'auto'). On a phone it is the phone's overlay, images only: at most 5 s
+   * (default 1.5 s), opacity at most 0.8; the handle says device and clamped: true when a value was cut down.
+   */
+  device?: DeviceTarget;
 }
 
 interface PlayAudioOptions {
@@ -151,11 +165,11 @@ interface PlayAudioOptions {
   /** Fade to silence over the last this-many ms of the sound (on a phone: of durationMs when set). Up to 30000. */
   fadeOutMs?: number;
   /**
-   * "phone" (or a paired device's id or name) plays it on the user's phone (the rpchat companion app),
-   * headphones only unless the user allows the speaker. The phone refuses with PERMISSION_DENIED or
-   * CAPABILITY_FAILED (details.reason: "headphones", "silent", "driving", "device-offline", …).
+   * Where to play it (default 'auto'). On a phone (the rpchat companion app) it plays headphones only
+   * unless the user allows the speaker; the phone refuses with PERMISSION_DENIED or CAPABILITY_FAILED
+   * (details.reason: "headphones", "silent", "driving", …).
    */
-  device?: "desktop" | "phone" | string;
+  device?: DeviceTarget;
 }
 
 /** Live changes to an open overlay, for sdk.media.update(). Only the given fields change. */
@@ -216,8 +230,10 @@ interface MediaHandle {
    * 'media-started'), and close() takes it out of the queue.
    */
   readonly state: 'open' | 'queued';
-  /** The phone's name, when it plays on a phone. */
+  /** The device it runs on, when it went to a phone. */
   readonly device?: string;
+  /** On a phone overlay: true when durationMs, opacity or text were cut down to the phone's limits. */
+  readonly clamped?: boolean;
 }
 
 /** A long-term memory as returned by sdk.memory.*. */
@@ -263,82 +279,90 @@ interface TimerInfo {
   repeat?: { everyMs: number; remaining?: number };
 }
 
-/** What the host can tell about the user right now (from sdk.presence.status()). null/undefined = unknown on this platform. */
-interface PresenceSnapshot {
-  /** ISO-8601 time of the sample. */
-  at: string;
-  /** Milliseconds since the last keyboard/mouse input anywhere on the machine. */
-  idleMs: number;
-  /** idleMs below the user's idle threshold (default 2 min): they are at the computer. */
-  atKeyboard: boolean;
+/**
+ * Why a device cannot run an ability right now (StatusDevice.blocked): 'driving' (a phone says the
+ * user is driving), 'call' (on a call there), 'screen-share' (the desktop screen is shared or
+ * recorded: others may see it), 'offline'.
+ */
+type DeviceBlockReason = 'driving' | 'call' | 'screen-share' | 'offline';
+
+/** One of the user's devices: a desktop or a paired phone (from sdk.presence.status()). */
+interface StatusDevice {
+  id: string;
+  name: string;
+  kind: 'desktop' | 'phone';
+  /** Connected right now. */
+  online: boolean;
+  /** When it was last connected (ISO), null if never. */
+  lastSeen: string | null;
+  /** The user is using it right now (desktop: recent keyboard/mouse input; phone: app open, screen on). */
+  active: boolean;
+  /** Milliseconds since the user last used it; null when unknown. */
+  idleMs: number | null;
+  /** 'locked' is the desktop lock screen; null when unknown (offline). */
+  screen: 'on' | 'off' | 'locked' | null;
+  /** Your chat is open and in front on this device. */
+  chatOpen: boolean;
   /**
-   * Milliseconds since the user last did something in rpchat itself (typed, clicked, scrolled,
-   * brought the window up, clicked your avatar). A second, independent timer: it keeps counting
-   * while they work in another window, where idleMs stays at zero.
+   * What can run here now: module names ("ui", "media", "wallpaper", "phone", "toys", "lock",
+   * "location", "webcam"…) and finer abilities: "notify", "image", "overlay", "video", "audio",
+   * "camera-silent" (a desktop webcam shot without the user acting), "motion" (sdk.webcam.motion),
+   * "camera-ask" (sdk.camera.ask: the user takes it). Guards are already applied (driving, calls,
+   * screen sharing, offline); an offline phone keeps "camera-ask" (delivered when it is back).
    */
-  appIdleMs: number;
-  /** appIdleMs below the user's app idle threshold (default 5 min): they are with *you*, not just awake. */
-  inApp: boolean;
-  /** Focused window, or null when unknown. */
-  activeWindow: { title: string; app: string; class?: string } | null;
-  screenLocked: boolean | null;
-  onBattery: boolean | null;
-  batteryPercent: number | null;
-  nowPlaying: NowPlaying | null;
-  /**
-   * The chat window is shown and not minimised. It may still be covered by other windows or on
-   * another workspace. null when unknown.
-   */
-  chatVisible: boolean | null;
-  /** The chat window has keyboard focus: the user is looking at your conversation. null when unknown. */
-  chatFocused: boolean | null;
-  /**
-   * Another app is using the microphone or the camera: the user is probably on a call. rpchat's own
-   * webcam and voice captures do not count. null when unknown.
-   */
-  inCall: boolean | null;
-  /** Another app is sharing or recording the screen. Anything you show may be seen by others. null when unknown. */
-  screenSharing: boolean | null;
-  /** The app using the camera (e.g. "Google Chrome", "zoom"), or null when nobody is or it cannot be told. */
-  cameraInUseBy: string | null;
-  /** Milliseconds since the user's last chat message in this session (null if none yet). */
-  sinceLastMessageMs: number | null;
-  /**
-   * The user's paired phones (the rpchat companion app). Empty when none is paired. Check
-   * online before a call with { device: "phone" }: a call to an offline phone fails at once.
-   */
-  devices: Array<{
-    id: string;
-    kind: 'phone';
-    name: string;
-    /** Connected right now. */
-    online: boolean;
-    /** When it was last connected (ISO), null if never. */
-    lastSeen: string | null;
-    /** Your chat with them is open and in front on that phone. null when unknown (offline). */
-    chatVisible: boolean | null;
-    /** The companion app is in the foreground. null when unknown. */
+  can: string[];
+  /** Abilities it has but cannot use now, and why. */
+  blocked?: Record<string, DeviceBlockReason>;
+  /** Desktop detail (null fields while offline or unknown). Window titles are private: never quote them back. */
+  desktop?: {
+    activeWindow: { title: string; app: string; class?: string } | null;
+    screenSharing: boolean | null;
+    cameraInUseBy: string | null;
+    inCall: boolean | null;
+    battery: { percent: number; charging: boolean } | null;
+    nowPlaying: NowPlaying | null;
+    /** Milliseconds since the user last did something in rpchat on this desktop. */
+    appIdleMs: number | null;
+  };
+  /** Phone detail (null fields while offline or unknown). driving is null unless the user switched detection on: treat null as not driving. */
+  phone?: {
     foreground: boolean | null;
-    /** The phone's screen is on. null when unknown. */
-    screenOn: boolean | null;
-    /**
-     * In a car, on a bus or on a bike. null when unknown (the user did not switch driving detection
-     * on): treat that as not driving. While true the phone refuses toys, vibration, overlays and
-     * audio (PERMISSION_DENIED, details { reason: "driving" }).
-     */
-    driving: boolean | null;
-    /** On a phone or VoIP call. null when unknown. */
-    onCall: boolean | null;
-    /** Audio goes to headphones (wired, USB or Bluetooth). null when unknown. */
     headphones: boolean | null;
-    /** What another app on the phone is playing (when reporting is switched on in the app). null when nothing plays, offline or off. */
+    driving: boolean | null;
+    onCall: boolean | null;
     nowPlaying: NowPlaying | null;
     /** Charge 0..1. */
-    battery?: { level: number; charging: boolean };
-  }>;
-  /** Local wall-clock time, e.g. "22:41". */
-  localTime: string;
-  dayPart: 'night' | 'early-morning' | 'morning' | 'afternoon' | 'evening' | 'late-evening';
+    battery: { level: number; charging: boolean } | null;
+  };
+}
+
+/** The person and each of their devices (from sdk.presence.status()). */
+interface PresenceStatus {
+  user: {
+    /** Using any device right now. */
+    active: boolean;
+    /** The device id of their most recent input, or null when none was ever seen. */
+    activeOn: string | null;
+    /** Milliseconds since their last input on any device. */
+    idleMs: number;
+    /** The device showing your chat in front, or null. */
+    chatOpenOn: string | null;
+    /** On a call on any device (another app using the desktop mic or camera, or a phone call). */
+    onCall: boolean;
+    /** A phone says they are driving (or on a bus or a bike). */
+    driving: boolean;
+    /** Their local wall-clock time, e.g. "22:41". */
+    localTime: string;
+    dayPart: 'night' | 'early-morning' | 'morning' | 'afternoon' | 'evening' | 'late-evening';
+  };
+  devices: StatusDevice[];
+}
+
+/** The device device: 'auto' would use (from sdk.presence.where()). */
+interface DevicePick {
+  id: string;
+  name: string;
+  kind: 'desktop' | 'phone';
 }
 
 /** The media the user's player reports (from sdk.presence.nowPlaying()). */
@@ -376,11 +400,12 @@ interface CalendarEvent {
 
 /**
  * Host events you can subscribe to with sdk.events.on(). The data your code receives:
- * 'user-idle' { idleMs } (fires once when idle crosses filter.idleMs, default 5 min);
- * 'user-back' { idleMs } (first input after user-idle);
- * 'app-idle' { appIdleMs } (the user stopped using rpchat — they may still be busy in another window;
+ * 'user-idle' { idleMs, device } (fires once when idle crosses filter.idleMs, default 5 min; device is the desktop's id);
+ * 'user-back' { idleMs, device } (first input after user-idle);
+ * 'user-active-on' { from: string | null, to } (the device the user is on changed, e.g. from the PC to the phone; device ids);
+ * 'app-idle' { appIdleMs, device } (the user stopped using rpchat on that desktop — they may still be busy in another window;
  * fires once when it crosses filter.appIdleMs, then repeats with the grown number) and
- * 'app-back' { appIdleMs } (their first interaction with rpchat after that);
+ * 'app-back' { appIdleMs, device } (their first interaction with rpchat after that);
  * 'window-changed' { title, app, class?, workspace?, own, kind, widgetId?, packId?, characterId? } — own is true for
  * rpchat's own windows, kind says which: 'chat' (the main window), 'dialog' (a question it opened),
  * 'widget' (a widget window, with widgetId and its owner) or 'other'; overlays never take focus;
@@ -388,8 +413,9 @@ interface CalendarEvent {
  * 'battery-low' { percent } (crosses below filter.percent, default 20); 'screen-locked' {};
  * 'screen-unlocked' {}; 'song-changed' NowPlaying & { device?: string } (device is the phone's name when it came from a paired phone); 'time' { hour, minute, weekday, iso }
  * (filter { hour?, minute?, weekday? }, checked every minute); 'widget-message' { widgetId, message };
- * 'avatar-clicked' {}; 'chat-shown' { hiddenMs? } and 'chat-hidden' { shownMs?, reason } (the rpchat window itself
- * became visible or went away — the tray, close-to-tray, minimising, a notification click; reason is 'hidden',
+ * 'avatar-clicked' {}; 'chat-shown' { device, hiddenMs?, sessionId? } and 'chat-hidden' { device, shownMs?, reason, sessionId? }
+ * (on a desktop: the rpchat window itself became visible or went away; on a phone: a chat came in front or left it,
+ * sessionId says which, reason 'hidden' or 'switched'. On a desktop: the tray, close-to-tray, minimising, a notification click; reason is 'hidden',
  * 'minimized' or 'closed'; the number says how long it had been away or up, and is missing for the first one
  * after a start);
  * 'routine-changed' { from, to, label? }; 'browser-navigated' { tabId, url, title }
@@ -443,8 +469,13 @@ interface CalendarEvent {
  * query and headers are flat string maps (header names lower-case), body is the text (at most 64 KiB); anyone with the
  * URL can send it, so check it before acting; filter { id?, method? } exact);
  * 'todo-done' { characterRef, id, by: 'desktop' | 'phone', device?, proof?: { source: 'home', path }, proofPending? }
- * (the user ticked one of your sdk.todo items; proof is the webcam photo it asked for; proofPending: true when it asked
- * for a phone photo the phone cannot take yet; filter { id?, by? }); 'todo-snoozed' { characterRef, id, by, device?,
+ * (the user ticked one of your sdk.todo items; for a 'photo' (or 'webcam') item proofPending is true: the photo is
+ * asked on the device they ticked it on and arrives as 'todo-proof' { characterRef, id, proof, device } (stays pending
+ * if they never take it; sdk.todo.list shows it); filter { id?, by? });
+ * 'camera-taken' { characterRef, id, requestId, asset, kind, device, capture?, takenAt } (they took what your
+ * sdk.camera.ask asked for; capture is the phone's signed facts { takenAt, location?, device, verified }),
+ * 'camera-declined' { characterRef, id, requestId, device } (they said not now) and 'camera-expired' { characterRef,
+ * id, requestId } (not answered in time); only the asking character gets them, filter { id? }; 'todo-snoozed' { characterRef, id, by, device?,
  * until, times } (they pushed it back, within your snooze rule); 'todo-declined' { characterRef, id, by, device? } (they
  * said they can't do it); 'todo-opened' { characterRef, id, by, device? } (they opened it). Only you get them; no model turn;
  * 'toy-connected' { server, devices: Array<{ id, name, features, transport }>, transport: 'phone', device } (a toy
@@ -505,6 +536,11 @@ type HostEventName =
   | 'avatar-clicked'
   | 'chat-shown'
   | 'chat-hidden'
+  | 'user-active-on'
+  | 'camera-taken'
+  | 'camera-declined'
+  | 'camera-expired'
+  | 'todo-proof'
   | 'routine-changed'
   | 'browser-navigated'
   | 'browser-message'

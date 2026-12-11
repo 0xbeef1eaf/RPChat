@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const webcamModule: CapabilityModuleSpec = {
   id: 'webcam',
-  version: '1.2.0',
+  version: '1.3.0',
   title: 'Webcam',
   summary: "Take a photo or a short clip with the user's camera, saved into your own home folder, or measure how much the user moves.",
   permission: 'pack',
@@ -60,6 +60,7 @@ interface WebcamApi {
 - \`takeImage\` and \`takeVideo\` save into \`webcam/\` in your home folder and return an \`AssetRef\` with \`source: 'home'\`. Hand that ref straight to \`sdk.media\` to put the capture on screen, or to \`sdk.files.open/read/list/delete\` to work with the file; \`sdk.files.homePath()\` tells the user where it is. \`sdk.wallpaper.set\` is the one asset call that takes pack assets only.
 - Captures pile up in your home folder. Delete one with \`sdk.files.delete(ref.path)\` when you are done with it, unless the user wants it kept.
 - \`motion()\` records with the same camera command, compares small grey frames on this computer and deletes the clip, so it is cheap: prefer it to \`sdk.vision.look\` when all you need is "did they move". The levels are rough. Lighting changes are mostly ignored, but a moving background (a TV, a pet) counts. It needs ffmpeg as well.
+- Desktop only, and silent: it needs a desktop that is online and not sharing its screen or on a call (\`can\` lists \`camera-silent\` and \`motion\` there). Otherwise it fails with CAPABILITY_FAILED, \`details: { reason: 'no-device', ability, devices }\`. To ask the user for a picture on any device, phone included, use \`sdk.camera.ask\`.
 - With no camera command configured every call throws CAPABILITY_FAILED naming the command and Settings → Commands; tell the user rather than retrying.
 
 \`\`\`ts

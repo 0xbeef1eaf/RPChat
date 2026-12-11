@@ -44,6 +44,9 @@ export interface OverlayOptions extends OverlayPlacement {
   height?: number;
 }
 
+/** Where a routed call runs: `auto` (the device the user is on, else the best one that can), `desktop`, `phone`, or a device id or name. */
+export type DeviceTarget = 'auto' | 'desktop' | 'phone' | string;
+
 export interface ShowImageOptions extends OverlayOptions {
   /** Auto-close after this many ms. Omit to keep open until closed. */
   durationMs?: number;
@@ -54,6 +57,8 @@ export interface ShowImageOptions extends OverlayOptions {
    * closes by itself. Either way a click raises the `media-clicked` host event.
    */
   closeOnClick?: boolean;
+  /** Where to show it (default `auto`); a phone uses its own overlay, clamped (`routing.ts`). */
+  device?: DeviceTarget;
 }
 
 /**
@@ -74,6 +79,8 @@ export interface MediaOverlayOptions {
   loop?: boolean;
   /** Start the video muted. Default false. */
   muted?: boolean;
+  /** Where to show it (default `auto`); a phone uses its own overlay, clamped (`routing.ts`). */
+  device?: DeviceTarget;
 }
 
 /**
@@ -159,8 +166,8 @@ export interface PlayAudioOptions {
   durationMs?: number;
   /** Fade to silence over the last this-many ms of the sound (on a phone: of `durationMs` when set). */
   fadeOutMs?: number;
-  /** `"phone"` or a paired device's id or name plays it on that phone (`companion/phone-audio.ts`). */
-  device?: 'desktop' | 'phone' | string;
+  /** Where to play it (default `auto`); a phone plays it through `audio.play` (`routing.ts`). */
+  device?: DeviceTarget;
 }
 
 /** What the audio page plays with: the sdk options plus the fades of a `sdk.media.playPlaylist` crossfade (host only). */

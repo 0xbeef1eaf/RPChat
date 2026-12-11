@@ -176,6 +176,13 @@ export interface TodoStoreDeps {
    * throw leaves the item open.
    */
   takeWebcamImage?(characterRef: string): Promise<{ source: 'home'; path: string } | undefined>;
+  /**
+   * Ask the user for the proof photo of a ticked `photo` (or `webcam`) item on the device they
+   * ticked it from (`sdk.camera.ask`). The item closes with `proofPending`; the photo arrives
+   * later through {@link TodoStore.attachProof}. False when no device can take one: it stays pending.
+   * When set, it replaces `takeWebcamImage`.
+   */
+  askProof?(characterRef: string, item: { id: string; title: string }, from: { by: TodoActor; deviceId?: string }): Promise<boolean>;
   logger: { warn(message: string, ...rest: unknown[]): void };
   now?: () => number;
 }
@@ -183,6 +190,8 @@ export interface TodoStoreDeps {
 export interface TodoActOptions {
   by: TodoActor;
   device?: string;
+  /** The id of the device it was done on (the proof photo is asked there). */
+  deviceId?: string;
 }
 
 export class TodoStore {
@@ -394,7 +403,11 @@ export class TodoStore {
         case 'done': {
           let proof: { source: 'home'; path: string } | undefined;
           let proofPending = false;
-          if (item.proof === 'webcam') {
+          const wantsPhoto = item.proof === 'webcam' || item.proof === 'photo';
+          if (wantsPhoto && this.deps.askProof) {
+            // Asked on the device it was ticked on, answered later (`attachProof`).
+            proofPending = true;
+          } else if (item.proof === 'webcam') {
             // Only a desktop tick has a webcam in front of the user; anything else owes the photo.
             if (opts.by === 'desktop' && this.deps.takeWebcamImage) proof = await this.deps.takeWebcamImage(ref);
             if (!proof) proofPending = true;
@@ -409,6 +422,13 @@ export class TodoStore {
           if (proofPending) item.proofPending = true;
           await this.save(file);
           this.emit('todo-done', { ...base, ...(proof ? { proof } : {}), ...(proofPending ? { proofPending: true } : {}) });
+          if (wantsPhoto && proofPending && this.deps.askProof) {
+            const ask = this.deps.askProof;
+            const from = { by: opts.by, ...(opts.deviceId ? { deviceId: opts.deviceId } : {}) };
+            const target = { id: item.id, title: item.title };
+            // Off the serial chain: asking may reach out to a device.
+            queueMicrotask(() => void ask(ref, target, from).catch((err: unknown) => this.deps.logger.warn(`[todo] could not ask for the proof of ${item.id}`, err)));
+          }
           return { ...item };
         }
         case 'snooze': {
@@ -473,7 +493,25 @@ export class TodoStore {
     return removed;
   }
 
-  private emit(name: 'todo-done' | 'todo-snoozed' | 'todo-declined' | 'todo-opened', data: Record<string, Json>): void {
+  /**
+   * The proof photo of a done item arrived (an answered `askProof`): kept as `proofAsset`,
+   * `proofPending` cleared, `todo-proof` raised. Ignored when the item is gone or has its proof.
+   */
+  attachProof(ref: string, itemId: string, asset: { source: 'home'; path: string }, device?: string): Promise<boolean> {
+    return this.serial(async () => {
+      const file = await this.load(ref);
+      const item = file.items.find((i) => i.id === itemId);
+      if (!item || item.proofAsset) return false;
+      item.proofAsset = { source: 'home', path: asset.path };
+      delete item.proofPending;
+      item.updatedAt = new Date(this.now()).toISOString();
+      await this.save(file);
+      this.emit('todo-proof', { characterRef: ref, id: itemId, proof: { source: 'home', path: asset.path }, ...(device ? { device } : {}) });
+      return true;
+    });
+  }
+
+  private emit(name: 'todo-done' | 'todo-snoozed' | 'todo-declined' | 'todo-opened' | 'todo-proof', data: Record<string, Json>): void {
     this.deps.emit({ name, data, at: this.iso() });
   }
 }

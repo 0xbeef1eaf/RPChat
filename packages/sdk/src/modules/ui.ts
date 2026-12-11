@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const uiModule: CapabilityModuleSpec = {
   id: 'ui',
-  version: '1.5.0',
+  version: '1.6.0',
   title: 'User interface',
   summary: 'OS notifications (with buttons), also on the paired phone; items in the tray menu; ask the user yes/no, multiple-choice or free-text questions; let them pick files or folders.',
   permission: 'pack',
@@ -28,22 +28,23 @@ interface UiApi {
    *   { id, label, notificationId } for you (no model turn runs). id: 1-48 letters, digits or _ . : -
    *   (not "default"); label: up to 32 characters. Not every desktop can show buttons: then the
    *   notification appears without them and the result says actions: false.
-   *   device: "phone" shows it on the user's paired phone (the rpchat companion app) instead, with your
-   *   name and default avatar; a tap on an action raises 'notify-action' with by: "phone". A phone that
-   *   is offline fails at once with CAPABILITY_FAILED, details { reason: "device-offline", lastSeen }:
-   *   nothing is queued. Check sdk.presence.status().devices first when it matters.
+   *   device: 'auto' (default: the device the user is on, else the best one that can), "desktop",
+   *   "phone" or a device id or name. On a phone (the rpchat companion app) it shows with your name and
+   *   default avatar; a tap on an action raises 'notify-action' with by: "phone". With no device that
+   *   can, it fails with CAPABILITY_FAILED, details { reason: "no-device", ability: "notify", devices }:
+   *   nothing is queued. sdk.presence.where("notify") says where it would go.
    *   threadId: which of your chat threads (sdk.chat.threads) it is about (null: the main conversation;
    *   default: the conversation this code runs in). The thread's title is added to the title, and a
    *   thread the user muted shows nothing (muted: true).
    * @returns notificationId: matches the 'notify-action' events of this notification; actions: whether
-   *   its buttons are shown; device: the phone's name when sent there; hushed: true when nothing was
+   *   its buttons are shown; device: the device it went to; hushed: true when nothing was
    *   shown because the user pressed Stop in the last 15 minutes.
    * @example await sdk.ui.notify("Luna", "Your tea has steeped long enough!");
    * @example await sdk.ui.notify("Luna", "Your train leaves in 5 minutes.", { urgency: "critical" });
    * @example const n = await sdk.ui.notify("Luna", "Stretch break?", { actions: [{ id: "done", label: "Done" }, { id: "snooze", label: "Snooze 30 min" }] });
    * @example await sdk.ui.notify("Luna", "Home yet?", { device: "phone", actions: [{ id: "yes", label: "Yes" }] });
    */
-  notify(title: string, body?: string, opts?: { urgency?: "low" | "normal" | "critical"; actions?: Array<{ id: string; label: string }>; device?: "desktop" | "phone" | string; threadId?: string | null }): Promise<{ notificationId: string; actions: boolean; device?: string; hushed?: true; muted?: true }>;
+  notify(title: string, body?: string, opts?: { urgency?: "low" | "normal" | "critical"; actions?: Array<{ id: string; label: string }>; device?: 'auto' | "desktop" | "phone" | string; threadId?: string | null }): Promise<{ notificationId: string; actions: boolean; device?: string; hushed?: true; muted?: true }>;
   /**
    * Ask a yes/no question in a window of its own, in front of whatever the user is doing.
    * @param question The question to show.
@@ -105,7 +106,7 @@ interface UiApi {
 - \`notify\` actions put up to 3 buttons on the notification; a click raises \`notify-action\` \`{ id, label, notificationId }\` for you, with no model turn. Handle it in \`onEvent\` or with \`sdk.events.on("notify-action", …)\`. Good for one-tap answers at the desk ("Done", "Snooze 30 min"). Buttons need macOS, Windows, or on Linux \`notify-send\` 0.8 or newer and a notification server that shows actions. Elsewhere the notification still appears, without buttons, and \`actions\` is \`false\` in the result: then ask in the chat or a widget instead. A notification with actions also stays in the conversation as a card with the same buttons; the user can answer there too (the same \`notify-action\`), and the first answer from anywhere is the one that counts.
 - \`tray.setMenu(items)\` puts your own items in the app's tray menu, under your name. A pick raises \`tray-action\` \`{ id, label }\` for you, with no model turn. The items stay after a restart and go away when you are reset or your pack is uninstalled. Keep them few and lasting (a safety exit, "Give me a task"); call it again to change them, or with \`[]\` to remove them.
 - \`notify\` throws CAPABILITY_FAILED where the OS has no notification service; say it in the chat instead.
-- \`notify(title, body, { device: "phone" })\` shows it on the user's paired phone (the rpchat companion app), with your name and default avatar. The phone decides what its lock screen shows. A tap on an action raises \`notify-action\` with \`by: "phone"\`. An offline phone fails at once with CAPABILITY_FAILED and \`details: { reason: "device-offline", lastSeen }\`; nothing is queued for later. \`sdk.presence.status().devices\` says whether it is online.
+- \`notify\` goes to the device the user is on (\`device: 'auto'\`, the default), else the best one that can; pass \`device: "phone"\`, \`"desktop"\`, an id or a name to pin it. On a phone (the rpchat companion app) it shows with your name and default avatar, and a tap on an action raises \`notify-action\` with \`by: "phone"\`. When no device can, it fails with CAPABILITY_FAILED and \`details: { reason: "no-device", ability: "notify", devices }\`; nothing is queued. \`sdk.presence.where("notify")\` says where it would go.
 - After the user presses Stop on the phone (\`safe-stop\`), your notifications are dropped for 15 minutes, on the desktop and the phone: \`notify\` returns \`hushed: true\` and shows nothing.
 
 \`\`\`ts
