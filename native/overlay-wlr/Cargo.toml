@@ -35,3 +35,11 @@ debug = false
 strip = true
 lto = "thin"
 codegen-units = 4
+
+# CI's build for the smoke tests (RP_CARGO_PROFILE=ci in build-native.mjs): the release profile
+# without LTO and with more codegen units, so a changed crate links in a fraction of the time.
+# Releases always build with `release`; this one lives in target/ci and never touches its output.
+[profile.ci]
+inherits = "release"
+lto = false
+codegen-units = 16
