@@ -96,10 +96,6 @@ jobs:
           # The smoke tests do not need release's LTO: the `ci` profile links a changed crate in a
           # fraction of the time (each crate's Cargo.toml). Release always builds with `release`.
           RP_CARGO_PROFILE: ci
-          # fontconfig-sys otherwise watches its link directory, /usr/lib/x86_64-linux-gnu, which the
-          # apt step above rewrites on every run: it, and everything above it up to rp-media-gpui,
-          # was rebuilt each time. Loaded at runtime instead (libfontconfig.so.1). CI only.
-          RUST_FONTCONFIG_DLOPEN: '1'
       - name: Save the native binary cache
         if: steps.native-build.outputs.native-cache-updated == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

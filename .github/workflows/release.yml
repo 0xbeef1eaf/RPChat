@@ -138,7 +138,7 @@ jobs:
             cargo test --manifest-path "$m/Cargo.toml" --no-run
             cargo clippy --manifest-path "$m/Cargo.toml" --all-targets
           done
-      # What CI's build job compiles: the `ci` profile with fontconfig loaded at runtime (see ci.yml).
+      # What CI's build job compiles: the `ci` profile (see ci.yml).
       # Built here so the Rust cache saved from main holds those dependencies, and the native
       # binary cache holds those binaries: a pull request that changes no native code then
       # compiles nothing native at all. Nothing here gates or goes into the release; it runs after
@@ -156,7 +156,6 @@ jobs:
           RP_REQUIRE_NATIVE: '1'
           RP_NATIVE_CACHE: ${{ runner.temp }}/native-bin
           RP_CARGO_PROFILE: ci
-          RUST_FONTCONFIG_DLOPEN: '1'
         run: |
           cp -a apps/desktop/resources/bin "$RUNNER_TEMP/release-bin"
           node apps/desktop/scripts/build-native.mjs
