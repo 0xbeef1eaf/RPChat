@@ -19,6 +19,7 @@ import { selectionOptions } from './services/permissions.js';
 import type { PermissionService } from './services/permissions.js';
 import type { SettingsService } from './services/settings.js';
 import type { BehaviourHooks, BehaviourInput, Logger } from './types.js';
+import { INSTALL_SESSION_PREFIX } from './types.js';
 
 export interface BehaviourRunnerOptions {
   packs: PackService;
@@ -34,6 +35,11 @@ export interface BehaviourRunnerOptions {
    * action body may call the library's internal helpers (only an LLM-authored run is refused them).
    */
   prelude?: (packId: string, characterId: string) => Promise<string>;
+  /**
+   * The character's main session id, when it has one. `onInstall` runs there, so the timers and
+   * wakes it sets up bind to a real conversation; without one it runs under `install:<packId>`.
+   */
+  primarySession?: (characterRef: string) => Promise<string | undefined>;
 }
 
 export interface BehaviourRunOptions {
@@ -70,8 +76,9 @@ export class BehaviourRunner implements BehaviourHooks {
   async runInstallHooks(pack: LoadedPack): Promise<void> {
     for (const character of pack.characters) {
       if (character.behaviourSources.onInstall === undefined) continue;
-      const sessionId = `install:${pack.manifest.id}`;
+      const ref = `${pack.manifest.id}/${character.definition.id}`;
       try {
+        const sessionId = (await this.o.primarySession?.(ref).catch(() => undefined)) ?? `${INSTALL_SESSION_PREFIX}${pack.manifest.id}`;
         const result = await this.runFor(pack.manifest.id, character.definition.id, sessionId, 'onInstall', { packId: pack.manifest.id });
         if (result && !result.ok) {
           this.o.logger.warn(`[behaviours] onInstall of ${pack.manifest.id}/${character.definition.id} failed`, result.error);
