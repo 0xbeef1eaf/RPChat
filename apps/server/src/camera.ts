@@ -13,27 +13,38 @@
  * character's home under `companion/`.
  */
 import { randomUUID } from 'node:crypto';
-import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { validateCaptureProof } from '@rp/companion-protocol';
 import type { CaptureLocation } from '@rp/companion-protocol';
 import type { PhoneCapture } from '@rp/core';
 import { assetKindFor } from '@rp/pack';
 import type { ActionContext, CapabilityHandler, HostEvent, Json } from '@rp/shared';
 import { RpError } from '@rp/shared';
+import {
+  ASK_DEFAULT_EXPIRY_MS,
+  ASK_MAX_EXPIRY_MS,
+  ASK_MIN_EXPIRY_MS,
+  ASK_REASON_MAX,
+  ASKS_PER_CHARACTER,
+  AskBook,
+  checkPhoneUpload,
+  deviceOf,
+  expiryOf,
+  moveFile,
+  optsOf,
+  str,
+  type OpenAsk,
+} from './asks.js';
 import type { ClientGateway } from './gateway.js';
-import { mediaName, proofProblem } from './phone-media.js';
+import { mediaName } from './phone-media.js';
 import type { ServerPresenceProvider } from './presence.js';
-import { readJsonFile, writeJsonFile } from './store.js';
 
-/** How far a capture's `takenAt` may be from the call (clocks drift a little). */
-export const CAPTURE_CLOCK_SLACK_MS = 2 * 60_000;
-export const CAMERA_ASK_DEFAULT_EXPIRY_MS = 30 * 60_000;
-export const CAMERA_ASK_MAX_EXPIRY_MS = 6 * 60 * 60_000;
-export const CAMERA_ASK_MIN_EXPIRY_MS = 60_000;
-export const CAMERA_REASON_MAX = 200;
+export { CAPTURE_CLOCK_SLACK_MS } from './asks.js';
+export const CAMERA_ASK_DEFAULT_EXPIRY_MS = ASK_DEFAULT_EXPIRY_MS;
+export const CAMERA_ASK_MAX_EXPIRY_MS = ASK_MAX_EXPIRY_MS;
+export const CAMERA_ASK_MIN_EXPIRY_MS = ASK_MIN_EXPIRY_MS;
+export const CAMERA_REASON_MAX = ASK_REASON_MAX;
 export const CAMERA_OVERLAY_MAX = 120;
-export const CAMERA_ASKS_PER_CHARACTER = 10;
+export const CAMERA_ASKS_PER_CHARACTER = ASKS_PER_CHARACTER;
 /** Action ids of the desktop notification an ask shows. */
 const TAKE = 'camera-take:';
 const DECLINE = 'camera-decline:';
@@ -48,27 +59,13 @@ const CAPTURE_EXTENSIONS: Record<string, string> = {
   'video/webm': 'webm',
 };
 
-export interface CameraAsk {
-  requestId: string;
-  /** The pack's own id for the request (unique per character among open ones). */
-  id: string;
-  characterRef: string;
-  sessionId: string;
+export interface CameraAsk extends OpenAsk {
   kind: 'photo' | 'video';
   seconds?: number;
   facing?: 'front' | 'back';
-  reason: string;
   overlay?: string;
-  /** What the pack asked for: "auto", "phone", "desktop", or a device id or name. */
-  device: string;
-  /** The device it went (or goes) to. */
-  target: string;
-  createdAt: string;
-  expiresAt: string;
   /** The server's own use: a to-do item's proof. */
   purpose?: { todo: string };
-  /** A desktop ask was shown (it is not shown again on every reconnect). */
-  shown?: boolean;
 }
 
 export interface CameraDeps {
@@ -87,72 +84,26 @@ function locationOut(l: CaptureLocation | undefined): { lat: number; lon: number
   return l ? { lat: l.lat, lon: l.lon, ...(l.accuracy !== undefined ? { accuracyM: l.accuracy } : {}) } : undefined;
 }
 
-function optsOf(v: unknown): Record<string, unknown> {
-  if (v === undefined || v === null) return {};
-  if (typeof v !== 'object' || Array.isArray(v)) throw new RpError('INVALID_ARGUMENT', 'options must be an object');
-  return v as Record<string, unknown>;
-}
-
-function str(v: unknown, name: string, max: number, required = false): string | undefined {
-  if (v === undefined || v === null) {
-    if (required) throw new RpError('INVALID_ARGUMENT', `${name} is required`);
-    return undefined;
-  }
-  if (typeof v !== 'string') throw new RpError('INVALID_ARGUMENT', `${name} must be a string`);
-  const t = v.trim();
-  if (required && !t) throw new RpError('INVALID_ARGUMENT', `${name} is required`);
-  if (t.length > max) throw new RpError('INVALID_ARGUMENT', `${name} must be at most ${max} characters`);
-  return t || undefined;
-}
-
 export class CameraService {
-  private readonly file: string;
-  private asks: CameraAsk[];
-  private readonly expiry = new Map<string, NodeJS.Timeout>();
+  private readonly asks: AskBook<CameraAsk>;
   /** Requests with a `capture.take` in flight on a phone. */
   private readonly delivering = new Set<string>();
   private readonly now: () => number;
 
   constructor(private readonly deps: CameraDeps) {
-    fs.mkdirSync(deps.dir, { recursive: true, mode: 0o700 });
-    this.file = path.join(deps.dir, 'camera-asks.json');
     this.now = deps.now ?? Date.now;
-    const raw = readJsonFile<{ asks?: CameraAsk[] }>(this.file);
-    this.asks = Array.isArray(raw?.asks) ? raw!.asks.filter((a) => a && typeof a.requestId === 'string') : [];
-    for (const a of this.asks) this.armExpiry(a);
-  }
-
-  private save(): void {
-    writeJsonFile(this.file, { asks: this.asks });
-  }
-
-  private armExpiry(a: CameraAsk): void {
-    const delay = Math.max(0, Date.parse(a.expiresAt) - this.now());
-    const t = setTimeout(() => this.expire(a.requestId), Math.min(delay, 2 ** 31 - 1));
-    t.unref?.();
-    this.expiry.set(a.requestId, t);
+    this.asks = new AskBook<CameraAsk>(deps.dir, 'camera-asks.json', this.now, (a) =>
+      this.deps.emit({ name: 'camera-expired', data: { characterRef: a.characterRef, id: a.id, requestId: a.requestId }, at: new Date(this.now()).toISOString() }),
+    );
   }
 
   private take(requestId: string): CameraAsk | undefined {
-    const i = this.asks.findIndex((a) => a.requestId === requestId);
-    if (i < 0) return undefined;
-    const [a] = this.asks.splice(i, 1);
-    const t = this.expiry.get(requestId);
-    if (t) clearTimeout(t);
-    this.expiry.delete(requestId);
-    this.save();
-    return a;
-  }
-
-  private expire(requestId: string): void {
-    const a = this.take(requestId);
-    if (!a) return;
-    this.deps.emit({ name: 'camera-expired', data: { characterRef: a.characterRef, id: a.id, requestId }, at: new Date(this.now()).toISOString() });
+    return this.asks.take(requestId);
   }
 
   /** Open requests of a character, oldest first. */
   pending(characterRef: string): CameraAsk[] {
-    return this.asks.filter((a) => a.characterRef === characterRef).map((a) => ({ ...a }));
+    return this.asks.pending(characterRef);
   }
 
   /**
@@ -161,7 +112,7 @@ export class CameraService {
   ask(characterRef: string, sessionId: string, raw: unknown, purpose?: CameraAsk['purpose']): { requestId: string; device: string; online: boolean } {
     const o = optsOf(raw);
     const id = str(o.id, 'id', 100, true)!;
-    const reason = str(o.reason, 'reason', CAMERA_REASON_MAX, true)!;
+    const reason = str(o.reason, 'reason', ASK_REASON_MAX, true)!;
     const overlay = str(o.overlay, 'overlay', CAMERA_OVERLAY_MAX);
     const kind = o.kind ?? 'photo';
     if (kind !== 'photo' && kind !== 'video') throw new RpError('INVALID_ARGUMENT', 'kind must be "photo" or "video"');
@@ -173,18 +124,9 @@ export class CameraService {
     }
     const facing = o.facing;
     if (facing !== undefined && facing !== 'front' && facing !== 'back') throw new RpError('INVALID_ARGUMENT', 'facing must be "front" or "back"');
-    let expiresInMs = CAMERA_ASK_DEFAULT_EXPIRY_MS;
-    if (o.expiresInMs !== undefined) {
-      if (typeof o.expiresInMs !== 'number' || !Number.isFinite(o.expiresInMs)) throw new RpError('INVALID_ARGUMENT', 'expiresInMs must be a number');
-      expiresInMs = Math.min(CAMERA_ASK_MAX_EXPIRY_MS, Math.max(CAMERA_ASK_MIN_EXPIRY_MS, Math.round(o.expiresInMs)));
-    }
-    const device = o.device === undefined || o.device === null ? 'auto' : str(o.device, 'device', 128, true)!;
-    if (this.asks.some((a) => a.characterRef === characterRef && a.id === id)) {
-      throw new RpError('INVALID_ARGUMENT', `a camera request "${id}" is already open; cancel it first`);
-    }
-    if (this.asks.filter((a) => a.characterRef === characterRef).length >= CAMERA_ASKS_PER_CHARACTER) {
-      throw new RpError('INVALID_ARGUMENT', `at most ${CAMERA_ASKS_PER_CHARACTER} camera requests may be open`);
-    }
+    const expiresInMs = expiryOf(o.expiresInMs);
+    const device = deviceOf(o.device);
+    this.asks.checkRoom(characterRef, id, 'camera');
     const target = this.deps.presence.pick('camera-ask', device, { characterRef, sessionId });
     const now = this.now();
     const a: CameraAsk = {
@@ -203,28 +145,23 @@ export class CameraService {
       expiresAt: new Date(now + expiresInMs).toISOString(),
       ...(purpose ? { purpose } : {}),
     };
-    this.asks.push(a);
-    this.save();
-    this.armExpiry(a);
+    this.asks.add(a);
     void this.deliver(a.requestId);
     return { requestId: a.requestId, device: target.id, online: target.online };
   }
 
   /** `sdk.camera.cancel(id)`: withdraws an open request. False when there is none. */
   cancel(characterRef: string, id: string): boolean {
-    const a = this.asks.find((x) => x.characterRef === characterRef && x.id === id);
-    if (!a) return false;
-    this.take(a.requestId);
-    return true;
+    return this.asks.cancel(characterRef, id);
   }
 
   /** A device came online or the user came back to it: deliver what waits for it. */
   deviceReady(deviceId: string): void {
-    for (const a of this.asks) if (a.target === deviceId) void this.deliver(a.requestId);
+    for (const a of this.asks.all()) if (a.target === deviceId) void this.deliver(a.requestId);
   }
 
   private async deliver(requestId: string): Promise<void> {
-    const a = this.asks.find((x) => x.requestId === requestId);
+    const a = this.asks.get(requestId);
     const gw = this.deps.gateway();
     if (!a || !gw || this.delivering.has(requestId)) return;
     const device = gw.deviceList().find((d) => d.id === a.target);
@@ -267,7 +204,7 @@ export class CameraService {
 
   private async deliverToDesktop(gw: ClientGateway, a: CameraAsk): Promise<void> {
     a.shown = true;
-    this.save();
+    this.asks.save();
     const [packId, characterId] = a.characterRef.split('/');
     const what = a.kind === 'video' ? 'a video' : 'a photo';
     await gw
@@ -286,7 +223,7 @@ export class CameraService {
     const take = actionId.startsWith(TAKE);
     if (!take && !actionId.startsWith(DECLINE)) return false;
     const requestId = actionId.slice(take ? TAKE.length : DECLINE.length);
-    const a = this.asks.find((x) => x.requestId === requestId);
+    const a = this.asks.get(requestId);
     if (!a) return true;
     if (!take) {
       this.take(requestId);
@@ -334,28 +271,12 @@ export class CameraService {
     const startedAt = this.now();
     const { timeoutMs, ...rest } = opts;
     const value = (await gw.call(deviceId, 'capture', 'take', { ...rest, characterRef }, timeoutMs)) as { upload?: unknown; proof?: unknown; durationMs?: unknown } | null;
-    const client = gw.registry.get(deviceId);
     const fail = (why: string): never => {
       this.deps.logger.warn(`[camera] refused a capture: ${why}`);
       throw new RpError('CAPABILITY_FAILED', `The capture could not be verified: ${why}`, { reason: 'unverified' });
     };
-    if (!client) return fail('the phone is gone');
-    if (!value || typeof value.upload !== 'string') return fail('no upload in the result');
-    const upload = gw.uploads.take(value.upload, client.id);
-    if (!upload || upload.purpose !== 'capture') return fail('the upload is missing or unfinished');
-    const discard = () => fs.promises.rm(upload.filePath, { force: true }).catch(() => undefined);
-    const problem = proofProblem(value.proof, upload, client);
-    if (problem) {
-      await discard();
-      return fail(problem);
-    }
-    const proof = validateCaptureProof(value.proof);
-    if (!proof.ok) return fail('malformed proof');
     const now = this.now();
-    if (proof.value.takenAt < startedAt - CAPTURE_CLOCK_SLACK_MS || proof.value.takenAt > now + CAPTURE_CLOCK_SLACK_MS) {
-      await discard();
-      return fail('it was not taken during this request');
-    }
+    const { upload, proof, client, discard } = await checkPhoneUpload(gw, deviceId, value, { purpose: 'capture', startedAt, now, fail });
     const isVideo = upload.mime.startsWith('video/');
     if (isVideo !== (opts.kind === 'video')) {
       await discard();
@@ -368,19 +289,14 @@ export class CameraService {
     }
     const relative = mediaName(ext, now, upload.id);
     const dest = path.join(this.deps.homeDir(characterRef), ...relative.split('/'));
-    await fs.promises.mkdir(path.dirname(dest), { recursive: true });
-    try {
-      await fs.promises.rename(upload.filePath, dest);
-    } catch {
-      await fs.promises.copyFile(upload.filePath, dest);
-      await discard();
-    }
-    const location = locationOut(proof.value.location);
-    const durationMs = typeof value.durationMs === 'number' && Number.isFinite(value.durationMs) && value.durationMs >= 0 ? Math.round(value.durationMs) : undefined;
+    await moveFile(upload.filePath, dest);
+    const location = locationOut(proof.location);
+    const d = value?.durationMs;
+    const durationMs = typeof d === 'number' && Number.isFinite(d) && d >= 0 ? Math.round(d) : undefined;
     return {
       asset: { source: 'home', path: relative, kind: assetKindFor(relative), mime: upload.mime, bytes: upload.size, tags: ['companion'] } as PhoneCapture['asset'],
       kind: opts.kind,
-      takenAt: new Date(proof.value.takenAt).toISOString(),
+      takenAt: new Date(proof.takenAt).toISOString(),
       ...(location ? { location } : {}),
       device: client.name,
       verified: true,

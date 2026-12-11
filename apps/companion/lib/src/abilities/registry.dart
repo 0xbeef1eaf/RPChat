@@ -33,6 +33,7 @@ import 'notifications.dart';
 import 'overlay.dart';
 import 'phone_notifications.dart';
 import 'policy.dart';
+import 'record.dart';
 import 'todo.dart';
 import 'toys.dart';
 import 'vibrate.dart';
@@ -62,6 +63,8 @@ class AbilityContext {
     this.headphones,
     required this.capture,
     this.cancelCapture,
+    required this.record,
+    this.cancelRecord,
     this.toys,
     this.onToysPlaying,
     this.lock,
@@ -114,6 +117,12 @@ class AbilityContext {
   /// Closes the camera screen of a capture in progress (Stop, or photo requests switched off).
   final void Function()? cancelCapture;
 
+  /// A voice recording a character asked for: record screen, signature, upload; the `record.take` result value.
+  final Future<Map<String, Object?>> Function(RecordRequest request) record;
+
+  /// Closes the record screen of a request in progress (Stop, or voice requests switched off).
+  final void Function()? cancelRecord;
+
   /// The toys paired over Bluetooth. Null: no `toys` ability.
   final ToyManager? toys;
 
@@ -148,6 +157,7 @@ List<Ability> buildAbilities(AbilityContext ctx) => [
           list: list,
         ),
       if (ctx.applyPolicy case final apply?) PolicyAbility(apply: apply),
+      RecordAbility(on: () => ctx.settings.anyAllowedFor('record'), take: ctx.record, cancel: ctx.cancelRecord),
       OverlayAbility(phone: ctx.phone, caps: ctx.phoneCaps, on: () => ctx.settings.anyAllowedFor('overlay'), drivingGuard: ctx.drivingGuard, fetchBlob: ctx.fetchBlob),
       TodoAbility(model: ctx.todo),
       if (ctx.toys case final toys?)

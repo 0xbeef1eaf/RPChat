@@ -50,7 +50,7 @@ Future<void> main() async {
     voiceRecorder: PluginVoiceRecorder(),
     // Android's device-owner powers for the policy's `deviceOwner` switches (GuardChannel.kt).
     deviceOwner: Platform.isIOS ? const NoDeviceOwner() : const PlatformDeviceOwner(),
-    // The camera and exact alarms, for the policy's permission gaps (permission_gaps.dart).
+    // The camera, the microphone and exact alarms, for the policy's permission gaps (permission_gaps.dart).
     runtimePermissions: const PlatformRuntimePermissions(),
   );
   runApp(CompanionApp(core: core));

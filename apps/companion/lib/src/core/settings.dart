@@ -70,6 +70,9 @@ class Settings extends ChangeNotifier {
   /// Let characters ask for a photo or clip from this phone's camera (the `capture` ability).
   bool cameraCaptures = true;
 
+  /// Let characters ask for a voice recording from this phone's microphone (the `record` ability).
+  bool voiceRequests = true;
+
   /// Let the desktop drive the toys paired on this phone (the `toys` ability). Off by default.
   bool phoneToys = false;
 
@@ -124,6 +127,7 @@ class Settings extends ChangeNotifier {
     'calendar': 'calendar',
     'audio': 'phoneAudio',
     'capture': 'cameraCaptures',
+    'record': 'voiceRequests',
     'location': 'location',
     'health': 'health',
     'vibrate': 'phoneVibrate',
@@ -151,6 +155,7 @@ class Settings extends ChangeNotifier {
     'audioSpeaker': (get: () => audioSpeaker, set: (v) => audioSpeaker = v as bool),
     'audioVolumeCap': (get: () => audioVolumeCap, set: (v) => audioVolumeCap = (v as num).toDouble().clamp(0.1, 1.0)),
     'cameraCaptures': (get: () => cameraCaptures, set: (v) => cameraCaptures = v as bool),
+    'voiceRequests': (get: () => voiceRequests, set: (v) => voiceRequests = v as bool),
     'phoneAlarms': (get: () => phoneAlarms, set: (v) => phoneAlarms = v as bool),
     'phoneFocus': (get: () => phoneFocus, set: (v) => phoneFocus = v as bool),
     'phoneOverlay': (get: () => phoneOverlay, set: (v) => phoneOverlay = v as bool),
@@ -213,6 +218,7 @@ class Settings extends ChangeNotifier {
         'calendar' => calendar,
         'audio' => phoneAudio,
         'capture' => cameraCaptures,
+        'record' => voiceRequests,
         'location' => location,
         'health' => health,
         'vibrate' => phoneVibrate,
@@ -302,6 +308,7 @@ class Settings extends ChangeNotifier {
       audioSpeaker = j['audioSpeaker'] as bool? ?? false;
       audioVolumeCap = ((j['audioVolumeCap'] as num?)?.toDouble() ?? 0.8).clamp(0.1, 1.0);
       cameraCaptures = j['cameraCaptures'] as bool? ?? true;
+      voiceRequests = j['voiceRequests'] as bool? ?? true;
       phoneToys = j['phoneToys'] as bool? ?? false;
       toysMaxStrength = ((j['toysMaxStrength'] as num?)?.toDouble() ?? 1.0).clamp(0.05, 1.0);
       toysMaxMs = ((j['toysMaxMs'] as num?)?.toInt() ?? 600000).clamp(1000, 3600000);
@@ -356,6 +363,7 @@ class Settings extends ChangeNotifier {
     bool? audioSpeaker,
     double? audioVolumeCap,
     bool? cameraCaptures,
+    bool? voiceRequests,
     bool? phoneToys,
     double? toysMaxStrength,
     int? toysMaxMs,
@@ -385,6 +393,7 @@ class Settings extends ChangeNotifier {
     this.audioSpeaker = audioSpeaker ?? this.audioSpeaker;
     this.audioVolumeCap = (audioVolumeCap ?? this.audioVolumeCap).clamp(0.1, 1.0);
     this.cameraCaptures = cameraCaptures ?? this.cameraCaptures;
+    this.voiceRequests = voiceRequests ?? this.voiceRequests;
     this.phoneToys = phoneToys ?? this.phoneToys;
     this.toysMaxStrength = (toysMaxStrength ?? this.toysMaxStrength).clamp(0.05, 1.0);
     this.toysMaxMs = (toysMaxMs ?? this.toysMaxMs).clamp(1000, 3600000);
@@ -416,6 +425,7 @@ class Settings extends ChangeNotifier {
       'audioSpeaker': this.audioSpeaker,
       'audioVolumeCap': this.audioVolumeCap,
       'cameraCaptures': this.cameraCaptures,
+      'voiceRequests': this.voiceRequests,
       'phoneToys': this.phoneToys,
       'toysMaxStrength': this.toysMaxStrength,
       'toysMaxMs': this.toysMaxMs,

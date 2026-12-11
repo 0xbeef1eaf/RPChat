@@ -7,6 +7,7 @@ import 'package:companion/src/audio/audio_platform.dart';
 import 'package:companion/src/chat/blob_cache.dart';
 import 'package:companion/src/core/companion.dart';
 import 'package:companion/src/core/companion_policy.dart';
+import 'package:companion/src/core/permission_gaps.dart';
 import 'package:companion/src/device/device_bridge.dart';
 import 'package:companion/src/device/device_owner.dart';
 import 'package:companion/src/location/location_service.dart';
@@ -212,6 +213,7 @@ class Harness {
     VoiceRecorder? voiceRecorder,
     BleTransport? ble,
     DeviceOwner? deviceOwner,
+    RuntimePermissions? runtimePermissions,
   }) async {
     final d = desktop ?? await FakeDesktop.create();
     final s = secrets ?? MemorySecretStore();
@@ -250,6 +252,7 @@ class Harness {
       voiceRecorder: voiceRecorder,
       ble: ble,
       deviceOwner: deviceOwner ?? const NoDeviceOwner(),
+      runtimePermissions: runtimePermissions ?? const NoRuntimePermissions(),
     );
     return Harness._(d, s, docStore, n, dev, core, tmp, phone);
   }
@@ -456,4 +459,39 @@ class FakeDeviceOwner implements DeviceOwner {
     owner = false;
     return _state();
   }
+}
+
+/// The camera and microphone permissions, granted or not, counting what was asked.
+class FakeRuntimePermissions implements RuntimePermissions {
+  bool? cameraGranted;
+  bool? microphoneGranted;
+
+  /// What a request grants.
+  bool grant = true;
+  int cameraRequests = 0;
+  int microphoneRequests = 0;
+  int appSettingsOpened = 0;
+
+  @override
+  Future<bool?> camera() async => cameraGranted;
+  @override
+  Future<bool> requestCamera() async {
+    cameraRequests++;
+    cameraGranted = grant;
+    return grant;
+  }
+
+  @override
+  Future<bool?> microphone() async => microphoneGranted;
+  @override
+  Future<bool> requestMicrophone() async {
+    microphoneRequests++;
+    microphoneGranted = grant;
+    return grant;
+  }
+
+  @override
+  Future<bool> requestExactAlarms() async => false;
+  @override
+  Future<void> openAppSettings() async => appSettingsOpened++;
 }

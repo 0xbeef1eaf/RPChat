@@ -48,17 +48,22 @@ const PHONE_DRIVING_BLOCKED = new Set<string>([...DRIVING_BLOCKED_ABILITIES, 'wa
 /**
  * What a desktop can do, from the modules it offered. Module names (`ui`, `media`…) are kept so a
  * pack can ask for a module, plus finer abilities: `notify`, `image`, `overlay`, `video`, `audio`,
- * `camera-silent`, `motion`, `camera-ask`.
+ * `camera-silent`, `motion`, `camera-ask` (from `webcam`), `voice-ask` (from `recorder`, the desktop's
+ * own microphone window).
  */
 function desktopAbilities(modules: string[]): string[] {
   const out = new Set(modules);
   if (out.has('ui')) out.add('notify');
   if (out.has('media')) for (const a of ['image', 'overlay', 'video', 'audio']) out.add(a);
   if (out.has('webcam')) for (const a of ['camera-silent', 'motion', 'camera-ask']) out.add(a);
+  if (out.has('recorder')) out.add('voice-ask');
   return [...out];
 }
 
-/** What a phone can do, from the companion abilities it offered. */
+/**
+ * What a phone can do, from the companion abilities it offered: `camera-ask` from `capture`,
+ * `voice-ask` from `record` (the app's recording screen).
+ */
 function phoneAbilities(abilities: string[]): string[] {
   const has = (a: string) => abilities.includes(a);
   const out = new Set<string>();
@@ -66,6 +71,7 @@ function phoneAbilities(abilities: string[]): string[] {
   if (has('overlay')) for (const a of ['overlay', 'image', 'media']) out.add(a);
   if (has('audio')) for (const a of ['audio', 'media']) out.add(a);
   if (has('capture')) out.add('camera-ask');
+  if (has('record')) out.add('voice-ask');
   for (const a of ['wallpaper', 'toys', 'lock', 'location', 'vibrate', 'alarm', 'focus', 'health', 'calendar', 'todo']) if (has(a)) out.add(a);
   if (['vibrate', 'alarm', 'focus', 'health', 'capture', 'overlay', 'phone-notifications'].some(has)) out.add('phone');
   return [...out];
@@ -225,9 +231,9 @@ export class ServerPresenceProvider implements SensesProvider {
       let why: DeviceBlockReason | undefined;
       if (!d.online) why = 'offline';
       else if (snap?.screenSharing === true && ['image', 'overlay', 'video', 'widgets', 'avatar', 'camera-silent', 'motion', 'camera-ask'].includes(a)) why = 'screen-share';
-      else if (snap?.inCall === true && ['audio', 'camera-silent', 'motion', 'camera-ask'].includes(a)) why = 'call';
-      // Asking for a photo at the desktop only makes sense while the user is there.
-      else if (a === 'camera-ask' && !active) continue;
+      else if (snap?.inCall === true && ['audio', 'camera-silent', 'motion', 'camera-ask', 'voice-ask'].includes(a)) why = 'call';
+      // Asking for a photo or a recording at the desktop only makes sense while the user is there.
+      else if ((a === 'camera-ask' || a === 'voice-ask') && !active) continue;
       if (why) blocked[a] = why;
       else can.push(a);
     }
@@ -272,9 +278,9 @@ export class ServerPresenceProvider implements SensesProvider {
     for (const a of phoneAbilities(d.abilities)) {
       let why: DeviceBlockReason | undefined;
       // An ask waits for the phone: offline only delays it.
-      if (!online && a !== 'camera-ask') why = 'offline';
+      if (!online && a !== 'camera-ask' && a !== 'voice-ask') why = 'offline';
       else if (online && p?.driving === true && PHONE_DRIVING_BLOCKED.has(phoneGuardAbility(a))) why = 'driving';
-      else if (online && p?.onCall === true && (a === 'overlay' || a === 'image')) why = 'call';
+      else if (online && p?.onCall === true && (a === 'overlay' || a === 'image' || a === 'voice-ask')) why = 'call';
       if (why) blocked[a] = why;
       else can.push(a);
     }

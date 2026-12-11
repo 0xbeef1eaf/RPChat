@@ -34,6 +34,7 @@ import type { GatewayTiming } from './gateway.js';
 import { ServerPolicyService } from './policy.js';
 import { renderTerminalQr } from './qr.js';
 import { CameraService } from './camera.js';
+import { VoiceAskService } from './voice-ask.js';
 import { handleSendMedia } from './phone-media.js';
 import { SpeechService, type SpeechServiceOptions } from './speech.js';
 import { ServerFilesStore, ServerPresenceProvider, buildServerHostHandlers, serverCalendarHandler } from './remote-handlers.js';
@@ -288,6 +289,17 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
   const speech =
     opts.speech === false ? undefined : new SpeechService({ modelsDir: path.join(opts.dataDir, 'speech', 'models'), logger, ...(opts.speech ?? {}) });
   if (speech && !speech.available) logger.info('[speech] rp-speech not found: voice messages stay untranscribed and sdk.voice.speak fails (pnpm build:speech)');
+  // `sdk.voice.ask`: recordings asked of the user on a phone or desktop, transcribed here.
+  const voiceAsk = new VoiceAskService({
+    dir: path.join(opts.dataDir, 'data'),
+    gateway: () => gateway,
+    presence,
+    homeDir: (ref) => files.homeDir(ref),
+    emit: (event) => engine.hostEvents.emit(event),
+    ...(speech ? { speech } : {}),
+    characterName,
+    logger,
+  });
   const characterVoice = (ref: string): { voice?: CharacterVoice; dir: string } | undefined => {
     try {
       const { pack, character } = engine.packs.getCharacter(ref);
@@ -331,6 +343,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     allowNotify: (ref) => engine.hush.allowNotify(ref),
     describeImage: (sessionId, pngBase64, question) => engine.llm.describeImage(sessionId, pngBase64, question),
     camera,
+    voiceAsk,
     ...(speech ? { speech: { service: speech, character: characterVoice } } : {}),
     look: (sessionId, images, request, subject) =>
       engine.llm.look(
@@ -396,7 +409,10 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     if (event.name === 'notify-action') {
       void notificationCards.answered(event).catch((err: unknown) => logger.warn('[ui] could not mark a notification answered', err));
       const actionId = (event.data as { id?: unknown } | null)?.id;
-      if (typeof actionId === 'string') void camera.onNotifyAction(actionId).catch((err: unknown) => logger.warn('[camera] a notification answer failed', err));
+      if (typeof actionId === 'string') {
+        void camera.onNotifyAction(actionId).catch((err: unknown) => logger.warn('[camera] a notification answer failed', err));
+        void voiceAsk.onNotifyAction(actionId).catch((err: unknown) => logger.warn('[voice] a notification answer failed', err));
+      }
     }
   };
 
@@ -671,14 +687,17 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     onDesktopPresence: (snapshot, client) => {
       presence.updateDesktopSnapshot(snapshot as Partial<import('@rp/shared').PresenceSnapshot>, client.id);
       camera.deviceReady(client.id);
+      voiceAsk.deviceReady(client.id);
     },
     onPhonePresence: (client) => {
       presence.recheckActive();
       camera.deviceReady(client.id);
+      voiceAsk.deviceReady(client.id);
     },
     onRpc: rpcHandler,
     onClientReady: (client) => {
       camera.deviceReady(client.id);
+      voiceAsk.deviceReady(client.id);
       void updates.notifyClientIfOutdated(client.id, client.appVersion);
       if (client.clientKind === 'desktop') replayTrayMenus(client.id);
       if (client.clientKind === 'phone') {

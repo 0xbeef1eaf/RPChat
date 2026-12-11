@@ -40,6 +40,7 @@ import '../toys/ble.dart';
 import '../toys/toy_manager.dart';
 import '../abilities/audio.dart';
 import '../abilities/capture.dart';
+import '../abilities/record.dart';
 import '../abilities/focus.dart';
 import '../abilities/overlay.dart';
 import '../abilities/registry.dart';
@@ -269,6 +270,9 @@ class Companion extends ChangeNotifier {
   /// The camera screen. The UI sets it once it has a navigator.
   CaptureUi? captureUi;
 
+  /// The record screen for voice requests. The UI sets it once it has a navigator.
+  RecordUi? recordUi;
+
   late final Identity identity;
   late final PairingRepository _pairings = PairingRepository(secrets);
   late final UploadClient uploads = UploadClient((f) => _sendQuiet(f, rethrowOffline: true));
@@ -279,6 +283,9 @@ class Companion extends ChangeNotifier {
     uploads: uploads,
     location: _CaptureLocation(location),
   );
+
+  /// Voice recordings characters ask for (`record.take`), signed like captures.
+  late final RecordService recordings = RecordService(ui: _openRecorder, signer: captures);
   final List<_MediaOut> _mediaOut = [];
   final Map<String, String> _mediaLocal = {};
   bool _drainingMedia = false;
@@ -309,6 +316,8 @@ class Companion extends ChangeNotifier {
       now: _now,
       capture: captures.take,
       cancelCapture: () => captureUi?.cancel(),
+      record: recordings.take,
+      cancelRecord: () => recordUi?.cancel(),
       toys: toys,
       // While a toy plays, check the desktop link every few seconds: the toys stop when it drops.
       onToysPlaying: (playing) => _conn?.fastKeepAlive = playing,
@@ -1152,33 +1161,49 @@ class Companion extends ChangeNotifier {
   /// The camera screen, once the app is in front. A capture asked while the app is in the
   /// background posts a notification and waits (up to 5 minutes) for the user to open the app.
   Future<CapturedMedia?> _openCamera(CaptureRequest request) async {
-    if (!_presence.foreground) {
-      final ref = request.characterRef;
-      final session = ref == null ? null : chat.sessionsOf(ref).firstOrNull;
-      if (session != null) {
-        final name = chat.character(ref!)?.name ?? 'Your character';
-        final what = request.video ? 'a video' : 'a photo';
-        // Only an avatar already on the phone: the user should not wait for the notification.
-        final avatarId = chat.character(ref)?.avatar;
-        final avatar = avatarId == null ? null : blobs.cached(avatarId)?.path;
-        await _safe(
-            () => notifier.showMessage(
-                MessageNotice(sessionId: session.id, messageId: 'capture', title: name, body: 'asks for $what. Open Companion to take it.', avatarPath: avatar)),
-            null);
-      }
-      final w = Completer<void>();
-      _foregroundWaiters.add(w);
-      try {
-        await w.future.timeout(const Duration(minutes: 5));
-      } on TimeoutException {
-        return null;
-      } finally {
-        _foregroundWaiters.remove(w);
-      }
-    }
+    final what = request.video ? 'a video' : 'a photo';
+    if (!await _toFront(request.characterRef, 'capture', 'asks for $what. Open Companion to take it.', const Duration(minutes: 5))) return null;
     final ui = captureUi;
     if (ui == null) throw const AbilityError(ErrorCodes.capabilityFailed, 'the camera screen is not ready', details: {'reason': 'no-screen'});
     return ui.capture(request);
+  }
+
+  /// The record screen for a voice request, once the app is in front (like [_openCamera]) and the
+  /// microphone is allowed (asked for here if needed).
+  Future<CapturedMedia?> _openRecorder(RecordRequest request) async {
+    final wait = request.waitMs == null ? const Duration(minutes: 5) : Duration(milliseconds: request.waitMs!);
+    if (!await _toFront(request.characterRef, 'record', 'asks for a voice recording. Open Companion to record it.', wait)) return null;
+    final ui = recordUi;
+    if (ui == null) throw const AbilityError(ErrorCodes.capabilityFailed, 'the record screen is not ready', details: {'reason': 'no-screen'});
+    final mic = voiceRecorder;
+    if (mic == null || !await _safe(mic.permitted, false)) {
+      throw const AbilityError(ErrorCodes.capabilityFailed, 'Companion has no microphone access', details: {'reason': 'microphone'});
+    }
+    return ui.record(request);
+  }
+
+  /// Waits for the app to be in front. In the background it posts a notification from the
+  /// character first ([messageId], [body]) and waits up to [wait]. False: the user never came.
+  Future<bool> _toFront(String? ref, String messageId, String body, Duration wait) async {
+    if (_presence.foreground) return true;
+    final session = ref == null ? null : chat.sessionsOf(ref).firstOrNull;
+    if (session != null) {
+      final name = chat.character(ref!)?.name ?? 'Your character';
+      // Only an avatar already on the phone: the user should not wait for the notification.
+      final avatarId = chat.character(ref)?.avatar;
+      final avatar = avatarId == null ? null : blobs.cached(avatarId)?.path;
+      await _safe(() => notifier.showMessage(MessageNotice(sessionId: session.id, messageId: messageId, title: name, body: body, avatarPath: avatar)), null);
+    }
+    final w = Completer<void>();
+    _foregroundWaiters.add(w);
+    try {
+      await w.future.timeout(wait);
+      return true;
+    } on TimeoutException {
+      return false;
+    } finally {
+      _foregroundWaiters.remove(w);
+    }
   }
 
   /// The local file of a voice message or photo sent from this phone, by its clientMessageId.
@@ -1430,6 +1455,7 @@ class Companion extends ChangeNotifier {
     if ((changed.contains('phoneVibrate') || changed.contains('vibrateMaxMs')) && !settings.anyAllowedFor('vibrate')) await _safe(() async => calls.find<VibrateAbility>()?.onSafeStop(), null);
     if (changed.contains('phoneAudio') && !settings.anyAllowedFor('audio')) await _safe(() async => calls.find<AudioAbility>()?.onSafeStop(), null);
     if (changed.contains('cameraCaptures') && !settings.anyAllowedFor('capture')) await _safe(() async => calls.find<CaptureAbility>()?.onSafeStop(), null);
+    if (changed.contains('voiceRequests') && !settings.anyAllowedFor('record')) await _safe(() async => calls.find<RecordAbility>()?.onSafeStop(), null);
   }
 
   // ---- Settings ----
@@ -1554,6 +1580,8 @@ class Companion extends ChangeNotifier {
         if (!settings.anyAllowedFor('audio')) await _safe(() async => calls.find<AudioAbility>()?.onSafeStop(), null);
       case 'capture':
         if (!settings.anyAllowedFor('capture')) await _safe(() async => calls.find<CaptureAbility>()?.onSafeStop(), null);
+      case 'record':
+        if (!settings.anyAllowedFor('record')) await _safe(() async => calls.find<RecordAbility>()?.onSafeStop(), null);
       default:
         break;
     }
@@ -1687,6 +1715,7 @@ class Companion extends ChangeNotifier {
       health: h == null || !_healthAvailable ? null : await _safe<bool?>(h.permitted, null),
       caps: _capsKnown ? _caps : null,
       camera: await _safe<bool?>(runtimePermissions.camera, null),
+      microphone: await _safe<bool?>(runtimePermissions.microphone, null),
       bluetooth: bleState == null || bleState == BleState.unknown ? null : bleState != BleState.unauthorized,
     );
     notifyListeners();
@@ -1728,6 +1757,8 @@ class Companion extends ChangeNotifier {
         await _safe(runtimePermissions.requestExactAlarms, false);
       case PermissionFix.camera:
         await orAppSettings(await _safe(runtimePermissions.requestCamera, false));
+      case PermissionFix.microphone:
+        await orAppSettings(await _safe(runtimePermissions.requestMicrophone, false));
       case PermissionFix.bluetooth:
         await orAppSettings(await _safe(toys.ble.requestPermission, false));
         await _safe(() => toys.setWanted(settings.anyAllowedFor('toys')), null);
@@ -1784,6 +1815,14 @@ class Companion extends ChangeNotifier {
     if (settings.isPinned('cameraCaptures')) return;
     await settings.update(cameraCaptures: on);
     if (!on) await _safe(() async => calls.find<CaptureAbility>()?.onSafeStop(), null);
+    await _offerAbilitiesAgain();
+  }
+
+  /// Voice requests (`record`). Off closes a record screen that is open for a request.
+  Future<void> setVoiceRequests(bool on) async {
+    if (settings.isPinned('voiceRequests')) return;
+    await settings.update(voiceRequests: on);
+    if (!on) await _safe(() async => calls.find<RecordAbility>()?.onSafeStop(), null);
     await _offerAbilitiesAgain();
   }
 
