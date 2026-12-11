@@ -30,3 +30,6 @@ native/qwen3-tts/
 # nix develop / direnv
 .direnv/
 result
+
+# Scratch data of the dev server t3.json starts
+.dev/

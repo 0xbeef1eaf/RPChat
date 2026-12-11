@@ -1,0 +1,83 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "iconPath": "apps/desktop/build/icon-64.png",
+  "defaultThreadEnvMode": "worktree",
+  "worktreeSubmodules": "none",
+  "scripts": [
+    {
+      "name": "Set up worktree (0xbeef1eaf identity)",
+      "command": "scripts/t3/setup-worktree.sh",
+      "icon": "configure",
+      "runOnWorktreeCreate": true,
+      "async": false
+    },
+    {
+      "name": "Install dependencies and build packages",
+      "command": "nix develop --command bash -c 'pnpm install --frozen-lockfile && pnpm build:packages'",
+      "icon": "configure",
+      "runOnWorktreeCreate": true,
+      "async": true
+    },
+    {
+      "name": "Build TypeScript packages",
+      "command": "nix develop --command pnpm build:packages",
+      "icon": "build"
+    },
+    {
+      "name": "Build everything (packages, native helpers, desktop)",
+      "command": "nix develop --command pnpm build",
+      "icon": "build"
+    },
+    {
+      "name": "Typecheck",
+      "command": "nix develop --command pnpm typecheck",
+      "icon": "lint"
+    },
+    {
+      "name": "Test everything",
+      "command": "nix develop --command pnpm test",
+      "icon": "test"
+    },
+    {
+      "name": "Test server",
+      "command": "nix develop --command pnpm --filter @rp/server test",
+      "icon": "test"
+    },
+    {
+      "name": "Test core",
+      "command": "nix develop --command pnpm --filter @rp/core test",
+      "icon": "test"
+    },
+    {
+      "name": "Test desktop",
+      "command": "nix develop --command pnpm --filter @rp/desktop test",
+      "icon": "test"
+    },
+    {
+      "name": "Rust: rpchatd tests, clippy and fmt",
+      "command": "nix develop --command bash -c 'cargo test --manifest-path native/rpchatd/Cargo.toml && cargo clippy --manifest-path native/rpchatd/Cargo.toml --all-targets -- -D warnings && cargo fmt --manifest-path native/rpchatd/Cargo.toml --check'",
+      "icon": "test"
+    },
+    {
+      "name": "Companion: flutter analyze and test",
+      "command": "nix develop .#companion --command bash -c 'cd apps/companion && flutter analyze && flutter test'",
+      "icon": "test"
+    },
+    {
+      "name": "Lint workflows (actionlint)",
+      "command": "nix shell nixpkgs#actionlint --command actionlint",
+      "icon": "lint"
+    },
+    {
+      "name": "Run dev server (port 47941, scratch data in .dev/server)",
+      "command": "nix develop --command bash -c 'pnpm --filter @rp/server build && pnpm start:server --data \"$PWD/.dev/server\" --port 47941 --name \"RPChat dev\"'",
+      "icon": "play",
+      "stopOnSettle": true
+    },
+    {
+      "name": "Pull request checks (as 0xbeef1eaf)",
+      "command": "nix develop --command gh pr checks",
+      "icon": "debug"
+    }
+  ]
+}
