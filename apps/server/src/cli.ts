@@ -554,6 +554,8 @@ async function main(): Promise<void> {
     serverName: args.serverName,
     tls: tlsOption,
     tailnet: tailnetOption,
+    // The server's own speech (rp-speech) is on when its binary is found; RP_SPEECH=0 turns it off.
+    ...(process.env.RP_SPEECH === '0' || process.env.RP_SPEECH === 'false' ? { speech: false as const } : {}),
     ...(args.advertiseUrls.length > 0 ? { advertiseUrls: args.advertiseUrls } : {}),
     updates: {
       onRestart: async (newVersion) => {

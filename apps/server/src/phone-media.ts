@@ -31,6 +31,8 @@ export interface PhoneMediaDeps {
   homeDir(characterRef: string): string;
   send(sessionId: string, text: string, via: MessageVia): Promise<void>;
   emit(event: HostEvent): void;
+  /** Speech to text of a saved voice message; undefined or empty when it cannot be transcribed. */
+  transcribe?: (file: string) => Promise<string | undefined>;
   logger: { info(m: string, ...r: unknown[]): void; warn(m: string, ...r: unknown[]): void };
   now(): number;
 }
@@ -138,11 +140,23 @@ export async function handleSendMedia(deps: PhoneMediaDeps, client: PairedClient
     return;
   }
 
-  // The server has no speech-to-text of its own: the voice message is kept and named.
+  // The voice message is kept and named, with what it says when the server can transcribe it.
   const durationMs = typeof frame.durationMs === 'number' && Number.isFinite(frame.durationMs) && frame.durationMs >= 0 ? Math.round(frame.durationMs) : undefined;
-  const text = `[voice: ${relative}]\n${NOT_TRANSCRIBED}`;
   const via: MessageVia = { kind: 'companion', channel: client.name, ...(clientMessageId ? { ref: clientMessageId } : {}), voice: relative };
   const voice = { path: relative, mime: upload.mime, bytes: upload.size, ...(durationMs !== undefined ? { durationMs } : {}) };
-  deps.emit({ name: 'message-received', data: { characterRef: ref, channel: client.name, kind: 'companion', text, photos: [], voice } as unknown as Json, at });
-  void deps.send(session.id, text, via).catch((err: unknown) => deps.logger.warn(`[phone-media] a voice message from ${client.name} failed`, err));
+  const file = path.join(deps.homeDir(ref), ...relative.split('/'));
+  void (async () => {
+    const said = deps.transcribe
+      ? await deps.transcribe(file).then(
+          (t) => t?.trim(),
+          (err: unknown) => {
+            deps.logger.warn(`[phone-media] a voice message from ${client.name} could not be transcribed`, err);
+            return undefined;
+          },
+        )
+      : undefined;
+    const text = `[voice: ${relative}]\n${said || NOT_TRANSCRIBED}`;
+    deps.emit({ name: 'message-received', data: { characterRef: ref, channel: client.name, kind: 'companion', text, photos: [], voice } as unknown as Json, at });
+    await deps.send(session.id, text, via);
+  })().catch((err: unknown) => deps.logger.warn(`[phone-media] a voice message from ${client.name} failed`, err));
 }

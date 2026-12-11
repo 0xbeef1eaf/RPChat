@@ -221,6 +221,7 @@ describe('TailnetAdminClient (Tailscale OAuth + Headscale)', () => {
       host: '127.0.0.1',
       port: 0,
       serverName: 'API-Owned-Tailnet',
+      speech: false,
       tailnetAdmin: new TailnetAdminClient({
         controlUrl: 'https://hs.local',
         headscaleApiKey: 'hs-key',

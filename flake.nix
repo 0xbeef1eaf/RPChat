@@ -22,6 +22,8 @@
           clippy
           pkg-config
           go
+          # native/speech: ort fetches ONNX Runtime over native TLS at build time.
+          openssl
         ];
       in
       {

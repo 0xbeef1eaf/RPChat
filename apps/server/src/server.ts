@@ -17,6 +17,7 @@ import { QuickJsRunner } from '@rp/sandbox';
 import { createStandardRegistry } from '@rp/sdk';
 import type {
   AppSettings,
+  CharacterVoice,
   CompanionPairing,
   Json,
   PermissionDecision,
@@ -34,6 +35,7 @@ import { ServerPolicyService } from './policy.js';
 import { renderTerminalQr } from './qr.js';
 import { CameraService } from './camera.js';
 import { handleSendMedia } from './phone-media.js';
+import { SpeechService, type SpeechServiceOptions } from './speech.js';
 import { ServerFilesStore, ServerPresenceProvider, buildServerHostHandlers, serverCalendarHandler } from './remote-handlers.js';
 import { createServerRpcRouter } from './rpc.js';
 import { ServerSecretStore } from './secrets.js';
@@ -101,6 +103,12 @@ export interface CreateServerOptions {
   timing?: Partial<GatewayTiming>;
   /** Server-managed update orchestrator options; pass `false` to disable background polling (e.g. in tests). */
   updates?: false | Partial<Pick<ServerUpdateManagerOptions, 'installDir' | 'initialDelayMs' | 'fetchImpl' | 'canSelfUpdate' | 'onRestart'>>;
+  /**
+   * The server's own speech (`native/speech`, `rp-speech`): voice messages from the phone are
+   * transcribed and `sdk.voice.speak` is made here. Models go in `<dataDir>/speech/models`, fetched on
+   * first use. On when the binary is found (`RP_SPEECH_BIN`, `apps/server/bin`, PATH); `false` turns it off.
+   */
+  speech?: false | Partial<Pick<SpeechServiceOptions, 'binary' | 'threads' | 'env' | 'idleMs'>>;
 }
 
 export interface RpServer {
@@ -277,6 +285,17 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
   const calendarOwner = (ref: string): { packId: string; characterId: string; characterName: string } => ({ ...parseCharacterRef(ref), characterName: characterName(ref) });
 
   const packRoot = (packId: string): string | undefined => engine.packs.tryGetLoaded(packId)?.root;
+  const speech =
+    opts.speech === false ? undefined : new SpeechService({ modelsDir: path.join(opts.dataDir, 'speech', 'models'), logger, ...(opts.speech ?? {}) });
+  if (speech && !speech.available) logger.info('[speech] rp-speech not found: voice messages stay untranscribed and sdk.voice.speak goes to a desktop (pnpm build:speech)');
+  const characterVoice = (ref: string): { voice?: CharacterVoice; dir: string } | undefined => {
+    try {
+      const { pack, character } = engine.packs.getCharacter(ref);
+      return { ...(character.definition.voice ? { voice: character.definition.voice } : {}), dir: path.join(pack.root, character.dir) };
+    } catch {
+      return undefined;
+    }
+  };
 
   // Notifications with buttons are kept in the conversation as cards, so every client's chat shows
   // the question and its answer (the notification itself is gone in seconds).
@@ -312,6 +331,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     allowNotify: (ref) => engine.hush.allowNotify(ref),
     describeImage: (sessionId, pngBase64, question) => engine.llm.describeImage(sessionId, pngBase64, question),
     camera,
+    ...(speech ? { speech: { service: speech, character: characterVoice } } : {}),
     look: (sessionId, images, request, subject) =>
       engine.llm.look(
         sessionId,
@@ -641,6 +661,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
           homeDir: (ref) => files.homeDir(ref),
           send: (sessionId, text, via) => engine.chat.send(sessionId, text, { via }).then(() => undefined),
           emit: (event) => engine.hostEvents.emit(event),
+          ...(speech?.available ? { transcribe: async (file: string) => (await speech.transcribe(file)).text } : {}),
           logger,
           now: () => Date.now(),
         },
@@ -983,6 +1004,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
       await control?.stop();
       await tailnet?.stop();
       await gateway!.stop();
+      await speech?.stop();
       await engine.stop();
     },
   };
