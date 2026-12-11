@@ -33,6 +33,7 @@ void main() {
       MessageNotice? t(SessionThread thread) =>
           noticeFor(msg('m'), characterName: 'Luna', visibleSessionId: null, appInForeground: false, initialSync: false, thread: thread);
       expect(t(const SessionThread(id: 'p', title: 'Practice'))!.title, 'Luna · Practice');
+      expect(t(const SessionThread(id: 'p', title: 'Practice'))!.sender, 'Luna');
       expect(t(const SessionThread(id: 'p', title: 'Practice', muted: true)), isNull);
     });
 
