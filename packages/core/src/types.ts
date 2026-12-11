@@ -35,6 +35,9 @@ export interface SensesProvider {
   setInterest?(events: HostEventName[]): void;
 }
 
+/** The synthetic session `onInstall` hooks (and the timers they schedule) run under: `install:<packId>`. */
+export const INSTALL_SESSION_PREFIX = 'install:';
+
 export const NOOP_LOGGER: Logger = {
   debug: () => undefined,
   info: () => undefined,

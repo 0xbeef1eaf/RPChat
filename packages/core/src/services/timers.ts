@@ -4,7 +4,14 @@ import { DEFAULT_SETTINGS, RpError, capOf, characterRef } from '@rp/shared';
 import type { Clock, Logger } from '../types.js';
 import { KeyedQueue } from '../keyed-queue.js';
 
-export type TimerFireHandler = (timer: ScheduledTimer) => Promise<void>;
+/**
+ * Runs a fired timer. `'defer'` keeps it: stored again unchanged (its `fireAt` too, so catch-up
+ * applies when it finally runs) and retried after {@link TIMER_DEFER_RETRY_MS}.
+ */
+export type TimerFireHandler = (timer: ScheduledTimer) => Promise<void | 'defer'>;
+
+/** How long a deferred timer waits before it is tried again. */
+export const TIMER_DEFER_RETRY_MS = 5 * 60_000;
 
 /** Longest delay a single `setTimeout` accepts. */
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
@@ -345,6 +352,18 @@ export class TimerService {
     this.handles.set(timer.id, handle);
   }
 
+/** Try a deferred timer again later (only once `start()` armed timers at all). */
+  private retryLater(id: string): void {
+    if (!this.started) return;
+    this.disarm(id);
+    const handle = setTimeout(() => {
+      this.handles.delete(id);
+      this.enqueueFire(id);
+    }, TIMER_DEFER_RETRY_MS);
+    handle.unref?.();
+    this.handles.set(id, handle);
+  }
+
   private disarm(id: string): void {
     const handle = this.handles.get(id);
     if (handle) {
@@ -372,7 +391,12 @@ export class TimerService {
     }
     for (const scheduledAt of plan.fire) {
       try {
-        await this.onFire(plan.late ? { ...timer, late: { scheduledAt, missed: plan.missed } } : timer);
+        const outcome = await this.onFire(plan.late ? { ...timer, late: { scheduledAt, missed: plan.missed } } : timer);
+        if (outcome === 'defer') {
+          await this.storage.timers.upsert(timer);
+          this.retryLater(timer.id);
+          return true;
+        }
       } catch (err) {
         this.logger.error(`[timers] handler for timer ${id} failed`, err);
       }

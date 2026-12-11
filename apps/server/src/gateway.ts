@@ -19,6 +19,7 @@ import type { AddressInfo } from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
   CLOSE_CODES,
+  FRAME_INFO,
   MAX_BLOB_BYTES,
   PAIRING_CODE_TTL_MS,
   PROTOCOL_VERSION,
@@ -144,6 +145,8 @@ export interface ClientGatewayDeps {
   /** The ICS text behind a calendar feed secret (`GET /calendar/<token>.ics`), or undefined. */
   calendarIcs?(token: string): Promise<string | undefined>;
   onUploadComplete?(upload: CompletedUpload, client: PairedClient): Promise<void> | void;
+  /** A voice message or photo the user sent from the phone (`send.media`); resolves once it is stored. */
+  onSendMedia?(client: PairedClient, frame: Record<string, unknown>): Promise<void>;
   onClientReady?(client: PairedClient): void;
   onClientsChange?(): void;
   logger: GatewayLogger;
@@ -190,6 +193,9 @@ type ConnState = 'hello' | 'confirm' | 'ready' | 'closed';
 /** Loose incoming JSON message over TLS WebSocket. */
 type WireMsg = Record<string, unknown> & { t: string };
 
+/** How long to wait before acking reliable frames, so a burst gets one ack. */
+const ACK_DELAY_MS = 50;
+
 class ClientConnection {
   state: ConnState = 'hello';
   client: PairedClient | undefined;
@@ -198,6 +204,9 @@ class ClientConnection {
   lastCursor = encodeCursor({ t: 0 });
   private seq = 1;
   private timers: NodeJS.Timeout[] = [];
+  /** The highest reliable seq received from the client. */
+  private lastReceived = 0;
+  private ackTimer: NodeJS.Timeout | undefined;
 
   constructor(
     readonly ws: WebSocket,
@@ -226,6 +235,22 @@ class ClientConnection {
     this.ws.send(JSON.stringify(msg));
   }
 
+  /**
+   * A reliable frame (`send`, `event`, `send.media`) was handled: ack it, so the client drops it
+   * from its outbox. Acks are cumulative and sent shortly after, one for a burst (a reconnect
+   * replays every unacked frame at once). Replays are acked again: the client missed our ack.
+   */
+  received(seq: number): void {
+    if (seq > this.lastReceived) this.lastReceived = seq;
+    if (this.ackTimer) return;
+    this.ackTimer = setTimeout(() => {
+      this.ackTimer = undefined;
+      if (this.lastReceived === 0) return;
+      this.send({ t: 'ack', ack: this.lastReceived });
+    }, ACK_DELAY_MS);
+    this.ackTimer.unref?.();
+  }
+
   bye(reason: ByeReason, code: number): void {
     if (this.state === 'closed') return;
     try {
@@ -241,6 +266,8 @@ class ClientConnection {
     this.state = 'closed';
     for (const t of this.timers) clearTimeout(t);
     this.timers = [];
+    if (this.ackTimer) clearTimeout(this.ackTimer);
+    this.ackTimer = undefined;
     try {
       if (this.ws.readyState === this.ws.OPEN || this.ws.readyState === this.ws.CONNECTING) {
         if (code !== undefined) this.ws.close(code, reason);
@@ -846,6 +873,10 @@ export class ClientGateway {
     if (conn.state !== 'ready' || !conn.client) return;
 
     await this.handleFrame(conn, conn.client, msg);
+    // Ack after handling: `send` and `event` are deduplicated by id, so a replay is harmless.
+    if (FRAME_INFO[msg.t as keyof typeof FRAME_INFO]?.reliable && typeof msg.seq === 'number' && Number.isInteger(msg.seq) && msg.seq > 0) {
+      conn.received(msg.seq);
+    }
   }
 
   private async handleHello(conn: ClientConnection, msg: WireMsg): Promise<void> {
@@ -1067,6 +1098,17 @@ export class ClientGateway {
       case 'presence':
         this.handlePresence(client, msg);
         return;
+
+      case 'send.media': {
+        const clientMessageId = typeof msg.clientMessageId === 'string' ? msg.clientMessageId : '';
+        if (clientMessageId && !this.stateStore.rememberClientMessage(client.id, clientMessageId)) return;
+        try {
+          await this.deps.onSendMedia?.(client, msg);
+        } catch (err) {
+          this.deps.logger.warn(`[gateway] send.media from ${client.id} failed: ${(err as Error).message}`);
+        }
+        return;
+      }
 
       case 'event':
         await this.handleClientEvent(client, msg);
