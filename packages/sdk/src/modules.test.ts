@@ -25,7 +25,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
     ],
   },
   input: { permission: 'pack', methods: ['lock', 'unlock', 'status', 'limits', 'type', 'key', 'click', 'moveMouse'] },
-  presence: { permission: 'pack', methods: ['status', 'nowPlaying', 'activeWindow', 'idleMs', 'appIdleMs'] },
+  presence: { permission: 'pack', methods: ['status', 'where', 'nowPlaying', 'activeWindow', 'idleMs', 'appIdleMs'] },
   screen: { permission: 'pack', methods: ['look', 'draw', 'clear'] },
   vision: { permission: 'pack', methods: ['look', 'meta'] },
   calendar: { permission: 'pack', methods: ['upcoming', 'today', 'create', 'update', 'delete', 'list', 'feed', 'setWeek', 'week'] },
@@ -51,6 +51,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   location: { permission: 'pack', methods: ['current', 'distanceFrom', 'geofence.add', 'geofence.remove', 'geofence.list'] },
   phone: { permission: 'pack', methods: ['health', 'vibrate', 'stopVibrate', 'alarm', 'cancelAlarm', 'focus', 'flash', 'capture', 'notifications'] },
   lock: { permission: 'pack', methods: ['status', 'propose', 'setInitialTime', 'addTime', 'removeTime', 'freeze', 'unfreeze', 'setHidden', 'setSettings', 'release', 'allowHygiene', 'task', 'verify'] },
+  camera: { permission: 'pack', methods: ['ask', 'pending', 'cancel'] },
   system: {
     permission: 'pack',
     methods: ['openExternal', 'exec', 'readFile', 'writeFile', 'clipboardWrite', 'clipboardRead', 'vtStatus', 'vtSwitchBack', 'vtPreventSwitching', 'vtAllowSwitching'],
@@ -76,6 +77,7 @@ const OVERRIDES: Record<string, { prompt?: string[]; dangerous?: string[] }> = {
   location: { dangerous: ['current'] },
   phone: { dangerous: ['health', 'vibrate', 'alarm', 'focus', 'flash', 'capture', 'notifications'] },
   lock: { dangerous: ['propose', 'setInitialTime', 'addTime', 'removeTime', 'freeze', 'unfreeze', 'setHidden', 'setSettings', 'release', 'allowHygiene', 'task', 'verify'] },
+  camera: { dangerous: ['ask'] },
   system: {
     dangerous: ['openExternal', 'exec', 'readFile', 'writeFile', 'clipboardWrite', 'clipboardRead', 'vtSwitchBack', 'vtPreventSwitching', 'vtAllowSwitching'],
   },
@@ -102,7 +104,7 @@ describe('standard modules', () => {
     expect(modules.mediaModule.id).toBe('media');
     expect(modules.uiModule.id).toBe('ui');
     expect(modules.systemModule.id).toBe('system');
-    for (const id of ['presence', 'screen', 'vision', 'calendar', 'web', 'secrets', 'oauth', 'events', 'avatar', 'widgets', 'voice', 'desktop', 'files', 'mood', 'routine', 'messaging', 'webcam', 'crypto', 'toys', 'todo', 'location', 'phone', 'lock']) {
+    for (const id of ['presence', 'screen', 'vision', 'calendar', 'web', 'secrets', 'oauth', 'events', 'avatar', 'widgets', 'voice', 'desktop', 'files', 'mood', 'routine', 'messaging', 'webcam', 'crypto', 'toys', 'todo', 'location', 'phone', 'lock', 'camera']) {
       const exported = (modules as Record<string, unknown>)[`${id}Module`] as { id: string } | undefined;
       expect(exported?.id, id).toBe(id);
     }
@@ -110,7 +112,7 @@ describe('standard modules', () => {
     const ids = r.list().map((m) => m.id);
     expect(ids.at(-1)).toBe('system');
     expect(ids.indexOf('presence')).toBe(ids.indexOf('input') + 1);
-    expect(ids.slice(ids.indexOf('presence'), -1)).toEqual(['presence', 'screen', 'vision', 'calendar', 'web', 'secrets', 'oauth', 'events', 'avatar', 'widgets', 'voice', 'desktop', 'files', 'mood', 'routine', 'messaging', 'webcam', 'crypto', 'toys', 'todo', 'location', 'phone', 'lock']);
+    expect(ids.slice(ids.indexOf('presence'), -1)).toEqual(['presence', 'screen', 'vision', 'calendar', 'web', 'secrets', 'oauth', 'events', 'avatar', 'widgets', 'voice', 'desktop', 'files', 'mood', 'routine', 'messaging', 'webcam', 'crypto', 'toys', 'todo', 'location', 'phone', 'lock', 'camera']);
   });
 
   it('expose exactly the methods and permissions from the spec', () => {

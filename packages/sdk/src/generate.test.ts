@@ -189,7 +189,7 @@ const chans = await sdk.messaging.channels();
 if (chans[0]?.kind === "telegram") await sdk.messaging.send(chans[0].name, "hi");
 await sdk.input.type("hi"); await sdk.input.key("ctrl+s"); await sdk.input.click(1, 2, "right"); await sdk.input.moveMouse(3, 4);
 const clip = await sdk.system.clipboardRead();
-return { ok, shown: open.length, id: info.characterId, idle: presence.idleMs, np: np?.title, look: look.width, cal: cal.length, w: w.tempC, feed: feed.length, st: r2.status, av: av.expression, avs: avs?.visible, heard: heard.text, files: filesList.length, mood: mood.mood, routine: routine.state, clip: clip.length };`;
+return { ok, shown: open.length, id: info.characterId, idle: presence.user.idleMs, np: np?.title, look: look.width, cal: cal.length, w: w.tempC, feed: feed.length, st: r2.status, av: av.expression, avs: avs?.visible, heard: heard.text, files: filesList.length, mood: mood.mood, routine: routine.state, clip: clip.length };`;
     expect(compile({ 'sdk.d.ts': generateSdkTypings(registry), 'action.ts': characterAction(code) })).toEqual([]);
   });
 
@@ -233,7 +233,10 @@ const ok: AllTrue<[
   Same<AssetRef['kind'], S.AssetKind>,
   Same<Json, S.Json>,
   // phase 2 (docs/spec/living.md §1)
-  Same<PresenceSnapshot, S.PresenceSnapshot>,
+  Same<PresenceStatus, S.PresenceStatus>,
+  Same<StatusDevice, S.StatusDevice>,
+  Same<DevicePick, S.DevicePick>,
+  Same<DeviceBlockReason, S.DeviceBlockReason>,
   Same<NowPlaying, S.NowPlaying>,
   Same<CalendarEvent, S.CalendarEvent>,
   Same<HostEventName, S.HostEventName>,
@@ -266,7 +269,7 @@ describe('describeSurface', () => {
     const surface = describeSurface(registry);
     expect(surface.modules.map((m) => m.id)).toEqual([
       'chat', 'help', 'state', 'pack', 'timers', 'llm', 'memory', 'display', 'media', 'ui', 'wallpaper', 'browser', 'input',
-      'presence', 'screen', 'vision', 'calendar', 'web', 'secrets', 'oauth', 'events', 'avatar', 'widgets', 'voice', 'desktop', 'files', 'mood', 'routine', 'messaging', 'webcam', 'crypto', 'toys', 'todo', 'location', 'phone', 'lock',
+      'presence', 'screen', 'vision', 'calendar', 'web', 'secrets', 'oauth', 'events', 'avatar', 'widgets', 'voice', 'desktop', 'files', 'mood', 'routine', 'messaging', 'webcam', 'crypto', 'toys', 'todo', 'location', 'phone', 'lock', 'camera',
       'system',
     ]);
     const state = surface.modules.find((m) => m.id === 'state')!;
@@ -369,9 +372,9 @@ describe('generateSdkIndex', () => {
     const index = generateSdkIndex(registry, { modules: ['media', 'state'] });
     expect(index).toContain('- showImage(asset: AssetRef | string, options?: ShowImageOptions): Promise<MediaHandle> — Show an image asset in an overlay.');
     expect(index).toContain('- session.get(key: string): Promise<Json | undefined>');
-    expect(index).toContain('ShowImageOptions extends OverlayOptions { durationMs?: number; caption?: string; closeOnClick?: boolean }');
+    expect(index).toContain('ShowImageOptions extends OverlayOptions { durationMs?: number; caption?: string; closeOnClick?: boolean; device?: DeviceTarget }');
     expect(index).toContain('## Shared types');
-    expect(index).not.toContain('PresenceSnapshot'); // unreferenced shared types are dropped
+    expect(index).not.toContain('PresenceStatus'); // unreferenced shared types are dropped
     expect(index).not.toContain('## Not available'); // unavailable modules are omitted, not described
     expect(index).not.toContain('sdk.system');
     expect(index).toContain('sdk.help.module("<id>")');

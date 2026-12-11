@@ -15,7 +15,7 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { NotificationCard, OwnCalendarStore, SensesProvider, TodoStore } from '@rp/core';
-import { CalendarHandler, LocationHandler, TodoHandler } from '@rp/core';
+import { CalendarHandler, LocationHandler, PhoneHandler, TodoHandler } from '@rp/core';
 import { mimeFor, normalizeRelativePath, resolveAssetPath } from '@rp/pack';
 import type {
   ActionContext,
@@ -24,10 +24,12 @@ import type {
   HostEvent,
   HostEventName,
   Json,
-  PresenceSnapshot,
 } from '@rp/shared';
 import { RpError, parseCharacterRef } from '@rp/shared';
+import { CameraHandler, type CameraService } from './camera.js';
+import { assetFile, closePhoneMedia, deviceOption, withoutDevice, phoneAudio, phoneOverlay, type AssetFiles } from './routing.js';
 import type { ClientGateway } from './gateway.js';
+import type { ServerPresenceProvider } from './presence.js';
 import type { ServerSecretStore } from './secrets.js';
 import type { ServerTrayMenus } from './tray-menus.js';
 
@@ -50,87 +52,74 @@ export const DESKTOP_PROXY_MODULES = [
 
 /** Modules executed on a connected phone companion client. */
 /** Modules forwarded as they are to a connected phone (`location` has its own handler). */
-export const PHONE_PROXY_MODULES = ['phone', 'toys', 'lock'] as const;
+export const PHONE_PROXY_MODULES = ['toys', 'lock'] as const;
 
-// ---- ServerPresenceProvider -------------------------------------------------
+// ---- Presence ---------------------------------------------------------------
 
-export class ServerPresenceProvider implements SensesProvider {
-  private readonly listeners = new Set<(event: HostEvent) => void>();
-  private desktopSnapshot: Partial<PresenceSnapshot> = {};
-  private interest: HostEventName[] = [];
+export { DESKTOP_PRESENCE_STALE_MS, ServerPresenceProvider } from './presence.js';
 
-  constructor(private readonly gateway: () => ClientGateway | undefined) {}
-
-  updateDesktopSnapshot(snap: Partial<PresenceSnapshot>): void {
-    this.desktopSnapshot = { ...this.desktopSnapshot, ...snap };
-  }
-
-  push(event: HostEvent): void {
-    for (const fn of [...this.listeners]) {
-      try {
-        fn(event);
-      } catch {
-        /* listener isolation */
-      }
-    }
-  }
-
-  async snapshot(): Promise<PresenceSnapshot> {
-    const gw = this.gateway();
-    const devices = gw?.presenceDevices() ?? [];
-    const now = new Date();
-    const hour = now.getHours();
-    const dayPart: PresenceSnapshot['dayPart'] =
-      hour < 5 ? 'night' : hour < 8 ? 'early-morning' : hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : hour < 21 ? 'evening' : 'late-evening';
-    return {
-      at: now.toISOString(),
-      idleMs: 0,
-      atKeyboard: true,
-      appIdleMs: 0,
-      inApp: false,
-      activeWindow: null,
-      screenLocked: null,
-      onBattery: null,
-      batteryPercent: null,
-      nowPlaying: null,
-      chatVisible: null,
-      chatFocused: null,
-      inCall: null,
-      screenSharing: null,
-      cameraInUseBy: null,
-      sinceLastMessageMs: null,
-      localTime: now.toTimeString().slice(0, 5),
-      dayPart,
-      ...this.desktopSnapshot,
-      devices,
-    };
-  }
-
-  subscribe(listener: (event: HostEvent) => void): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  }
-
-  setInterest(events: HostEventName[]): void {
-    this.interest = [...events];
-    const gw = this.gateway();
-    gw?.broadcastEvent('senses:interest', { events: this.interest });
-  }
-
-  currentInterest(): HostEventName[] {
-    return [...this.interest];
-  }
+function refOf(context: ActionContext): string {
+  return `${context.packId}/${context.characterId}`;
 }
 
+/** `sdk.presence`: every method the SDK declares, from the provider's per-device view. */
 export class ServerPresenceHandler implements CapabilityHandler {
   readonly moduleId = 'presence';
   constructor(private readonly provider: ServerPresenceProvider) {}
 
-  async invoke(method: string): Promise<Json> {
-    if (method === 'snapshot' || method === 'now' || method === 'get') {
-      return (await this.provider.snapshot()) as unknown as Json;
+  async invoke(method: string, args: Json[] = [], context?: ActionContext): Promise<Json> {
+    const ctx = context ? { characterRef: refOf(context), sessionId: context.sessionId } : {};
+    switch (method) {
+      case 'status':
+        return this.provider.status(ctx) as unknown as Json;
+      // The older merged snapshot (settings page, older callers).
+      case 'snapshot':
+      case 'now':
+      case 'get':
+        return (await this.provider.snapshot(context?.sessionId)) as unknown as Json;
+      case 'where': {
+        const ability = args[0];
+        if (typeof ability !== 'string' || ability.trim().length === 0) throw new RpError('INVALID_ARGUMENT', 'sdk.presence.where expects an ability name');
+        return this.provider.where(ability.trim(), ctx) as unknown as Json;
+      }
+      case 'idleMs':
+        return this.provider.status(ctx).user.idleMs;
+      case 'appIdleMs': {
+        // Since the user was last with rpchat anywhere: the chat open on a phone, or the app on a desktop.
+        const st = this.provider.status(ctx);
+        if (st.user.chatOpenOn) return 0;
+        const known = st.devices.map((d) => d.desktop?.appIdleMs).filter((v): v is number => typeof v === 'number');
+        return known.length > 0 ? Math.min(...known) : st.user.idleMs;
+      }
+      case 'activeWindow': {
+        const st = this.provider.status(ctx);
+        const desktops = st.devices.filter((d) => d.kind === 'desktop' && d.online);
+        const on = desktops.find((d) => d.id === st.user.activeOn) ?? desktops.find((d) => d.active) ?? desktops[0];
+        return (on?.desktop?.activeWindow ?? null) as unknown as Json;
+      }
+      case 'nowPlaying': {
+        const opts = args[0];
+        if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+          throw new RpError('INVALID_ARGUMENT', 'sdk.presence.nowPlaying expects { device? }');
+        }
+        const device = opts && typeof opts === 'object' ? (opts as { device?: unknown }).device : undefined;
+        if (device !== undefined && device !== null && (typeof device !== 'string' || device.trim().length === 0)) {
+          throw new RpError('INVALID_ARGUMENT', 'device must be a non-empty string');
+        }
+        const st = this.provider.status(ctx);
+        const playingOn = (d: (typeof st.devices)[number]) => (d.kind === 'desktop' ? d.desktop?.nowPlaying : d.phone?.nowPlaying) ?? null;
+        const online = st.devices.filter((d) => d.online);
+        let pool = online;
+        if (device === 'desktop' || device === 'phone') pool = online.filter((d) => d.kind === device);
+        else if (typeof device === 'string' && device !== 'auto') pool = online.filter((d) => d.id === device || d.name === device);
+        // The device the user is on first, then any that plays something.
+        const ranked = [...pool].sort((a, b) => Number(b.id === st.user.activeOn) - Number(a.id === st.user.activeOn));
+        const hit = ranked.map(playingOn).find((np) => np && np.status !== 'stopped') ?? ranked.map(playingOn).find((np) => np !== null);
+        return (hit ?? null) as unknown as Json;
+      }
+      default:
+        throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.presence.${method}`);
     }
-    throw new RpError('CAPABILITY_UNKNOWN', `Unknown presence method "${method}"`);
   }
 }
 
@@ -148,7 +137,27 @@ export interface RemoteDesktopHandlerOptions {
   cards?: { add(card: NotificationCard): Promise<unknown> };
   /** The thread `opts.threadId` names, seen from the session (null: the main conversation). */
   threadOf?: (sessionId: string, threadId: unknown) => Promise<{ id: string; title: string; muted?: boolean } | null>;
+  /** Picks the device for `device: 'auto'` (or an explicit one). Without it every call goes to a desktop. */
+  presence?: ServerPresenceProvider;
+  /** The character home folder, for `AssetRef`s from `sdk.files` shown on a phone. */
+  homeDir?: (characterRef: string) => string;
 }
+
+/** The status ability a desktop-module call needs, for routing and guards. */
+function abilityFor(moduleId: string, method: string): string {
+  if (moduleId === 'media') {
+    if (method === 'showImage') return 'image';
+    if (method === 'overlay') return 'overlay';
+    if (method === 'playVideo') return 'video';
+    if (method === 'playAudio' || method === 'playPlaylist') return 'audio';
+  }
+  if (moduleId === 'webcam') return method === 'motion' ? 'motion' : 'camera-silent';
+  if (moduleId === 'ui' && method === 'notify') return 'notify';
+  return moduleId;
+}
+
+/** Calls that may run on a phone too; everything else needs a desktop. */
+const PHONE_CAPABLE = new Set(['ui.notify', 'media.showImage', 'media.overlay', 'media.playAudio', 'wallpaper.set', 'wallpaper.restore']);
 
 function originOf(context: ActionContext): NonNullable<NotificationCard['origin']> {
   switch (context.trigger.kind) {
@@ -182,38 +191,45 @@ export class RemoteDesktopHandler implements CapabilityHandler {
     this.moduleId = opts.moduleId;
   }
 
+  /**
+   * The device for this call: `device` from the arguments, or 'auto' (the device the user is on,
+   * else the best one that can). Calls only a desktop can run are pinned to desktops. Undefined
+   * without a presence provider (tests, older wiring): the first connected desktop then.
+   */
+  private route(method: string, args: Json[], context: ActionContext): { id: string; kind: 'desktop' | 'phone' } | undefined {
+    const presence = this.opts.presence;
+    if (!presence) return undefined;
+    const ability = abilityFor(this.moduleId, method);
+    const wanted = deviceOption(args);
+    const device = PHONE_CAPABLE.has(`${this.moduleId}.${method}`) ? wanted : wanted && wanted !== 'auto' && wanted !== 'phone' ? wanted : 'desktop';
+    const picked = presence.pick(ability, device, { characterRef: `${context.packId}/${context.characterId}`, sessionId: context.sessionId });
+    return { id: picked.id, kind: picked.kind };
+  }
+
+  private files(): AssetFiles {
+    return {
+      packRoot: (packId) => this.opts.packRoot?.(packId),
+      homeDir: (ref) => {
+        if (!this.opts.homeDir) throw new RpError('CAPABILITY_FAILED', 'home files are not available here');
+        return this.opts.homeDir(ref);
+      },
+    };
+  }
+
+  private async onDesktop(gw: ClientGateway, deviceId: string | undefined, method: string, args: Json[], context: ActionContext): Promise<Json | void> {
+    const body = { args, context: wireContext(context) };
+    const result = deviceId ? await gw.call(deviceId, this.moduleId, method, body) : await gw.callDesktop(this.moduleId, method, body);
+    return result === undefined ? undefined : (result as Json);
+  }
+
   async invoke(method: string, args: Json[], context: ActionContext): Promise<Json | void> {
     const gw = this.opts.gateway();
     if (!gw) throw new RpError('CAPABILITY_FAILED', 'Server gateway is not ready');
 
     if (this.moduleId === 'ui' && method === 'notify') return this.notify(gw, args, context);
 
-    // Route phone-targeted `wallpaper` directly to a connected phone client.
-    if (this.moduleId === 'wallpaper' && (method === 'set' || method === 'restore')) {
-      const targetArg = method === 'set' ? args[1] : args[0];
-      const opts = (targetArg && typeof targetArg === 'object' ? targetArg : {}) as Record<string, unknown>;
-      if (typeof opts.device === 'string' && opts.device.length > 0 && opts.device !== 'desktop') {
-        const device = opts.device === 'phone' ? undefined : opts.device;
-        const ref = `${context.packId}/${context.characterId}`;
-        if (method === 'restore') {
-          return (await gw.callPhone(device, 'wallpaper', 'restore', { characterRef: ref })) as Json;
-        }
-        const asset = typeof args[0] === 'string' ? args[0] : '';
-        const root = this.opts.packRoot?.(context.packId);
-        if (!root || !asset) throw new RpError('INVALID_ARGUMENT', 'wallpaper.set requires an asset path');
-        const file = resolveAssetPath(root, asset);
-        const mime = mimeFor(asset);
-        const shared = gw.shareBlob(undefined, async () => {
-          const buf = await fs.promises.readFile(file).catch(() => undefined);
-          return buf ? { data: new Uint8Array(buf), mime } : undefined;
-        });
-        return (await gw.callPhone(device, 'wallpaper', 'set', {
-          blob: shared.blob,
-          screen: typeof opts.screen === 'string' ? opts.screen : 'both',
-          characterRef: ref,
-        })) as Json;
-      }
-    }
+    // A media handle that lives on a phone closes there.
+    if (this.moduleId === 'media' && method === 'close' && (await closePhoneMedia(gw, args[0]))) return;
 
     // The tray menu outlives the desktop connection: remember it, then pass it on if a desktop is there.
     if (this.moduleId === 'ui' && method === 'tray.setMenu' && this.opts.trayMenus) {
@@ -229,17 +245,29 @@ export class RemoteDesktopHandler implements CapabilityHandler {
       return shown === undefined ? undefined : (shown as Json);
     }
 
-    // Default: invoke on a connected desktop client
-    const result = await gw.callDesktop(this.moduleId, method, {
-      args,
-      context: {
-        packId: context.packId,
-        characterId: context.characterId,
-        sessionId: context.sessionId,
-        trigger: context.trigger,
-      },
+    const target = this.route(method, args, context);
+    if (target?.kind === 'phone') {
+      if (this.moduleId === 'media' && (method === 'showImage' || method === 'overlay')) return phoneOverlay(gw, target.id, method, args, context, this.files());
+      if (this.moduleId === 'media' && method === 'playAudio') return phoneAudio(gw, target.id, args, context, this.files());
+      if (this.moduleId === 'wallpaper' && (method === 'set' || method === 'restore')) return this.phoneWallpaper(gw, target.id, method, args, context);
+      throw new RpError('CAPABILITY_FAILED', `sdk.${this.moduleId}.${method} cannot run on a phone`, { reason: 'no-device', ability: abilityFor(this.moduleId, method) } as never);
+    }
+    // Routed here by the server: the desktop must not route again. Other calls keep their device
+    // (playPlaylist's "phone" is still the desktop's own business), but never 'auto'.
+    const routed = PHONE_CAPABLE.has(`${this.moduleId}.${method}`) || deviceOption(args) === 'auto';
+    return this.onDesktop(gw, target?.id, method, routed ? withoutDevice(args) : args, context);
+  }
+
+  private async phoneWallpaper(gw: ClientGateway, deviceId: string, method: 'set' | 'restore', args: Json[], context: ActionContext): Promise<Json> {
+    const ref = `${context.packId}/${context.characterId}`;
+    if (method === 'restore') return (await gw.call(deviceId, 'wallpaper', 'restore', { characterRef: ref })) as Json;
+    const opts = (args[1] && typeof args[1] === 'object' && !Array.isArray(args[1]) ? args[1] : {}) as Record<string, unknown>;
+    const { file, mime } = assetFile(args[0], context, this.files());
+    const shared = gw.shareBlob(deviceId, async () => {
+      const buf = await fs.promises.readFile(file).catch(() => undefined);
+      return buf ? { data: new Uint8Array(buf), mime } : undefined;
     });
-    return (result === undefined ? undefined : (result as Json));
+    return (await gw.call(deviceId, 'wallpaper', 'set', { blob: shared.blob, screen: typeof opts.screen === 'string' ? opts.screen : 'both', characterRef: ref })) as Json;
   }
 
   /**
@@ -263,21 +291,37 @@ export class RemoteDesktopHandler implements CapabilityHandler {
     if (thread?.muted) return { notificationId: fallbackId, actions: false, muted: true };
     const shownTitle = thread ? `${title} · ${thread.title}` : title;
 
-    const device = typeof opts['device'] === 'string' && opts['device'].trim() && opts['device'] !== 'desktop' ? opts['device'].trim() : undefined;
-    const desktop = gw.hasDesktopClient('ui');
+    const device = typeof opts['device'] === 'string' && opts['device'].trim() ? opts['device'].trim() : undefined;
+    let target: { id?: string; kind: 'desktop' | 'phone' } | undefined;
+    let noDevice: unknown;
+    if (this.opts.presence) {
+      try {
+        const picked = this.opts.presence.pick('notify', device, { characterRef: ref, sessionId: context.sessionId });
+        target = { id: picked.id, kind: picked.kind };
+      } catch (err) {
+        noDevice = err;
+      }
+    } else {
+      // Older wiring: a named phone, else the desktop, else a phone.
+      const named = device && device !== 'desktop' && device !== 'auto';
+      if (named || (!gw.hasDesktopClient('ui') && gw.hasPhoneClient('notifications'))) target = { kind: 'phone', ...(named && device !== 'phone' ? { id: device } : {}) };
+      else if (gw.hasDesktopClient('ui')) target = { kind: 'desktop' };
+    }
     let result: Record<string, Json>;
-    if (device || (!desktop && gw.hasPhoneClient('notifications'))) {
-      const shown = await gw.notifyPhone(device && device !== 'phone' ? device : undefined, { characterRef: ref, title: shownTitle, body, ...(actions ? { actions } : {}) });
-      result = { notificationId: shown.id, actions: Boolean(actions), device: 'phone' };
-    } else if (desktop) {
-      const wireArgs: Json[] = legacy ? args : [shownTitle, ...args.slice(1)];
-      const shown = (await gw.callDesktop('ui', 'notify', { args: wireArgs, context: wireContext(context) })) as Record<string, Json> | undefined;
-      result = shown && typeof shown === 'object' ? shown : { notificationId: fallbackId, actions: false };
+    if (target?.kind === 'phone') {
+      const shown = await gw.notifyPhone(target.id, { characterRef: ref, title: shownTitle, body, ...(actions ? { actions } : {}) });
+      result = { notificationId: shown.id, actions: Boolean(actions), device: target.id ?? 'phone' };
+    } else if (target?.kind === 'desktop') {
+      const wireArgs: Json[] = withoutDevice(legacy ? args : [shownTitle, ...args.slice(1)]);
+      const body2 = { args: wireArgs, context: wireContext(context) };
+      const shown = (target.id ? await gw.call(target.id, 'ui', 'notify', body2) : await gw.callDesktop('ui', 'notify', body2)) as Record<string, Json> | undefined;
+      result = { ...(shown && typeof shown === 'object' ? shown : { notificationId: fallbackId, actions: false }), ...(target.id ? { device: target.id } : {}) };
     } else if (actions) {
       // Nothing to show it on: the card in the conversation is the only way to answer.
       result = { notificationId: fallbackId, actions: false, shown: false };
     } else {
-      throw new RpError('CAPABILITY_FAILED', 'No desktop or phone is connected to show the notification', { reason: 'device-offline', lastSeen: null });
+      if (noDevice) throw noDevice;
+      throw new RpError('CAPABILITY_FAILED', 'No desktop or phone is connected to show the notification', { reason: 'no-device', ability: 'notify', devices: [] } as never);
     }
     const notificationId = typeof result['notificationId'] === 'string' ? result['notificationId'] : fallbackId;
     if (actions && this.opts.cards) {
@@ -293,6 +337,49 @@ export class RemoteDesktopHandler implements CapabilityHandler {
     }
     return { ...result, notificationId };
   }
+}
+
+// ---- sdk.phone ---------------------------------------------------------------
+
+/**
+ * `sdk.phone` on the server: the shared `PhoneHandler` (each method a phone ability: vibrate,
+ * alarm, focus, health, overlay, capture, phone-notifications) over the gateway.
+ */
+export function serverPhoneHandler(
+  gateway: () => ClientGateway | undefined,
+  camera: CameraService,
+  packRoot: (packId: string) => string | undefined,
+  allowNotify: (ref: string) => boolean,
+): PhoneHandler {
+  const gw = (): ClientGateway => {
+    const g = gateway();
+    if (!g) throw new RpError('CAPABILITY_FAILED', 'Server gateway is not ready');
+    return g;
+  };
+  /** "phone" (a connected one, else the one seen last) or a device id or name, to an online phone id. */
+  const phoneId = (device: string): string => {
+    const found = gw().phoneDevice(device);
+    if (!found) throw new RpError('CAPABILITY_FAILED', device === 'phone' ? 'No phone is paired' : `Phone "${device}" is not paired`, { reason: 'no-device' });
+    if (!found.online) throw new RpError('CAPABILITY_FAILED', `${found.name} is not connected`, { reason: 'device-offline', lastSeen: found.lastSeen });
+    return found.id;
+  };
+  return new PhoneHandler({
+    call: (device, ability, method, args, timeoutMs) => gw().call(phoneId(device), ability, method, args, timeoutMs),
+    shareAsset: (device, packId, asset) => {
+      const id = phoneId(device);
+      const root = packRoot(packId);
+      if (!root) throw new RpError('NOT_FOUND', `pack ${packId} is not installed`);
+      const file = resolveAssetPath(root, asset);
+      const mime = mimeFor(asset);
+      const shared = gw().shareBlob(id, async () => {
+        const buf = await fs.promises.readFile(file).catch(() => undefined);
+        return buf ? { data: new Uint8Array(buf), mime } : undefined;
+      });
+      return { blob: shared.blob, device: id };
+    },
+    allowNotify,
+    capture: (device, characterRef, opts) => camera.phoneCapture(gw(), phoneId(device), characterRef, opts),
+  });
 }
 
 // ---- Remote Phone Proxy Handler ---------------------------------------------
@@ -837,6 +924,8 @@ export function buildServerHostHandlers(opts: {
   characterName: (ref: string) => string;
   allowNotify: (ref: string) => boolean;
   describeImage: (sessionId: string, pngBase64: string, question?: string) => Promise<string>;
+  /** `sdk.camera` and the phone path of `sdk.phone.capture`. Absent: neither is registered. */
+  camera?: CameraService;
   trayMenus?: ServerTrayMenus;
   cards?: RemoteDesktopHandlerOptions['cards'];
   threadOf?: RemoteDesktopHandlerOptions['threadOf'];
@@ -856,6 +945,7 @@ export function buildServerHostHandlers(opts: {
     new TodoHandler(opts.todo),
     opts.calendar,
     serverLocationHandler(opts.gateway),
+    ...(opts.camera ? [new CameraHandler(opts.camera), serverPhoneHandler(opts.gateway, opts.camera, opts.packRoot, opts.allowNotify)] : []),
     new ServerMessagingHandler(opts.gateway, opts.characterName),
     new ServerScreenHandler(opts.gateway, opts.describeImage),
     new ServerVisionHandler(opts.packRoot, opts.files, opts.look),
@@ -871,6 +961,8 @@ export function buildServerHostHandlers(opts: {
         ...(opts.trayMenus ? { trayMenus: opts.trayMenus } : {}),
         ...(opts.cards ? { cards: opts.cards } : {}),
         ...(opts.threadOf ? { threadOf: opts.threadOf } : {}),
+        presence: opts.presence,
+        homeDir: (ref) => opts.files.homeDir(ref),
       }),
     );
   }

@@ -32,6 +32,7 @@ import { migrateLegacyHostData } from './host-data.js';
 import type { GatewayTiming } from './gateway.js';
 import { ServerPolicyService } from './policy.js';
 import { renderTerminalQr } from './qr.js';
+import { CameraService } from './camera.js';
 import { handleSendMedia } from './phone-media.js';
 import { ServerFilesStore, ServerPresenceProvider, buildServerHostHandlers, serverCalendarHandler } from './remote-handlers.js';
 import { createServerRpcRouter } from './rpc.js';
@@ -218,19 +219,37 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
   // `sdk.todo` and the characters' own calendars (`sdk.calendar`), shared with the old desktop host
   // through @rp/core. Files an older server wrote move to the stores' layout first.
   migrateLegacyHostData({ todo: todoDir, calendars: calendarsDir }, logger);
+  // `sdk.camera` asks, and the phone path of `sdk.phone.capture`.
+  const camera = new CameraService({
+    dir: path.join(opts.dataDir, 'data'),
+    gateway: () => gateway,
+    presence,
+    homeDir: (ref) => files.homeDir(ref),
+    emit: (event) => engine.hostEvents.emit(event),
+    onTodoProof: async (ref, itemId, asset, device) => {
+      const a = asset as { source?: unknown; path?: unknown } | null;
+      if (a && typeof a.path === 'string') await todo.attachProof(ref, itemId, { source: 'home', path: a.path }, device);
+    },
+    logger,
+  });
   const todo = new TodoStore({
     dir: todoDir,
     emit: (event) => engine.hostEvents.emit(event),
-    // A webcam item ticked on a desktop: the photo comes from that desktop, which also uploads it
-    // into the character's home here. No desktop with a webcam: the item closes with proofPending.
-    takeWebcamImage: async (ref) => {
-      if (!gateway?.hasDesktopClient('webcam')) return undefined;
-      const { packId, characterId } = parseCharacterRef(ref);
-      const shot = (await gateway.callDesktop('webcam', 'takeImage', {
-        args: [],
-        context: { packId, characterId, sessionId: '', trigger: { kind: 'sandbox', runId: 'todo-proof' } },
-      })) as { path?: unknown } | undefined;
-      return shot && typeof shot.path === 'string' ? { source: 'home', path: shot.path } : undefined;
+    // The proof photo of a ticked item: asked on the device it was ticked on (else wherever the
+    // user is), answered later through `camera-taken`. No device that can: it stays pending.
+    askProof: async (ref, item, from) => {
+      const session = await engine.sessions.forCharacter(ref);
+      try {
+        camera.ask(ref, session?.id ?? '', { id: `todo-proof:${item.id}`, reason: `proof for "${item.title}"`.slice(0, 200), overlay: item.title.slice(0, 120), ...(from.deviceId ? { device: from.deviceId } : {}) }, { todo: item.id });
+        return true;
+      } catch {
+        try {
+          camera.ask(ref, session?.id ?? '', { id: `todo-proof:${item.id}`, reason: `proof for "${item.title}"`.slice(0, 200), overlay: item.title.slice(0, 120) }, { todo: item.id });
+          return true;
+        } catch {
+          return false;
+        }
+      }
     },
     logger,
   });
@@ -292,6 +311,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     trayMenus,
     allowNotify: (ref) => engine.hush.allowNotify(ref),
     describeImage: (sessionId, pngBase64, question) => engine.llm.describeImage(sessionId, pngBase64, question),
+    camera,
     look: (sessionId, images, request, subject) =>
       engine.llm.look(
         sessionId,
@@ -328,12 +348,36 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     senses: presence,
   });
 
+  // Which character a phone's chat on screen belongs to (presence chatOpen): sessions are cached and
+  // refreshed on a miss, at most every 10 s.
+  const sessionCharacters = new Map<string, string>();
+  let sessionsRefreshedAt = 0;
+  const refreshSessionCharacters = () => {
+    if (Date.now() - sessionsRefreshedAt < 10_000) return;
+    sessionsRefreshedAt = Date.now();
+    void engine.sessions
+      .list()
+      .then((all) => {
+        for (const s of all) sessionCharacters.set(s.id, s.characterRef);
+      })
+      .catch(() => undefined);
+  };
+  presence.setSessionResolver((sessionId) => {
+    const ref = sessionCharacters.get(sessionId);
+    if (ref === undefined) refreshSessionCharacters();
+    return ref;
+  });
+
   // Every `notify-action` (a click on the desktop notification, a tap on the phone's, a tap on its
   // card in any chat) also answers the notification's card in the conversation.
   const rawEmitHostEvent = engine.hostEvents.emit.bind(engine.hostEvents);
   engine.hostEvents.emit = (event) => {
     rawEmitHostEvent(event);
-    if (event.name === 'notify-action') void notificationCards.answered(event).catch((err: unknown) => logger.warn('[ui] could not mark a notification answered', err));
+    if (event.name === 'notify-action') {
+      void notificationCards.answered(event).catch((err: unknown) => logger.warn('[ui] could not mark a notification answered', err));
+      const actionId = (event.data as { id?: unknown } | null)?.id;
+      if (typeof actionId === 'string') void camera.onNotifyAction(actionId).catch((err: unknown) => logger.warn('[camera] a notification answer failed', err));
+    }
   };
 
   // Authoritative policy-enforced settings wrapper
@@ -603,11 +647,17 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
         client,
         frame,
       ),
-    onDesktopPresence: (snapshot) => {
-      presence.updateDesktopSnapshot(snapshot as Partial<import('@rp/shared').PresenceSnapshot>);
+    onDesktopPresence: (snapshot, client) => {
+      presence.updateDesktopSnapshot(snapshot as Partial<import('@rp/shared').PresenceSnapshot>, client.id);
+      camera.deviceReady(client.id);
+    },
+    onPhonePresence: (client) => {
+      presence.recheckActive();
+      camera.deviceReady(client.id);
     },
     onRpc: rpcHandler,
     onClientReady: (client) => {
+      camera.deviceReady(client.id);
       void updates.notifyClientIfOutdated(client.id, client.appVersion);
       if (client.clientKind === 'desktop') replayTrayMenus(client.id);
       if (client.clientKind === 'phone') {
@@ -630,7 +680,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     todoAction: async (action) => {
       try {
         if (action.action === 'decline') policy.requireUserMay('removeTodo');
-        await todo.act(action.characterRef, action.id, action.action, { by: 'phone', device: action.device });
+        await todo.act(action.characterRef, action.id, action.action, { by: 'phone', device: action.device, deviceId: action.deviceId });
       } catch (err) {
         // Not applied (gone, closed, no snoozes left): put the phone's copy right again.
         logger.info(`[todo] a ${action.action} from ${action.device} was not applied: ${(err as Error).message}`);
@@ -681,6 +731,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
       });
     },
     onClientsChange: () => {
+      presence.recheckActive();
       gateway?.broadcastEvent('clients:changed', gateway.clients());
     },
     logger,
