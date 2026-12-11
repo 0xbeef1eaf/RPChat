@@ -132,6 +132,37 @@ describe('ServerPresenceProvider', () => {
     expect(ph.blocked).toMatchObject({ notify: 'offline' });
   });
 
+  it('routes voice-ask to a desktop with the recorder while the user is at it, else to a phone with record', () => {
+    const { provider, state } = setup();
+    const pc = desktop({ abilities: [...DESKTOP_MODULES, 'recorder'] });
+    state.devices = [pc, phone({}, { abilities: [...PHONE_ABILITIES, 'record'] })];
+    provider.updateDesktopSnapshot({ idleMs: 0, atKeyboard: true }, 'pc');
+    expect(dev(provider.status(), 'pc').can).toContain('voice-ask');
+    expect(dev(provider.status(), 'ph1').can).toContain('voice-ask');
+    expect(provider.pick('voice-ask').id).toBe('pc');
+    expect(provider.pick('voice-ask', 'phone').id).toBe('ph1');
+
+    // Away from the desktop, or on a call there: the phone.
+    provider.updateDesktopSnapshot({ idleMs: 600_000, atKeyboard: false }, 'pc');
+    expect(dev(provider.status(), 'pc').can).not.toContain('voice-ask');
+    expect(provider.pick('voice-ask').id).toBe('ph1');
+    provider.updateDesktopSnapshot({ idleMs: 0, atKeyboard: true, inCall: true }, 'pc');
+    expect(dev(provider.status(), 'pc').blocked).toMatchObject({ 'voice-ask': 'call' });
+
+    // No recorder, no record: nothing can.
+    state.devices = [desktop(), phone()];
+    provider.updateDesktopSnapshot({ idleMs: 0, atKeyboard: true }, 'pc');
+    expect(() => provider.pick('voice-ask')).toThrow(/voice-ask/);
+  });
+
+  it('keeps voice-ask on an offline phone and drops it during a phone call', () => {
+    const { provider, state } = setup();
+    state.devices = [phone({}, { online: false, abilities: [...PHONE_ABILITIES, 'record'] })];
+    expect(dev(provider.status(), 'ph1').can).toEqual(['camera-ask', 'voice-ask']);
+    state.devices = [phone({ onCall: true }, { abilities: [...PHONE_ABILITIES, 'record'] })];
+    expect(dev(provider.status(), 'ph1').blocked).toMatchObject({ 'voice-ask': 'call' });
+  });
+
   it("reports the phone's chat for the character whose session is in front", () => {
     const { provider, state } = setup();
     provider.setSessionResolver((s) => (s === 's9' ? 'p/c' : undefined));

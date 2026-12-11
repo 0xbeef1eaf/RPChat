@@ -51,6 +51,7 @@ void main() {
         'phoneAlarms': true,
         'phoneWallpaper': true,
         'cameraCaptures': true,
+        'voiceRequests': true,
         'phoneToys': true,
       }, lockOverrides: false);
       final gaps = policyPermissionGaps(
@@ -65,6 +66,7 @@ void main() {
           health: false,
           caps: PhoneCaps(),
           camera: false,
+          microphone: false,
           bluetooth: false,
         ),
       );
@@ -80,6 +82,7 @@ void main() {
         'phoneAlarms': PermissionFix.exactAlarms,
         'phoneWallpaper': null, // the phone cannot: shown, no button
         'cameraCaptures': PermissionFix.camera,
+        'voiceRequests': PermissionFix.microphone,
         'phoneToys': PermissionFix.bluetooth,
       });
       expect(gaps.first.title, 'Notifications from the server, To-do reminders', reason: 'one notification gap names every switch that needs it');
@@ -129,6 +132,39 @@ void main() {
       await h.core.fixPermission(PermissionFix.overlay);
       expect(h.phone.overlaySettingsOpened, 1);
       expect(h.core.permissionGaps, isEmpty);
+    });
+
+    test('voice requests pinned on without the microphone: a gap whose button asks for it', () async {
+      final perms = FakeRuntimePermissions()..microphoneGranted = false;
+      h = await Harness.create(runtimePermissions: perms);
+      serveDesktop(h.desktop);
+      await h.core.init();
+      await h.online();
+      final r = await apply({
+        'policy': {
+          'settings': {'voiceRequests': true},
+        },
+      });
+      expect(r.ok, isTrue, reason: '${r.error?.message}');
+      final gap = h.core.permissionGaps.single;
+      expect((gap.setting, gap.title, gap.problem, gap.fix), ('voiceRequests', 'Voice requests', 'Companion has no microphone access.', PermissionFix.microphone));
+      expect((r.value as Map)['problems'], [contains('Voice requests: Companion has no microphone access.')]);
+
+      await h.core.fixPermission(PermissionFix.microphone);
+      expect(perms.microphoneRequests, 1);
+      expect(perms.appSettingsOpened, 0);
+      expect(h.core.permissionGaps, isEmpty);
+    });
+
+    test('a microphone refused for good opens the app settings', () async {
+      final perms = FakeRuntimePermissions()
+        ..microphoneGranted = false
+        ..grant = false;
+      h = await Harness.create(runtimePermissions: perms);
+      await h.core.init();
+      await h.core.fixPermission(PermissionFix.microphone);
+      expect(perms.microphoneRequests, 1);
+      expect(perms.appSettingsOpened, 1);
     });
 
     test('letting go of the pin clears the gap', () async {

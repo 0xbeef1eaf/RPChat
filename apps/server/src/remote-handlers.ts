@@ -36,6 +36,7 @@ import type { ClientGateway } from './gateway.js';
 import type { ServerPresenceProvider } from './presence.js';
 import type { SpeechService } from './speech.js';
 import { ServerVoiceHandler, type ServerVoiceDeps } from './voice.js';
+import type { VoiceAskService } from './voice-ask.js';
 import type { ServerSecretStore } from './secrets.js';
 import type { ServerTrayMenus } from './tray-menus.js';
 
@@ -978,6 +979,8 @@ export function buildServerHostHandlers(opts: {
   camera?: CameraService;
   /** The server's speech engine and how to find a character's voice. Absent (tests, RP_SPEECH=0): `sdk.voice` and webcam transcription fail, saying so. */
   speech?: { service: SpeechService; character: ServerVoiceDeps['character'] };
+  /** `sdk.voice.ask` / `pending` / `cancel`. Absent: they fail with CAPABILITY_FAILED. */
+  voiceAsk?: VoiceAskService;
   trayMenus?: ServerTrayMenus;
   cards?: RemoteDesktopHandlerOptions['cards'];
   threadOf?: RemoteDesktopHandlerOptions['threadOf'];
@@ -1029,6 +1032,7 @@ export function buildServerHostHandlers(opts: {
       character: opts.speech?.character ?? (() => undefined),
       files: { packRoot: opts.packRoot, homeDir: (ref) => opts.files.homeDir(ref) },
       media: proxies.get('media')!,
+      ...(opts.voiceAsk ? { asks: opts.voiceAsk } : {}),
     }),
   );
   for (const [, proxy] of proxies) handlers.push(proxy);

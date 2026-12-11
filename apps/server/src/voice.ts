@@ -8,6 +8,9 @@
  * the delivery of its clip as well as the voice). `speak(text, { emotion })` sets the starting mood
  * and `[emotion: name]` markers switch it; each stretch is said with its clip, into one file.
  *
+ * `ask` / `pending` / `cancel` ask the user for a recording on their phone or desktop
+ * (`VoiceAskService`, voice-ask.ts); the answer comes later as `voice-recorded` with its transcript.
+ *
  * Voice is the server's alone: the desktop has none. Without the server's speech engine, or for a
  * character whose voice the server cannot make (no wav reference clip, or `speak(text, { voice })`
  * naming another model), `speak` fails with CAPABILITY_FAILED saying what is missing; so does
@@ -21,6 +24,7 @@ import type { ActionContext, CapabilityHandler, CharacterVoice, Json } from '@rp
 import { RpError } from '@rp/shared';
 import { assetFile, deviceOption, type AssetFiles } from './routing.js';
 import type { SpeechService } from './speech.js';
+import { invokeVoiceAsk, type VoiceAskService } from './voice-ask.js';
 
 /** The folder in a character's home that spoken lines are saved in. */
 export const VOICE_DIR = 'voice';
@@ -42,6 +46,8 @@ export interface ServerVoiceDeps {
   /** `sdk.media` (routes `playAudio` to a phone or a desktop, closes handles). */
   media: CapabilityHandler;
   sleep?: (ms: number) => Promise<void>;
+  /** Recordings asked of the user (`ask`, `pending`, `cancel`). Absent: those fail. */
+  asks?: VoiceAskService;
 }
 
 function refOf(context: ActionContext): string {
@@ -74,6 +80,11 @@ export class ServerVoiceHandler implements CapabilityHandler {
       }
       case 'transcribe':
         return this.transcribe(args, context);
+      case 'ask':
+      case 'pending':
+      case 'cancel':
+        if (!this.deps.asks) throw new RpError('CAPABILITY_FAILED', `sdk.voice.${method}: this server cannot ask for recordings`);
+        return invokeVoiceAsk(this.deps.asks, method, args, context);
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.voice.${method}`);
     }

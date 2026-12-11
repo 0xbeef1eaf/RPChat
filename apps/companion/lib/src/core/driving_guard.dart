@@ -1,5 +1,5 @@
 /// The driving guard (design §6.4): while the phone thinks the user is driving, it refuses toy,
-/// vibration, overlay and audio calls itself, whatever the desktop asks.
+/// vibration, overlay, audio, photo and voice-request calls itself, whatever the desktop asks.
 ///
 /// Abilities that touch, buzz, flash or play call [DrivingGuard.check] first:
 ///
@@ -16,7 +16,7 @@ library;
 import '../abilities/ability.dart';
 
 /// The abilities refused while driving. Keep in sync with `packages/companion-protocol/src/abilities.ts`.
-const drivingBlockedAbilities = {'audio', 'capture', 'overlay', 'toys', 'vibrate'};
+const drivingBlockedAbilities = {'audio', 'capture', 'overlay', 'record', 'toys', 'vibrate'};
 
 /// Methods that stop something or only read it: always allowed, so a buzz, overlay, sound or toy can
 /// be turned off (and the toys listed) while driving. Keep in sync with `DRIVING_ALLOWED_METHODS`.

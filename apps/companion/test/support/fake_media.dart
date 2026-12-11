@@ -104,3 +104,30 @@ class UploadServer {
     }
   }
 }
+
+/// A record screen that "records" a file (or the user cancels).
+class FakeRecordUi implements RecordUi {
+  FakeRecordUi(this.dir);
+  final Directory dir;
+  final List<RecordRequest> requests = [];
+
+  /// Null: the user cancels.
+  Uint8List? bytes = Uint8List.fromList(List.generate(40000, (i) => i * 13 & 0xff));
+  int takenAt = 1765044030000;
+  int durationMs = 4200;
+  int cancels = 0;
+
+  @override
+  void cancel() => cancels++;
+
+  @override
+  Future<CapturedMedia?> record(RecordRequest request) async {
+    requests.add(request);
+    final b = bytes;
+    if (b == null) return null;
+    await dir.create(recursive: true);
+    final f = File('${dir.path}/voice-${requests.length}.m4a');
+    await f.writeAsBytes(b);
+    return CapturedMedia(path: f.path, mime: 'audio/mp4', takenAt: takenAt, durationMs: durationMs);
+  }
+}

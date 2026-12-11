@@ -11,11 +11,15 @@ import '../location/location_platform.dart';
 import '../sensors/phone_sensors.dart';
 import 'settings.dart';
 
-/// The runtime permissions nothing else in the app watches: the camera and exact alarms, plus the app's own page in the system settings.
+/// The runtime permissions nothing else in the app watches: the camera, the microphone and exact alarms, plus the app's own page in the system settings.
 abstract interface class RuntimePermissions {
   /// The camera is granted; null when it cannot be told.
   Future<bool?> camera();
   Future<bool> requestCamera();
+
+  /// The microphone is granted; null when it cannot be told.
+  Future<bool?> microphone();
+  Future<bool> requestMicrophone();
   Future<bool> requestExactAlarms();
 
   /// The app's page in the system settings, for a permission the user refused for good.
@@ -29,6 +33,10 @@ class NoRuntimePermissions implements RuntimePermissions {
   Future<bool?> camera() async => null;
   @override
   Future<bool> requestCamera() async => false;
+  @override
+  Future<bool?> microphone() async => null;
+  @override
+  Future<bool> requestMicrophone() async => false;
   @override
   Future<bool> requestExactAlarms() async => false;
   @override
@@ -47,6 +55,12 @@ class PlatformRuntimePermissions implements RuntimePermissions {
     final r = await [ph.Permission.camera, ph.Permission.microphone].request();
     return r[ph.Permission.camera]?.isGranted ?? false;
   }
+
+  @override
+  Future<bool?> microphone() async => ph.Permission.microphone.isGranted;
+
+  @override
+  Future<bool> requestMicrophone() async => (await ph.Permission.microphone.request()).isGranted;
 
   @override
   Future<bool> requestExactAlarms() async => (await ph.Permission.scheduleExactAlarm.request()).isGranted;
@@ -69,6 +83,7 @@ class PermissionState {
     this.health,
     this.caps,
     this.camera,
+    this.microphone,
     this.bluetooth,
   });
 
@@ -83,6 +98,7 @@ class PermissionState {
   final bool? health;
   final PhoneCaps? caps;
   final bool? camera;
+  final bool? microphone;
   final bool? bluetooth;
 }
 
@@ -98,6 +114,7 @@ enum PermissionFix {
   overlay,
   exactAlarms,
   camera,
+  microphone,
   bluetooth,
 }
 
@@ -203,6 +220,9 @@ List<PermissionGap> policyPermissionGaps(Settings settings, PermissionState p, {
   }
   if (on('cameraCaptures') && p.camera == false) {
     gaps.add(const PermissionGap(setting: 'cameraCaptures', title: 'Photo requests', problem: 'Companion has no camera access.', fix: PermissionFix.camera));
+  }
+  if (on('voiceRequests') && p.microphone == false) {
+    gaps.add(const PermissionGap(setting: 'voiceRequests', title: 'Voice requests', problem: 'Companion has no microphone access.', fix: PermissionFix.microphone));
   }
   if (on('phoneToys') && p.bluetooth == false) {
     gaps.add(const PermissionGap(setting: 'phoneToys', title: 'Toys', problem: 'Companion has no Bluetooth (nearby devices) access.', fix: PermissionFix.bluetooth));

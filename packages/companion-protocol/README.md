@@ -208,7 +208,7 @@ the phone is not connected (design §4).
 ### Driving guard
 
 While a phone reports `driving: true`, these abilities are refused (`DRIVING_BLOCKED_ABILITIES`, and
-`drivingBlockedAbilities` in the app): `audio`, `capture`, `overlay`, `toys`, `vibrate`. Methods that
+`drivingBlockedAbilities` in the app): `audio`, `capture`, `overlay`, `record`, `toys`, `vibrate`. Methods that
 stop something or only read it stay allowed (`DRIVING_ALLOWED_METHODS`): `cancel`, `hide`, `list`,
 `restore`, `status`, `stop`.
 
@@ -323,6 +323,8 @@ under the same id starts the upload over.
 | `capture` | `image/jpeg`, `image/png`, `image/heic`, `image/webp`, `video/mp4`, `video/quicktime`, `video/webm` |
 | `photo` | `image/jpeg`, `image/png`, `image/heic`, `image/webp` |
 | `voice` | `audio/mp4` (AAC in .m4a), `audio/aac`, `audio/mpeg`, `audio/ogg`, `audio/opus`, `audio/wav`, `audio/webm` |
+
+A `record.take` result uploads its clip with `purpose: "voice"` too.
 
 A finished upload waits on the desktop until a `send.media` or a capture result uses it. Unused and
 unfinished uploads are deleted after 24 hours. A device holds at most 8; a ninth drops the oldest.
@@ -474,6 +476,32 @@ when the app has camera permission and the user allows it.
   `complete: true`, then answer `{ ok: true, value: { upload, proof, durationMs? } }`.
 - The desktop waits up to 5 minutes (`call.timeoutMs`), then fails the call with `SANDBOX_TIMEOUT`.
 - A dropped connection fails the call on the desktop (`device-offline`). The pack asks again.
+
+### `record.take`
+
+A voice recording the user makes for a character, for `sdk.voice.ask`. Offer `record` in
+`hello.abilities` only while the user's "Voice requests" switch (`voiceRequests`) allows it.
+
+`args`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `reason` | string, at most 200 chars | Why the character asks; shown on the screen. |
+| `maxSeconds` | integer 1–120 | The longest the recording may be; the screen stops there. |
+| `characterRef` | string | Who asks (`<packId>/<characterId>`), for the screen's title and the notification. |
+| `waitMs` | integer, optional | How long the request stays open (until it expires on the server). |
+
+- Ask for the microphone first. Refused: `CAPABILITY_FAILED` with `details.reason: "microphone"`.
+- Open the app's own recording screen (a notification first when the app is in the background):
+  Record, Stop (or the timer), then Send, Re-record or Cancel. AAC in .m4a, mono.
+- A cancel (or leaving the screen, or Stop) answers `CAPABILITY_FAILED` with
+  `details.reason: "cancelled"`. The switch off: `PERMISSION_DENIED`.
+- On Send: hash the file, sign the same capture proof as a photo (`{ sha256, takenAt, deviceId,
+  location? }`, `takenAt` when recording started), upload it with `purpose: "voice"`
+  (`audio/mp4`), wait for `complete: true`, then answer `{ ok: true, value: { upload, proof, durationMs } }`.
+- The server checks it exactly as a `capture.take` result and saves it under `companion/`. A
+  dropped connection or a timeout leaves the request open; the server sends it again when the phone
+  is back, until it expires.
 
 ### `location` (M2)
 

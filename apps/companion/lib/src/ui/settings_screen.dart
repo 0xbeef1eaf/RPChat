@@ -184,6 +184,13 @@ class SettingsScreen extends StatelessWidget {
               onChanged: unlessPinned(core, 'cameraCaptures', core.setCameraCaptures),
             ),
             SwitchListTile(
+              key: const Key('setting-voice-requests'),
+              title: const Text('Voice requests'),
+              subtitle: const Text('Characters can ask for a voice recording from this phone. You always record it and confirm it.'),
+              value: s.voiceRequests,
+              onChanged: unlessPinned(core, 'voiceRequests', core.setVoiceRequests),
+            ),
+            SwitchListTile(
               key: const Key('setting-lock'),
               title: const Text('App lock'),
               subtitle: const Text('Ask for your fingerprint, face or phone PIN when the app opens.'),
