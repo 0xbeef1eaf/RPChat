@@ -23,6 +23,7 @@ object CompanionEngine {
         GuardChannel.attach(app, engine.dartExecutor.binaryMessenger)
         TailnetChannel.attach(app, engine.dartExecutor.binaryMessenger)
         UpdateChannel.attach(app, engine.dartExecutor.binaryMessenger)
+        ConversationChannel.attach(app, engine.dartExecutor.binaryMessenger)
         engine.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
         FlutterEngineCache.getInstance().put(ID, engine)
         return engine
