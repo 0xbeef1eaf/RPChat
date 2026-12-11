@@ -45,15 +45,8 @@ export interface MediaDeps {
 }
 
 /** What `sdk.phone.capture` returns. */
-export interface PhoneCapture {
-  asset: AssetRef;
-  kind: 'photo' | 'video';
-  takenAt: string;
-  location?: { lat: number; lon: number; accuracyM?: number };
-  device: string;
-  verified: true;
-  durationMs?: number;
-}
+export type { PhoneCapture } from '@rp/core';
+import type { PhoneCapture } from '@rp/core';
 
 /** What `sdk.vision.meta()` adds for a trusted capture. */
 export interface CaptureInfo {

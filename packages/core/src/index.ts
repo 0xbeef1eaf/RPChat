@@ -160,3 +160,4 @@ export * from './host/own-calendar.js';
 export * from './host/calendar.js';
 export * from './host/calendar-sync.js';
 export * from './host/location.js';
+export * from './host/phone.js';
