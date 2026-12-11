@@ -8,7 +8,7 @@ import { avatarPlacement, clampSize, expressionMap, fitToMonitor } from './avata
 import { luaCloseWindowCommand, luaWorkspaceCommand } from '../display/hypr-lua.js';
 import { DesktopHandler, OWN_WINDOW_MESSAGE, clampLevel, hyprCloseCommand, hyprFocusCommand, hyprMoveWindowCommands, hyprWorkspaceCommand, matchWindow, ownWindowIds, parseVolumeOutput, windowsFromHyprClients } from './desktop.js';
 import { FilesHandler, characterHomeDir, resolveHomePath } from './files.js';
-import { expandEvents, occurrences, parseDateValue, parseIcs, parseProperty, unfoldLines } from './ics.js';
+import { expandEvents, occurrences, parseDateValue, parseIcs, parseProperty, unfoldLines } from '@rp/core';
 import { buildMessageRequest, telegramChatsFromUpdates } from './messaging.js';
 import { decodeEntities, parseFeed } from './rss.js';
 import { resolveShape, validateShape } from './screen.js';

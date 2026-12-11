@@ -32,6 +32,8 @@
     "allowDeleteMemories": false,
     "allowRemoveEvents": false,
     "allowCloseMedia": false,
+    "allowDeleteCalendarEvents": false,
+    "allowRemoveTodos": false,
     "allowSandbox": false,
     "allowActionLog": false,
     "allowServerUnpair": false,

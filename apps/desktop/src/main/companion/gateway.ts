@@ -58,9 +58,9 @@ import type { ChatEvent, ChatMessage, CompanionActiveConnection, CompanionDevice
 import { ChangeJournal, DeviceRegistry, DeviceStateStore, type PairedDevice } from './store.js';
 import { COMPANION_KIND } from '../reply-route.js';
 import { decodeCursor, encodeCursor, isVisibleMessage, syncPage, wireMessage, wireSession } from './sync.js';
-import { parseWireFenceId } from '../capabilities/location.js';
+import { parseWireFenceId } from '@rp/core';
 import type { PushNotifier, PushReason } from './push.js';
-import { chatButtonEvent } from '../chat-buttons.js';
+import { chatButtonEvent } from '@rp/core';
 import { CAPTURE_VIDEO_MAX_SECONDS, CompanionMedia, type CaptureInfo, type PhoneCapture } from './media.js';
 
 /** The channel kind of replies and messages that go through the companion (`MessageVia.kind`). */
@@ -1329,7 +1329,7 @@ export class CompanionGateway {
         return;
       }
       case 'geofence': {
-        // Fence ids on the phone are `<characterRef>:<id>` (capabilities/location.ts).
+        // Fence ids on the phone are `<characterRef>:<id>` (@rp/core host/location.ts).
         const fence = parseWireFenceId(event.data.id);
         if (!fence || !this.deps.characters().some((c) => c.ref === fence.characterRef)) {
           this.deps.logger.info(`[companion] a geofence crossing from ${device.name} for a character that is gone`);

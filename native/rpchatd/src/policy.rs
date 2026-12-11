@@ -134,6 +134,10 @@ pub struct AppPolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_close_media: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_delete_calendar_events: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_remove_todos: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_sandbox: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_action_log: Option<bool>,
@@ -174,6 +178,9 @@ pub struct CompanionPolicy {
     pub allow_unpair: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_character_overrides: Option<bool>,
+    /// `false`: the phone's location settings cannot clear or remove geofences.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_clear_geofences: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_owner: Option<CompanionDeviceOwnerPolicy>,
 }
@@ -1634,6 +1641,7 @@ mod tests {
             "settings": {"phoneToys": false, "lockMaxMs": 86_400_000, "audioVolumeCap": 0.5},
             "allowUnpair": false,
             "allowCharacterOverrides": false,
+            "allowClearGeofences": false,
             "deviceOwner": {"blockUninstall": true, "blockFactoryReset": false}
         }});
         let p = policy(v.clone()).unwrap();
@@ -1644,6 +1652,7 @@ mod tests {
         let bad = [
             json!({"version": 1, "companion": "on"}),
             json!({"version": 1, "companion": {"allowUnpair": "no"}}),
+            json!({"version": 1, "companion": {"allowClearGeofences": "no"}}),
             json!({"version": 1, "companion": {"lockApp": true}}),
             json!({"version": 1, "companion": {"settings": {"appLock": true}}}),
             json!({"version": 1, "companion": {"settings": {"phoneToys": 1}}}),
@@ -1806,6 +1815,8 @@ mod tests {
             "allowResetState": false,
             "allowDeleteMemories": false,
             "allowRemoveEvents": false,
+            "allowDeleteCalendarEvents": false,
+            "allowRemoveTodos": false,
             "allowCloseMedia": false,
             "allowSandbox": false,
             "allowActionLog": false,

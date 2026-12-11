@@ -62,6 +62,9 @@ class CompanionPolicy {
     this.settings = const {},
     this.allowUnpair = true,
     this.allowCharacterOverrides = true,
+    this.allowClearGeofences = true,
+    this.allowDeleteCalendarEvents = true,
+    this.allowRemoveTodos = true,
     this.deviceOwner,
     this.managedBy,
   });
@@ -83,6 +86,9 @@ class CompanionPolicy {
       settings: settings is Map ? Map<String, Object?>.from(settings.map((k, v) => MapEntry('$k', v))) : const {},
       allowUnpair: p['allowUnpair'] != false,
       allowCharacterOverrides: p['allowCharacterOverrides'] != false,
+      allowClearGeofences: p['allowClearGeofences'] != false,
+      allowDeleteCalendarEvents: p['allowDeleteCalendarEvents'] != false,
+      allowRemoveTodos: p['allowRemoveTodos'] != false,
       deviceOwner: owner is Map ? DeviceOwnerRules.fromJson(owner) : null,
       managedBy: managedBy,
     );
@@ -98,12 +104,21 @@ class CompanionPolicy {
   final bool allowUnpair;
   final bool allowCharacterOverrides;
 
+  /// False: the user cannot clear or remove geofences in Settings; only the characters remove theirs.
+  final bool allowClearGeofences;
+
+  /// False: the characters' calendar events have no Delete; the server refuses a delete anyway.
+  final bool allowDeleteCalendarEvents;
+
+  /// False: to-dos have no "Can't do it"; the server refuses a decline anyway.
+  final bool allowRemoveTodos;
+
   /// Null: the policy asks nothing of the device owner (and whatever was blocked is let go).
   final DeviceOwnerRules? deviceOwner;
   final String? managedBy;
 
   /// Whether anything is held at all.
-  bool get active => settings.isNotEmpty || !allowUnpair || !allowCharacterOverrides || deviceOwner != null;
+  bool get active => settings.isNotEmpty || !allowUnpair || !allowCharacterOverrides || !allowClearGeofences || !allowDeleteCalendarEvents || !allowRemoveTodos || deviceOwner != null;
 
   /// "Managed by the server policy (managed by X)" style suffix.
   String get byLine => managedBy == null || managedBy!.isEmpty ? 'the server policy' : 'the server policy (managed by $managedBy)';
@@ -114,6 +129,9 @@ class CompanionPolicy {
                 if (settings.isNotEmpty) 'settings': settings,
                 if (!allowUnpair) 'allowUnpair': false,
                 if (!allowCharacterOverrides) 'allowCharacterOverrides': false,
+                if (!allowClearGeofences) 'allowClearGeofences': false,
+                if (!allowDeleteCalendarEvents) 'allowDeleteCalendarEvents': false,
+                if (!allowRemoveTodos) 'allowRemoveTodos': false,
                 if (deviceOwner != null) 'deviceOwner': deviceOwner!.toJson(),
               }
             : null,

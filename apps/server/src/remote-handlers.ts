@@ -6,31 +6,29 @@
  * - Desktop-proxied capabilities: `display`, `media`, `ui`, `wallpaper`, `browser`, `input`,
  *   `avatar`, `widgets`, `voice`, `desktop`, `webcam`, `crypto`, `system` — dispatched
  *   over encrypted WebSocket `call` / `result` frames to a connected desktop client.
- * - Phone-proxied capabilities: `phone`, `toys`, `location`, `lock` (plus `ui.notify` and
- *   `wallpaper` when targeting `{ device: 'phone' }`).
+ * - Phone capabilities: `location` (the shared handler, fence ids kept per character), and
+ *   `phone`, `toys`, `lock` forwarded as they are (plus `wallpaper` when targeting
+ *   `{ device: 'phone' }`). `ui.notify` runs here: the phone (named, or when no desktop is
+ *   connected) or the desktop shows it, and one with buttons is kept in the chat as a card.
  */
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { SensesProvider } from '@rp/core';
+import type { NotificationCard, OwnCalendarStore, SensesProvider, TodoStore } from '@rp/core';
+import { CalendarHandler, LocationHandler, TodoHandler } from '@rp/core';
 import { mimeFor, normalizeRelativePath, resolveAssetPath } from '@rp/pack';
 import type {
   ActionContext,
   AppSettings,
   CapabilityHandler,
-  CharacterCalendarEvent,
   HostEvent,
   HostEventName,
   Json,
   PresenceSnapshot,
-  TodoItem,
-  TodoList,
-  TodoUserAction,
 } from '@rp/shared';
 import { RpError, parseCharacterRef } from '@rp/shared';
 import type { ClientGateway } from './gateway.js';
 import type { ServerSecretStore } from './secrets.js';
-import { readJsonFile, writeJsonFile } from './store.js';
 import type { ServerTrayMenus } from './tray-menus.js';
 
 /** Modules executed on a connected desktop client. */
@@ -51,7 +49,8 @@ export const DESKTOP_PROXY_MODULES = [
 ] as const;
 
 /** Modules executed on a connected phone companion client. */
-export const PHONE_PROXY_MODULES = ['phone', 'toys', 'location', 'lock'] as const;
+/** Modules forwarded as they are to a connected phone (`location` has its own handler). */
+export const PHONE_PROXY_MODULES = ['phone', 'toys', 'lock'] as const;
 
 // ---- ServerPresenceProvider -------------------------------------------------
 
@@ -145,6 +144,31 @@ export interface RemoteDesktopHandlerOptions {
   allowNotify?: (characterRef: string) => boolean;
   /** Where `ui.tray.setMenu` lists are kept, so a desktop that connects later still gets them. */
   trayMenus?: ServerTrayMenus;
+  /** Notifications with buttons are kept in the conversation as cards (`NotificationCards`). */
+  cards?: { add(card: NotificationCard): Promise<unknown> };
+  /** The thread `opts.threadId` names, seen from the session (null: the main conversation). */
+  threadOf?: (sessionId: string, threadId: unknown) => Promise<{ id: string; title: string; muted?: boolean } | null>;
+}
+
+function originOf(context: ActionContext): NonNullable<NotificationCard['origin']> {
+  switch (context.trigger.kind) {
+    case 'llm':
+      return 'llm';
+    case 'timer':
+      return 'timer';
+    case 'event':
+      return 'event';
+    default:
+      return 'behaviour';
+  }
+}
+
+function notifyActions(v: unknown): Array<{ id: string; label: string }> | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out = v
+    .filter((a): a is { id: string; label: string } => Boolean(a) && typeof a === 'object' && typeof (a as { id?: unknown }).id === 'string' && typeof (a as { label?: unknown }).label === 'string')
+    .map((a) => ({ id: a.id, label: a.label }));
+  return out.length > 0 ? out : undefined;
 }
 
 function wireContext(context: ActionContext): Record<string, unknown> {
@@ -162,27 +186,7 @@ export class RemoteDesktopHandler implements CapabilityHandler {
     const gw = this.opts.gateway();
     if (!gw) throw new RpError('CAPABILITY_FAILED', 'Server gateway is not ready');
 
-    // Route phone-targeted `ui.notify` directly to a connected phone client.
-    if (this.moduleId === 'ui' && method === 'notify') {
-      const first = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
-      const ref = `${context.packId}/${context.characterId}`;
-      if (this.opts.allowNotify && !this.opts.allowNotify(ref)) {
-        return { id: 'hushed', hushed: true };
-      }
-      if (typeof first.device === 'string' && first.device.length > 0 && first.device !== 'desktop') {
-        const title = typeof first.title === 'string' ? first.title : context.characterId;
-        const body = typeof first.body === 'string' ? first.body : '';
-        const actions = Array.isArray(first.actions)
-          ? (first.actions as Array<{ id: string; label: string }>).filter((a) => a && typeof a.id === 'string' && typeof a.label === 'string')
-          : undefined;
-        return (await gw.notifyPhone(first.device === 'phone' ? undefined : first.device, {
-          characterRef: ref,
-          title,
-          body,
-          ...(actions ? { actions } : {}),
-        })) as unknown as Json;
-      }
-    }
+    if (this.moduleId === 'ui' && method === 'notify') return this.notify(gw, args, context);
 
     // Route phone-targeted `wallpaper` directly to a connected phone client.
     if (this.moduleId === 'wallpaper' && (method === 'set' || method === 'restore')) {
@@ -236,6 +240,58 @@ export class RemoteDesktopHandler implements CapabilityHandler {
       },
     });
     return (result === undefined ? undefined : (result as Json));
+  }
+
+  /**
+   * `sdk.ui.notify(title, body?, { device?, actions?, threadId?, urgency? })`, run on the server:
+   * `device` names a phone; otherwise the desktop shows it, or a phone when no desktop is connected
+   * (the desktop is not always on). With `actions` the notification is also kept in the
+   * conversation as a card, answered by the first tap anywhere — even when nothing could show it.
+   */
+  private async notify(gw: ClientGateway, args: Json[], context: ActionContext): Promise<Json> {
+    const ref = `${context.packId}/${context.characterId}`;
+    // An object first argument is the older wire shape ({ title, body, device, actions }).
+    const legacy = args[0] && typeof args[0] === 'object' && !Array.isArray(args[0]) ? (args[0] as Record<string, unknown>) : undefined;
+    const title = String((legacy ? legacy['title'] : args[0]) ?? context.characterId).trim() || context.characterId;
+    const rawBody = legacy ? legacy['body'] : args[1];
+    const body = typeof rawBody === 'string' ? rawBody : '';
+    const opts = legacy ?? ((args[2] && typeof args[2] === 'object' && !Array.isArray(args[2]) ? args[2] : {}) as Record<string, unknown>);
+    const actions = notifyActions(opts['actions']);
+    const fallbackId = randomUUID();
+    if (this.opts.allowNotify && !this.opts.allowNotify(ref)) return { notificationId: fallbackId, actions: false, hushed: true };
+    const thread = this.opts.threadOf ? await this.opts.threadOf(context.sessionId, opts['threadId']).catch(() => null) : null;
+    if (thread?.muted) return { notificationId: fallbackId, actions: false, muted: true };
+    const shownTitle = thread ? `${title} · ${thread.title}` : title;
+
+    const device = typeof opts['device'] === 'string' && opts['device'].trim() && opts['device'] !== 'desktop' ? opts['device'].trim() : undefined;
+    const desktop = gw.hasDesktopClient('ui');
+    let result: Record<string, Json>;
+    if (device || (!desktop && gw.hasPhoneClient('notifications'))) {
+      const shown = await gw.notifyPhone(device && device !== 'phone' ? device : undefined, { characterRef: ref, title: shownTitle, body, ...(actions ? { actions } : {}) });
+      result = { notificationId: shown.id, actions: Boolean(actions), device: 'phone' };
+    } else if (desktop) {
+      const wireArgs: Json[] = legacy ? args : [shownTitle, ...args.slice(1)];
+      const shown = (await gw.callDesktop('ui', 'notify', { args: wireArgs, context: wireContext(context) })) as Record<string, Json> | undefined;
+      result = shown && typeof shown === 'object' ? shown : { notificationId: fallbackId, actions: false };
+    } else if (actions) {
+      // Nothing to show it on: the card in the conversation is the only way to answer.
+      result = { notificationId: fallbackId, actions: false, shown: false };
+    } else {
+      throw new RpError('CAPABILITY_FAILED', 'No desktop or phone is connected to show the notification', { reason: 'device-offline', lastSeen: null });
+    }
+    const notificationId = typeof result['notificationId'] === 'string' ? result['notificationId'] : fallbackId;
+    if (actions && this.opts.cards) {
+      await this.opts.cards
+        .add({
+          characterRef: ref,
+          sessionId: context.sessionId,
+          threadId: opts['threadId'],
+          origin: originOf(context),
+          notification: { notificationId, title, body: body || title, actions },
+        })
+        .catch(() => undefined);
+    }
+    return { ...result, notificationId };
   }
 }
 
@@ -688,269 +744,6 @@ export class ServerWebHandler implements CapabilityHandler {
   }
 }
 
-// ---- Server Todo Store & Handler --------------------------------------------
-
-export class ServerTodoStore {
-  private readonly listeners = new Set<(characterRef: string) => void>();
-
-  constructor(
-    private readonly dir: string,
-    private readonly emitHostEvent: (event: HostEvent) => void,
-  ) {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  }
-
-  private fileFor(ref: string): string {
-    return path.join(this.dir, `${encodeURIComponent(ref)}.json`);
-  }
-
-  async list(characterRef: string): Promise<TodoList> {
-    const items = readJsonFile<TodoItem[]>(this.fileFor(characterRef)) ?? [];
-    return { characterRef, items };
-  }
-
-  async add(characterRef: string, input: Partial<TodoItem> & { title: string }): Promise<TodoItem> {
-    const cur = (await this.list(characterRef)).items;
-    const now = new Date().toISOString();
-    const item: TodoItem = {
-      id: input.id ?? randomUUID(),
-      title: input.title,
-      ...(input.notes ? { notes: input.notes } : {}),
-      ...(input.due ? { due: input.due } : {}),
-      ...(input.steps ? { steps: input.steps } : {}),
-      proof: input.proof ?? 'none',
-      locked: Boolean(input.locked),
-      ...(input.discreetTitle ? { discreetTitle: input.discreetTitle } : {}),
-      ...(input.snooze ? { snooze: input.snooze } : {}),
-      status: 'open',
-      createdAt: now,
-      updatedAt: now,
-      snoozedTimes: 0,
-    };
-    cur.push(item);
-    writeJsonFile(this.fileFor(characterRef), cur);
-    this.notify(characterRef);
-    return item;
-  }
-
-  async act(characterRef: string, id: string, action: TodoUserAction, meta: { by: 'desktop' | 'phone' }): Promise<TodoItem> {
-    const cur = (await this.list(characterRef)).items;
-    const item = cur.find((x) => x.id === id);
-    if (!item) throw new RpError('NOT_FOUND', `To-do item "${id}" not found`);
-    const now = new Date().toISOString();
-    if (action === 'done') {
-      item.status = 'done';
-      item.closedAt = now;
-      item.closedBy = meta.by;
-    } else if (action === 'decline') {
-      item.status = 'declined';
-      item.closedAt = now;
-      item.closedBy = meta.by;
-    } else if (action === 'open') {
-      item.status = 'open';
-      delete item.closedAt;
-      delete item.closedBy;
-    } else if (action === 'snooze') {
-      const minutes = item.snooze?.minutes ?? 15;
-      item.snoozedTimes += 1;
-      item.snoozedUntil = new Date(Date.now() + minutes * 60_000).toISOString();
-    }
-    item.updatedAt = now;
-    writeJsonFile(this.fileFor(characterRef), cur);
-    const eventName =
-      action === 'done' ? 'todo-done' : action === 'decline' ? 'todo-declined' : action === 'snooze' ? 'todo-snoozed' : 'todo-opened';
-    this.emitHostEvent({ name: eventName, data: { characterRef, id, by: meta.by }, at: now });
-    this.notify(characterRef);
-    return item;
-  }
-
-  async userRemove(characterRef: string, id: string): Promise<boolean> {
-    const cur = (await this.list(characterRef)).items;
-    const item = cur.find((x) => x.id === id);
-    if (!item) return false;
-    if (item.locked) throw new RpError('PERMISSION_DENIED', 'This to-do item is locked by the character');
-    writeJsonFile(this.fileFor(characterRef), cur.filter((x) => x.id !== id));
-    this.notify(characterRef);
-    return true;
-  }
-
-  async remove(characterRef: string, id: string): Promise<boolean> {
-    const cur = (await this.list(characterRef)).items;
-    const next = cur.filter((x) => x.id !== id);
-    if (next.length === cur.length) return false;
-    writeJsonFile(this.fileFor(characterRef), next);
-    this.notify(characterRef);
-    return true;
-  }
-
-  async clearOwner(characterRef: string): Promise<void> {
-    try {
-      fs.rmSync(this.fileFor(characterRef), { force: true });
-    } catch {
-      /* ignore */
-    }
-    this.notify(characterRef);
-  }
-
-  async clearPack(packId: string): Promise<void> {
-    const prefix = encodeURIComponent(`${packId}/`);
-    for (const file of fs.readdirSync(this.dir)) {
-      if (file.startsWith(prefix)) {
-        try {
-          fs.rmSync(path.join(this.dir, file), { force: true });
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-  }
-
-  onChange(listener: (characterRef: string) => void): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  }
-
-  private notify(ref: string): void {
-    for (const fn of [...this.listeners]) fn(ref);
-  }
-}
-
-export class ServerTodoHandler implements CapabilityHandler {
-  readonly moduleId = 'todo';
-  constructor(private readonly store: ServerTodoStore) {}
-
-  async invoke(method: string, args: Json[], context: ActionContext): Promise<Json> {
-    const ref = `${context.packId}/${context.characterId}`;
-    switch (method) {
-      case 'list':
-        return (await this.store.list(ref)).items as unknown as Json;
-      case 'add': {
-        const input = (args[0] && typeof args[0] === 'object' ? args[0] : { title: String(args[0] ?? '') }) as unknown as Partial<TodoItem> & { title: string };
-        return (await this.store.add(ref, input)) as unknown as Json;
-      }
-      case 'remove':
-        return await this.store.remove(ref, String(args[0] ?? ''));
-      default:
-        throw new RpError('CAPABILITY_UNKNOWN', `Unknown todo method "${method}"`);
-    }
-  }
-}
-
-// ---- Server Calendar Store & Handler ----------------------------------------
-
-export class ServerCalendarStore {
-  private readonly listeners = new Set<(characterRef: string) => void>();
-
-  constructor(private readonly dir: string) {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  }
-
-  private fileFor(ref: string): string {
-    return path.join(this.dir, `${encodeURIComponent(ref)}.json`);
-  }
-
-  async list(characterRef: string): Promise<CharacterCalendarEvent[]> {
-    return readJsonFile<CharacterCalendarEvent[]>(this.fileFor(characterRef)) ?? [];
-  }
-
-  async create(characterRef: string, input: Omit<CharacterCalendarEvent, 'id'> & { id?: string }): Promise<CharacterCalendarEvent> {
-    const cur = await this.list(characterRef);
-    const ev: CharacterCalendarEvent = {
-      id: input.id ?? randomUUID(),
-      title: input.title,
-      start: input.start,
-      ...(input.end ? { end: input.end } : {}),
-      allDay: Boolean(input.allDay),
-      ...(input.description ? { description: input.description } : {}),
-      ...(input.discreetTitle ? { discreetTitle: input.discreetTitle } : {}),
-      ...(input.answers ? { answers: input.answers } : {}),
-    };
-    cur.push(ev);
-    writeJsonFile(this.fileFor(characterRef), cur);
-    this.notify(characterRef);
-    return ev;
-  }
-
-  async update(characterRef: string, id: string, patch: Partial<Omit<CharacterCalendarEvent, 'id'>>): Promise<CharacterCalendarEvent> {
-    const cur = await this.list(characterRef);
-    const ev = cur.find((x) => x.id === id);
-    if (!ev) throw new RpError('NOT_FOUND', `Calendar event "${id}" not found`);
-    Object.assign(ev, patch);
-    writeJsonFile(this.fileFor(characterRef), cur);
-    this.notify(characterRef);
-    return ev;
-  }
-
-  async remove(characterRef: string, id: string): Promise<CharacterCalendarEvent | undefined> {
-    const cur = await this.list(characterRef);
-    const ev = cur.find((x) => x.id === id);
-    if (!ev) return undefined;
-    writeJsonFile(this.fileFor(characterRef), cur.filter((x) => x.id !== id));
-    this.notify(characterRef);
-    return ev;
-  }
-
-  async clearOwner(characterRef: string): Promise<void> {
-    try {
-      fs.rmSync(this.fileFor(characterRef), { force: true });
-    } catch {
-      /* ignore */
-    }
-    this.notify(characterRef);
-  }
-
-  async clearPack(packId: string): Promise<void> {
-    const prefix = encodeURIComponent(`${packId}/`);
-    for (const file of fs.readdirSync(this.dir)) {
-      if (file.startsWith(prefix)) {
-        try {
-          fs.rmSync(path.join(this.dir, file), { force: true });
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-  }
-
-  onChange(listener: (characterRef: string) => void): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  }
-
-  private notify(ref: string): void {
-    for (const fn of [...this.listeners]) fn(ref);
-  }
-}
-
-export class ServerCalendarHandler implements CapabilityHandler {
-  readonly moduleId = 'calendar';
-  constructor(private readonly store: ServerCalendarStore) {}
-
-  async invoke(method: string, args: Json[], context: ActionContext): Promise<Json> {
-    const ref = `${context.packId}/${context.characterId}`;
-    switch (method) {
-      case 'list':
-      case 'events':
-      case 'upcoming':
-        return (await this.store.list(ref)) as unknown as Json;
-      case 'create': {
-        const input = (args[0] ?? {}) as unknown as Omit<CharacterCalendarEvent, 'id'>;
-        return (await this.store.create(ref, input)) as unknown as Json;
-      }
-      case 'update': {
-        const id = String(args[0] ?? '');
-        const patch = (args[1] ?? {}) as unknown as Partial<Omit<CharacterCalendarEvent, 'id'>>;
-        return (await this.store.update(ref, id, patch)) as unknown as Json;
-      }
-      case 'delete':
-      case 'remove':
-        return Boolean(await this.store.remove(ref, String(args[0] ?? '')));
-      default:
-        throw new RpError('CAPABILITY_UNKNOWN', `Unknown calendar method "${method}"`);
-    }
-  }
-}
-
 // ---- Server Messaging Handler -----------------------------------------------
 
 export class ServerMessagingHandler implements CapabilityHandler {
@@ -977,6 +770,8 @@ export class ServerMessagingHandler implements CapabilityHandler {
           title: payload.title ?? this.characterName(ref),
           body: payload.text ?? payload.body ?? '',
           ...(payload.buttons ? { actions: payload.buttons } : {}),
+          // A tap on one of its buttons is a `message-button`, like a tap in Telegram.
+          message: { threadId: null },
         });
         return { ok: true, id: res.id, via: 'phone' };
       }
@@ -994,19 +789,57 @@ export class ServerMessagingHandler implements CapabilityHandler {
   }
 }
 
+/** `sdk.location` on the server: the shared handler, calling the phone through the gateway. */
+export function serverLocationHandler(gateway: () => ClientGateway | undefined): LocationHandler {
+  return new LocationHandler({
+    call: (device, ability, method, args, timeoutMs) => {
+      const gw = gateway();
+      if (!gw) return Promise.reject(new RpError('CAPABILITY_FAILED', 'Server gateway is not ready', { reason: 'device-offline', lastSeen: null }));
+      return gw.callPhone(device === 'phone' ? undefined : device, ability, method, args, timeoutMs);
+    },
+  });
+}
+
+/** `sdk.calendar` on the server: the user's sources (read on the server) and the characters' own calendars. */
+export function serverCalendarHandler(opts: {
+  gateway: () => ClientGateway | undefined;
+  settings: () => Promise<AppSettings>;
+  ownCalendars: OwnCalendarStore;
+  characterName: (ref: string) => string;
+  feedUrl: (token: string) => string;
+  logger: Pick<Console, 'warn' | 'debug'>;
+}): CalendarHandler {
+  return new CalendarHandler({
+    sources: async () => (await opts.settings()).senses.calendarSources,
+    logger: opts.logger,
+    own: {
+      store: opts.ownCalendars,
+      characterName: (context) => opts.characterName(`${context.packId}/${context.characterId}`),
+      feedUrl: opts.feedUrl,
+      device: (device) => {
+        const found = opts.gateway()?.phoneDevice(device);
+        if (!found) throw new RpError('CAPABILITY_FAILED', 'No phone is paired with the server', { reason: 'no-device' });
+        return { name: found.name, online: found.online };
+      },
+    },
+  });
+}
+
 export function buildServerHostHandlers(opts: {
   gateway: () => ClientGateway | undefined;
   presence: ServerPresenceProvider;
   secrets: ServerSecretStore;
   files: ServerFilesStore;
-  todo: ServerTodoStore;
-  calendars: ServerCalendarStore;
+  todo: TodoStore;
+  calendar: CalendarHandler;
   settings: () => Promise<AppSettings>;
   packRoot: (packId: string) => string | undefined;
   characterName: (ref: string) => string;
   allowNotify: (ref: string) => boolean;
   describeImage: (sessionId: string, pngBase64: string, question?: string) => Promise<string>;
   trayMenus?: ServerTrayMenus;
+  cards?: RemoteDesktopHandlerOptions['cards'];
+  threadOf?: RemoteDesktopHandlerOptions['threadOf'];
   look: (
     sessionId: string,
     images: Array<{ data: string; mime: string; label?: string }>,
@@ -1020,8 +853,9 @@ export function buildServerHostHandlers(opts: {
     new ServerFilesHandler(opts.files, opts.gateway),
     new ServerOAuthHandler(opts.secrets),
     new ServerWebHandler(opts.settings),
-    new ServerTodoHandler(opts.todo),
-    new ServerCalendarHandler(opts.calendars),
+    new TodoHandler(opts.todo),
+    opts.calendar,
+    serverLocationHandler(opts.gateway),
     new ServerMessagingHandler(opts.gateway, opts.characterName),
     new ServerScreenHandler(opts.gateway, opts.describeImage),
     new ServerVisionHandler(opts.packRoot, opts.files, opts.look),
@@ -1035,6 +869,8 @@ export function buildServerHostHandlers(opts: {
         packRoot: opts.packRoot,
         allowNotify: opts.allowNotify,
         ...(opts.trayMenus ? { trayMenus: opts.trayMenus } : {}),
+        ...(opts.cards ? { cards: opts.cards } : {}),
+        ...(opts.threadOf ? { threadOf: opts.threadOf } : {}),
       }),
     );
   }

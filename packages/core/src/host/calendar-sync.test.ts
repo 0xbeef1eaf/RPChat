@@ -3,8 +3,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RpError } from '@rp/shared';
-import { OwnCalendarStore } from '../capabilities/own-calendar.js';
-import type { OwnEvent } from '../capabilities/own-calendar.js';
+import { OwnCalendarStore } from './own-calendar.js';
+import type { OwnEvent } from './own-calendar.js';
 import { CalendarSync, PHONE_CALL_BUDGET, chunkEvents, phoneVisible, targetsDevice, toPhoneEvent } from './calendar-sync.js';
 import type { PhoneEvent } from './calendar-sync.js';
 

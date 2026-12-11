@@ -451,6 +451,18 @@ export interface AppRestrictions {
    * `sdk.media.close`/`closeAll` are unaffected: they do not cross this channel.
    */
   allowCloseMedia: boolean;
+  /**
+   * `false` refuses deleting a character's calendar event, from any phone or desktop
+   * (`calendar:remove`, and a phone's `calendar-edit` remove, which the server sends back).
+   * Editing and answering events stay; the characters' own `sdk.calendar` is unaffected.
+   */
+  allowDeleteCalendarEvents: boolean;
+  /**
+   * `false` refuses declining or deleting a character's to-do, from any phone or desktop
+   * (`todo:remove`, `todo:act` decline, and a phone's decline, which the server sends back):
+   * items close only by being done. The characters' own `sdk.todo` is unaffected.
+   */
+  allowRemoveTodos: boolean;
   /** `false` closes the Sandbox tab: `sandbox.run`/`sandbox.cancel` are refused and the nav entry is gone. */
   allowSandbox: boolean;
   /** `false` closes the Action log tab: `audit.list` is refused and the nav entry is gone. */
@@ -488,6 +500,8 @@ export const DEFAULT_APP_RESTRICTIONS: AppRestrictions = {
   allowDeleteMemories: true,
   allowRemoveEvents: true,
   allowCloseMedia: true,
+  allowDeleteCalendarEvents: true,
+  allowRemoveTodos: true,
   allowSandbox: true,
   allowActionLog: true,
   allowServerUnpair: true,
@@ -507,6 +521,8 @@ export const APP_ALLOW_KEYS = [
   'allowDeleteMemories',
   'allowRemoveEvents',
   'allowCloseMedia',
+  'allowDeleteCalendarEvents',
+  'allowRemoveTodos',
   'allowSandbox',
   'allowActionLog',
   'allowServerUnpair',

@@ -13,20 +13,17 @@ import type { AppSettings, DevRules, Json, LoadedPack, PermissionDecision, Permi
 import { SYSTEM_INSTALL_DIR, clampVisionMaxImagePx } from '@rp/shared';
 import { IPC_EVENT_CHANNELS, RpError, assetUrl, formatQuestionContent, parseCharacterRef } from '@rp/shared';
 import { defaultSettings, mergeSettings } from '@rp/core';
+import { CALENDAR_ABILITY, CalendarHandler, CalendarSync, LocationHandler, OWN_CALENDAR_ROUTE, OwnCalendarStore, TodoHandler, TodoPhoneSync, TodoStore, ownCalendarUrl, tokenFromCalendarPath } from '@rp/core';
 import { hasExecutable, spawnCapture } from './commands.js';
 import { AvatarHandler } from './capabilities/avatar.js';
 import { AVATAR_STATE_FILENAME, AvatarFileStore } from './capabilities/avatar-store.js';
 import { BrowserHandler } from './capabilities/browser.js';
 import { isFetchOriginApproved, parseFetchOrigins, withFetchOrigin } from './capabilities/browser-fetch.js';
-import { CalendarHandler } from './capabilities/calendar.js';
-import { OWN_CALENDAR_ROUTE, OwnCalendarStore, ownCalendarUrl, tokenFromCalendarPath } from './capabilities/own-calendar.js';
 import { DesktopHandler } from './capabilities/desktop.js';
 import { FilesHandler, HomeAssetRoots, characterHomeDir } from './capabilities/files.js';
 import { CryptoHandler, CryptoService } from './capabilities/crypto.js';
 import { WebcamHandler } from './capabilities/webcam.js';
 import { ToysHandler } from './capabilities/toys.js';
-import { TodoHandler, TodoStore } from './capabilities/todo.js';
-import { TodoPhoneSync } from './companion/todo-sync.js';
 import { CompanionPolicySync } from './companion/policy-sync.js';
 import { MessagingHandler, fetchTelegramChats } from './capabilities/messaging.js';
 import { TelegramTopics, threadFromLabel, threadFromTopic } from './capabilities/telegram-topics.js';
@@ -36,11 +33,9 @@ import { createReplyChannel } from './reply-route.js';
 import { CompanionGateway } from './companion/gateway.js';
 import { loadStaticKey, tailscaleIp } from './companion/host.js';
 import { PushCredentialStore, PushNotifier, PushSender, summarize } from './companion/push.js';
-import { CALENDAR_ABILITY, CalendarSync } from './companion/calendar-sync.js';
 import { createSafeStop } from './companion/safe-stop.js';
 import { CompanionTunnel } from './companion/tunnel.js';
 import { CloudflaredInstaller } from './capabilities/cloudflared-install.js';
-import { LocationHandler } from './capabilities/location.js';
 import { PhoneAudio } from './companion/phone-audio.js';
 import { PresenceHandler } from './capabilities/presence.js';
 import { ScreenHandler } from './capabilities/screen.js';
@@ -96,7 +91,7 @@ import { MediaHandler, MediaManager } from './capabilities/media.js';
 import type { MediaRecord } from './capabilities/media.js';
 import { SystemHandler } from './capabilities/system.js';
 import { UiHandler, titleWithThread } from './capabilities/ui.js';
-import { NotificationCards } from './notification-cards.js';
+import { NotificationCards } from '@rp/core';
 import { TrayMenuStore } from './capabilities/tray-menu.js';
 import { VIDEO_CACHE_DIRNAME, VIDEO_CACHE_PACK_ID, VideoCompat } from './capabilities/video-compat.js';
 import { REMOTE_MEDIA_DIRNAME, REMOTE_MEDIA_PACK_ID, RemoteMediaCache } from './capabilities/remote-media.js';
@@ -761,7 +756,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   });
   oauth = new OAuthHandler({ store: secretStore, openExternal: (url) => shell.openExternal(url), assertAllowed: (url) => web.assertAllowed(url), logger });
   // A character's own calendar: files in userData/calendars, served read-only for subscribing.
-  // Every change also goes to the phone's Calendar screen (companion/calendar-sync.ts).
+  // Every change also goes to the phone's Calendar screen (@rp/core host/calendar-sync.ts).
   let calendarSync: CalendarSync | undefined;
   const ownCalendars = new OwnCalendarStore({
     dir: path.join(opts.userData, 'calendars'),

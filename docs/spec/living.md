@@ -285,7 +285,7 @@ transitions + wake, mood decay/nudge/prompt words, senses line rendering.
   `calendar` (parse ICS from `calendarSources` files/URLs, cache 5 min; a small RFC 5545 parser with
   tests: VEVENT, DTSTART/DTEND incl. all-day and TZ offsets, SUMMARY/LOCATION/DESCRIPTION, simple RRULE
   FREQ=DAILY/WEEKLY expansion within the window; `webcal://` sources are read as https, or http on
-  127.0.0.1). The character's own calendar (`capabilities/own-calendar.ts`, calendar 1.1): events
+  127.0.0.1). The character's own calendar (`packages/core/src/host/own-calendar.ts`, calendar 1.1): events
   are kept per character in `<userData>/calendars/<pack>--<character>.json` (at most 500; events
   that ended over 90 days ago are dropped) and written out as an `.ics` next to it on every change
   (RFC 5545 text escaping, lines folded at 75 octets, CRLF, `X-WR-CALNAME` "<character> (rpchat)").
@@ -298,7 +298,7 @@ transitions + wake, mood decay/nudge/prompt words, senses line rendering.
   calendar (the URL stays); uninstalling the pack deletes it. Calendar 1.2 adds `update`, hidden
   events (never in the feed or on the phone), discreet titles (used in the feed and the phone's own
   calendar, without the description), answers, the week grid (`setWeek`, stored in the same file)
-  and the sync to the phone companion (`companion/calendar-sync.ts`; docs/spec/companion.md §7.2).
+  and the sync to the phone companion (`packages/core/src/host/calendar-sync.ts`; docs/spec/companion.md §7.2).
   Edits, answers and deletions from the phone or desktop arrive as the `calendar-edit`, `calendar-answer` and `calendar-deleted` host events. `web` (allowlist match on hostname, `preauthorize` =
   allowlisted; http(s) only; timeout 20 s; `maxBytes`; `rss` via a small RSS/Atom parser; `weather`
   via open-meteo geocoding + forecast; callback URLs, below), `avatar` (one overlay per character, kind `avatar`, loads
@@ -589,7 +589,7 @@ The phone app talks to the desktop's `CompanionGateway` (docs/spec/companion.md)
 
 ## Phone companion: location (M2)
 
-- **`sdk.location`** (`capabilities/location.ts`, `LocationHandler`) calls the phone's `location`
+- **`sdk.location`** (`packages/core/src/host/location.ts`, `LocationHandler`) calls the phone's `location`
   ability through `CompanionGateway.call`. Permission `pack`, like `presence` and `webcam`: it reads a
   sensor, and the phone has its own switch and Android permission on top. `current` is marked
   dangerous because it is the one call that returns coordinates.

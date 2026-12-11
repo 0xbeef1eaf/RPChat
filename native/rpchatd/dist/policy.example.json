@@ -66,6 +66,8 @@
     "allowDeleteMemories": true,
     "allowRemoveEvents": true,
     "allowCloseMedia": true,
+    "allowDeleteCalendarEvents": true,
+    "allowRemoveTodos": true,
     "allowSandbox": true,
     "allowActionLog": true,
     "allowServerUnpair": true,

@@ -26,3 +26,7 @@ apps/desktop/resources/extension/
 
 # Third-party voice engine source, cloned at build time by scripts/build-native.mjs
 native/qwen3-tts/
+
+# nix develop / direnv
+.direnv/
+result

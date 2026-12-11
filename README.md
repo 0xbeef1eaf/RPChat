@@ -212,6 +212,11 @@ companion app (not built yet).
 
 Requirements: Node 22+, pnpm 10.
 
+On Nix, `nix develop` (or direnv with the `.envrc`) gives Node, pnpm, Rust and Go,
+and sets git and `gh` to the 0xbeef1eaf identity (the `gh` login is kept in
+`~/.config/gh-0xbeef1eaf`; set `RPCHAT_GH_CONFIG_DIR` to use another). `nix develop .#companion` adds
+Flutter for `apps/companion`.
+
 ```bash
 pnpm install
 pnpm build:packages      # builds every library package
