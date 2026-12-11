@@ -5,7 +5,8 @@
  *   `messaging`, `vision` (uses server LLM), and `screen.look` (captures on desktop, describes on server).
  * - Desktop-proxied capabilities: `display`, `media`, `ui`, `wallpaper`, `browser`, `input`,
  *   `avatar`, `widgets`, `voice`, `desktop`, `webcam`, `crypto`, `system` — dispatched
- *   over encrypted WebSocket `call` / `result` frames to a connected desktop client.
+ *   over encrypted WebSocket `call` / `result` frames to a connected desktop client. With the
+ *   server's speech engine, `voice.speak` and `voice.transcribe` run here instead (`voice.ts`).
  * - Phone capabilities: `location` (the shared handler, fence ids kept per character), and
  *   `phone`, `toys`, `lock` forwarded as they are (plus `wallpaper` when targeting
  *   `{ device: 'phone' }`). `ui.notify` runs here: the phone (named, or when no desktop is
@@ -30,6 +31,8 @@ import { CameraHandler, type CameraService } from './camera.js';
 import { assetFile, closePhoneMedia, deviceOption, withoutDevice, phoneAudio, phoneOverlay, type AssetFiles } from './routing.js';
 import type { ClientGateway } from './gateway.js';
 import type { ServerPresenceProvider } from './presence.js';
+import type { SpeechService } from './speech.js';
+import { ServerVoiceHandler, type ServerVoiceDeps } from './voice.js';
 import type { ServerSecretStore } from './secrets.js';
 import type { ServerTrayMenus } from './tray-menus.js';
 
@@ -926,6 +929,8 @@ export function buildServerHostHandlers(opts: {
   describeImage: (sessionId: string, pngBase64: string, question?: string) => Promise<string>;
   /** `sdk.camera` and the phone path of `sdk.phone.capture`. Absent: neither is registered. */
   camera?: CameraService;
+  /** The server's speech engine and how to find a character's voice. Absent: `sdk.voice` all goes to a desktop. */
+  speech?: { service: SpeechService; character: ServerVoiceDeps['character'] };
   trayMenus?: ServerTrayMenus;
   cards?: RemoteDesktopHandlerOptions['cards'];
   threadOf?: RemoteDesktopHandlerOptions['threadOf'];
@@ -951,8 +956,10 @@ export function buildServerHostHandlers(opts: {
     new ServerVisionHandler(opts.packRoot, opts.files, opts.look),
   ];
 
+  const proxies = new Map<string, RemoteDesktopHandler>();
   for (const moduleId of DESKTOP_PROXY_MODULES) {
-    handlers.push(
+    proxies.set(
+      moduleId,
       new RemoteDesktopHandler({
         moduleId,
         gateway: opts.gateway,
@@ -965,6 +972,19 @@ export function buildServerHostHandlers(opts: {
         homeDir: (ref) => opts.files.homeDir(ref),
       }),
     );
+  }
+  for (const [moduleId, proxy] of proxies) {
+    if (moduleId === 'voice' && opts.speech) {
+      handlers.push(
+        new ServerVoiceHandler({
+          speech: opts.speech.service,
+          character: opts.speech.character,
+          files: { packRoot: opts.packRoot, homeDir: (ref) => opts.files.homeDir(ref) },
+          media: proxies.get('media')!,
+          desktop: proxy,
+        }),
+      );
+    } else handlers.push(proxy);
   }
 
   for (const moduleId of PHONE_PROXY_MODULES) {

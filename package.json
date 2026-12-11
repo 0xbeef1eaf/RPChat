@@ -16,6 +16,7 @@
     "build:tsnet": "cd native/rp-tsnet && go build -o ../../apps/server/bin/rp-tsnet .",
     "build:tsnet-android": "native/rp-tsnet-mobile/build-mobile.sh android",
     "build:daemon": "cargo build --release --manifest-path native/rpchatd/Cargo.toml",
+    "build:speech": "cargo build --release --manifest-path native/speech/Cargo.toml && mkdir -p apps/server/bin && cp native/speech/target/release/rp-speech apps/server/bin/rp-speech",
     "typecheck": "pnpm -r run typecheck",
     "test": "pnpm -r run test",
     "dev": "pnpm --filter @rp/desktop run dev",
