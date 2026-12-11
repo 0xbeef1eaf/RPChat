@@ -33,8 +33,8 @@ export {
   ServerFilesHandler,
   ServerFilesStore,
   ServerPresenceProvider,
-  ServerTodoStore,
-  ServerCalendarStore,
+  serverCalendarHandler,
+  serverLocationHandler,
 } from './remote-handlers.js';
 export {
   ServerUpdateManager,

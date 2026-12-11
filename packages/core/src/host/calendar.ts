@@ -5,10 +5,10 @@
  * ("<character> (rpchat)"), never "127.0.0.1", and counted once however often it is listed.
  */
 import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ActionContext, CalendarEvent, CapabilityHandler, Json } from '@rp/shared';
 import { RpError } from '@rp/shared';
-import { expandHome } from '../commands.js';
 import { expandEvents, parseIcs } from './ics.js';
 import type { RawEvent } from './ics.js';
 import type { OwnCalendarStore } from './own-calendar.js';
@@ -195,8 +195,21 @@ export class CalendarHandler implements CapabilityHandler {
         clearTimeout(timer);
       }
     }
-    return fs.readFile(expandHome(source), 'utf8');
+    try {
+      return await fs.readFile(expandHome(source), 'utf8');
+    } catch (err) {
+      // On a server, a path the user picked on their own computer does not exist here.
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('no such file on the host that runs the characters (use an http(s) or webcal URL instead)');
+      throw err;
+    }
   }
+}
+
+/** `~` and `~/…`: the home folder of the user the host runs as (on a server, the server's). */
+function expandHome(p: string): string {
+  if (p === '~') return os.homedir();
+  if (p.startsWith('~/') || p.startsWith('~\\')) return path.join(os.homedir(), p.slice(2));
+  return p;
 }
 
 export function calendarName(source: string): string {

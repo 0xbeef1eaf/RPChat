@@ -6,31 +6,27 @@
  * - Desktop-proxied capabilities: `display`, `media`, `ui`, `wallpaper`, `browser`, `input`,
  *   `avatar`, `widgets`, `voice`, `desktop`, `webcam`, `crypto`, `system` — dispatched
  *   over encrypted WebSocket `call` / `result` frames to a connected desktop client.
- * - Phone-proxied capabilities: `phone`, `toys`, `location`, `lock` (plus `ui.notify` and
+ * - Phone capabilities: `location` (the shared handler, fence ids kept per character), and
+ *   `phone`, `toys`, `lock` forwarded as they are (plus `ui.notify` and
  *   `wallpaper` when targeting `{ device: 'phone' }`).
  */
-import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { SensesProvider } from '@rp/core';
+import type { OwnCalendarStore, SensesProvider, TodoStore } from '@rp/core';
+import { CalendarHandler, LocationHandler, TodoHandler } from '@rp/core';
 import { mimeFor, normalizeRelativePath, resolveAssetPath } from '@rp/pack';
 import type {
   ActionContext,
   AppSettings,
   CapabilityHandler,
-  CharacterCalendarEvent,
   HostEvent,
   HostEventName,
   Json,
   PresenceSnapshot,
-  TodoItem,
-  TodoList,
-  TodoUserAction,
 } from '@rp/shared';
 import { RpError, parseCharacterRef } from '@rp/shared';
 import type { ClientGateway } from './gateway.js';
 import type { ServerSecretStore } from './secrets.js';
-import { readJsonFile, writeJsonFile } from './store.js';
 import type { ServerTrayMenus } from './tray-menus.js';
 
 /** Modules executed on a connected desktop client. */
@@ -51,7 +47,8 @@ export const DESKTOP_PROXY_MODULES = [
 ] as const;
 
 /** Modules executed on a connected phone companion client. */
-export const PHONE_PROXY_MODULES = ['phone', 'toys', 'location', 'lock'] as const;
+/** Modules forwarded as they are to a connected phone (`location` has its own handler). */
+export const PHONE_PROXY_MODULES = ['phone', 'toys', 'lock'] as const;
 
 // ---- ServerPresenceProvider -------------------------------------------------
 
@@ -688,269 +685,6 @@ export class ServerWebHandler implements CapabilityHandler {
   }
 }
 
-// ---- Server Todo Store & Handler --------------------------------------------
-
-export class ServerTodoStore {
-  private readonly listeners = new Set<(characterRef: string) => void>();
-
-  constructor(
-    private readonly dir: string,
-    private readonly emitHostEvent: (event: HostEvent) => void,
-  ) {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  }
-
-  private fileFor(ref: string): string {
-    return path.join(this.dir, `${encodeURIComponent(ref)}.json`);
-  }
-
-  async list(characterRef: string): Promise<TodoList> {
-    const items = readJsonFile<TodoItem[]>(this.fileFor(characterRef)) ?? [];
-    return { characterRef, items };
-  }
-
-  async add(characterRef: string, input: Partial<TodoItem> & { title: string }): Promise<TodoItem> {
-    const cur = (await this.list(characterRef)).items;
-    const now = new Date().toISOString();
-    const item: TodoItem = {
-      id: input.id ?? randomUUID(),
-      title: input.title,
-      ...(input.notes ? { notes: input.notes } : {}),
-      ...(input.due ? { due: input.due } : {}),
-      ...(input.steps ? { steps: input.steps } : {}),
-      proof: input.proof ?? 'none',
-      locked: Boolean(input.locked),
-      ...(input.discreetTitle ? { discreetTitle: input.discreetTitle } : {}),
-      ...(input.snooze ? { snooze: input.snooze } : {}),
-      status: 'open',
-      createdAt: now,
-      updatedAt: now,
-      snoozedTimes: 0,
-    };
-    cur.push(item);
-    writeJsonFile(this.fileFor(characterRef), cur);
-    this.notify(characterRef);
-    return item;
-  }
-
-  async act(characterRef: string, id: string, action: TodoUserAction, meta: { by: 'desktop' | 'phone' }): Promise<TodoItem> {
-    const cur = (await this.list(characterRef)).items;
-    const item = cur.find((x) => x.id === id);
-    if (!item) throw new RpError('NOT_FOUND', `To-do item "${id}" not found`);
-    const now = new Date().toISOString();
-    if (action === 'done') {
-      item.status = 'done';
-      item.closedAt = now;
-      item.closedBy = meta.by;
-    } else if (action === 'decline') {
-      item.status = 'declined';
-      item.closedAt = now;
-      item.closedBy = meta.by;
-    } else if (action === 'open') {
-      item.status = 'open';
-      delete item.closedAt;
-      delete item.closedBy;
-    } else if (action === 'snooze') {
-      const minutes = item.snooze?.minutes ?? 15;
-      item.snoozedTimes += 1;
-      item.snoozedUntil = new Date(Date.now() + minutes * 60_000).toISOString();
-    }
-    item.updatedAt = now;
-    writeJsonFile(this.fileFor(characterRef), cur);
-    const eventName =
-      action === 'done' ? 'todo-done' : action === 'decline' ? 'todo-declined' : action === 'snooze' ? 'todo-snoozed' : 'todo-opened';
-    this.emitHostEvent({ name: eventName, data: { characterRef, id, by: meta.by }, at: now });
-    this.notify(characterRef);
-    return item;
-  }
-
-  async userRemove(characterRef: string, id: string): Promise<boolean> {
-    const cur = (await this.list(characterRef)).items;
-    const item = cur.find((x) => x.id === id);
-    if (!item) return false;
-    if (item.locked) throw new RpError('PERMISSION_DENIED', 'This to-do item is locked by the character');
-    writeJsonFile(this.fileFor(characterRef), cur.filter((x) => x.id !== id));
-    this.notify(characterRef);
-    return true;
-  }
-
-  async remove(characterRef: string, id: string): Promise<boolean> {
-    const cur = (await this.list(characterRef)).items;
-    const next = cur.filter((x) => x.id !== id);
-    if (next.length === cur.length) return false;
-    writeJsonFile(this.fileFor(characterRef), next);
-    this.notify(characterRef);
-    return true;
-  }
-
-  async clearOwner(characterRef: string): Promise<void> {
-    try {
-      fs.rmSync(this.fileFor(characterRef), { force: true });
-    } catch {
-      /* ignore */
-    }
-    this.notify(characterRef);
-  }
-
-  async clearPack(packId: string): Promise<void> {
-    const prefix = encodeURIComponent(`${packId}/`);
-    for (const file of fs.readdirSync(this.dir)) {
-      if (file.startsWith(prefix)) {
-        try {
-          fs.rmSync(path.join(this.dir, file), { force: true });
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-  }
-
-  onChange(listener: (characterRef: string) => void): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  }
-
-  private notify(ref: string): void {
-    for (const fn of [...this.listeners]) fn(ref);
-  }
-}
-
-export class ServerTodoHandler implements CapabilityHandler {
-  readonly moduleId = 'todo';
-  constructor(private readonly store: ServerTodoStore) {}
-
-  async invoke(method: string, args: Json[], context: ActionContext): Promise<Json> {
-    const ref = `${context.packId}/${context.characterId}`;
-    switch (method) {
-      case 'list':
-        return (await this.store.list(ref)).items as unknown as Json;
-      case 'add': {
-        const input = (args[0] && typeof args[0] === 'object' ? args[0] : { title: String(args[0] ?? '') }) as unknown as Partial<TodoItem> & { title: string };
-        return (await this.store.add(ref, input)) as unknown as Json;
-      }
-      case 'remove':
-        return await this.store.remove(ref, String(args[0] ?? ''));
-      default:
-        throw new RpError('CAPABILITY_UNKNOWN', `Unknown todo method "${method}"`);
-    }
-  }
-}
-
-// ---- Server Calendar Store & Handler ----------------------------------------
-
-export class ServerCalendarStore {
-  private readonly listeners = new Set<(characterRef: string) => void>();
-
-  constructor(private readonly dir: string) {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  }
-
-  private fileFor(ref: string): string {
-    return path.join(this.dir, `${encodeURIComponent(ref)}.json`);
-  }
-
-  async list(characterRef: string): Promise<CharacterCalendarEvent[]> {
-    return readJsonFile<CharacterCalendarEvent[]>(this.fileFor(characterRef)) ?? [];
-  }
-
-  async create(characterRef: string, input: Omit<CharacterCalendarEvent, 'id'> & { id?: string }): Promise<CharacterCalendarEvent> {
-    const cur = await this.list(characterRef);
-    const ev: CharacterCalendarEvent = {
-      id: input.id ?? randomUUID(),
-      title: input.title,
-      start: input.start,
-      ...(input.end ? { end: input.end } : {}),
-      allDay: Boolean(input.allDay),
-      ...(input.description ? { description: input.description } : {}),
-      ...(input.discreetTitle ? { discreetTitle: input.discreetTitle } : {}),
-      ...(input.answers ? { answers: input.answers } : {}),
-    };
-    cur.push(ev);
-    writeJsonFile(this.fileFor(characterRef), cur);
-    this.notify(characterRef);
-    return ev;
-  }
-
-  async update(characterRef: string, id: string, patch: Partial<Omit<CharacterCalendarEvent, 'id'>>): Promise<CharacterCalendarEvent> {
-    const cur = await this.list(characterRef);
-    const ev = cur.find((x) => x.id === id);
-    if (!ev) throw new RpError('NOT_FOUND', `Calendar event "${id}" not found`);
-    Object.assign(ev, patch);
-    writeJsonFile(this.fileFor(characterRef), cur);
-    this.notify(characterRef);
-    return ev;
-  }
-
-  async remove(characterRef: string, id: string): Promise<CharacterCalendarEvent | undefined> {
-    const cur = await this.list(characterRef);
-    const ev = cur.find((x) => x.id === id);
-    if (!ev) return undefined;
-    writeJsonFile(this.fileFor(characterRef), cur.filter((x) => x.id !== id));
-    this.notify(characterRef);
-    return ev;
-  }
-
-  async clearOwner(characterRef: string): Promise<void> {
-    try {
-      fs.rmSync(this.fileFor(characterRef), { force: true });
-    } catch {
-      /* ignore */
-    }
-    this.notify(characterRef);
-  }
-
-  async clearPack(packId: string): Promise<void> {
-    const prefix = encodeURIComponent(`${packId}/`);
-    for (const file of fs.readdirSync(this.dir)) {
-      if (file.startsWith(prefix)) {
-        try {
-          fs.rmSync(path.join(this.dir, file), { force: true });
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-  }
-
-  onChange(listener: (characterRef: string) => void): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  }
-
-  private notify(ref: string): void {
-    for (const fn of [...this.listeners]) fn(ref);
-  }
-}
-
-export class ServerCalendarHandler implements CapabilityHandler {
-  readonly moduleId = 'calendar';
-  constructor(private readonly store: ServerCalendarStore) {}
-
-  async invoke(method: string, args: Json[], context: ActionContext): Promise<Json> {
-    const ref = `${context.packId}/${context.characterId}`;
-    switch (method) {
-      case 'list':
-      case 'events':
-      case 'upcoming':
-        return (await this.store.list(ref)) as unknown as Json;
-      case 'create': {
-        const input = (args[0] ?? {}) as unknown as Omit<CharacterCalendarEvent, 'id'>;
-        return (await this.store.create(ref, input)) as unknown as Json;
-      }
-      case 'update': {
-        const id = String(args[0] ?? '');
-        const patch = (args[1] ?? {}) as unknown as Partial<Omit<CharacterCalendarEvent, 'id'>>;
-        return (await this.store.update(ref, id, patch)) as unknown as Json;
-      }
-      case 'delete':
-      case 'remove':
-        return Boolean(await this.store.remove(ref, String(args[0] ?? '')));
-      default:
-        throw new RpError('CAPABILITY_UNKNOWN', `Unknown calendar method "${method}"`);
-    }
-  }
-}
-
 // ---- Server Messaging Handler -----------------------------------------------
 
 export class ServerMessagingHandler implements CapabilityHandler {
@@ -994,13 +728,49 @@ export class ServerMessagingHandler implements CapabilityHandler {
   }
 }
 
+/** `sdk.location` on the server: the shared handler, calling the phone through the gateway. */
+export function serverLocationHandler(gateway: () => ClientGateway | undefined): LocationHandler {
+  return new LocationHandler({
+    call: (device, ability, method, args, timeoutMs) => {
+      const gw = gateway();
+      if (!gw) return Promise.reject(new RpError('CAPABILITY_FAILED', 'Server gateway is not ready', { reason: 'device-offline', lastSeen: null }));
+      return gw.callPhone(device === 'phone' ? undefined : device, ability, method, args, timeoutMs);
+    },
+  });
+}
+
+/** `sdk.calendar` on the server: the user's sources (read on the server) and the characters' own calendars. */
+export function serverCalendarHandler(opts: {
+  gateway: () => ClientGateway | undefined;
+  settings: () => Promise<AppSettings>;
+  ownCalendars: OwnCalendarStore;
+  characterName: (ref: string) => string;
+  feedUrl: (token: string) => string;
+  logger: Pick<Console, 'warn' | 'debug'>;
+}): CalendarHandler {
+  return new CalendarHandler({
+    sources: async () => (await opts.settings()).senses.calendarSources,
+    logger: opts.logger,
+    own: {
+      store: opts.ownCalendars,
+      characterName: (context) => opts.characterName(`${context.packId}/${context.characterId}`),
+      feedUrl: opts.feedUrl,
+      device: (device) => {
+        const found = opts.gateway()?.phoneDevice(device);
+        if (!found) throw new RpError('CAPABILITY_FAILED', 'No phone is paired with the server', { reason: 'no-device' });
+        return { name: found.name, online: found.online };
+      },
+    },
+  });
+}
+
 export function buildServerHostHandlers(opts: {
   gateway: () => ClientGateway | undefined;
   presence: ServerPresenceProvider;
   secrets: ServerSecretStore;
   files: ServerFilesStore;
-  todo: ServerTodoStore;
-  calendars: ServerCalendarStore;
+  todo: TodoStore;
+  calendar: CalendarHandler;
   settings: () => Promise<AppSettings>;
   packRoot: (packId: string) => string | undefined;
   characterName: (ref: string) => string;
@@ -1020,8 +790,9 @@ export function buildServerHostHandlers(opts: {
     new ServerFilesHandler(opts.files, opts.gateway),
     new ServerOAuthHandler(opts.secrets),
     new ServerWebHandler(opts.settings),
-    new ServerTodoHandler(opts.todo),
-    new ServerCalendarHandler(opts.calendars),
+    new TodoHandler(opts.todo),
+    opts.calendar,
+    serverLocationHandler(opts.gateway),
     new ServerMessagingHandler(opts.gateway, opts.characterName),
     new ServerScreenHandler(opts.gateway, opts.describeImage),
     new ServerVisionHandler(opts.packRoot, opts.files, opts.look),

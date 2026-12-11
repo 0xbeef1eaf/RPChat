@@ -19,7 +19,7 @@ import type { Frame, FrameOf, FrameType, KeyPair, OutboxState, OutgoingFrame, Tr
 import { RpError } from '@rp/shared';
 import type { ChatEvent, ChatMessage, HostEvent, MessageVia, Session } from '@rp/shared';
 import { CompanionGateway, bindHosts, companionEndpoints, tunnelEndpoint } from './gateway.js';
-import { LocationHandler } from '../capabilities/location.js';
+import { LocationHandler } from '@rp/core';
 import type { GatewayDeps } from './gateway.js';
 import { decodeCursor } from './sync.js';
 
@@ -1200,8 +1200,8 @@ describe('to-do sync (sdk.todo)', () => {
   }
 
   it('sends the lists when a phone connects and after changes, and applies a tick from the phone', async () => {
-    const { TodoStore } = await import('../capabilities/todo.js');
-    const { TodoPhoneSync } = await import('./todo-sync.js');
+    const { TodoStore } = await import('@rp/core');
+    const { TodoPhoneSync } = await import('@rp/core');
     const r = await rig();
     const store = new TodoStore({ dir: path.join(r.dir, 'todo'), emit: (e) => r.emitted.push(e), logger: silent });
     const sync = new TodoPhoneSync({ lists: () => store.all(), list: (ref) => store.list(ref), gateway: r.gw, logger: silent });
@@ -1244,7 +1244,7 @@ describe('to-do sync (sdk.todo)', () => {
   });
 
   it('skips phones without the todo ability and offline phones', async () => {
-    const { TodoPhoneSync } = await import('./todo-sync.js');
+    const { TodoPhoneSync } = await import('@rp/core');
     const r = await rig();
     const calls: string[] = [];
     const sync = new TodoPhoneSync({
@@ -1285,7 +1285,7 @@ describe('calendar', () => {
 
   it('emits calendar-deleted when the phone deletes one of a character’s own events, and skips gone/hidden/week ones', async () => {
     const r = await rig();
-    const { OwnCalendarStore } = await import('../capabilities/own-calendar.js');
+    const { OwnCalendarStore } = await import('@rp/core');
     const store = new OwnCalendarStore({ dir: path.join(r.dir, 'calendars') });
     const owner = { packId: 'p', characterId: 'velvet', characterName: 'Velvet' };
     const start = new Date(Date.now() + 3_600_000).toISOString();
@@ -1343,8 +1343,8 @@ describe('calendar', () => {
 
   it('syncs a phone with the calendar ability when it connects, and pushes changes after', async () => {
     const r = await rig();
-    const { CalendarSync } = await import('./calendar-sync.js');
-    const { OwnCalendarStore } = await import('../capabilities/own-calendar.js');
+    const { CalendarSync } = await import('@rp/core');
+    const { OwnCalendarStore } = await import('@rp/core');
     let sync: InstanceType<typeof CalendarSync> | undefined;
     const store = new OwnCalendarStore({ dir: path.join(r.dir, 'calendars'), onChange: (o, c) => void sync?.onChange(o, c) });
     sync = new CalendarSync({

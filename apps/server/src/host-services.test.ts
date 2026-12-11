@@ -1,0 +1,413 @@
+/**
+ * The host services the server owns for characters: `sdk.todo`, `sdk.calendar` (own calendar, week,
+ * feed) and `sdk.location` geofences, end to end through the sandbox, the RPCs and a phone client.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import WebSocket from 'ws';
+import { PROTOCOL_VERSION } from '@rp/companion-protocol';
+import { createStandardRegistry } from '@rp/sdk';
+import type { ActionContext, HostEvent, Json, LlmProvider, ProviderConfig } from '@rp/shared';
+import { parseServerPairPayload } from '@rp/shared';
+import { dedupeTodoItems, legacyTodoItem, migrateLegacyHostData } from './host-data.js';
+import { buildServerHostHandlers, ServerFilesStore, ServerPresenceProvider, serverCalendarHandler } from './remote-handlers.js';
+import { ServerSecretStore } from './secrets.js';
+import { createServer, type RpServer } from './server.js';
+import { OwnCalendarStore, TodoStore } from '@rp/core';
+
+type WireMsg = Record<string, unknown> & { t: string };
+
+const REF = 'com.test.sample/aria';
+const silent = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
+
+/** A paired client over wss:// that answers `call` frames with `onCall`. */
+class Client {
+  token: string | undefined;
+  readonly calls: WireMsg[] = [];
+  private ws: WebSocket | undefined;
+  private seq = 0;
+  private readonly rpcs = new Map<string, (r: WireMsg) => void>();
+  private readonly waiters: Array<{ pred: (f: WireMsg) => boolean; resolve: (f: WireMsg) => void }> = [];
+
+  constructor(
+    readonly o: { deviceId: string; name: string; clientKind: 'desktop' | 'phone'; abilities: string[] },
+    private readonly onCall: (call: WireMsg) => unknown = () => ({ ok: true }),
+  ) {}
+
+  async connect(url: string, pairCode: string): Promise<void> {
+    const ws = new WebSocket(url, { rejectUnauthorized: false, checkServerIdentity: () => undefined });
+    this.ws = ws;
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve());
+      ws.once('error', reject);
+    });
+    ws.on('message', (data) => this.dispatch(JSON.parse(String(data)) as WireMsg));
+    const welcome = this.waitFor((f) => f.t === 'welcome');
+    this.send({
+      t: 'hello',
+      deviceId: this.o.deviceId,
+      name: this.o.name,
+      platform: this.o.clientKind === 'phone' ? 'android' : 'linux',
+      clientKind: this.o.clientKind,
+      appVersion: '0.1.0',
+      protocol: PROTOCOL_VERSION,
+      abilities: this.o.abilities,
+      pairCode,
+    });
+    this.token = (await welcome).token as string;
+  }
+
+  send(body: Record<string, unknown>): void {
+    this.ws!.send(JSON.stringify(body));
+  }
+
+  event(name: string, data: Record<string, unknown>, at = Date.now()): void {
+    this.send({ t: 'event', id: `ev-${++this.seq}`, name, data, at });
+  }
+
+  async rpc<T = unknown>(method: string, ...args: unknown[]): Promise<T> {
+    const id = `rpc-${++this.seq}`;
+    const res = await new Promise<WireMsg>((resolve) => {
+      this.rpcs.set(id, resolve);
+      this.send({ t: 'rpc.request', id, method, args });
+    });
+    if (res.ok !== true) throw Object.assign(new Error(String((res.error as { message?: string })?.message)), { code: (res.error as { code?: string })?.code });
+    return res.value as T;
+  }
+
+  waitFor(pred: (f: WireMsg) => boolean, timeoutMs = 5000): Promise<WireMsg> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for frame')), timeoutMs);
+      this.waiters.push({ pred, resolve: (f) => (clearTimeout(timer), resolve(f)) });
+    });
+  }
+
+  close(): void {
+    this.ws?.close();
+  }
+
+  private dispatch(frame: WireMsg): void {
+    if (frame.t === 'rpc.response') {
+      this.rpcs.get(String(frame.id))?.(frame);
+      this.rpcs.delete(String(frame.id));
+    }
+    if (frame.t === 'call') {
+      this.calls.push(frame);
+      void Promise.resolve()
+        .then(() => this.onCall(frame))
+        .then((value) => this.send({ t: 'result', id: frame.id, ok: true, value }))
+        .catch((err: unknown) => this.send({ t: 'result', id: frame.id, ok: false, error: { code: 'CAPABILITY_FAILED', message: (err as Error).message } }));
+    }
+    for (let i = this.waiters.length - 1; i >= 0; i--) {
+      if (this.waiters[i]!.pred(frame)) this.waiters.splice(i, 1)[0]!.resolve(frame);
+    }
+  }
+}
+
+function createTempPack(dir: string): string {
+  const packDir = path.join(dir, 'sample-pack');
+  fs.mkdirSync(path.join(packDir, 'characters', 'aria'), { recursive: true });
+  fs.writeFileSync(
+    path.join(packDir, 'pack.json'),
+    JSON.stringify({ formatVersion: 1, id: 'com.test.sample', name: 'Sample Pack', version: '1.0.0', description: 'Test pack', author: { name: 'test' }, characters: ['characters/aria'] }),
+  );
+  fs.writeFileSync(path.join(packDir, 'characters', 'aria', 'character.json'), JSON.stringify({ id: 'aria', name: 'Aria', tagline: 'Test', persona: 'persona.md', greeting: 'Hi' }));
+  fs.writeFileSync(path.join(packDir, 'characters', 'aria', 'persona.md'), 'You are Aria.');
+  return packDir;
+}
+
+function mockProviderFactory(): (config: ProviderConfig) => LlmProvider {
+  return () => ({
+    name: 'mock',
+    async *chat() {
+      yield { type: 'done' as const, stopReason: 'stop' as const };
+    },
+  });
+}
+
+describe('server host services (todo, calendar, location)', () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!();
+  });
+
+  async function start(seed?: (dataDir: string) => void): Promise<{ server: RpServer; events: HostEvent[]; desktop: Client; sessionId: string; run: (code: string) => Promise<{ ok: boolean; returnValue?: unknown; error?: unknown }> }> {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-host-services-'));
+    const dataDir = path.join(tmpDir, 'server');
+    seed?.(dataDir);
+    const server = await createServer({ dataDir, host: '127.0.0.1', port: 0, serverName: 'Test', updates: false, providerFactory: mockProviderFactory(), logger: silent });
+    cleanups.push(async () => {
+      await server.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+    await server.engine.packs.install(createTempPack(tmpDir));
+    const events: HostEvent[] = [];
+    const emit = server.engine.hostEvents.emit.bind(server.engine.hostEvents);
+    server.engine.hostEvents.emit = (e) => {
+      events.push(e);
+      emit(e);
+    };
+    const pair = parseServerPairPayload(server.pair({ grantAdmin: true }).qr);
+    const desktop = new Client({ deviceId: 'desk', name: 'Desk', clientKind: 'desktop', abilities: ['ui'] });
+    cleanups.push(() => desktop.close());
+    await desktop.connect(pair.endpoints[0]!, pair.code);
+    const session = await desktop.rpc<{ id: string }>('sessions:create', { characterRef: REF });
+    const run = async (code: string) =>
+      (await desktop.rpc<{ result: { ok: boolean; returnValue?: unknown; error?: unknown } }>('sandbox:run', { packId: 'com.test.sample', characterId: 'aria', sessionId: session.id, code })).result;
+    return { server, events, desktop, sessionId: session.id, run };
+  }
+
+  async function pairPhone(server: RpServer, abilities: string[], onCall?: (call: WireMsg) => unknown): Promise<Client> {
+    const pair = parseServerPairPayload(server.pair().qr);
+    const phone = new Client({ deviceId: 'phone-1', name: 'Pixel', clientKind: 'phone', abilities }, onCall);
+    cleanups.push(() => phone.close());
+    await phone.connect(pair.endpoints[0]!, pair.code);
+    return phone;
+  }
+
+  it('implements every sdk.todo, sdk.calendar and sdk.location method the SDK declares', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-host-contract-'));
+    cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const settings = async () => ({ senses: { calendarSources: [] } }) as never;
+    const ownCalendars = new OwnCalendarStore({ dir: path.join(dir, 'cal') });
+    const handlers = buildServerHostHandlers({
+      gateway: () => undefined,
+      presence: new ServerPresenceProvider(() => undefined),
+      secrets: new ServerSecretStore(path.join(dir, 'secrets.json')),
+      files: new ServerFilesStore(path.join(dir, 'chars')),
+      todo: new TodoStore({ dir: path.join(dir, 'todo'), emit: () => undefined, logger: silent }),
+      calendar: serverCalendarHandler({ gateway: () => undefined, settings, ownCalendars, characterName: () => 'Aria', feedUrl: (t) => `https://x/calendar/${t}.ics`, logger: silent }),
+      settings,
+      packRoot: () => undefined,
+      characterName: () => 'Aria',
+      allowNotify: () => true,
+      describeImage: async () => '',
+      look: async () => ({}),
+    });
+    const ctx: ActionContext = { packId: 'p', characterId: 'c', sessionId: 's', packRoot: '/x', trigger: { kind: 'sandbox', runId: 'r' } };
+    const registry = createStandardRegistry();
+    for (const moduleId of ['todo', 'calendar', 'location']) {
+      const handler = handlers.find((h) => h.moduleId === moduleId)!;
+      for (const method of Object.keys(registry.get(moduleId)!.methods)) {
+        const outcome = await Promise.resolve(handler.invoke(method, [] as Json[], ctx)).then(
+          () => 'ok',
+          (err: { code?: string }) => err.code,
+        );
+        expect(outcome, `${moduleId}.${method}`).not.toBe('CAPABILITY_UNKNOWN');
+      }
+    }
+  });
+
+  it('runs sdk.todo through the sandbox: upsert by id, update, complete, list order', async () => {
+    const { run, events } = await start();
+    const res = await run(`
+      const a = await sdk.todo.add({ id: 'hearts', title: '20 more', locked: true });
+      const again = await sdk.todo.add({ id: 'hearts', title: '19 more', locked: true });
+      await sdk.todo.add({ id: 'later', title: 'Later', due: Date.parse('2030-01-01T00:00:00Z') });
+      await sdk.todo.add({ id: 'soon', title: 'Soon', due: '2029-01-01T00:00:00Z' });
+      const updated = await sdk.todo.update('hearts', { notes: 'keep going' });
+      const cleared = await sdk.todo.update('hearts', { notes: null });
+      const done = await sdk.todo.complete('soon');
+      const open = (await sdk.todo.list({ open: true })).map((i) => i.id);
+      const all = (await sdk.todo.list()).map((i) => i.id + ':' + i.status);
+      const removed = await sdk.todo.remove('hearts');
+      return { a, again, notes: updated.notes, cleared: 'notes' in cleared, done, open, all, removed };
+    `);
+    expect(res.ok, JSON.stringify(res.error)).toBe(true);
+    expect(res.returnValue).toEqual({
+      a: { id: 'hearts', created: true },
+      again: { id: 'hearts', created: false },
+      notes: 'keep going',
+      cleared: false,
+      done: { completed: true },
+      open: ['later', 'hearts'],
+      all: ['later:open', 'hearts:open', 'soon:done'],
+      removed: { removed: true },
+    });
+    // The character's own changes raise nothing.
+    expect(events.filter((e) => e.name.startsWith('todo-'))).toEqual([]);
+  });
+
+  it('syncs the to-do list to a phone and applies its tick with the device name', async () => {
+    const { server, run, events } = await start();
+    await run(`await sdk.todo.add({ id: 'water', title: 'Water', snooze: { maxTimes: 1, minutes: 10 } });`);
+    const phone = await pairPhone(server, ['todo']);
+    await phone.waitFor((f) => f.t === 'call' && f.ability === 'todo' && f.method === 'sync');
+    expect(phone.calls.map((c) => `${c.ability}.${c.method}`).slice(0, 2)).toEqual(['todo.retain', 'todo.sync']);
+    expect((phone.calls[1]!.args as { items: Array<{ id: string }> }).items.map((i) => i.id)).toEqual(['water']);
+
+    const snoozed = new Promise<HostEvent>((resolve) => {
+      const emit = server.engine.hostEvents.emit;
+      server.engine.hostEvents.emit = (e) => {
+        if (e.name === 'todo-snoozed') resolve(e);
+        emit(e);
+      };
+    });
+    phone.event('todo-action', { characterRef: REF, id: 'water', action: 'snooze' });
+    const e = await snoozed;
+    expect(e.data).toMatchObject({ characterRef: REF, id: 'water', by: 'phone', device: 'Pixel', times: 1 });
+    expect(typeof (e.data as { until?: unknown }).until).toBe('string');
+    // A second snooze is past the rule: refused, and the phone's copy is sent again.
+    const resent = phone.waitFor((f) => f.t === 'call' && f.ability === 'todo' && f.method === 'sync' && phone.calls.filter((c) => c.method === 'sync').length >= 3);
+    phone.event('todo-action', { characterRef: REF, id: 'water', action: 'snooze' });
+    await resent;
+    expect(events.filter((x) => x.name === 'todo-snoozed')).toHaveLength(1);
+  });
+
+  it('keeps hidden events out of the client RPCs and the feed, and serves the feed over https', async () => {
+    const { server, run, desktop } = await start();
+    const res = await run(`
+      const shown = await sdk.calendar.create({ title: 'Dinner', start: Date.parse('2030-05-01T18:00:00Z'), end: '2030-05-01T20:00:00Z' });
+      const secret = await sdk.calendar.create({ title: 'Surprise', start: '2030-05-02T18:00:00Z', hidden: true });
+      const upd = await sdk.calendar.update(shown.id, { description: 'Bring wine' });
+      const list = await sdk.calendar.list();
+      const feed = await sdk.calendar.feed();
+      const week = await sdk.calendar.setWeek({ blocks: [{ day: 1, start: '09:00', end: '17:00', situation: 'work' }] });
+      return { shown, secret, upd, list, feed, week, stored: await sdk.calendar.week() };
+    `);
+    expect(res.ok, JSON.stringify(res.error)).toBe(true);
+    const v = res.returnValue as {
+      shown: { id: string };
+      upd: unknown;
+      list: Array<{ title: string; start: string; calendar: string; hidden?: boolean }>;
+      feed: { name: string; url: string; webcal: string; events: number };
+      week: unknown;
+      stored: { blocks: Array<{ id: string; label: string }>; situations: Array<{ id: string }> };
+    };
+    expect(v.upd).toEqual({ id: v.shown.id, updated: true });
+    expect(v.list.map((e) => [e.title, e.start, e.calendar, e.hidden === true])).toEqual([
+      ['Dinner', '2030-05-01T18:00:00.000Z', 'Aria (rpchat)', false],
+      ['Surprise', '2030-05-02T18:00:00.000Z', 'Aria (rpchat)', true],
+    ]);
+    expect(v.week).toEqual({ blocks: 1, overrides: 0 });
+    expect(v.stored.blocks[0]).toMatchObject({ id: '1-09:00', label: 'work' });
+    expect(v.stored.situations).toEqual([{ id: 'work', label: 'work' }]);
+    expect(v.feed.name).toBe('Aria (rpchat)');
+    expect(v.feed.url).toMatch(/^https:\/\/127\.0\.0\.1:\d+\/calendar\/[a-f0-9]{32}\.ics$/);
+    expect(v.feed.webcal.startsWith('webcal://')).toBe(true);
+
+    const listed = await desktop.rpc<Array<{ title: string }>>('calendar:list', REF);
+    expect(listed.map((e) => e.title)).toEqual(['Dinner']);
+    expect(await desktop.rpc('calendar:week', REF)).toMatchObject({ blocks: [{ situation: 'work' }] });
+    const own = await desktop.rpc<Array<{ name: string; events: number; url: string }>>('senses:ownCalendars');
+    expect(own).toMatchObject([{ name: 'Aria (rpchat)', events: 1, url: v.feed.url }]);
+    // A hidden event cannot be edited or deleted from a client either.
+    const hiddenId = (res.returnValue as { secret: { id: string } }).secret.id;
+    await expect(desktop.rpc('calendar:update', REF, hiddenId, { title: 'x' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    const prev = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+    try {
+      const ics = await (await fetch(v.feed.url)).text();
+      expect(ics).toContain('SUMMARY:Dinner');
+      expect(ics).toContain('DESCRIPTION:Bring wine');
+      expect(ics).not.toContain('Surprise');
+      expect((await fetch(v.feed.url.replace(/[a-f0-9]{32}/, '0'.repeat(32)))).status).toBe(404);
+    } finally {
+      if (prev === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+      else process.env.NODE_TLS_REJECT_UNAUTHORIZED = prev;
+    }
+    expect(server.calendars.icsPath('com.test.sample', 'aria')).toMatch(/com\.test\.sample--aria\.ics$/);
+  });
+
+  it('pushes the own calendar to the phone and applies its edits and answers', async () => {
+    const { server, run, events } = await start();
+    await run(`await sdk.calendar.create({ title: 'Gym', start: Date.now() + 86_400_000, answers: [{ id: 'yes', label: 'On my way' }] });`);
+    const phone = await pairPhone(server, ['calendar']);
+    const sync = await phone.waitFor((f) => f.t === 'call' && f.ability === 'calendar' && f.method === 'sync');
+    const ev = (sync.args as { events: Array<{ id: string; title: string }> }).events[0]!;
+    expect(ev.title).toBe('Gym');
+
+    phone.event('calendar-answer', { characterRef: REF, eventId: ev.id, answerId: 'yes' });
+    phone.event('calendar-edit', { characterRef: REF, kind: 'event', id: ev.id, change: { remove: true } });
+    await phone.waitFor((f) => f.t === 'call' && f.ability === 'calendar' && f.method === 'remove');
+    expect(events.find((e) => e.name === 'calendar-answer')?.data).toMatchObject({ characterRef: REF, eventId: ev.id, id: 'yes', label: 'On my way', title: 'Gym', by: 'phone', device: 'Pixel' });
+    expect(events.find((e) => e.name === 'calendar-deleted')?.data).toMatchObject({ characterRef: REF, eventId: ev.id, title: 'Gym', by: 'phone', device: 'Pixel' });
+    expect(await server.calendars.list({ packId: 'com.test.sample', characterId: 'aria', characterName: 'Aria' })).toEqual([]);
+  });
+
+  it('sends geofence calls with dot-free methods and per-character ids, and scopes crossings back to the character', async () => {
+    const { server, run, events } = await start();
+    const phone = await pairPhone(server, ['location'], (call) => {
+      const args = call.args as Record<string, unknown>;
+      if (call.method === 'geofenceAdd') return { fence: { ...args, addedAt: 1 }, evicted: [`${REF}:old`, 'other/char:x'] };
+      if (call.method === 'geofenceRemove') return { removed: true };
+      if (call.method === 'geofenceList') return { fences: [{ id: `${REF}:home`, center: 'home', radiusM: 200, on: ['exit'] }, { id: 'other/char:x', center: 'home', radiusM: 200, on: ['exit'] }] };
+      if (call.method === 'distanceFrom') return { km: 12.345 };
+      return {};
+    });
+    const res = await run(`
+      const added = await sdk.location.geofence.add({ id: 'home', center: 'home', radiusM: 200, on: ['exit', 'dwell'] }, { device: 'phone' });
+      const list = await sdk.location.geofence.list();
+      const km = await sdk.location.distanceFrom('home');
+      const removed = await sdk.location.geofence.remove('home');
+      let small;
+      try { await sdk.location.geofence.add({ id: 'tiny', center: 'here', radiusM: 50, on: ['enter'] }); } catch (e) { small = e.code; }
+      return { added, ids: list.map((f) => f.id), km, removed, small };
+    `);
+    expect(res.ok, JSON.stringify(res.error)).toBe(true);
+    expect(res.returnValue).toMatchObject({ added: { fence: { id: 'home' }, evicted: ['old'] }, ids: ['home'], km: 12.3, removed: { removed: true }, small: 'INVALID_ARGUMENT' });
+    const add = phone.calls.find((c) => c.method === 'geofenceAdd')!;
+    expect(add.ability).toBe('location');
+    expect(add.args).toMatchObject({ id: `${REF}:home`, characterRef: REF, dwellMs: 300_000 });
+    expect(phone.calls.find((c) => c.method === 'geofenceRemove')!.args).toEqual({ id: `${REF}:home` });
+
+    const at = Date.parse('2030-01-01T08:00:00Z');
+    phone.event('geofence', { id: `${REF}:home`, transition: 'exit', at });
+    phone.event('geofence', { id: 'gone.pack/nobody:home', transition: 'exit', at });
+    await new Promise((r) => setTimeout(r, 200));
+    const crossings = events.filter((e) => e.name === 'geofence');
+    expect(crossings).toHaveLength(1);
+    expect(crossings[0]!.data).toEqual({ characterRef: REF, id: 'home', transition: 'exit', at: '2030-01-01T08:00:00.000Z', device: 'Pixel' });
+  });
+
+  it('says when an offline phone was last seen', async () => {
+    const { server, run } = await start();
+    const phone = await pairPhone(server, ['location']);
+    phone.close();
+    await new Promise((r) => setTimeout(r, 200));
+    const res = await run(`try { await sdk.location.current(); return 'no error'; } catch (e) { return { code: e.code, details: e.details }; }`);
+    expect(res.returnValue).toMatchObject({ code: 'CAPABILITY_FAILED' });
+  });
+
+  it('moves an older server’s to-do lists and calendars into the shared layout on start', async () => {
+    const legacyRef = encodeURIComponent(REF);
+    const { server } = await start((dataDir) => {
+      fs.mkdirSync(path.join(dataDir, 'todo'), { recursive: true });
+      fs.mkdirSync(path.join(dataDir, 'calendars'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dataDir, 'todo', `${legacyRef}.json`),
+        JSON.stringify([
+          { id: 'hearts', title: '20 more', status: 'open', proof: 'none', locked: true, snoozedTimes: 0, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' },
+          { id: 'hearts', title: '19 more', status: 'open', proof: 'none', locked: true, snoozedTimes: 0, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z' },
+          { id: 'old', title: 'Old', status: 'done', closedBy: 'phone', proofPending: true, createdAt: '2026-11-01T00:00:00.000Z', closedAt: '2026-11-02T00:00:00.000Z' },
+        ]),
+      );
+      fs.writeFileSync(path.join(dataDir, 'calendars', `${legacyRef}.json`), JSON.stringify([{ id: 'e1', title: 'Gym', start: Date.parse('2030-05-01T07:00:00Z') }]));
+    });
+    const items = (await server.todo.list(REF)).items;
+    expect(items.map((i) => [i.id, i.title, i.status])).toEqual([
+      ['hearts', '19 more', 'open'],
+      ['old', 'Old', 'done'],
+    ]);
+    const cal = await server.calendars.list({ packId: 'com.test.sample', characterId: 'aria', characterName: 'Aria' });
+    expect(cal.map((e) => [e.id, e.start, e.allDay])).toEqual([['e1', '2030-05-01T07:00:00.000Z', false]]);
+    const todoDir = path.join(server.dataDir, 'todo');
+    expect(fs.readdirSync(todoDir).sort()).toEqual(['com.test.sample%2Faria.json.migrated', 'com.test.sample-aria.json']);
+    // Running again changes nothing.
+    migrateLegacyHostData({ todo: todoDir, calendars: path.join(server.dataDir, 'calendars') }, silent);
+    expect((await server.todo.list(REF)).items).toHaveLength(2);
+  });
+
+  it('fills in and dedupes old items', () => {
+    const now = '2026-12-11T00:00:00.000Z';
+    expect(legacyTodoItem({ id: 'a', title: 'A', due: 0 }, now)).toMatchObject({ id: 'a', proof: 'none', locked: false, status: 'open', snoozedTimes: 0, createdAt: now, due: '1970-01-01T00:00:00.000Z' });
+    expect(legacyTodoItem({ title: 'no id' }, now)).toBeUndefined();
+    const a1 = legacyTodoItem({ id: 'a', title: 'one', updatedAt: '2026-01-01T00:00:00Z' }, now)!;
+    const a2 = legacyTodoItem({ id: 'a', title: 'two', updatedAt: '2026-01-02T00:00:00Z' }, now)!;
+    const b = legacyTodoItem({ id: 'b', title: 'b' }, now)!;
+    expect(dedupeTodoItems([a2, b, a1]).map((i) => i.title)).toEqual(['two', 'b']);
+  });
+});
