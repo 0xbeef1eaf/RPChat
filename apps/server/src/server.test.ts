@@ -522,6 +522,49 @@ describe('@rp/server TLS (wss://) + Bearer Token architecture', () => {
     expect(client.token).toBeTruthy();
   });
 
+  it('acks reliable phone frames and turns a send.media voice message into a user message', async () => {
+    const { server, tmpDir } = await startTestServer();
+    const packDir = createTempPack(tmpDir);
+    await server.engine.packs.install(packDir);
+    const session = await server.engine.sessions.create({ characterRef: 'com.test.sample/aria' });
+
+    const pair = parseServerPairPayload(server.pair().qr);
+    const phone = new TestTlsClient({ deviceId: 'phone-ack', name: 'Pixel Ack', platform: 'android', clientKind: 'phone', abilities: [] });
+    cleanups.push(() => phone.close());
+    await phone.connect(pair.endpoints[0]!, { pairCode: pair.code, tlsFingerprint: pair.tlsFingerprint });
+
+    // A burst of reliable frames (a reconnect replay) gets one cumulative ack.
+    const ack1 = phone.waitFor((f) => f.t === 'ack' && f.ack === 12);
+    phone.send({ t: 'event', seq: 10, id: 'ev-1', name: 'presence', at: Date.now(), data: { foreground: true, chatVisible: null, screenOn: true } });
+    phone.send({ t: 'event', seq: 11, id: 'ev-2', name: 'presence', at: Date.now(), data: { foreground: false, chatVisible: null, screenOn: true } });
+    phone.send({ t: 'send', seq: 12, sessionId: session.id, clientMessageId: 'm-1', text: 'hi from the phone' });
+    await ack1;
+    // A repeat (the phone missed the ack) is acked again and not delivered twice.
+    const ack2 = phone.waitFor((f) => f.t === 'ack' && f.ack === 12);
+    phone.send({ t: 'send', seq: 12, sessionId: session.id, clientMessageId: 'm-1', text: 'hi from the phone' });
+    await ack2;
+
+    const bytes = Buffer.from('not really audio');
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    phone.send({ t: 'upload.start', seq: 13, id: 'up-1', mime: 'audio/mp4', size: bytes.length, sha256, purpose: 'voice' });
+    phone.send({ t: 'upload.chunk', seq: 14, id: 'up-1', offset: 0, data: bytes.toString('base64') });
+    const done = phone.waitFor((f) => f.t === 'upload.ack' && f.complete === true);
+    phone.send({ t: 'upload.done', seq: 15, id: 'up-1' });
+    await done;
+    const ack3 = phone.waitFor((f) => f.t === 'ack' && f.ack === 16);
+    phone.send({ t: 'send.media', seq: 16, sessionId: session.id, clientMessageId: 'm-2', kind: 'voice', upload: 'up-1', durationMs: 1200 });
+    await ack3;
+
+    const texts = (await server.engine.sessions.messages(session.id)).filter((m) => m.role === 'user').map((m) => m.content);
+    expect(texts.filter((t) => t === 'hi from the phone')).toHaveLength(1);
+    const voice = texts.find((t) => t.startsWith('[voice: companion/'));
+    expect(voice).toBeDefined();
+    const rel = /\[voice: (companion\/[^\]]+)\]/.exec(voice!)![1]!;
+    const saved = (fs.readdirSync(path.join(tmpDir, 'server', 'characters'), { recursive: true }) as string[]).filter((f) => f.endsWith(path.basename(rel)));
+    expect(saved).toHaveLength(1);
+    expect(rel.endsWith('.m4a')).toBe(true);
+  });
+
   it('returns a valid ToysStatus from toys:status RPC with and without phone clients', async () => {
     const { server } = await startTestServer();
     const pair = parseServerPairPayload(server.pair({ grantAdmin: true }).qr);

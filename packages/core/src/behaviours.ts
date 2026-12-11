@@ -19,6 +19,7 @@ import { selectionOptions } from './services/permissions.js';
 import type { PermissionService } from './services/permissions.js';
 import type { SettingsService } from './services/settings.js';
 import type { BehaviourHooks, BehaviourInput, Logger } from './types.js';
+import { INSTALL_SESSION_PREFIX } from './types.js';
 
 export interface BehaviourRunnerOptions {
   packs: PackService;
@@ -70,7 +71,7 @@ export class BehaviourRunner implements BehaviourHooks {
   async runInstallHooks(pack: LoadedPack): Promise<void> {
     for (const character of pack.characters) {
       if (character.behaviourSources.onInstall === undefined) continue;
-      const sessionId = `install:${pack.manifest.id}`;
+      const sessionId = `${INSTALL_SESSION_PREFIX}${pack.manifest.id}`;
       try {
         const result = await this.runFor(pack.manifest.id, character.definition.id, sessionId, 'onInstall', { packId: pack.manifest.id });
         if (result && !result.ok) {

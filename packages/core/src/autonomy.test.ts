@@ -403,3 +403,29 @@ describe('repeating schedule() and every()', () => {
     expect(await invoke(ctx, 'timers', 'every', 120_000, 'return 1;', { repeatEveryMs: 60_000 })).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } });
   });
 });
+
+describe('timers scheduled from onInstall', () => {
+  it('runs code timers under the install: session instead of dropping them', async () => {
+    const runs: string[] = [];
+    t = await createTestEngine({
+      runnerHandler: async (request) => {
+        if (request.context.trigger.kind !== 'timer') return;
+        runs.push(request.context.sessionId);
+        return { ok: true, returnValue: null, logs: [], calls: [] };
+      },
+    });
+    await t.engine.packs.install(MINIMAL_DIR);
+    const ctx = ctxFor(`install:${MINIMAL_ID}`, { kind: 'behaviour', hook: 'onInstall' } as ActionContext['trigger']);
+    const created = (await invoke(ctx, 'timers', 'every', 60_000, 'return 1;', { label: 'habits' })) as { ok: boolean; value?: { id: string } };
+    expect(created.ok).toBe(true);
+    const wake = (await invoke(ctx, 'timers', 'schedule', 60_000, { a: 1 })) as { ok: boolean };
+    expect(wake.ok).toBe(true);
+
+    t.clock.advance(60_000);
+    await t.engine.timers.fireDue();
+    await t.engine.chat.idle();
+    expect(runs).toEqual([`install:${MINIMAL_ID}`]);
+    // Still armed for the next run.
+    expect((await t.engine.timers.get(created.value!.id))?.runs).toBe(1);
+  });
+});
