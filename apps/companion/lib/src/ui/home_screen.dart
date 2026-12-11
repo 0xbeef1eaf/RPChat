@@ -4,6 +4,7 @@ import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
 import 'calendar_screen.dart';
 import 'common.dart';
 import 'conversation_screen.dart';
+import 'permission_gaps.dart';
 import 'settings_screen.dart';
 
 /// Every character the desktop has, each with its sessions.
@@ -33,6 +34,7 @@ class HomeScreen extends StatelessWidget {
           final refs = core.chat.characterRefs;
           return Column(children: [
             const ReconnectBanner(),
+            const PermissionGapBanner(),
             // Offline, the reconnect banner carries the notice.
             if (core.notice != null && (core.online || !core.paired))
               MaterialBanner(
