@@ -16,10 +16,12 @@ class LocationSettings extends StatelessWidget {
     final core = CompanionScope.of(context);
     final loc = core.location;
     return ListenableBuilder(
-      listenable: Listenable.merge([core.settings, loc]),
+      listenable: Listenable.merge([core, core.settings, loc]),
       builder: (context, _) {
         final on = core.settings.location;
         final fences = loc.fences;
+        // The policy can keep the characters' fences: then only they remove them.
+        final canClear = core.canClearGeofences;
         return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           SwitchListTile(
             key: const Key('setting-location'),
@@ -58,12 +60,15 @@ class LocationSettings extends StatelessWidget {
             ),
             ListTile(
               title: Text(fences.isEmpty ? 'No active geofences' : 'Active geofences (${fences.length})'),
-              subtitle: const Text('Crossings tell the character only "entered", "left" or "stayed", never where you are.'),
-              trailing: fences.isEmpty
+              subtitle: Text(canClear
+                  ? 'Crossings tell the character only "entered", "left" or "stayed", never where you are.'
+                  : 'Crossings tell the character only "entered", "left" or "stayed", never where you are. '
+                      'Kept by ${core.policy.byLine}: only the characters remove them.'),
+              trailing: fences.isEmpty || !canClear
                   ? null
                   : TextButton(key: const Key('clear-fences'), onPressed: () => _clearAll(context), child: const Text('Clear all')),
             ),
-            for (final f in fences) _FenceTile(fence: f),
+            for (final f in fences) _FenceTile(fence: f, removable: canClear),
           ],
         ]);
       },
@@ -144,8 +149,9 @@ class LocationSettings extends StatelessWidget {
 }
 
 class _FenceTile extends StatelessWidget {
-  const _FenceTile({required this.fence});
+  const _FenceTile({required this.fence, required this.removable});
   final Fence fence;
+  final bool removable;
 
   @override
   Widget build(BuildContext context) {
@@ -164,11 +170,13 @@ class _FenceTile extends StatelessWidget {
       leading: const Icon(Icons.radio_button_unchecked),
       title: Text('$who: ${fence.localId}'),
       subtitle: Text('${fence.radiusM} m $where · $what$until'),
-      trailing: IconButton(
-        tooltip: 'Remove',
-        icon: const Icon(Icons.close),
-        onPressed: () => core.location.removeFence(fence.id),
-      ),
+      trailing: removable
+          ? IconButton(
+              tooltip: 'Remove',
+              icon: const Icon(Icons.close),
+              onPressed: () => core.location.removeFence(fence.id),
+            )
+          : null,
     );
   }
 

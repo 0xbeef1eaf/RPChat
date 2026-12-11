@@ -62,6 +62,7 @@ class CompanionPolicy {
     this.settings = const {},
     this.allowUnpair = true,
     this.allowCharacterOverrides = true,
+    this.allowClearGeofences = true,
     this.deviceOwner,
     this.managedBy,
   });
@@ -83,6 +84,7 @@ class CompanionPolicy {
       settings: settings is Map ? Map<String, Object?>.from(settings.map((k, v) => MapEntry('$k', v))) : const {},
       allowUnpair: p['allowUnpair'] != false,
       allowCharacterOverrides: p['allowCharacterOverrides'] != false,
+      allowClearGeofences: p['allowClearGeofences'] != false,
       deviceOwner: owner is Map ? DeviceOwnerRules.fromJson(owner) : null,
       managedBy: managedBy,
     );
@@ -98,12 +100,15 @@ class CompanionPolicy {
   final bool allowUnpair;
   final bool allowCharacterOverrides;
 
+  /// False: the user cannot clear or remove geofences in Settings; only the characters remove theirs.
+  final bool allowClearGeofences;
+
   /// Null: the policy asks nothing of the device owner (and whatever was blocked is let go).
   final DeviceOwnerRules? deviceOwner;
   final String? managedBy;
 
   /// Whether anything is held at all.
-  bool get active => settings.isNotEmpty || !allowUnpair || !allowCharacterOverrides || deviceOwner != null;
+  bool get active => settings.isNotEmpty || !allowUnpair || !allowCharacterOverrides || !allowClearGeofences || deviceOwner != null;
 
   /// "Managed by the server policy (managed by X)" style suffix.
   String get byLine => managedBy == null || managedBy!.isEmpty ? 'the server policy' : 'the server policy (managed by $managedBy)';
@@ -114,6 +119,7 @@ class CompanionPolicy {
                 if (settings.isNotEmpty) 'settings': settings,
                 if (!allowUnpair) 'allowUnpair': false,
                 if (!allowCharacterOverrides) 'allowCharacterOverrides': false,
+                if (!allowClearGeofences) 'allowClearGeofences': false,
                 if (deviceOwner != null) 'deviceOwner': deviceOwner!.toJson(),
               }
             : null,

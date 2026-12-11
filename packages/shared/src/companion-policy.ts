@@ -110,6 +110,12 @@ export interface CompanionPolicy {
   allowUnpair?: boolean;
   /** `false` locks the per-character permission switches: every character follows the phone's own switches. Default true. */
   allowCharacterOverrides?: boolean;
+  /**
+   * `false` takes "Clear all" and removing single geofences away in the phone's location settings,
+   * so only the characters remove their fences. Default true. (Pin `location` too, or turning
+   * location off clears them; per-character switches and unpairing have their own keys.)
+   */
+  allowClearGeofences?: boolean;
   /** Present: harden the app with Android's device-owner powers, where the app is the device owner. */
   deviceOwner?: CompanionDeviceOwnerPolicy;
 }
@@ -148,5 +154,5 @@ export interface CompanionDeviceGuard extends CompanionGuardReport {
 /** Pure: whether `policy` asks for anything on the phones at all. */
 export function companionPolicyActive(policy: CompanionPolicy | null | undefined): boolean {
   if (!policy) return false;
-  return Object.keys(policy.settings ?? {}).length > 0 || policy.allowUnpair === false || policy.allowCharacterOverrides === false || policy.deviceOwner !== undefined;
+  return Object.keys(policy.settings ?? {}).length > 0 || policy.allowUnpair === false || policy.allowCharacterOverrides === false || policy.allowClearGeofences === false || policy.deviceOwner !== undefined;
 }
