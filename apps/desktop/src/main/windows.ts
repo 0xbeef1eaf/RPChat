@@ -6,7 +6,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { BrowserWindow, shell } from 'electron';
-import type { WebContents } from 'electron';
+import type { Session, WebContents } from 'electron';
 import type { MediaCommand, MediaWindowEvent, PromptWindowPayload } from '@rp/shared';
 import { IPC_EVENT_CHANNELS } from '@rp/shared';
 import type { Logger } from '@rp/core';
@@ -188,13 +188,19 @@ export class WindowManager {
   /** webContents id → promptId, so a prompt page can ask which question it is showing. */
   private readonly promptSenders = new Map<number, string>();
   private audio: ElectronOverlayWindow | undefined;
+  /** webContents ids of open recorder windows (not in `kinds`: they get no `window.rp` API). */
+  private readonly recorders = new Set<number>();
 
   constructor(private readonly opts: WindowManagerOptions) {}
 
   get preloadPath(): string {
-    const js = path.join(this.opts.outDir, 'preload', 'index.js');
+    return this.preloadFile('index');
+  }
+
+  private preloadFile(name: string): string {
+    const js = path.join(this.opts.outDir, 'preload', `${name}.js`);
     if (fs.existsSync(js)) return js;
-    const mjs = path.join(this.opts.outDir, 'preload', 'index.mjs');
+    const mjs = path.join(this.opts.outDir, 'preload', `${name}.mjs`);
     return fs.existsSync(mjs) ? mjs : js;
   }
 
@@ -215,7 +221,7 @@ export class WindowManager {
     };
   }
 
-  private load(win: BrowserWindow, page: 'index.html' | 'media.html' | 'prompt.html'): void {
+  private load(win: BrowserWindow, page: 'index.html' | 'media.html' | 'prompt.html' | 'recorder.html'): void {
     const url = this.opts.rendererUrl;
     if (url) void win.loadURL(`${url.replace(/\/+$/, '')}/${page}`);
     else void win.loadFile(path.join(this.rendererDir, page));
@@ -292,7 +298,8 @@ export class WindowManager {
     for (const win of BrowserWindow.getAllWindows()) {
       if (win.isDestroyed()) continue;
       const kind = this.kinds.get(win.webContents.id);
-      out.push({ title: win.getTitle(), role: kind === 'main' ? 'main' : kind === 'prompt' ? 'prompt' : 'other', focused: win.isFocused() });
+      const role = kind === 'main' ? 'main' : kind === 'prompt' || this.recorders.has(win.webContents.id) ? 'prompt' : 'other';
+      out.push({ title: win.getTitle(), role, focused: win.isFocused() });
     }
     return out;
   }
@@ -450,6 +457,53 @@ export class WindowManager {
     this.audio = wrapped;
     this.load(win, 'media.html');
     return wrapped;
+  }
+
+  /**
+   * The voice recorder window (recorder.html) for `recorder.record`: in its own `session` (the
+   * only one granted the microphone) with its own narrow preload (preload/recorder.ts) instead of
+   * `window.rp`. Shown in front once loaded; the caller owns its lifecycle.
+   */
+  createRecorderWindow(options: { title: string; session: Session }): BrowserWindow {
+    const win = new BrowserWindow({
+      width: 460,
+      height: 380,
+      minWidth: 380,
+      minHeight: 320,
+      show: false,
+      center: true,
+      frame: true,
+      autoHideMenuBar: true,
+      alwaysOnTop: true,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      title: options.title,
+      backgroundColor: '#1b1b1f',
+      webPreferences: { ...this.webPreferences(), preload: this.preloadFile('recorder'), session: options.session },
+    });
+    win.setMenuBarVisibility(false);
+    win.on('page-title-updated', (event) => event.preventDefault());
+    const id = win.webContents.id;
+    this.recorders.add(id);
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (event, url) => {
+      if (!this.isAppUrl(url)) event.preventDefault();
+    });
+    win.once('closed', () => this.recorders.delete(id));
+    win.once('ready-to-show', () => {
+      if (win.isDestroyed()) return;
+      win.show();
+      win.moveTop();
+      win.focus();
+    });
+    this.load(win, 'recorder.html');
+    return win;
+  }
+
+  /** The renderer's dev server, when there is one (its pages are not `file:`). */
+  get rendererUrl(): string | undefined {
+    return this.opts.rendererUrl;
   }
 
   kindOf(sender: WebContents): WindowKind | undefined {

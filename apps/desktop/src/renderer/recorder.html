@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Voice message</title>
+    <link rel="stylesheet" href="./recorder.css" />
+  </head>
+  <body>
+    <main class="rec">
+      <h1 id="who"></h1>
+      <p id="reason" class="reason"></p>
+      <div class="meter" aria-hidden="true"><div id="level" class="level"></div></div>
+      <div class="time"><span id="elapsed">0:00</span> / <span id="limit">0:00</span></div>
+      <p id="status" class="status" role="status"></p>
+      <div class="actions">
+        <button id="record" class="primary" type="button">Record</button>
+        <button id="stop" class="primary" type="button" hidden>Stop</button>
+        <button id="play" type="button" hidden>Play</button>
+        <button id="rerecord" type="button" hidden>Re-record</button>
+        <button id="send" class="primary" type="button" hidden>Send</button>
+        <button id="cancel" type="button">Cancel</button>
+      </div>
+    </main>
+    <script type="module" src="./recorder.ts"></script>
+  </body>
+</html>

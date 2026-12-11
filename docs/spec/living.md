@@ -30,7 +30,7 @@ all mirroring `@rp/shared` (add them to the structural-identity test where they 
 | `events` | trusted | `on(event: HostEventName, handler: Handler, opts?: { filter?: Record<string, Json>; input?: Json; once?: boolean; label?: string }): EventSubscriptionInfo`; `off(id): boolean`; `list(): EventSubscriptionInfo[]`; `emit(name: string, data?: Json): void` (custom `custom:<name>` events a character can raise for its own subscriptions) |
 | `avatar` | pack | `show(opts?: { expression?; size?; monitor?; position?; x?; y?; layer?; opacity?; clickThrough?; lookAtCursor? }): AvatarStateInfo`; `set(patch: { expression?; size?; lookAtCursor?; opacity?; clickThrough? }): AvatarStateInfo`; `say(text, opts?: { durationMs? }): void` (speech bubble); `animate(name: AvatarAnimation): void`; `moveTo(target: { monitor?; position?; x?; y? }, opts?: { durationMs? }): void`; `hide(): void`; `state(): AvatarStateInfo \| null`; `expressions(): string[]` |
 | `widgets` | pack | `show(spec: { id?; title?; html; width?; height? } & OverlayOptions): WidgetInfo`; `update(id, patch: { html?; title?; postMessage?: Json }): void`; (1.4) `navigate(id, { html; transition?: 'fade' \| 'slide' \| 'none'; title? }): void` (docs/spec/overlay.md §7); `close(id): void`; `closeAll(): void`; `list(): WidgetInfo[]` — `html` may embed pack images as `{{asset:<path>}}` placeholders, substituted by the host (docs/spec/overlay.md §5; a bad path → INVALID_ARGUMENT) |
-| `voice` | pack | Server only (§4a; the desktop has no voice capability): `speak(text, opts?: { emotion?: string; wait?: boolean; device? }): { device?; file: AssetRef; durationMs; emotions: string[]; unknownEmotions? }`; `stop(): void`; `emotions(): string[]`; `transcribe(file: AssetRef \| string, opts?: { language? }): { text; language: string \| null; durationMs }`. No microphone listening. Without the server's speech engine `speak`/`transcribe` fail with CAPABILITY_FAILED naming what is missing |
+| `voice` | pack | Server only (§4a; the desktop has no voice capability): `speak(text, opts?: { emotion?: string; wait?: boolean; device? }): { device?; file: AssetRef; durationMs; emotions: string[]; unknownEmotions? }`; `stop(): void`; `emotions(): string[]`; `transcribe(file: AssetRef \| string, opts?: { language? }): { text; language: string \| null; durationMs }`; `ask({ id, reason, maxSeconds?, device?, expiresInMs? }): { requestId, device, online }` (D; returns at once, answered by `voice-recorded` / `voice-declined` / `voice-expired`); `pending(): VoiceRequest[]`; `cancel(id): boolean`. Nothing listens without the user: a recording is only ever asked for. Without the server's speech engine `speak`/`transcribe` fail with CAPABILITY_FAILED naming what is missing, and `voice-recorded` carries `text: ''` and `transcribeError` |
 | `desktop` | pack | `launch(app: string, args?: string[]): { pid?: number }` (D; restricted to launchAllowlist when one is set); `listWindows(): Array<{ id; title; app; monitor?; workspace?; focused }>`; `focusWindow(match: { id?; title?; app? }): boolean`; `moveWindow(match, to: { monitor?; x?; y?; width?; height?; workspace? }): boolean`; `closeWindow(match): boolean` (D; a close *request*, as the close button sends — the app may prompt to save or refuse; rpchat's own windows throw PERMISSION_DENIED); `workspace(target: string \| number): void`; `currentWorkspace(): { id; name }`; `setVolume(level: number): void`; `getVolume(): number \| null`; `setBrightness(level): void` |
 | `input` (v1.1) | pack | existing lock/unlock/status + `type(text)`, `key(combo)`, `click(x, y, button?)`, `moveMouse(x, y)` (all D; no per-call prompt) |
 | `files` | pack | character home dir: `write(path, text): void`; `append(path, text): void`; `read(path, maxBytes?): string`; `list(prefix?): Array<{ path; bytes; modifiedAt }>`; `delete(path): boolean`; `open(path): void` (open with the default app, D); `homePath(): string` |
@@ -355,7 +355,8 @@ transitions + wake, mood decay/nudge/prompt words, senses line rendering.
 
 `sdk.voice` is the server's alone (`apps/server/src/voice.ts`, `native/speech` → `rp-speech`, built
 with `pnpm build:speech`). The desktop has no voice capability: no text to speech, no microphone
-listening, no speech-to-text command templates.
+listening, no speech-to-text command templates. It and the phone only record when the user is asked
+and agrees (`sdk.voice.ask`, below), and play.
 
 - **Speaking**: `sdk.voice.speak` is made on the server with Chatterbox Turbo, cloned from the
   character's `voice.reference` (a 5-10 s wav inside the character directory, so a published pack
@@ -373,6 +374,22 @@ listening, no speech-to-text command templates.
   Delivery tags (`[laugh]`, `[sigh]`…) work in any mood.
 - **Transcribing**: `sdk.voice.transcribe`, phone voice messages and `sdk.webcam.takeVideo({ transcribe,
   expect })` all use the server's speech to text (Parakeet through `rp-speech`).
+- **Asking for a recording** (`sdk.voice.ask`, `apps/server/src/voice-ask.ts` `VoiceAskService`): the
+  sound sibling of `sdk.camera.ask`, sharing its bookkeeping (`asks.ts`: `AskBook`, argument checks,
+  the phone-proof check) but not its requests: they are kept in `data/voice-asks.json` with their
+  own limits (one open per `id`, 10 per character) and expiry (1 min..6 h, default 30 min). `ask`
+  routes to the presence ability `voice-ask`: a phone that offers `record` (kept while offline, dropped
+  during a phone call), or a desktop with the `recorder` module while the user is at it and not on a
+  call. On a phone, `record.take` opens the app's recording screen (via a notification when in the
+  background); the m4a comes back as a `voice` upload signed like a trusted capture, is checked the
+  same way and moved under `companion/`; a cancel is `voice-declined`, offline or no answer keeps it
+  open until it expires. On a desktop, a notification with "Record" / "Not now" (routed through the
+  same `notify-action` hook as camera asks); "Record" calls `recorder.record`, the desktop's own
+  recording window, which saves a 16-bit mono wav under `companion/` in the character home and
+  answers its path (`{ cancelled: true }` is `voice-declined`). Each saved clip is transcribed with
+  `rp-speech`, then `voice-recorded { id, requestId, asset, durationMs, device, text, language?,
+  transcribeError?, capture?, recordedAt }` goes to the asking character only (`capture`: a phone's
+  signed facts). No speech engine, or a failed transcription: `text: ''` and `transcribeError`.
 - **Legacy fields**: `voice.model`, `referenceText`, `speaker`, `rate`, `steps` and a `.qvoice`
   reference belonged to the removed desktop voice engine. Packs that carry them still load (the schema
   still validates them); nothing reads them.

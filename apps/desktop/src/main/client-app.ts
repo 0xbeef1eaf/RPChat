@@ -56,6 +56,8 @@ import { UiHandler } from './capabilities/ui.js';
 import { VIDEO_CACHE_DIRNAME, VIDEO_CACHE_PACK_ID, VideoCompat } from './capabilities/video-compat.js';
 import { WallpaperHandler } from './capabilities/wallpaper.js';
 import { WebcamHandler } from './capabilities/webcam.js';
+import { RecorderHandler } from './capabilities/recorder.js';
+import { askMicrophoneAccess, recorderWindowOpener } from './capabilities/recorder-window.js';
 import { WidgetsHandler } from './capabilities/widgets.js';
 import type { WidgetRecord } from './capabilities/widgets.js';
 import { electronCapturer } from './capture.js';
@@ -490,6 +492,15 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
   const desktopHandler = new DesktopHandler({ commands, ...(hypr ? { hypr } : {}), launchAllowlist: async () => (await settingsOf()).desktop.launchAllowlist, logger });
   const filesHandler = new FilesHandler({ userData: homeCacheRoot, openPath: (p) => shell.openPath(p) });
   const webcamHandler = new WebcamHandler({ commands, userData: homeCacheRoot });
+  const recorderHandler = new RecorderHandler({
+    openWindow: recorderWindowOpener({ windows, logger }),
+    micAccess: askMicrophoneAccess,
+    homeDir: (charRef) => homes.dirFor(charRef),
+    // The server's character home is where the recording is used; the local copy is only the cache.
+    upload: async (charRef, relPath, bytes) => {
+      await server.rpc('files:saveHome', charRef, relPath, Buffer.from(bytes).toString('base64'));
+    },
+  });
   const systemHandler = new SystemHandler({ home: os.homedir(), logger, ...(process.platform === 'linux' ? { daemon } : {}) });
 
   // Register every local desktop capability on `DesktopServerClient` so server character scripts can invoke them!
@@ -506,6 +517,7 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
     desktopHandler,
     filesHandler,
     webcamHandler,
+    recorderHandler,
     cryptoHandler,
     systemHandler,
   ];

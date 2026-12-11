@@ -125,6 +125,12 @@ class CharacterSettingsScreen extends StatelessWidget {
               ),
               _PermTile(
                 characterRef: characterRef,
+                ability: 'record',
+                title: 'Voice requests',
+                subtitle: 'Ask for a voice recording from the microphone.',
+              ),
+              _PermTile(
+                characterRef: characterRef,
                 ability: 'location',
                 title: 'Location & geofences',
                 subtitle: 'Read location and place arrival/departure events.',

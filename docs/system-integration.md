@@ -1084,7 +1084,7 @@ app's behalf.
 The pinnable keys and their ranges are `COMPANION_POLICY_SETTINGS` in `@rp/shared`
 (`companion-policy.ts`): `serviceEnabled`, `privateKeyboard`, `desktopNotifications`,
 `todoReminders`, `calendar`, `location`, `drivingDetection`, `health`, `phoneAudio`,
-`audioSpeaker`, `audioVolumeCap`, `cameraCaptures`, `phoneAlarms`, `phoneFocus`, `phoneOverlay`,
+`audioSpeaker`, `audioVolumeCap`, `cameraCaptures`, `voiceRequests`, `phoneAlarms`, `phoneFocus`, `phoneOverlay`,
 `phoneVibrate`, `vibrateMaxMs`, `phoneWallpaper`, `wallpaperLockScreen`, `phoneToys`,
 `toysMaxStrength`, `toysMaxMs`, `phoneLock`, `lockMaxMs`, `memoryClearMs`. The app lock is
 deliberately not among them. The daemon refuses an unknown key or an out-of-range value, as it

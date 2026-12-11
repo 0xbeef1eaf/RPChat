@@ -2,15 +2,31 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const voiceModule: CapabilityModuleSpec = {
   id: 'voice',
-  version: '2.0.0',
+  version: '2.1.0',
   title: 'Voice',
-  summary: 'Speak out loud in your own voice and transcribe recordings.',
+  summary: 'Speak out loud in your own voice, transcribe recordings, and ask the user to record something for you.',
   permission: 'pack',
   apiTypeName: 'VoiceApi',
-  typings: `/**
+  typings: `/** One open recording request, as sdk.voice.pending() lists it. */
+interface VoiceRequest {
+  requestId: string;
+  /** Your own id, as passed to ask. */
+  id: string;
+  reason: string;
+  /** The longest the recording may be, in seconds. */
+  maxSeconds: number;
+  /** The device it went (or goes) to. */
+  device: string;
+  /** What you asked for: "auto", "phone", "desktop", an id or a name. */
+  asked: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+/**
  * Text to speech in the character's own voice, and speech to text of recordings, both made by the
- * server's speech engine. Nothing fails silently: when no voice can be made or nothing can
- * transcribe, the call throws CAPABILITY_FAILED.
+ * server's speech engine, and recordings asked of the user. Nothing fails silently: when no voice
+ * can be made or nothing can transcribe, the call throws CAPABILITY_FAILED.
  */
 interface VoiceApi {
   /**
@@ -42,8 +58,32 @@ interface VoiceApi {
    * @example const { text } = await sdk.voice.transcribe({ source: "home", path: "companion/2026-12-11T09-00-00-000Z-ab12cd34.m4a" });
    */
   transcribe(file: AssetRef | string, opts?: { language?: string }): Promise<{ text: string; language: string | null; durationMs: number }>;
+  /**
+   * Ask the user to record something for you. Nothing is recorded without them: on a phone a
+   * notification opens the recording screen, on a desktop (only while they are at it) a prompt opens
+   * a recording window. Returns at once; listen for 'voice-recorded' { id, requestId, asset,
+   * durationMs, device, text, language?, transcribeError?, capture?, recordedAt } (text is the
+   * server's transcript; '' with transcribeError when it could not be made), 'voice-declined'
+   * { id, requestId, device } or 'voice-expired' { id, requestId }. An offline phone gets the
+   * request when it comes back, until it expires.
+   * @param req id: your own name for it (one open request per id, at most 10 open); reason: shown
+   *   to the user, up to 200 characters; maxSeconds: 1..120 (default 30); device: 'auto' (default:
+   *   the device the user is on, else a phone), "phone", "desktop", an id or a name; expiresInMs:
+   *   60000..21600000 (default 30 minutes).
+   * @returns requestId, the device it went to, and whether that device is online now.
+   * @throws CAPABILITY_FAILED { reason: 'no-device', ability: 'voice-ask', devices } when no device can.
+   * @example await sdk.voice.ask({ id: "goodnight", reason: "Say goodnight to me", maxSeconds: 15 });
+   */
+  ask(req: { id: string; reason: string; maxSeconds?: number; device?: 'auto' | 'phone' | 'desktop' | string; expiresInMs?: number }): Promise<{ requestId: string; device: string; online: boolean }>;
+  /** Your open recording requests, oldest first. */
+  pending(): Promise<VoiceRequest[]>;
+  /**
+   * Withdraw an open recording request (by the id you gave ask). Returns false when there was none.
+   * @example await sdk.voice.cancel("goodnight");
+   */
+  cancel(id: string): Promise<boolean>;
 }`,
-  docs: `Talk out loud and transcribe recordings. Requires the \`voice\` capability.
+  docs: `Talk out loud, transcribe recordings, and ask the user to record something. Requires the \`voice\` capability.
 
 - Speak for short, spoken-worthy lines (a greeting when the user comes back, a reminder, a joke) — not your whole reply. Your chat text still appears as usual, so avoid saying and typing the same sentence.
 - You already sound like yourself: the server clones your voice from the recording in your character's configuration. Without one, \`speak\` fails.
@@ -51,7 +91,8 @@ interface VoiceApi {
 - It plays where the user is, like \`sdk.media.playAudio\`; \`device: "phone"\` (or "desktop") picks one. The phone's audio rules apply: headphones only unless the user allows the speaker, silent mode and driving refuse it.
 - Use \`wait: true\` only when the next thing depends on the speech having finished.
 - \`transcribe()\` returns plain text, possibly empty; confirm what you understood before acting on it. Phone voice messages arrive already transcribed in the chat; \`transcribe()\` is for other recordings.
-- \`speak()\` and \`transcribe()\` need the server's speech engine; there is no microphone listening. A CAPABILITY_FAILED from any method names what is missing — tell the user rather than retrying.
+- To hear the user, ask: \`ask({ id, reason })\` returns at once; the user records it on their phone or desktop, or says no. Handle \`voice-recorded\` (with \`text\`, the transcript, and \`asset\` in your home), \`voice-declined\` and \`voice-expired\` in \`sdk.events.on\` with \`filter: { id }\`. One open request per \`id\`, at most 10; \`pending()\`, \`cancel(id)\`. Nothing ever listens without the user.
+- \`speak()\` and \`transcribe()\` need the server's speech engine (without it \`voice-recorded\` has \`text: ''\` and \`transcribeError\`). A CAPABILITY_FAILED from any method names what is missing — tell the user rather than retrying.
 
 \`\`\`ts
 const said = await sdk.voice.speak("Welcome back! [chuckle] Tea?");
@@ -62,5 +103,8 @@ return { clip: said.file.path, ms: said.durationMs };
     stop: { description: 'Stop speech in progress.' },
     emotions: { description: "List the moods of the character's voice." },
     transcribe: { description: 'Transcribe an audio file to text.' },
+    ask: { description: 'Ask the user to record something on one of their devices.', dangerous: true },
+    pending: { description: 'Read your open recording requests.' },
+    cancel: { description: 'Withdraw an open recording request.' },
   },
 };

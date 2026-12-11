@@ -19,7 +19,7 @@ export const HOST_EVENT_NAMES: readonly HostEventName[] = [
   'phone-driving-started', 'phone-driving-ended', 'phone-notification', 'phone-notification-removed',
   'calendar-answer', 'calendar-deleted', 'calendar-edit',
   'lock-changed', 'lock-request', 'lock-proposal',
-  'user-active-on', 'camera-taken', 'camera-declined', 'camera-expired', 'todo-proof',
+  'user-active-on', 'camera-taken', 'camera-declined', 'camera-expired', 'voice-recorded', 'voice-declined', 'voice-expired', 'todo-proof',
   'safe-stop',
 ];
 /**
@@ -35,7 +35,7 @@ export const INTERACTION_EVENTS: ReadonlySet<string> = new Set([
   'geofence', 'phone-notification', 'phone-notification-removed',
   'calendar-answer', 'calendar-deleted', 'calendar-edit',
   'lock-changed', 'lock-request', 'lock-proposal',
-  'user-active-on', 'camera-taken', 'camera-declined', 'camera-expired', 'todo-proof',
+  'user-active-on', 'camera-taken', 'camera-declined', 'camera-expired', 'voice-recorded', 'voice-declined', 'voice-expired', 'todo-proof',
   'safe-stop',
 ]);
 export const SUBSCRIPTIONS_PER_SESSION = 30;
