@@ -106,6 +106,9 @@ class Settings extends ChangeNotifier {
   /// The safety caps too: the desktop's policy is trusted to set them either way.
   bool isPinned(String key) => _pins.containsKey(key);
 
+  /// The value the policy pins [key] to, or null when it is not pinned.
+  Object? pinnedValue(String key) => _pins[key];
+
   /// Whether anything here is held by the policy.
   bool get managed => _pins.isNotEmpty || overridesLocked;
 

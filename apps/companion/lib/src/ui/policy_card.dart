@@ -5,7 +5,9 @@ library;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/companion.dart';
 import 'common.dart';
+import 'permission_gaps.dart';
 
 /// The adb line that makes the app the device owner (a phone with no accounts).
 const provisionCommand = 'adb shell dpm set-device-owner app.rpchat.companion/.CompanionAdminReceiver';
@@ -25,12 +27,19 @@ class _PolicyCardState extends State<PolicyCard> {
     super.didChangeDependencies();
     if (_asked) return;
     _asked = true;
-    CompanionScope.of(context).refreshDeviceOwner();
+    final core = CompanionScope.of(context);
+    core.refreshDeviceOwner();
+    core.refreshPermissions();
   }
 
   @override
   Widget build(BuildContext context) {
     final core = CompanionScope.of(context);
+    // The card is const in Settings: listen here, or a new device-owner state would not show.
+    return ListenableBuilder(listenable: core, builder: (context, _) => _build(context, core));
+  }
+
+  Widget _build(BuildContext context, Companion core) {
     final p = core.policy;
     final o = core.deviceOwnerState;
     final theme = Theme.of(context);
@@ -64,6 +73,7 @@ class _PolicyCardState extends State<PolicyCard> {
             Expanded(child: Text(p.active ? 'Managed by ${p.byLine}' : 'Not managed', style: theme.textTheme.titleSmall)),
           ]),
           if (held.isNotEmpty) ...[const SizedBox(height: 8), Text('${held.join(' · ')}.')],
+          const PermissionGapList(),
           const SizedBox(height: 8),
           if (!o.supported)
             if (owner != null) const Text('This phone has no device-owner support, so only the settings above are held.')

@@ -16,6 +16,7 @@ import '../device/app_updater.dart';
 import '../device/device_bridge.dart';
 import '../device/device_owner.dart';
 import '../location/geofence_platform.dart';
+import '../location/location_platform.dart';
 import '../location/location_service.dart';
 import '../lock/lock_model.dart';
 import '../lock/memory_clear.dart';
@@ -32,6 +33,7 @@ import '../protocol/tailnet.dart';
 import '../protocol/transport.dart';
 import '../sensors/phone_sensors.dart';
 import 'companion_policy.dart';
+import 'permission_gaps.dart';
 import '../store/store.dart';
 import '../todo/todo_model.dart';
 import '../toys/ble.dart';
@@ -152,6 +154,7 @@ class Companion extends ChangeNotifier {
     BleTransport? ble,
     this.speech = const PlatformSpeech(),
     this.deviceOwner = const NoDeviceOwner(),
+    this.runtimePermissions = const NoRuntimePermissions(),
     AppUpdater? updater,
   })  : _customTransport = transport,
         tailnet = tailnet ?? (transport != null ? const NoMobileTailnet() : PlatformMobileTailnet()),
@@ -181,6 +184,15 @@ class Companion extends ChangeNotifier {
 
   /// Android's device-owner powers for the policy's `deviceOwner` switches.
   final DeviceOwner deviceOwner;
+
+  /// The camera and exact-alarm permissions, and the app's page in the system settings.
+  final RuntimePermissions runtimePermissions;
+
+  /// What the app last saw of the permissions the policy's switches need.
+  PermissionState _permissions = PermissionState.unknown;
+
+  /// Features the policy turns on that lack a permission (Settings, the home screen, the policy report).
+  List<PermissionGap> get permissionGaps => policyPermissionGaps(settings, _permissions, ios: isIos);
 
   /// The server policy's `companion` block, as last received (see companion_policy.dart).
   CompanionPolicy get policy => _policy;
@@ -440,6 +452,7 @@ class Companion extends ChangeNotifier {
     await _safe(lock.tick, null);
     await _startSensors();
     await _checkHealth();
+    await refreshPermissions();
     _ready = true;
     notifyListeners();
     if (_pairing != null) {
@@ -1097,7 +1110,7 @@ class Companion extends ChangeNotifier {
     unawaited(_refreshMediaAccess());
     unawaited(_refreshNotificationAccess());
     // Back from the system settings, a permission may have been granted.
-    unawaited(_safe(() => _offerAbilitiesAgain(), null));
+    unawaited(_safe(() => _offerAbilitiesAgain(), null).then((_) => refreshPermissions()));
     // The desktop skips stream.delta while the phone is in the background: catch up.
     if (online && _syncRequestId == null) unawaited(_requestSync(chat.syncCursor));
   }
@@ -1334,6 +1347,7 @@ class Companion extends ChangeNotifier {
     final changed = await settings.applyPins(settings.pinsFrom(next.settings), lockOverrides: !next.allowCharacterOverrides);
     await _followSettings(changed);
     _ownerState = await _safe(() => deviceOwner.apply(next.deviceOwner ?? DeviceOwnerRules.none), _ownerState);
+    await _safe(refreshPermissions, null);
     notifyListeners();
     // A changed ability list goes out in a fresh hello, after the answer to this call has left.
     if (!listEquals(abilitiesBefore, calls.abilities())) {
@@ -1348,6 +1362,7 @@ class Companion extends ChangeNotifier {
     final changed = await _safe(() => settings.applyPins(const {}, lockOverrides: false), <String>{});
     await _safe(() => _followSettings(changed), null);
     _ownerState = await _safe(() => deviceOwner.apply(DeviceOwnerRules.none), _ownerState);
+    await _safe(refreshPermissions, null);
   }
 
   /// Stops being Android's device owner. Only while the policy asks nothing of it.
@@ -1372,6 +1387,9 @@ class Companion extends ChangeNotifier {
       problems.add('The app is not the device owner, so uninstalling, force-stopping and permissions are not locked. Provision it with: adb shell dpm set-device-owner app.rpchat.companion/.CompanionAdminReceiver');
     }
     if (want != null && !o.supported) problems.add('This phone has no device-owner support (iOS): only the in-app half of the policy applies.');
+    for (final g in permissionGaps) {
+      problems.add('Pinned on, but ${g.line}');
+    }
     return {
       'applied': true,
       'deviceOwner': !o.supported ? 'unsupported' : (o.owner ? 'owner' : 'none'),
@@ -1636,8 +1654,86 @@ class Companion extends ChangeNotifier {
   }
 
   Future<void> refreshPhoneCaps() async {
-    _caps = await _safe(phone.caps, _caps);
+    try {
+      _caps = await phone.caps();
+      _capsKnown = true;
+    } on Object {
+      // Keep what was there.
+    }
     notifyListeners();
+  }
+
+  /// [_caps] came from the phone (before that every permission in it reads false).
+  bool _capsKnown = false;
+
+  /// Looks at every permission a pinned switch needs. Only while the policy pins anything.
+  Future<void> refreshPermissions() async {
+    if (!settings.managed) {
+      if (!identical(_permissions, PermissionState.unknown)) {
+        _permissions = PermissionState.unknown;
+        notifyListeners();
+      }
+      return;
+    }
+    final h = health;
+    final bleState = await _safe<BleState?>(toys.ble.state, null);
+    _permissions = PermissionState(
+      notifications: await _safe<bool?>(notifier.permitted, null),
+      location: location.access,
+      driving: sensors?.mode,
+      media: sensors?.mediaMode,
+      notificationAccess: sensors?.notificationMode,
+      healthInstalled: h == null ? null : _healthAvailable,
+      health: h == null || !_healthAvailable ? null : await _safe<bool?>(h.permitted, null),
+      caps: _capsKnown ? _caps : null,
+      camera: await _safe<bool?>(runtimePermissions.camera, null),
+      bluetooth: bleState == null || bleState == BleState.unknown ? null : bleState != BleState.unauthorized,
+    );
+    notifyListeners();
+  }
+
+  /// The button of a [PermissionGap]: asks for the permission, or opens the screen where it is
+  /// granted (the app looks again when the user comes back). A permission refused for good opens
+  /// the app's page in the system settings.
+  Future<void> fixPermission(PermissionFix fix) async {
+    Future<void> orAppSettings(bool granted) async {
+      if (!granted) await _safe(runtimePermissions.openAppSettings, null);
+    }
+
+    switch (fix) {
+      case PermissionFix.notifications:
+        await orAppSettings(await _safe(notifier.requestPermission, false));
+      case PermissionFix.location:
+        await requestLocationPermission();
+        await orAppSettings(location.access != LocationAccess.denied);
+      case PermissionFix.backgroundLocation:
+        await requestLocationPermission(background: true);
+        await orAppSettings(location.access == LocationAccess.always);
+      case PermissionFix.activityRecognition:
+        final mode = await _safe(() async => await sensors?.setDrivingDetection(true, ask: true) ?? DrivingMode.off, DrivingMode.noPermission);
+        await orAppSettings(mode != DrivingMode.noPermission);
+      case PermissionFix.notificationAccess:
+        await openNotificationAccessSettings();
+      case PermissionFix.health:
+        final h = health;
+        if (h != null) await _safe(h.requestPermission, false);
+        final was = calls.abilities();
+        await _checkHealth();
+        if (!listEquals(was, calls.abilities())) await _rehello();
+      case PermissionFix.doNotDisturb:
+        await _safe(phone.openPolicySettings, null);
+      case PermissionFix.overlay:
+        await _safe(phone.openOverlaySettings, null);
+      case PermissionFix.exactAlarms:
+        await _safe(runtimePermissions.requestExactAlarms, false);
+      case PermissionFix.camera:
+        await orAppSettings(await _safe(runtimePermissions.requestCamera, false));
+      case PermissionFix.bluetooth:
+        await orAppSettings(await _safe(toys.ble.requestPermission, false));
+        await _safe(() => toys.setWanted(settings.anyAllowedFor('toys')), null);
+    }
+    await _offerAbilitiesAgain();
+    await refreshPermissions();
   }
 
   /// hello is the only place abilities are offered: reconnect when the list changed.
