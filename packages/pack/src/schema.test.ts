@@ -157,6 +157,21 @@ describe('characterDefinitionSchema', () => {
     expect(characterDefinitionSchema.safeParse({ ...goodCharacter(), voice: {} }).success).toBe(true);
   });
 
+  it('validates voice emotions: wav clips under slug names, with a wav reference', () => {
+    const ok = { reference: 'voice/luna.wav', emotions: { happy: 'voice/happy.wav', 'sad-quiet': 'voice/sad.wav' } };
+    expect(characterDefinitionSchema.parse({ ...goodCharacter(), voice: ok }).voice?.emotions).toEqual(ok.emotions);
+    const bad = (v: unknown) => characterDefinitionSchema.safeParse({ ...goodCharacter(), voice: v }).success;
+    expect(bad({ emotions: { happy: 'voice/happy.wav' } })).toBe(false); // nothing for lines without a mood
+    expect(bad({ reference: 'voice/luna.qvoice', emotions: { happy: 'voice/happy.wav' } })).toBe(false);
+    expect(bad({ reference: 'voice/luna.wav', emotions: { Happy: 'voice/happy.wav' } })).toBe(false);
+    expect(bad({ reference: 'voice/luna.wav', emotions: { happy: 'voice/happy.mp3' } })).toBe(false);
+    expect(bad({ reference: 'voice/luna.wav', emotions: { happy: '../../x.wav' } })).toBe(false);
+    expect(bad({ reference: 'voice/luna.wav', emotions: { default: 'voice/d.wav' } })).toBe(false);
+    expect(bad({ reference: 'voice/luna.wav', emotions: {} })).toBe(false);
+    const many = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`m${i}`, `voice/m${i}.wav`]));
+    expect(bad({ reference: 'voice/luna.wav', emotions: many })).toBe(false);
+  });
+
   it('takes a .qvoice profile as a reference, not only a recording', () => {
     // Qwen3-TTS cannot clone from a wav: its voice is a profile built by a separate model, so the
     // editor writes one here and the schema has to accept it.

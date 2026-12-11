@@ -162,6 +162,11 @@ async function readEngineMarker(dir: string): Promise<string | undefined> {
   }
 }
 
+/** `[emotion: sad]` markers out of a line (only the server's voice has moods). */
+export function withoutEmotionMarkers(text: string): string {
+  return text.replace(/\[\s*emotion\s*:[^\]]*\]/gi, ' ').replace(/[ \t]{2,}/g, ' ').trim();
+}
+
 export class VoiceHandler implements CapabilityHandler {
   readonly moduleId = 'voice';
   private current: { abort: AbortController; itemId?: string; device?: string; deviceName?: string; phonePlayId?: string; characterRef?: string } | undefined;
@@ -182,7 +187,10 @@ export class VoiceHandler implements CapabilityHandler {
   async invoke(method: string, args: Json[], context: ActionContext): Promise<Json | void> {
     switch (method) {
       case 'speak':
-        return (await this.speak(args[0], asObject(args[1]), context)) as Json | void;
+        // Moods are the server's Chatterbox voice (voice.emotions); here a marker would be read out.
+        return (await this.speak(typeof args[0] === 'string' ? withoutEmotionMarkers(args[0]) : args[0], asObject(args[1]), context)) as Json | void;
+      case 'emotions':
+        return [];
       case 'stop':
         await this.stop();
         return;
