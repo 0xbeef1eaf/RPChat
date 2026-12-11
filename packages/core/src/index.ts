@@ -148,3 +148,13 @@ export type {
 } from './crypto/index.js';
 
 export { extractFencedActions } from '@rp/llm';
+
+// Host-side services the character runtime host (the server) owns: to-do lists, calendars
+// (the user's sources and each character's own), the phone sync of both, and phone geofences.
+export * from './host/todo.js';
+export * from './host/todo-sync.js';
+export * from './host/ics.js';
+export * from './host/own-calendar.js';
+export * from './host/calendar.js';
+export * from './host/calendar-sync.js';
+export * from './host/location.js';

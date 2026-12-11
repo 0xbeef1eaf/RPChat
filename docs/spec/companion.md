@@ -595,7 +595,7 @@ The design is §7.2. What was built:
 - **Discretion**: hidden events stay on the desktop. The ICS feed and the phone's own calendar show
   the discreet title, and then no description. The app's Calendar screen, behind the app lock,
   shows the real title.
-- **Sync** (`companion/calendar-sync.ts`): the `calendar` ability. When a phone connects it gets
+- **Sync** (`packages/core/src/host/calendar-sync.ts`, run by the server, or the desktop when it is the host): the `calendar` ability. When a phone connects it gets
   `prune` then a `sync` per character. After that, each change is an `upsert` or `remove`, and
   `setWeek` sends a fresh `sync`. Phones get events from 7 days back to 90 days ahead, with
   descriptions cut to 500 characters. Calls are never queued: a phone that was offline gets the full
@@ -645,10 +645,10 @@ The design is §7.2. What was built:
 
 - **SDK:** `sdk.todo` 1.0.0 (`pack`): `add`, `update`, `complete`, `remove`, `list({ open? })`.
   Adding an existing id updates that item, so a pack's setup can run again safely.
-- **Storage:** desktop, not core: `apps/desktop/src/main/capabilities/todo.ts` (`TodoStore`), one
-  file per character at `userData/todo/<pack>-<character>.json`. The desktop draws the list, counts
-  it in the tray, takes the webcam proof and syncs the phone, so the store lives next to them, like
-  the tray menu and the own calendar. At most 200 open items; the 100 latest closed ones are kept.
+- **Storage:** the host (the server; the desktop in its standalone mode): `packages/core/src/host/todo.ts` (`TodoStore`), one
+  file per character at `<data>/todo/<pack>-<character>.json`. The clients draw the list, count
+  it in the tray and take the webcam proof (a webcam item ticked with no desktop to reach closes with `proofPending`); the host syncs the phone.
+  At most 200 open items; the 100 latest closed ones are kept.
   Cleared on a character reset and on pack uninstall.
 - **Events:** `todo-done` `{ characterRef, id, by, device?, proof?, proofPending? }`, `todo-snoozed`
   `{ …, until, times }`, `todo-declined`, `todo-opened`. Only that character gets them
@@ -684,8 +684,8 @@ Follow-ups:
 
 - **`sdk.location`** (`packages/sdk/src/modules/location.ts`, permission `pack`; `current` is marked
   dangerous): `current`, `distanceFrom`, `geofence.add/remove/list`. `device` defaults to `"phone"`.
-  The desktop side is `apps/desktop/src/main/capabilities/location.ts`, through
-  `CompanionGateway.call(device, 'location', …)`.
+  The host side is `packages/core/src/host/location.ts` (`LocationHandler`), through
+  the gateway's phone call (`ClientGateway.callPhone` on the server). Crossings come back as `geofence` events with the `<characterRef>:` prefix taken off and only that character told.
 - **Rounding on the phone.** `current` rounds to `round` decimals (default 3) before the fix leaves the
   phone. `accuracyM` is never finer than the rounding.
 - **Fences per character.** Phone ids are `<characterRef>:<id>`. The desktop adds and strips the
