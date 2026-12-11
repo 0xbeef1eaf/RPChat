@@ -217,6 +217,12 @@ and sets git and `gh` to the 0xbeef1eaf identity (the `gh` login is kept in
 `~/.config/gh-0xbeef1eaf`; set `RPCHAT_GH_CONFIG_DIR` to use another). `nix develop .#companion` adds
 Flutter for `apps/companion`.
 
+In T3 Code, `t3.json` sets the project up: new threads get their own worktree, which
+`scripts/t3/setup-worktree.sh` points at the 0xbeef1eaf identity (repository-local git config and a
+GitHub credential helper using that `gh` login, so even tools outside `nix develop` commit and push
+as 0xbeef1eaf) before dependencies are installed. The scripts menu has the build, typecheck, test,
+lint and dev-server commands, each run inside `nix develop`.
+
 ```bash
 pnpm install
 pnpm build:packages      # builds every library package
