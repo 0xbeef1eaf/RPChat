@@ -113,8 +113,10 @@ function createTempPack(dir: string): string {
     path.join(packDir, 'pack.json'),
     JSON.stringify({ formatVersion: 1, id: 'com.test.sample', name: 'Sample Pack', version: '1.0.0', description: 'Test pack', author: { name: 'test' }, characters: ['characters/aria'] }),
   );
-  fs.writeFileSync(path.join(packDir, 'characters', 'aria', 'character.json'), JSON.stringify({ id: 'aria', name: 'Aria', tagline: 'Test', persona: 'persona.md', greeting: 'Hi' }));
+  fs.writeFileSync(path.join(packDir, 'characters', 'aria', 'character.json'), JSON.stringify({ id: 'aria', name: 'Aria', tagline: 'Test', persona: 'persona.md', greeting: 'Hi', avatar: 'avatar.png' }));
   fs.writeFileSync(path.join(packDir, 'characters', 'aria', 'persona.md'), 'You are Aria.');
+  // Bigger than one blob chunk (32 KiB), so the phone gets it in several.
+  fs.writeFileSync(path.join(packDir, 'characters', 'aria', 'avatar.png'), Buffer.alloc(70_000, 7));
   return packDir;
 }
 
@@ -361,6 +363,27 @@ describe('server host services (todo, calendar, location)', () => {
     const crossings = events.filter((e) => e.name === 'geofence');
     expect(crossings).toHaveLength(1);
     expect(crossings[0]!.data).toEqual({ characterRef: REF, id: 'home', transition: 'exit', at: '2030-01-01T08:00:00.000Z', device: 'Pixel' });
+  });
+
+  it("serves a character's card avatar to a phone (the path in character.json is relative to the character)", async () => {
+    const { server } = await start();
+    const chunks: WireMsg[] = [];
+    const pair = parseServerPairPayload(server.pair().qr);
+    const phone = new Client({ deviceId: 'phone-av', name: 'Pixel', clientKind: 'phone', abilities: [] });
+    cleanups.push(() => phone.close());
+    const welcome = phone.waitFor((f) => f.t === 'welcome');
+    await phone.connect(pair.endpoints[0]!, pair.code);
+    const characters = (await welcome).characters as Array<{ ref: string; avatar?: string }>;
+    expect(characters).toEqual([{ ref: REF, name: 'Aria', avatar: `avatar:${REF}` }]);
+    const last = phone.waitFor((f) => {
+      if (f.t === 'blob.chunk') chunks.push(f);
+      return f.t === 'blob.chunk' && f.last === true;
+    });
+    phone.send({ t: 'blob.request', id: `avatar:${REF}`, offset: 0 });
+    expect((await last).error).toBeUndefined();
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.reduce((n, c) => n + Buffer.from(String(c.data), 'base64').length, 0)).toBe(70_000);
+    expect(chunks[0]).toMatchObject({ total: 70_000, mime: 'image/png' });
   });
 
   it('says when an offline phone was last seen', async () => {

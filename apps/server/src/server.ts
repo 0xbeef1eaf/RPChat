@@ -442,7 +442,8 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
       try {
         const { pack, character } = engine.packs.getCharacter(blobId.slice('avatar:'.length));
         root = pack.root;
-        relPath = character.definition.avatar;
+        // The pack-relative path the loader checked, not `definition.avatar` (relative to the character's folder).
+        relPath = character.avatarPath;
       } catch {
         return undefined;
       }
@@ -463,7 +464,8 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
       const ref = blobId.slice('avatar:'.length);
       try {
         const { pack, character } = engine.packs.getCharacter(ref);
-        const avatarPath = character.definition.avatar;
+        // Pack-relative (`characters/<id>/avatar.png`); `definition.avatar` is relative to the character's folder.
+        const avatarPath = character.avatarPath;
         if (!avatarPath) return undefined;
         const file = resolveAssetPath(pack.root, avatarPath);
         const buf = await fs.promises.readFile(file);
