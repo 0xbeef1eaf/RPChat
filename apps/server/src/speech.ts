@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { RpError } from '@rp/shared';
 
 /** What `rp-speech` speaks; a binary answering another version is not used. */
-export const SPEECH_PROTOCOL_VERSION = 1;
+export const SPEECH_PROTOCOL_VERSION = 2;
 /** Free the models after this long without a request. */
 const DEFAULT_IDLE_MS = 10 * 60_000;
 /** Generous: the first request may download a model (about 1 GB) before it runs. */
@@ -50,9 +50,14 @@ export interface Transcript {
   durationMs: number;
 }
 
-export interface SpeakOptions {
-  /** The voice: a few seconds of clean speech (wav, flac, mp3, m4a, ogg). */
+/** A stretch of a line and the clip it is said with (the voice, in one mood). */
+export interface SpeakPart {
+  text: string;
+  /** A few seconds of clean speech (wav, flac, mp3, m4a, ogg). */
   reference: string;
+}
+
+export interface SpeakOptions {
   /** Same seed, same delivery of a line. */
   seed?: number;
   /** 0 is greedy; upstream's default is 0.8. */
@@ -116,13 +121,12 @@ export class SpeechService {
     };
   }
 
-  /** Text to speech into a wav file at `out`. */
-  async speak(text: string, out: string, opts: SpeakOptions): Promise<Spoken> {
+  /** Text to speech into one wav file at `out`, each part in the voice of its own clip. */
+  async speak(parts: SpeakPart[], out: string, opts: SpeakOptions = {}): Promise<Spoken> {
     const r = await this.request({
       op: 'speak',
-      text,
+      parts: parts.map((p) => ({ text: p.text, reference: p.reference })),
       out,
-      reference: opts.reference,
       ...(opts.seed !== undefined ? { seed: opts.seed } : {}),
       ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
     });

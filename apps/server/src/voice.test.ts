@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import type { ActionContext, CapabilityHandler, CharacterVoice, Json } from '@rp/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { SpeechService } from './speech.js';
-import { ServerVoiceHandler, wavDurationMs } from './voice.js';
+import { ServerVoiceHandler, splitEmotions, wavDurationMs } from './voice.js';
 
 const ctx = { packId: 'pk', characterId: 'luna', sessionId: 's1', trigger: { kind: 'llm' } } as unknown as ActionContext;
 
@@ -31,7 +31,7 @@ let dir: string;
 let charDir: string;
 let home: string;
 let voice: CharacterVoice | undefined;
-let spoken: Array<{ text: string; out: string; seed?: number; temperature?: number; reference: string }>;
+let spoken: Array<{ text: string; out: string; seed?: number; temperature?: number; reference: string; parts: Array<{ text: string; reference: string }> }>;
 let transcribed: Array<{ file: string; language?: string }>;
 let media: Array<{ method: string; args: Json[] }>;
 let desktop: Array<{ method: string; args: Json[] }>;
@@ -43,8 +43,8 @@ function handler(): ServerVoiceHandler {
     get available() {
       return available;
     },
-    speak: async (text: string, out: string, o: { reference: string; seed?: number; temperature?: number }) => {
-      spoken.push({ text, out, ...o });
+    speak: async (parts: Array<{ text: string; reference: string }>, out: string, o: { seed?: number; temperature?: number }) => {
+      spoken.push({ text: parts.map((p) => p.text).join(' | '), reference: parts[0]!.reference, parts, out, ...o });
       fs.writeFileSync(out, wav(1500));
       return { file: out, durationMs: 1500, sampleRate: 24000 };
     },
@@ -98,7 +98,7 @@ describe('ServerVoiceHandler.speak', () => {
     expect(spoken[0]!.out.startsWith(path.join(home, 'voice') + path.sep)).toBe(true);
     const rel = path.relative(home, spoken[0]!.out).split(path.sep).join('/');
     expect(media).toEqual([{ method: 'playAudio', args: [{ path: rel, source: 'home' }, {}] }]);
-    expect(r).toEqual({ device: 'ph1', file: { path: rel, source: 'home' }, durationMs: 1500 });
+    expect(r).toEqual({ device: 'ph1', file: { path: rel, source: 'home' }, durationMs: 1500, emotions: ['default'] });
     expect(desktop).toEqual([]);
   });
 
@@ -186,4 +186,73 @@ it('wavDurationMs reads the header', async () => {
   expect(await wavDurationMs(f)).toBe(2500);
   fs.writeFileSync(f, 'not a wav');
   expect(await wavDurationMs(f)).toBe(0);
+});
+
+describe('voice emotions', () => {
+  const clip = (name: string) => path.join(charDir, 'voice', `${name}.wav`);
+  beforeEach(() => {
+    for (const m of ['happy', 'sad']) fs.writeFileSync(clip(m), wav(4000));
+    voice = { reference: 'voice/luna.wav', emotions: { happy: 'voice/happy.wav', sad: 'voice/sad.wav' } };
+  });
+
+  it('says each stretch with the clip of its mood, into one line', async () => {
+    const r = (await handler().invoke('speak', ['[emotion: sad] I missed you. [emotion: happy] But you are here! [emotion: default] Tea?'], ctx)) as Record<string, unknown>;
+    expect(spoken).toHaveLength(1);
+    expect(spoken[0]!.parts).toEqual([
+      { text: 'I missed you.', reference: clip('sad') },
+      { text: 'But you are here!', reference: clip('happy') },
+      { text: 'Tea?', reference: clip('luna') },
+    ]);
+    expect(r.emotions).toEqual(['sad', 'happy', 'default']);
+    expect(r.unknownEmotions).toBeUndefined();
+  });
+
+  it('starts in opts.emotion, and a new mood is a new clip', async () => {
+    const h = handler();
+    await h.invoke('speak', ['Hello.', { emotion: 'happy' }], ctx);
+    await h.invoke('speak', ['Hello.', { emotion: 'sad' }], ctx);
+    await h.invoke('speak', ['Hello.', { emotion: 'Happy' }], ctx);
+    expect(spoken.map((s) => s.parts[0]!.reference)).toEqual([clip('happy'), clip('sad')]);
+    expect(media).toHaveLength(3);
+    expect(media[0]!.args[0]).toEqual(media[2]!.args[0]);
+  });
+
+  it('says a mood the character lacks in its own voice and names it', async () => {
+    const r = (await handler().invoke('speak', ['[emotion: furious] No. [emotion: sad] Fine.'], ctx)) as Record<string, unknown>;
+    expect(spoken[0]!.parts).toEqual([
+      { text: 'No.', reference: clip('luna') },
+      { text: 'Fine.', reference: clip('sad') },
+    ]);
+    expect(r.unknownEmotions).toEqual(['furious']);
+  });
+
+  it('merges neighbouring stretches in the same voice and refuses a line of markers only', async () => {
+    await handler().invoke('speak', ['[emotion: sad] One. [emotion: sad] Two.'], ctx);
+    expect(spoken[0]!.parts).toEqual([{ text: 'One. Two.', reference: clip('sad') }]);
+    await expect(handler().invoke('speak', ['[emotion: sad]  '], ctx)).rejects.toThrow('text to say');
+  });
+
+  it('lists the moods', async () => {
+    expect(await handler().invoke('emotions', [], ctx)).toEqual(['happy', 'sad']);
+    voice = { reference: 'voice/luna.wav' };
+    expect(await handler().invoke('emotions', [], ctx)).toEqual([]);
+  });
+
+  it('takes the markers and the emotion out of a line it hands to a desktop', async () => {
+    available = false;
+    await handler().invoke('speak', ['[emotion: sad] I missed you.', { emotion: 'happy', wait: true }], ctx);
+    expect(desktop).toEqual([{ method: 'speak', args: ['I missed you.', { wait: true }] }]);
+  });
+});
+
+describe('splitEmotions', () => {
+  it('cuts where the mood changes', () => {
+    expect(splitEmotions('Hi. [emotion: sad]Bye [laugh] now. [ Emotion : HAPPY ] Yay', 'teasing')).toEqual([
+      { text: 'Hi.', emotion: 'teasing' },
+      { text: 'Bye [laugh] now.', emotion: 'sad' },
+      { text: 'Yay', emotion: 'happy' },
+    ]);
+    expect(splitEmotions('[emotion: default] Plain.', 'sad')).toEqual([{ text: 'Plain.' }]);
+    expect(splitEmotions('Just text.')).toEqual([{ text: 'Just text.' }]);
+  });
 });

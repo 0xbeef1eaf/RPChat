@@ -59,6 +59,15 @@ export interface CharacterVoice {
    * without it a cloning model falls back to the sample shipped with the model.
    */
   reference?: string;
+  /**
+   * Moods of the same voice, for the server's Chatterbox voice: mood name (a lower-case slug such as
+   * `happy`, `sad`, `teasing`) → a .wav of the same speaker saying something in that mood, 5 to 10 s,
+   * relative to the character directory. Chatterbox copies the delivery of its clip as well as the
+   * voice, so these are how a character sounds happy or sad and still like itself.
+   * `sdk.voice.speak(text, { emotion })` and `[emotion: name]` markers in the text pick one; anything
+   * else (and `[emotion: default]`) is said with `reference`, which these need. Other engines ignore them.
+   */
+  emotions?: Record<string, string>;
   /** Transcript of `reference`. ZipVoice requires it; PocketTTS ignores it. */
   referenceText?: string;
   /**

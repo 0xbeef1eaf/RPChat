@@ -47,6 +47,12 @@ struct Cond {
     speaker_features: F32,
 }
 
+/// A stretch of a line and the reference clip (the mood) it is said in.
+pub struct Part {
+    pub text: String,
+    pub reference: String,
+}
+
 pub struct Spoken {
     pub duration_ms: u64,
     pub sample_rate: u32,
@@ -202,23 +208,28 @@ impl Chatterbox {
     }
 
     /// Speaks `text` in the voice of `reference` into a wav file.
-    pub fn speak(&mut self, text_in: &str, out: &str, reference: Option<&str>, sampling: &Sampling) -> Result<Spoken> {
-        let reference = reference.ok_or_else(|| anyhow!("Chatterbox needs a reference clip (the character's voice.reference)"))?;
-        let cond = self.cond(Path::new(reference))?;
-        let pieces = text::split_for_speech(&text::normalize(text_in), text::MAX_CHUNK_CHARS);
-        if pieces.is_empty() {
-            bail!("nothing to say");
-        }
+    /// Speaks each part in the voice of its reference clip (a mood of the character) into one wav file.
+    pub fn speak(&mut self, parts: &[Part], out: &str, sampling: &Sampling) -> Result<Spoken> {
         let pause = vec![0.0f32; (SAMPLE_RATE as f32 * PIECE_PAUSE_S) as usize];
         let mut samples = Vec::new();
-        for piece in &pieces {
-            // Seeded per piece, so a piece sounds the same wherever it falls in a message.
-            let mut rng = Rng::new(sampling.seed ^ fnv1a(piece));
-            let wav = self.generate(piece, &cond, sampling, &mut rng)?;
-            if !samples.is_empty() {
-                samples.extend_from_slice(&pause);
+        for part in parts {
+            let pieces = text::split_for_speech(&text::normalize(&part.text), text::MAX_CHUNK_CHARS);
+            if pieces.is_empty() {
+                continue;
             }
-            samples.extend(wav);
+            let cond = self.cond(Path::new(&part.reference))?;
+            for piece in &pieces {
+                // Seeded per piece, so a piece sounds the same wherever it falls in a message.
+                let mut rng = Rng::new(sampling.seed ^ fnv1a(piece));
+                let wav = self.generate(piece, &cond, sampling, &mut rng)?;
+                if !samples.is_empty() {
+                    samples.extend_from_slice(&pause);
+                }
+                samples.extend(wav);
+            }
+        }
+        if samples.is_empty() {
+            bail!("nothing to say");
         }
         let duration_ms = audio::write_wav(Path::new(out), &samples, SAMPLE_RATE)?;
         Ok(Spoken { duration_ms, sample_rate: SAMPLE_RATE })

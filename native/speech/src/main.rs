@@ -7,7 +7,8 @@
 //! <- {"ready":true,"version":1}
 //! -> {"id":1,"op":"transcribe","file":"/abs/voice.m4a","language":"en"?}
 //! <- {"id":1,"ok":true,"text":"…","language":"en","durationMs":4200}
-//! -> {"id":2,"op":"speak","text":"Oh [chuckle] hello.","out":"/abs/out.wav","reference":"/abs/ref.wav","seed":0?,"temperature":0.8?}
+//! -> {"id":2,"op":"speak","text":"Oh [chuckle] hello.","reference":"/abs/ref.wav","out":"/abs/out.wav","seed":0?,"temperature":0.8?}
+//!    or "parts":[{"text":"…","reference":"/abs/happy.wav"},{"text":"…","reference":"/abs/sad.wav"}] for moods
 //! <- {"id":2,"ok":true,"file":"/abs/out.wav","durationMs":1800,"sampleRate":24000}
 //! -> {"id":3,"op":"prepare","models":["stt","tts"]}     downloads what is missing
 //! -> {"id":4,"op":"health"}
@@ -26,7 +27,7 @@ use std::io::{BufRead, Write};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Map, Value};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 pub fn log(msg: impl AsRef<str>) {
     eprintln!("[speech] {}", msg.as_ref());
@@ -51,6 +52,22 @@ impl Engines {
             self.tts = Some(tts::Chatterbox::load(&self.config)?);
         }
         Ok(self.tts.as_mut().unwrap())
+    }
+}
+
+/// What to say: `parts` ([{text, reference}], one mood each), or one `text` with one `reference`.
+fn speak_parts(req: &Map<String, Value>) -> Result<Vec<tts::Part>> {
+    let part = |p: &Map<String, Value>| -> Result<tts::Part> {
+        let reference = str_arg(p, "reference").map_err(|_| anyhow!("Chatterbox needs a reference clip (the character's voice.reference)"))?;
+        Ok(tts::Part { text: str_arg(p, "text")?.to_string(), reference: reference.to_string() })
+    };
+    match req.get("parts") {
+        Some(Value::Array(items)) if !items.is_empty() => items
+            .iter()
+            .map(|v| v.as_object().ok_or_else(|| anyhow!("parts must be objects")).and_then(part))
+            .collect(),
+        Some(_) => Err(anyhow!("parts must be a non-empty array of {{text, reference}}")),
+        None => Ok(vec![part(req)?]),
     }
 }
 
@@ -96,9 +113,8 @@ fn handle(engines: &mut Engines, req: &Map<String, Value>) -> Result<Value> {
             Ok(json!({ "text": r.text, "language": r.language, "durationMs": r.duration_ms }))
         }
         "speak" => {
-            let text = str_arg(req, "text")?;
             let out = str_arg(req, "out")?;
-            let reference = req.get("reference").and_then(Value::as_str).filter(|s| !s.is_empty());
+            let parts = speak_parts(req)?;
             let mut sampling = sample::Sampling::default();
             if let Some(v) = req.get("repetitionPenalty").and_then(Value::as_f64).filter(|v| *v > 0.0) {
                 sampling.repetition_penalty = v as f32;
@@ -109,7 +125,7 @@ fn handle(engines: &mut Engines, req: &Map<String, Value>) -> Result<Value> {
             if let Some(v) = req.get("seed").and_then(Value::as_u64) {
                 sampling.seed = v;
             }
-            let r = engines.tts()?.speak(text, out, reference, &sampling)?;
+            let r = engines.tts()?.speak(&parts, out, &sampling)?;
             Ok(json!({ "file": out, "durationMs": r.duration_ms, "sampleRate": r.sample_rate }))
         }
         other => Err(anyhow!("unknown op {other:?}")),

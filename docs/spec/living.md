@@ -391,7 +391,7 @@ that voice bugs must be reproduced under Electron, because the addon behaves dif
   is already installed. Size is checked against what the release publishes — the only integrity
   signal, as neither release ships checksums — and the unpack goes to a `.incoming` directory that
   is renamed into place, so a crash cannot leave a half install that `installed()` would trust.
-- **Per character**: `character.json` → `voice: { model?, reference?, referenceText?, speaker?,
+- **Per character**: `character.json` → `voice: { model?, reference?, emotions?, referenceText?, speaker?,
   rate?, steps?, seed?, temperature?, referenceSource?, attribution? }`. `reference` is a 16-bit PCM
   wav **inside the character directory**, so a published pack carries the voice it speaks with.
   Model resolution: `speak({ voice })` → the character's `voice.model` → `settings.voice.defaultModel`
@@ -401,6 +401,15 @@ that voice bugs must be reproduced under Electron, because the addon behaves dif
   the rest (`max_reference_audio_len` in `offline-tts-pocket-impl.h`; passing it through the addon's
   `extra` was measured to have no effect). A longer clip is not better — the opening ten seconds are
   the entire voice, so silence or throat-clearing at the head is spent budget.
+- **The server's voice** (`apps/server/src/voice.ts`, `native/speech`): with `rp-speech` built,
+  `sdk.voice.speak` is made on the server with Chatterbox Turbo, cloned from `voice.reference` (a
+  wav), and played where the user is. Chatterbox copies the *delivery* of its clip as well as the
+  voice, so moods are clips: `voice.emotions` maps a mood name to a wav of the same speaker in that
+  mood. `speak(text, { emotion })` sets the starting mood and `[emotion: name]` markers switch it
+  inside the text (`[emotion: default]` returns to `reference`); each stretch is rendered with its clip
+  and the stretches are joined into one file. A mood the character does not have is said in the
+  default voice and named in the result (`unknownEmotions`) rather than failing the line;
+  `sdk.voice.emotions()` lists the ones there are. Delivery tags (`[laugh]`, `[sigh]`…) work in any mood.
 - **Editor** (`voice-studio.ts`, `renderer/views/editor/VoicePicker.tsx`): `editor.voiceStudio`
   lists installed models and download progress; `editor.pickVoice` copies a chosen recording into the
   character (validating it is readable 16-bit PCM first, since the engine would otherwise fail
