@@ -7,12 +7,14 @@
  *   `avatar`, `widgets`, `voice`, `desktop`, `webcam`, `crypto`, `system` — dispatched
  *   over encrypted WebSocket `call` / `result` frames to a connected desktop client.
  * - Phone capabilities: `location` (the shared handler, fence ids kept per character), and
- *   `phone`, `toys`, `lock` forwarded as they are (plus `ui.notify` and
- *   `wallpaper` when targeting `{ device: 'phone' }`).
+ *   `phone`, `toys`, `lock` forwarded as they are (plus `wallpaper` when targeting
+ *   `{ device: 'phone' }`). `ui.notify` runs here: the phone (named, or when no desktop is
+ *   connected) or the desktop shows it, and one with buttons is kept in the chat as a card.
  */
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { OwnCalendarStore, SensesProvider, TodoStore } from '@rp/core';
+import type { NotificationCard, OwnCalendarStore, SensesProvider, TodoStore } from '@rp/core';
 import { CalendarHandler, LocationHandler, TodoHandler } from '@rp/core';
 import { mimeFor, normalizeRelativePath, resolveAssetPath } from '@rp/pack';
 import type {
@@ -142,6 +144,31 @@ export interface RemoteDesktopHandlerOptions {
   allowNotify?: (characterRef: string) => boolean;
   /** Where `ui.tray.setMenu` lists are kept, so a desktop that connects later still gets them. */
   trayMenus?: ServerTrayMenus;
+  /** Notifications with buttons are kept in the conversation as cards (`NotificationCards`). */
+  cards?: { add(card: NotificationCard): Promise<unknown> };
+  /** The thread `opts.threadId` names, seen from the session (null: the main conversation). */
+  threadOf?: (sessionId: string, threadId: unknown) => Promise<{ id: string; title: string; muted?: boolean } | null>;
+}
+
+function originOf(context: ActionContext): NonNullable<NotificationCard['origin']> {
+  switch (context.trigger.kind) {
+    case 'llm':
+      return 'llm';
+    case 'timer':
+      return 'timer';
+    case 'event':
+      return 'event';
+    default:
+      return 'behaviour';
+  }
+}
+
+function notifyActions(v: unknown): Array<{ id: string; label: string }> | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out = v
+    .filter((a): a is { id: string; label: string } => Boolean(a) && typeof a === 'object' && typeof (a as { id?: unknown }).id === 'string' && typeof (a as { label?: unknown }).label === 'string')
+    .map((a) => ({ id: a.id, label: a.label }));
+  return out.length > 0 ? out : undefined;
 }
 
 function wireContext(context: ActionContext): Record<string, unknown> {
@@ -159,27 +186,7 @@ export class RemoteDesktopHandler implements CapabilityHandler {
     const gw = this.opts.gateway();
     if (!gw) throw new RpError('CAPABILITY_FAILED', 'Server gateway is not ready');
 
-    // Route phone-targeted `ui.notify` directly to a connected phone client.
-    if (this.moduleId === 'ui' && method === 'notify') {
-      const first = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
-      const ref = `${context.packId}/${context.characterId}`;
-      if (this.opts.allowNotify && !this.opts.allowNotify(ref)) {
-        return { id: 'hushed', hushed: true };
-      }
-      if (typeof first.device === 'string' && first.device.length > 0 && first.device !== 'desktop') {
-        const title = typeof first.title === 'string' ? first.title : context.characterId;
-        const body = typeof first.body === 'string' ? first.body : '';
-        const actions = Array.isArray(first.actions)
-          ? (first.actions as Array<{ id: string; label: string }>).filter((a) => a && typeof a.id === 'string' && typeof a.label === 'string')
-          : undefined;
-        return (await gw.notifyPhone(first.device === 'phone' ? undefined : first.device, {
-          characterRef: ref,
-          title,
-          body,
-          ...(actions ? { actions } : {}),
-        })) as unknown as Json;
-      }
-    }
+    if (this.moduleId === 'ui' && method === 'notify') return this.notify(gw, args, context);
 
     // Route phone-targeted `wallpaper` directly to a connected phone client.
     if (this.moduleId === 'wallpaper' && (method === 'set' || method === 'restore')) {
@@ -233,6 +240,58 @@ export class RemoteDesktopHandler implements CapabilityHandler {
       },
     });
     return (result === undefined ? undefined : (result as Json));
+  }
+
+  /**
+   * `sdk.ui.notify(title, body?, { device?, actions?, threadId?, urgency? })`, run on the server:
+   * `device` names a phone; otherwise the desktop shows it, or a phone when no desktop is connected
+   * (the desktop is not always on). With `actions` the notification is also kept in the
+   * conversation as a card, answered by the first tap anywhere — even when nothing could show it.
+   */
+  private async notify(gw: ClientGateway, args: Json[], context: ActionContext): Promise<Json> {
+    const ref = `${context.packId}/${context.characterId}`;
+    // An object first argument is the older wire shape ({ title, body, device, actions }).
+    const legacy = args[0] && typeof args[0] === 'object' && !Array.isArray(args[0]) ? (args[0] as Record<string, unknown>) : undefined;
+    const title = String((legacy ? legacy['title'] : args[0]) ?? context.characterId).trim() || context.characterId;
+    const rawBody = legacy ? legacy['body'] : args[1];
+    const body = typeof rawBody === 'string' ? rawBody : '';
+    const opts = legacy ?? ((args[2] && typeof args[2] === 'object' && !Array.isArray(args[2]) ? args[2] : {}) as Record<string, unknown>);
+    const actions = notifyActions(opts['actions']);
+    const fallbackId = randomUUID();
+    if (this.opts.allowNotify && !this.opts.allowNotify(ref)) return { notificationId: fallbackId, actions: false, hushed: true };
+    const thread = this.opts.threadOf ? await this.opts.threadOf(context.sessionId, opts['threadId']).catch(() => null) : null;
+    if (thread?.muted) return { notificationId: fallbackId, actions: false, muted: true };
+    const shownTitle = thread ? `${title} · ${thread.title}` : title;
+
+    const device = typeof opts['device'] === 'string' && opts['device'].trim() && opts['device'] !== 'desktop' ? opts['device'].trim() : undefined;
+    const desktop = gw.hasDesktopClient('ui');
+    let result: Record<string, Json>;
+    if (device || (!desktop && gw.hasPhoneClient('notifications'))) {
+      const shown = await gw.notifyPhone(device && device !== 'phone' ? device : undefined, { characterRef: ref, title: shownTitle, body, ...(actions ? { actions } : {}) });
+      result = { notificationId: shown.id, actions: Boolean(actions), device: 'phone' };
+    } else if (desktop) {
+      const wireArgs: Json[] = legacy ? args : [shownTitle, ...args.slice(1)];
+      const shown = (await gw.callDesktop('ui', 'notify', { args: wireArgs, context: wireContext(context) })) as Record<string, Json> | undefined;
+      result = shown && typeof shown === 'object' ? shown : { notificationId: fallbackId, actions: false };
+    } else if (actions) {
+      // Nothing to show it on: the card in the conversation is the only way to answer.
+      result = { notificationId: fallbackId, actions: false, shown: false };
+    } else {
+      throw new RpError('CAPABILITY_FAILED', 'No desktop or phone is connected to show the notification', { reason: 'device-offline', lastSeen: null });
+    }
+    const notificationId = typeof result['notificationId'] === 'string' ? result['notificationId'] : fallbackId;
+    if (actions && this.opts.cards) {
+      await this.opts.cards
+        .add({
+          characterRef: ref,
+          sessionId: context.sessionId,
+          threadId: opts['threadId'],
+          origin: originOf(context),
+          notification: { notificationId, title, body: body || title, actions },
+        })
+        .catch(() => undefined);
+    }
+    return { ...result, notificationId };
   }
 }
 
@@ -711,6 +770,8 @@ export class ServerMessagingHandler implements CapabilityHandler {
           title: payload.title ?? this.characterName(ref),
           body: payload.text ?? payload.body ?? '',
           ...(payload.buttons ? { actions: payload.buttons } : {}),
+          // A tap on one of its buttons is a `message-button`, like a tap in Telegram.
+          message: { threadId: null },
         });
         return { ok: true, id: res.id, via: 'phone' };
       }
@@ -777,6 +838,8 @@ export function buildServerHostHandlers(opts: {
   allowNotify: (ref: string) => boolean;
   describeImage: (sessionId: string, pngBase64: string, question?: string) => Promise<string>;
   trayMenus?: ServerTrayMenus;
+  cards?: RemoteDesktopHandlerOptions['cards'];
+  threadOf?: RemoteDesktopHandlerOptions['threadOf'];
   look: (
     sessionId: string,
     images: Array<{ data: string; mime: string; label?: string }>,
@@ -806,6 +869,8 @@ export function buildServerHostHandlers(opts: {
         packRoot: opts.packRoot,
         allowNotify: opts.allowNotify,
         ...(opts.trayMenus ? { trayMenus: opts.trayMenus } : {}),
+        ...(opts.cards ? { cards: opts.cards } : {}),
+        ...(opts.threadOf ? { threadOf: opts.threadOf } : {}),
       }),
     );
   }

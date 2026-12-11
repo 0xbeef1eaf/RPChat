@@ -33,7 +33,7 @@ import { IPC_EVENT_CHANNELS, RpError, formatQuestionContent, parseCharacterRef }
 import { PINNED_MESSAGE } from './browser/bridge.js';
 import type { Engine, Logger } from '@rp/core';
 import { webcalUrl } from '@rp/core';
-import { chatButtonEvent } from './chat-buttons.js';
+import { chatButtonEvent } from '@rp/core';
 import { resolveAssetUrl } from './asset-protocol.js';
 import { LAUNCHING_TEMPLATES, notConfigured } from './commands.js';
 import type { AppServices } from './engine.js';

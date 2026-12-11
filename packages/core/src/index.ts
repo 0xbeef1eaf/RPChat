@@ -152,6 +152,8 @@ export { extractFencedActions } from '@rp/llm';
 // Host-side services the character runtime host (the server) owns: to-do lists, calendars
 // (the user's sources and each character's own), the phone sync of both, and phone geofences.
 export * from './host/todo.js';
+export * from './host/chat-buttons.js';
+export * from './host/notification-cards.js';
 export * from './host/todo-sync.js';
 export * from './host/ics.js';
 export * from './host/own-calendar.js';
