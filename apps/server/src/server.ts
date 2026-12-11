@@ -32,6 +32,7 @@ import { migrateLegacyHostData } from './host-data.js';
 import type { GatewayTiming } from './gateway.js';
 import { ServerPolicyService } from './policy.js';
 import { renderTerminalQr } from './qr.js';
+import { handleSendMedia } from './phone-media.js';
 import { ServerFilesStore, ServerPresenceProvider, buildServerHostHandlers, serverCalendarHandler } from './remote-handlers.js';
 import { createServerRpcRouter } from './rpc.js';
 import { ServerSecretStore } from './secrets.js';
@@ -588,6 +589,20 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     emit: (event) => {
       engine.hostEvents.emit(event);
     },
+    onSendMedia: (client, frame) =>
+      handleSendMedia(
+        {
+          sessions: { get: (id) => engine.sessions.get(id) },
+          takeUpload: (uploadId, deviceId) => gateway!.uploads.take(uploadId, deviceId),
+          homeDir: (ref) => files.homeDir(ref),
+          send: (sessionId, text, via) => engine.chat.send(sessionId, text, { via }).then(() => undefined),
+          emit: (event) => engine.hostEvents.emit(event),
+          logger,
+          now: () => Date.now(),
+        },
+        client,
+        frame,
+      ),
     onDesktopPresence: (snapshot) => {
       presence.updateDesktopSnapshot(snapshot as Partial<import('@rp/shared').PresenceSnapshot>);
     },

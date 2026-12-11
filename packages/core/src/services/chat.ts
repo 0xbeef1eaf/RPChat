@@ -16,6 +16,7 @@ import type { SessionService } from './sessions.js';
 import type { ProviderFactory, SettingsService } from './settings.js';
 import type { TimerService } from './timers.js';
 import type { Clock, EngineEmitter, Logger } from '../types.js';
+import { INSTALL_SESSION_PREFIX } from '../types.js';
 import { KeyedQueue } from '../keyed-queue.js';
 import { characterScope } from '../handlers/state.js';
 import { providerLabel } from './exchanges.js';
@@ -504,6 +505,10 @@ export class ChatService {
 
   /** Timer fired: dispatch by kind (`wake` → onTimer behaviour or LLM turn; `code` → run the code; `prompt` → self-wake). */
   async handleTimer(timer: ScheduledTimer): Promise<void> {
+    if (timer.sessionId.startsWith(INSTALL_SESSION_PREFIX)) {
+      await this.handleInstallTimer(timer);
+      return;
+    }
     const session = await this.o.sessions.get(timer.sessionId);
     if (!session) {
       this.o.logger.info(`[chat] timer ${timer.id} dropped: session ${timer.sessionId} no longer exists`);
@@ -558,6 +563,35 @@ export class ChatService {
     });
   }
 
+  /**
+   * A timer scheduled from `onInstall`, under the synthetic `install:<packId>` session. There is
+   * no conversation behind it, so only `code` timers run, sessionless, the way the install hook
+   * itself did: off any turn queue, with no thread checks.
+   */
+  private async handleInstallTimer(timer: ScheduledTimer): Promise<void> {
+    const packId = timer.sessionId.slice(INSTALL_SESSION_PREFIX.length);
+    let owner: string;
+    try {
+      owner = parseCharacterRef(timer.characterRef).packId;
+    } catch {
+      owner = '';
+    }
+    if (owner !== packId) {
+      this.o.logger.warn(`[chat] timer ${timer.id} dropped: character ${timer.characterRef} is not in pack ${packId}`);
+      return;
+    }
+    if (!this.o.packs.tryGetLoaded(packId)) {
+      this.o.logger.info(`[chat] timer ${timer.id} dropped: pack ${packId} is not installed`);
+      return;
+    }
+    if (timer.kind !== 'code') {
+      this.o.logger.info(`[chat] timer ${timer.id} dropped: a ${timer.kind} timer from onInstall has no conversation to wake`);
+      return;
+    }
+    const runAs = { id: timer.sessionId, characterRef: timer.characterRef };
+    await this.runInBackground(runAs.id, `timer:${timer.id}`, (signal) => this.runCodeTimer(runAs, timer, signal));
+  }
+
   // ---- internals ----------------------------------------------------------
 
   /**
@@ -591,7 +625,7 @@ export class ChatService {
   }
 
   /** Run a `code` timer through the behaviour path (character surface + permissions) and audit it. */
-  private async runCodeTimer(session: Session, timer: ScheduledTimer, signal: AbortSignal): Promise<void> {
+  private async runCodeTimer(session: Pick<Session, 'id' | 'characterRef'>, timer: ScheduledTimer, signal: AbortSignal): Promise<void> {
     const { packId, characterId } = parseCharacterRef(session.characterRef);
     const started = this.o.now().getTime();
     let result: import('@rp/shared').CodeRunResult | undefined;
