@@ -216,6 +216,10 @@ On Nix, `nix develop` (or direnv with the `.envrc`) gives Node, pnpm, Rust and G
 `nix develop .#companion` adds
 Flutter for `apps/companion`.
 
+In T3 Code, `t3.json` sets the project up: new threads get their own worktree with
+dependencies installed. The scripts menu has the build, typecheck, test,
+lint and dev-server commands, each run inside `nix develop`.
+
 ```bash
 pnpm install
 pnpm build:packages      # builds every library package
