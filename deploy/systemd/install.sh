@@ -4,11 +4,12 @@ set -euo pipefail
 # Install rpchat-server as a headless systemd service (user or system).
 #
 # Usage:
-#   deploy/systemd/install.sh --user   [--no-tailnet]
-#   sudo deploy/systemd/install.sh --system [--no-tailnet]
+#   deploy/systemd/install.sh --user   [--no-tailnet] [--no-speech]
+#   sudo deploy/systemd/install.sh --system [--no-tailnet] [--no-speech]
 
 MODE="user"
 ENABLE_TAILNET=1
+ENABLE_SPEECH=1
 
 for arg in "$@"; do
   case "$arg" in
@@ -16,8 +17,9 @@ for arg in "$@"; do
     --system) MODE="system" ;;
     --tailnet) ENABLE_TAILNET=1 ;;
     --no-tailnet) ENABLE_TAILNET=0 ;;
+    --no-speech) ENABLE_SPEECH=0 ;;
     -h|--help)
-      echo "Usage: $0 [--user | --system] [--no-tailnet]"
+      echo "Usage: $0 [--user | --system] [--no-tailnet] [--no-speech]"
       exit 0
       ;;
     *)
@@ -41,6 +43,16 @@ fi
 if [[ "$ENABLE_TAILNET" -eq 1 && ! -f "$TSNET_BIN" ]]; then
   echo "[install] Building userspace tailnet helper (rp-tsnet)..."
   (cd "$REPO_ROOT" && pnpm build:tsnet)
+fi
+
+SPEECH_BIN="$REPO_ROOT/apps/server/bin/rp-speech"
+if [[ "$ENABLE_SPEECH" -eq 1 && ! -f "$SPEECH_BIN" ]]; then
+  if command -v cargo >/dev/null 2>&1; then
+    echo "[install] Building the speech engine (rp-speech: speech to text and the character voices)..."
+    (cd "$REPO_ROOT" && pnpm build:speech) || echo "[install] rp-speech did not build; the server runs without its own speech (see deploy/systemd/env.example)" >&2
+  else
+    echo "[install] cargo not found: skipping rp-speech (voice messages stay untranscribed). Build it later with pnpm build:speech." >&2
+  fi
 fi
 
 write_wrapper() {

@@ -52,8 +52,10 @@ export interface CharacterVoice {
    */
   model?: string;
   /**
-   * Reference audio for zero-shot cloning models (PocketTTS, ZipVoice): a few seconds of wav,
-   * relative to the character directory. This is what makes the character sound like itself;
+   * Reference audio for zero-shot cloning models (PocketTTS, ZipVoice, and the server's Chatterbox
+   * Turbo): a few seconds of clean speech (wav; the server also reads flac, mp3, m4a, ogg), relative
+   * to the character directory. The server speaks with it whenever it is an audio file (5 to 10 s is
+   * best; only the first 10 s are used). This is what makes the character sound like itself;
    * without it a cloning model falls back to the sample shipped with the model.
    */
   reference?: string;
@@ -75,7 +77,8 @@ export interface CharacterVoice {
   /**
    * Sampling seed. The model samples, so the same line comes out with different pacing and
    * emphasis every time; pinning a seed makes a character sound like itself from one run to the
-   * next. Omit (or -1) to let every utterance vary.
+   * next. Omit (or -1) to let every utterance vary. The server keeps a line's delivery the same
+   * unless this is -1.
    */
   seed?: number;
   /**
