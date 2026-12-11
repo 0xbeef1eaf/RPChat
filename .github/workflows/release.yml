@@ -90,7 +90,7 @@ jobs:
           # (the key hashes the toolchain and the Cargo lockfiles, not what is built), so
           # bump the prefix whenever what this job compiles changes, or PRs keep restoring
           # the old contents.
-          prefix-key: v1-rust
+          prefix-key: v2-rust
           shared-key: native-linux
           workspaces: |
             native/media-gpui
@@ -138,6 +138,35 @@ jobs:
             cargo test --manifest-path "$m/Cargo.toml" --no-run
             cargo clippy --manifest-path "$m/Cargo.toml" --all-targets
           done
+      # What CI's build job compiles: the `ci` profile (see ci.yml).
+      # Built here so the Rust cache saved from main holds those dependencies, and the native
+      # binary cache holds those binaries: a pull request that changes no native code then
+      # compiles nothing native at all. Nothing here gates or goes into the release; it runs after
+      # the build so the packaged binaries are release's, and puts them back afterwards.
+      - name: Restore the native binary cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/native-bin
+          key: native-bin-v1-${{ github.run_id }}
+          restore-keys: |
+            native-bin-v1-
+      - name: Warm CI's native build
+        id: native-build
+        env:
+          RP_REQUIRE_NATIVE: '1'
+          RP_NATIVE_CACHE: ${{ runner.temp }}/native-bin
+          RP_CARGO_PROFILE: ci
+        run: |
+          cp -a apps/desktop/resources/bin "$RUNNER_TEMP/release-bin"
+          node apps/desktop/scripts/build-native.mjs
+          rm -rf apps/desktop/resources/bin
+          mv "$RUNNER_TEMP/release-bin" apps/desktop/resources/bin
+      - name: Save the native binary cache
+        if: steps.native-build.outputs.native-cache-updated == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/native-bin
+          key: native-bin-v1-${{ github.run_id }}
       - name: Package
         run: pnpm --filter @rp/desktop exec electron-builder --publish never
       - name: Package headless server bundle

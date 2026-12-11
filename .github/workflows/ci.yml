@@ -48,7 +48,7 @@ jobs:
           # Shared with the release workflow: without a shared key the cache key
           # carries the job id, so the two workflows could never reuse each
           # other's artifacts for the same crates. The prefix must match Release's.
-          prefix-key: v1-rust
+          prefix-key: v2-rust
           shared-key: native-linux
           workspaces: |
             native/media-gpui
@@ -77,10 +77,31 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Companion protocol code is up to date with its schema
         run: pnpm --filter @rp/companion-protocol run check:generated
+      # The native binaries this build last produced, keyed on their inputs (build-native.mjs): a pull
+      # request that changes no native code compiles none of them. Restored from the newest entry
+      # (main's, written by Release, or this branch's own) and saved only when something was built.
+      - name: Restore the native binary cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/native-bin
+          key: native-bin-v1-${{ github.run_id }}
+          restore-keys: |
+            native-bin-v1-
       - name: Build packages and app (compiles and bundles the native helper)
+        id: native-build
         run: pnpm build
         env:
           RP_REQUIRE_NATIVE: '1'
+          RP_NATIVE_CACHE: ${{ runner.temp }}/native-bin
+          # The smoke tests do not need release's LTO: the `ci` profile links a changed crate in a
+          # fraction of the time (each crate's Cargo.toml). Release always builds with `release`.
+          RP_CARGO_PROFILE: ci
+      - name: Save the native binary cache
+        if: steps.native-build.outputs.native-cache-updated == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/native-bin
+          key: native-bin-v1-${{ github.run_id }}
       - name: The shipped voice engine must actually start
         run: |
           bin=apps/desktop/resources/bin/qwen_tts
@@ -96,7 +117,7 @@ jobs:
         run: |
           printf '{"op":"hello","version":1,"seq":1}\n{"op":"quit","seq":2}\n' | apps/desktop/resources/bin/rp-media-gpui --self-test
       - name: Daemon device check
-        run: native/rpchatd/target/release/rpchatd --check-devices || true
+        run: apps/desktop/resources/bin/rpchatd --check-devices || true
       - name: Installer smoke (install.sh against a scratch prefix, fake AppImage)
         run: sudo scripts/install-smoke.sh "$RUNNER_TEMP/install-smoke"
       - name: Headful smoke (Xvfb, mock LLM, pixel checks)
@@ -107,6 +128,10 @@ jobs:
           scripts/browser-smoke.sh "$RUNNER_TEMP/browser"
       - name: Layer-shell smoke (nested Sway, native helper)
         run: scripts/wlr-smoke.sh "$RUNNER_TEMP/wlr"
+        env:
+          # The binaries `pnpm build` bundled (from the `ci` profile or the native cache).
+          RP_OVERLAY_HELPER: ${{ github.workspace }}/apps/desktop/resources/bin/rp-overlay-wlr
+          RP_MEDIA_HELPER: ${{ github.workspace }}/apps/desktop/resources/bin/rp-media-gpui
       - name: Package (unpacked) and smoke the packaged app
         run: |
           pnpm --filter @rp/desktop exec electron-builder --linux dir --publish never
@@ -143,7 +168,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
-          prefix-key: v1-rust
+          prefix-key: v2-rust
           shared-key: native-linux
           workspaces: |
             native/media-gpui
