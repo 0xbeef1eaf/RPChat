@@ -110,6 +110,17 @@ export class ServerPolicyService {
     return this.state;
   }
 
+  /**
+   * `app.allowDeleteCalendarEvents` / `app.allowRemoveTodos` for the paths `refusalFor` cannot see
+   * (a `todo:act` decline, the phones' events): throws PERMISSION_DENIED when the policy says no.
+   */
+  requireUserMay(what: 'deleteCalendarEvent' | 'removeTodo'): void {
+    const { restrictions, managedBy } = this.state;
+    if (what === 'deleteCalendarEvent' ? restrictions.allowDeleteCalendarEvents : restrictions.allowRemoveTodos) return;
+    const subject = what === 'deleteCalendarEvent' ? 'Deleting a character’s calendar event' : 'Declining or deleting a to-do';
+    throw new RpError('PERMISSION_DENIED', `${subject} is disabled by the system policy${managedBy ? ` (managed by ${managedBy})` : ''}`);
+  }
+
   bumpRevision(): number {
     this.state = { ...this.state, revision: this.state.revision + 1 };
     return this.state.revision;
@@ -156,7 +167,7 @@ export class ServerPolicyService {
       app: appPolicy(policy),
       managed: managedPaths(policy),
       ...(policy?.managedBy ? { managedBy: policy.managedBy } : {}),
-      ...(policy?.companion ? { companionPolicy: policy.companion } : {}),
+      ...companionPush(policy),
     };
   }
 
@@ -171,4 +182,19 @@ export class ServerPolicyService {
       /* best effort */
     }
   }
+}
+
+/**
+ * What the phones are sent: the `companion` block, plus the `app` switches for the characters'
+ * calendar events and to-dos when they are off (the phone hides those buttons; the server refuses
+ * the requests either way).
+ */
+function companionPush(policy: PolicyFile | null): { companionPolicy?: CompanionPolicy } {
+  const r = appRestrictions(policy);
+  const items: CompanionPolicy = {
+    ...(r.allowDeleteCalendarEvents ? {} : { allowDeleteCalendarEvents: false }),
+    ...(r.allowRemoveTodos ? {} : { allowRemoveTodos: false }),
+  };
+  if (!policy?.companion && Object.keys(items).length === 0) return {};
+  return { companionPolicy: { ...(policy?.companion ?? {}), ...items } };
 }

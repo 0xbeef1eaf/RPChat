@@ -207,4 +207,18 @@ void main() {
     expect(p.toJson()['policy'], {'allowClearGeofences': false});
     expect(CompanionPolicy.fromJson(p.toJson()).allowClearGeofences, isFalse);
   });
+
+  test('the server-sent calendar and to-do switches are read, kept and round-tripped', () {
+    final p = CompanionPolicy.fromApply({
+      'policy': {'allowDeleteCalendarEvents': false, 'allowRemoveTodos': false},
+    });
+    expect(p.active, isTrue);
+    expect(p.allowDeleteCalendarEvents, isFalse);
+    expect(p.allowRemoveTodos, isFalse);
+    expect(p.allowClearGeofences, isTrue);
+    final back = CompanionPolicy.fromJson(p.toJson());
+    expect(back.allowDeleteCalendarEvents, isFalse);
+    expect(back.allowRemoveTodos, isFalse);
+    expect(const CompanionPolicy().allowDeleteCalendarEvents, isTrue);
+  });
 }

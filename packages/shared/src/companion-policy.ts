@@ -116,6 +116,13 @@ export interface CompanionPolicy {
    * location off clears them; per-character switches and unpairing have their own keys.)
    */
   allowClearGeofences?: boolean;
+  /**
+   * Copied in by the server from `app.allowDeleteCalendarEvents` / `app.allowRemoveTodos` when off, so the phone app hides
+   * Delete on calendar events and "Can't do it" on to-dos. Not a `companion` key in the policy file.
+   */
+  allowDeleteCalendarEvents?: boolean;
+  /** See `allowDeleteCalendarEvents`. */
+  allowRemoveTodos?: boolean;
   /** Present: harden the app with Android's device-owner powers, where the app is the device owner. */
   deviceOwner?: CompanionDeviceOwnerPolicy;
 }

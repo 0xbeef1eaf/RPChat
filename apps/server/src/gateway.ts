@@ -140,7 +140,7 @@ export interface ClientGatewayDeps {
    * The user created, edited or deleted one of a character's events on the phone (`calendar-edit`
    * with `kind: "event"`). Resolves `deleted` when an event went, for `calendar-deleted`.
    */
-  calendarEventEdit?(edit: { characterRef: string; id?: string; change: CalendarChange; device: string }): Promise<{ deleted?: { id: string; title: string } } | void>;
+  calendarEventEdit?(edit: { characterRef: string; id?: string; change: CalendarChange; device: string }): Promise<{ deleted?: { id: string; title: string }; refused?: boolean } | void>;
   /** The ICS text behind a calendar feed secret (`GET /calendar/<token>.ics`), or undefined. */
   calendarIcs?(token: string): Promise<string | undefined>;
   onUploadComplete?(upload: CompletedUpload, client: PairedClient): Promise<void> | void;
@@ -1304,6 +1304,7 @@ export class ClientGateway {
           return;
         }
         let deleted: { id: string; title: string } | undefined;
+        let refused = false;
         if (d.kind === 'event' && this.deps.calendarEventEdit) {
           const outcome = await this.deps
             .calendarEventEdit({ characterRef: d.characterRef, ...(d.id !== undefined ? { id: d.id } : {}), change: d.change, device })
@@ -1312,7 +1313,10 @@ export class ClientGateway {
               return undefined;
             });
           deleted = outcome?.deleted;
+          refused = outcome?.refused === true;
         }
+        // Refused by the policy: the character is not told about a change that did not happen.
+        if (refused) return;
         if (deleted) {
           this.deps.emit({ name: 'calendar-deleted', data: { characterRef: d.characterRef, eventId: deleted.id, title: deleted.title, by: 'phone', device }, at });
         }

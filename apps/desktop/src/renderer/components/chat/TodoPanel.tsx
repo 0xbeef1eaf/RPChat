@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { TodoItem, TodoList, TodoUserAction } from '@rp/shared';
 import { api, errorMessage } from '../../api';
 import { formatRelative } from '../../lib/format';
+import { useAppState } from '../../store/store';
 
 /** A character's to-do list (`sdk.todo`), kept fresh by `todo:changed`. */
 export function useTodoList(characterRef: string): { list: TodoList | null; error: string | null; reload: () => Promise<void>; setList: (l: TodoList) => void } {
@@ -51,6 +52,8 @@ interface TodoPanelProps {
 /** The character's to-do list under its chat: tick, snooze within the limits, "can't do it", delete unlocked items. */
 export function TodoPanel({ characterRef, characterName, onClose }: TodoPanelProps) {
   const { list, error, setList } = useTodoList(characterRef);
+  // The policy (`app.allowRemoveTodos`) can leave "done" as the only way to close an item.
+  const canRemove = useAppState((s) => s.restrictions.allowRemoveTodos);
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [opened, setOpened] = useState<string | null>(null);
@@ -167,10 +170,12 @@ export function TodoPanel({ characterRef, characterName, onClose }: TodoPanelPro
                       Snooze
                     </button>
                   ) : null}
-                  <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void act(item, 'decline')}>
-                    Can’t do it
-                  </button>
-                  {!item.locked ? (
+                  {canRemove ? (
+                    <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void act(item, 'decline')}>
+                      Can’t do it
+                    </button>
+                  ) : null}
+                  {canRemove && !item.locked ? (
                     <button type="button" className="btn btn-sm btn-ghost" disabled={busy !== null} onClick={() => void remove(item)} title="Delete">
                       ✕
                     </button>

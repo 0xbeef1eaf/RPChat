@@ -586,6 +586,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     },
     todoAction: async (action) => {
       try {
+        if (action.action === 'decline') policy.requireUserMay('removeTodo');
         await todo.act(action.characterRef, action.id, action.action, { by: 'phone', device: action.device });
       } catch (err) {
         // Not applied (gone, closed, no snoozes left): put the phone's copy right again.
@@ -605,6 +606,14 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
       const c = edit.change;
       if (c.remove) {
         if (!edit.id) return;
+        try {
+          policy.requireUserMay('deleteCalendarEvent');
+        } catch (err) {
+          // The phone dropped its copy already: send the event back to it.
+          logger.info(`[calendar] a delete from ${edit.device} was refused: ${(err as Error).message}`);
+          void calendarSync?.onChange(parseCharacterRef(edit.characterRef), { kind: 'events', upserted: [edit.id], removed: [] });
+          return { refused: true };
+        }
         const removed = await calendars.deleteByUser(owner, edit.id);
         return removed ? { deleted: { id: removed.id, title: removed.title } } : undefined;
       }

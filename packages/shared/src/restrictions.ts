@@ -47,6 +47,10 @@ export const RESTRICTED_CHANNELS: Readonly<Record<string, ChannelRule | readonly
   'events:remove': { key: 'allowRemoveEvents', what: 'Removing an event handler' },
   // 7. Sweeping a character's media off the screen by hand.
   'media:closeAll': { key: 'allowCloseMedia', what: 'Closing a character’s media' },
+  // 7b. The characters' calendar events and to-dos. A `todo:act` decline is checked by the server's
+  // handler (the action is an argument), as are the phones' events.
+  'calendar:remove': { key: 'allowDeleteCalendarEvents', what: 'Deleting a character’s calendar event' },
+  'todo:remove': { key: 'allowRemoveTodos', what: 'Deleting a to-do' },
   // 8. The sandbox.
   'sandbox:run': { key: 'allowSandbox', what: 'Running a sandbox script' },
   'sandbox:cancel': { key: 'allowSandbox', what: 'Running a sandbox script' },
