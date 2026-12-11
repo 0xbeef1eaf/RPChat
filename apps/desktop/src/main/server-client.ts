@@ -43,6 +43,11 @@ const BLOB_IDLE_TIMEOUT_MS = 30_000;
 const CALL_BUSY_INTERVAL_MS = 10_000;
 const RECONNECT_MIN_MS = 1_500;
 const RECONNECT_MAX_MS = 30_000;
+/**
+ * The server pings every 30s. A socket that has heard nothing for this long is dead even if it still
+ * looks open (the laptop slept, the network changed, the tailnet tunnel stalled): drop it and reconnect.
+ */
+const SILENCE_TIMEOUT_MS = 75_000;
 
 interface PersistedConnectionFile {
   version: 2;
@@ -66,6 +71,8 @@ export interface DesktopServerClientOptions {
   autoReconnect?: boolean;
   /** How often a call still being handled is reported busy to the server (default 10s; for tests). */
   callBusyIntervalMs?: number;
+  /** How long a connected socket may hear nothing before it is dropped as dead (default 75s; for tests). */
+  silenceTimeoutMs?: number;
 }
 
 export type LocalAbilityHandler = (method: string, args: Record<string, unknown>) => Promise<unknown> | unknown;
@@ -144,6 +151,7 @@ export class DesktopServerClient {
   private readonly logger: DesktopServerClientLogger;
   private readonly autoReconnect: boolean;
   private readonly callBusyIntervalMs: number;
+  private readonly silenceTimeoutMs: number;
   private readonly appVersion: string;
   private readonly defaultDeviceName: string;
 
@@ -160,6 +168,12 @@ export class DesktopServerClient {
   private seq = 1;
   private reconnectTimer: NodeJS.Timeout | undefined;
   private reconnectDelayMs = RECONNECT_MIN_MS;
+  /** The connect in flight: a second `connect()` (the Connect button, the reconnect timer) joins it. */
+  private connecting: Promise<ServerConnectionStatus> | undefined;
+  /** Bumped by pair/connect/disconnect, so a dial that finishes after it was superseded is thrown away. */
+  private attempt = 0;
+  private lastFrameAt = 0;
+  private silenceTimer: NodeJS.Timeout | undefined;
   private manualDisconnect = false;
   /** The server revoked our token (close code or `bye`); cleared by pairing again. */
   private revoked = false;
@@ -187,6 +201,7 @@ export class DesktopServerClient {
     this.extraAbilities = new Set(opts.abilities ?? []);
     this.autoReconnect = opts.autoReconnect ?? true;
     this.callBusyIntervalMs = opts.callBusyIntervalMs ?? CALL_BUSY_INTERVAL_MS;
+    this.silenceTimeoutMs = opts.silenceTimeoutMs ?? SILENCE_TIMEOUT_MS;
     this.logger = opts.logger ?? { info: () => undefined, warn: () => undefined, debug: () => undefined };
 
     const persisted = readJson<PersistedConnectionFile>(this.connFile);
@@ -270,6 +285,8 @@ export class DesktopServerClient {
   async pair(qrOrJson: string): Promise<ServerConnectionStatus> {
     const parsed = parseServerPairPayload(qrOrJson);
     this.manualDisconnect = false;
+    this.attempt++;
+    this.connecting = undefined;
     this.clearReconnect();
     this.closeSocket();
 
@@ -307,25 +324,39 @@ export class DesktopServerClient {
       throw new RpError('INVALID_ARGUMENT', 'Desktop client is not paired with a server yet');
     }
     if (this.isConnected()) return this.status();
+    if (this.connecting) return this.connecting;
+    const config = this.connConfig;
+    const attempt = ++this.attempt;
     this.manualDisconnect = false;
     this.clearReconnect();
     this.closeSocket();
     this.setState('connecting');
-    try {
-      await this.openSession(this.connConfig);
-      return this.status();
-    } catch (err) {
-      this.lastError = (err as Error).message;
-      this.setState('error');
-      if (this.autoReconnect && !this.manualDisconnect && !this.stopped) {
-        this.scheduleReconnect();
+    const run = (async (): Promise<ServerConnectionStatus> => {
+      try {
+        await this.openSession(config, undefined, undefined, attempt);
+        return this.status();
+      } catch (err) {
+        if (attempt === this.attempt) {
+          this.lastError = (err as Error).message;
+          this.setState('error');
+          if (this.autoReconnect && !this.manualDisconnect && !this.stopped) {
+            this.scheduleReconnect();
+          }
+        }
+        throw RpError.from(err, 'CAPABILITY_FAILED');
       }
-      throw RpError.from(err, 'CAPABILITY_FAILED');
-    }
+    })();
+    this.connecting = run;
+    void run.catch(() => undefined).finally(() => {
+      if (this.connecting === run) this.connecting = undefined;
+    });
+    return run;
   }
 
   async disconnect(): Promise<void> {
     this.manualDisconnect = true;
+    this.attempt++;
+    this.connecting = undefined;
     this.clearReconnect();
     try {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
@@ -578,6 +609,7 @@ export class DesktopServerClient {
     config: ServerConnectionConfig,
     pairCode?: string,
     tailnetAuthKey?: string,
+    attempt = this.attempt,
   ): Promise<string | undefined> {
     let lastErr: Error | undefined;
     const errors: string[] = [];
@@ -587,6 +619,7 @@ export class DesktopServerClient {
     const hasEmbeddedTailnet = allowEmbeddedTailnet && Boolean(findDesktopTsnetBinary());
 
     for (const endpoint of config.endpoints) {
+      if (attempt !== this.attempt) throw new Error('Connection attempt superseded');
       let host = '';
       try {
         host = new URL(endpoint).hostname;
@@ -616,7 +649,7 @@ export class DesktopServerClient {
           });
           this.tailnetAuthUrl = undefined;
           this.tailnetTunnel = tunnel;
-          return await this.connectEndpoint(tunnel.localUrl, config, pairCode, endpoint);
+          return await this.connectEndpoint(tunnel.localUrl, config, pairCode, endpoint, attempt);
         } catch (err) {
           await this.closeTailnetTunnel();
           lastErr = err instanceof Error ? err : new Error(String(err));
@@ -629,7 +662,7 @@ export class DesktopServerClient {
 
       // 2. Direct TLS dial (non-tailnet endpoints, local loopback, or fallback when rp-tsnet is absent).
       try {
-        return await this.connectEndpoint(endpoint, config, pairCode);
+        return await this.connectEndpoint(endpoint, config, pairCode, undefined, attempt);
       } catch (err) {
         lastErr = err instanceof Error ? err : new Error(String(err));
         errors.push(`${endpoint}: ${lastErr.message}`);
@@ -653,6 +686,7 @@ export class DesktopServerClient {
     config: ServerConnectionConfig,
     pairCode?: string,
     displayEndpoint?: string,
+    attempt = this.attempt,
   ): Promise<string | undefined> {
     const pinnedFp = config.tlsFingerprint?.toLowerCase();
     const isTls = endpoint.startsWith('wss://');
@@ -693,8 +727,13 @@ export class DesktopServerClient {
       });
     });
 
+    if (attempt !== this.attempt) {
+      ws.terminate();
+      throw new Error('Connection attempt superseded');
+    }
     this.ws = ws;
     this.seq = 1;
+    this.lastFrameAt = Date.now();
 
     let resolveWelcome!: (w: WireMsg) => void;
     let rejectWelcome!: (e: Error) => void;
@@ -712,6 +751,7 @@ export class DesktopServerClient {
     let gotConfig = false;
 
     ws.on('message', (raw) => {
+      this.lastFrameAt = Date.now();
       const text = typeof raw === 'string' ? raw : Buffer.isBuffer(raw) ? raw.toString('utf8') : Buffer.from(raw as ArrayBuffer).toString('utf8');
       let frame: WireMsg;
       try {
@@ -736,13 +776,26 @@ export class DesktopServerClient {
         }
         return;
       }
-      this.handleFrame(frame);
+      if (frame.t === 'bye' && !established) {
+        // Refused during the handshake: fail this attempt; `connect()` decides about retrying.
+        if (frame.reason === 'revoked') {
+          this.manualDisconnect = true;
+          this.revoked = true;
+        }
+        rejectWelcome(new Error(`Server refused the connection (${String(frame.reason ?? 'bye')})`));
+        return;
+      }
+      this.handleFrame(frame, ws);
     });
 
+    let established = false;
     ws.on('close', (code, reason) => {
       const msg = reason.toString();
-      if (!gotWelcome) {
+      if (!established) {
+        // Still handshaking: `connect()` owns the retry, so this must not start a second one.
         rejectWelcome(new Error(`Server closed before welcome (${code}${msg ? `: ${msg}` : ''})`));
+        if (this.ws === ws) this.ws = undefined;
+        return;
       }
       this.onSocketClosed(ws, code, msg);
     });
@@ -764,10 +817,27 @@ export class DesktopServerClient {
       ...(pairCode ? { pairCode } : {}),
     });
 
-    const welcome = await Promise.race([
-      welcomeP,
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Timed out waiting for server welcome')), 10_000)),
-    ]);
+    let welcomeTimer: NodeJS.Timeout | undefined;
+    let welcome: WireMsg;
+    try {
+      welcome = await Promise.race([
+        welcomeP,
+        new Promise<never>((_, reject) => {
+          welcomeTimer = setTimeout(() => reject(new Error('Timed out waiting for server welcome')), 10_000);
+        }),
+      ]);
+      await Promise.race([initialConfigP, new Promise<void>((r) => setTimeout(r, 1500))]);
+      if (attempt !== this.attempt) throw new Error('Connection attempt superseded');
+      if (ws.readyState !== WebSocket.OPEN) throw new Error('Server closed the connection during the handshake');
+    } catch (err) {
+      // Never leave a half-open socket behind: it would close later and confuse the next attempt.
+      this.discardSocket(ws);
+      if (this.ws === ws) this.ws = undefined;
+      throw err;
+    } finally {
+      clearTimeout(welcomeTimer);
+    }
+    established = true;
 
     if (typeof welcome.name === 'string' && welcome.name.length > 0) {
       config.serverName = welcome.name;
@@ -777,14 +847,13 @@ export class DesktopServerClient {
     this.lastError = undefined;
     this.tailnetAuthUrl = undefined;
     this.reconnectDelayMs = RECONNECT_MIN_MS;
-
-    await Promise.race([initialConfigP, new Promise<void>((r) => setTimeout(r, 1500))]);
+    this.watchSilence(ws);
     this.setState('connected');
     this.logger.info(`[server-client] connected to "${config.serverName}" at ${endpoint}`);
     return typeof welcome.token === 'string' ? welcome.token : undefined;
   }
 
-  private handleFrame(frame: WireMsg): void {
+  private handleFrame(frame: WireMsg, ws: WebSocket): void {
     switch (frame.t) {
       case 'ping':
         this.send({ t: 'pong', time: typeof frame.time === 'number' ? frame.time : Date.now() });
@@ -792,14 +861,32 @@ export class DesktopServerClient {
       case 'pong':
       case 'ack':
         return;
-      case 'bye':
+      case 'bye': {
+        // A `bye` on a socket we already moved on from is that socket's business alone.
+        if (this.ws !== ws) {
+          this.discardSocket(ws);
+          return;
+        }
+        let reason = typeof frame.reason === 'string' ? frame.reason : 'bye';
         if (frame.reason === 'revoked') {
           this.manualDisconnect = true;
           this.revoked = true;
           this.lastError = 'This desktop client was revoked by the server';
+          reason = '';
+        } else if (frame.reason === 'replaced') {
+          // Another process connected with this device's identity. Reconnecting would only knock it
+          // off in turn, so stay off until asked (the Connect button takes the connection back).
+          this.manualDisconnect = true;
+          this.lastError = 'Another RPChat desktop using this device identity connected to the server';
+          reason = '';
+        } else if (frame.reason === 'shutdown') {
+          reason = 'The server is restarting';
         }
-        this.closeSocket();
+        // Go through the normal close path, so the state leaves `connected` and a reconnect is scheduled.
+        this.discardSocket(ws);
+        this.onSocketClosed(ws, CLOSE_CODES.normal, reason);
         return;
+      }
       case 'rpc.response':
         this.handleRpcResponse(frame);
         return;
@@ -1001,6 +1088,7 @@ export class DesktopServerClient {
   private onSocketClosed(ws: WebSocket, code: number, reason: string): void {
     if (this.ws !== ws) return;
     this.ws = undefined;
+    this.clearSilenceWatch();
     for (const [id, p] of this.pendingRpcs) {
       clearTimeout(p.timer);
       p.reject(new RpError('CAPABILITY_FAILED', 'Disconnected from rpchat server'));
@@ -1058,15 +1146,52 @@ export class DesktopServerClient {
   private closeSocket(): void {
     const ws = this.ws;
     this.ws = undefined;
+    this.clearSilenceWatch();
     if (ws) {
       try {
         ws.removeAllListeners();
+        ws.on('error', () => undefined);
         ws.close();
       } catch {
         /* ignore */
       }
     }
     void this.closeTailnetTunnel();
+  }
+
+  /** Stop listening to `ws` and drop it now, without touching the tunnel or the current socket. */
+  private discardSocket(ws: WebSocket): void {
+    try {
+      ws.removeAllListeners();
+      ws.on('error', () => undefined);
+      ws.terminate();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** Drop a socket that has gone silent; the close path then reconnects. */
+  private watchSilence(ws: WebSocket): void {
+    this.clearSilenceWatch();
+    const every = Math.min(15_000, Math.max(50, Math.round(this.silenceTimeoutMs / 3)));
+    const check = (): void => {
+      if (this.ws !== ws) return;
+      if (Date.now() - this.lastFrameAt > this.silenceTimeoutMs) {
+        this.logger.warn(`[server-client] nothing from the server for ${Math.round(this.silenceTimeoutMs / 1000)}s; reconnecting`);
+        this.discardSocket(ws);
+        this.onSocketClosed(ws, CLOSE_CODES.normal, 'The server stopped responding');
+        return;
+      }
+      this.silenceTimer = setTimeout(check, every);
+    };
+    this.silenceTimer = setTimeout(check, every);
+  }
+
+  private clearSilenceWatch(): void {
+    if (this.silenceTimer) {
+      clearTimeout(this.silenceTimer);
+      this.silenceTimer = undefined;
+    }
   }
 
   private persistConnection(): void {
