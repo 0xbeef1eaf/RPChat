@@ -579,7 +579,7 @@ export function parseCompanion(raw: unknown, problems: string[]): CompanionPolic
   const c = raw as Record<string, unknown>;
   const out: CompanionPolicy = {};
   for (const k of Object.keys(c)) {
-    if (!['settings', 'allowUnpair', 'allowCharacterOverrides', 'deviceOwner'].includes(k)) problems.push(`companion.${k} is not a companion policy key`);
+    if (!['settings', 'allowUnpair', 'allowCharacterOverrides', 'allowClearGeofences', 'deviceOwner'].includes(k)) problems.push(`companion.${k} is not a companion policy key`);
   }
   if (c.settings !== undefined) {
     if (!c.settings || typeof c.settings !== 'object' || Array.isArray(c.settings)) problems.push('companion.settings must be an object');
@@ -599,7 +599,7 @@ export function parseCompanion(raw: unknown, problems: string[]): CompanionPolic
       out.settings = settings;
     }
   }
-  for (const k of ['allowUnpair', 'allowCharacterOverrides'] as const) {
+  for (const k of ['allowUnpair', 'allowCharacterOverrides', 'allowClearGeofences'] as const) {
     if (c[k] === undefined) continue;
     if (typeof c[k] === 'boolean') out[k] = c[k] as boolean;
     else problems.push(`companion.${k} must be a boolean`);

@@ -196,6 +196,9 @@ class Companion extends ChangeNotifier {
 
   /// Unpairing (and pairing with another desktop) is allowed by the policy.
   bool get canUnpair => _policy.allowUnpair;
+
+  /// The user may clear or remove geofences in Settings (the policy can keep them for the characters).
+  bool get canClearGeofences => _policy.allowClearGeofences;
   final BlobCache blobs;
   final Notifier notifier;
   final DeviceBridge device;

@@ -39,6 +39,7 @@ class _PolicyCardState extends State<PolicyCard> {
       if (pinned > 0) '$pinned setting${pinned == 1 ? '' : 's'} pinned',
       if (!p.allowUnpair) 'unpairing disabled',
       if (!p.allowCharacterOverrides) 'per-character permissions locked',
+      if (!p.allowClearGeofences) 'geofences cannot be cleared',
     ];
     final owner = p.deviceOwner;
     final engaged = <String>[

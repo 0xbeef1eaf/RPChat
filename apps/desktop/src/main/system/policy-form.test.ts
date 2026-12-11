@@ -56,7 +56,7 @@ function drafts(): Array<[string, PolicyDraft]> {
     refreshMinutes: 60,
   };
   strict.lock = { enabled: true, digits: 8, period: 60, selfHeal: true, immutable: true, refuseManualStop: true, denyEscapes: true };
-  strict.companion = { ...strict.companion, allowUnpair: false, allowCharacterOverrides: false, deviceOwner: true };
+  strict.companion = { ...strict.companion, allowUnpair: false, allowCharacterOverrides: false, allowClearGeofences: false, deviceOwner: true };
   for (const spec of COMPANION_POLICY_SETTINGS) strict.companion.pinned[spec.key] = true;
   strict.companion.owner = { blockUninstall: true, blockForceStop: true, lockPermissions: true, blockSafeBoot: true, blockFactoryReset: true, blockDebugging: true };
 

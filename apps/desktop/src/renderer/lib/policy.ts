@@ -255,6 +255,7 @@ export interface PolicyCompanionDraft {
   values: Partial<Record<CompanionPolicySettingKey, boolean | number>>;
   allowUnpair: boolean;
   allowCharacterOverrides: boolean;
+  allowClearGeofences: boolean;
   /** Off leaves the `deviceOwner` block out: the phones let go of whatever they blocked. */
   deviceOwner: boolean;
   owner: Required<CompanionDeviceOwnerPolicy>;
@@ -274,6 +275,7 @@ export function companionDraftFrom(policy: CompanionPolicy | undefined): PolicyC
     values,
     allowUnpair: policy?.allowUnpair !== false,
     allowCharacterOverrides: policy?.allowCharacterOverrides !== false,
+    allowClearGeofences: policy?.allowClearGeofences !== false,
     deviceOwner: policy?.deviceOwner !== undefined,
     owner: { ...DEFAULT_COMPANION_DEVICE_OWNER, ...(policy?.deviceOwner ?? {}) },
   };
@@ -289,6 +291,7 @@ export function companionDraftToPolicy(draft: PolicyCompanionDraft): CompanionPo
   if (Object.keys(settings).length > 0) out.settings = settings;
   if (!draft.allowUnpair) out.allowUnpair = false;
   if (!draft.allowCharacterOverrides) out.allowCharacterOverrides = false;
+  if (!draft.allowClearGeofences) out.allowClearGeofences = false;
   if (draft.deviceOwner) out.deviceOwner = { ...draft.owner };
   return companionPolicyActive(out) ? out : undefined;
 }
@@ -664,6 +667,7 @@ export function policyEffects(draft: PolicyDraft): Array<{ text: string; strict:
       Object.keys(phone.settings ?? {}).length > 0 ? `${Object.keys(phone.settings ?? {}).length} phone setting${Object.keys(phone.settings ?? {}).length === 1 ? '' : 's'} pinned` : '',
       phone.allowUnpair === false ? 'no unpairing' : '',
       phone.allowCharacterOverrides === false ? 'per-character permissions locked' : '',
+      phone.allowClearGeofences === false ? 'geofences kept' : '',
       phone.deviceOwner ? 'Android device-owner hardening' : '',
     ].filter(Boolean);
     out.push({ text: `phones: ${parts.join(', ')}`, strict: true });

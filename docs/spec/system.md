@@ -642,7 +642,7 @@ field), and present in both shipped templates.
 `CompanionPolicy` in `@rp/shared/companion-policy.ts`; validated identically by `parseCompanion`
 (app) and `validate_companion` (daemon), unknown keys refused on both sides. `settings` maps a key
 of `COMPANION_POLICY_SETTINGS` to a boolean, or a number inside that key's range (all exact pins,
-the safety caps included); `allowUnpair`, `allowCharacterOverrides` booleans (default true);
+the safety caps included); `allowUnpair`, `allowCharacterOverrides`, `allowClearGeofences` booleans (default true);
 `deviceOwner` an object of the six booleans in `COMPANION_DEVICE_OWNER_KEYS` (defaults
 `DEFAULT_COMPANION_DEVICE_OWNER`). The daemon only stores it. The app sends it to every connected
 phone with the `policy` ability (`policy-sync.ts`) and shows each phone's answer as
