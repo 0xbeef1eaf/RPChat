@@ -90,12 +90,13 @@ jobs:
           # (the key hashes the toolchain and the Cargo lockfiles, not what is built), so
           # bump the prefix whenever what this job compiles changes, or PRs keep restoring
           # the old contents.
-          prefix-key: v2-rust
+          prefix-key: v3-rust
           shared-key: native-linux
           workspaces: |
             native/media-gpui
             native/overlay-wlr
             native/rpchatd
+            native/speech
       - name: Cache Go modules and build cache (rp-tsnet)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -134,7 +135,7 @@ jobs:
         env:
           RP_REQUIRE_BPF: '1'
         run: |
-          for m in native/overlay-wlr native/media-gpui native/rpchatd; do
+          for m in native/overlay-wlr native/media-gpui native/rpchatd native/speech; do
             cargo test --manifest-path "$m/Cargo.toml" --no-run
             cargo clippy --manifest-path "$m/Cargo.toml" --all-targets
           done
@@ -177,6 +178,13 @@ jobs:
           mkdir -p server-bundle/bin
           (cd native/rp-tsnet && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o ../../server-bundle/bin/rp-tsnet .)
           chmod 755 server-bundle/bin/rp-tsnet
+          # The server's speech engine (speech to text and the character voices). The server finds
+          # it in bin/ next to its dist/, and self-updates swap bin/ with the rest, so the engine
+          # always speaks the protocol the server expects.
+          cargo build --release --manifest-path native/speech/Cargo.toml
+          install -m 755 -s native/speech/target/release/rp-speech server-bundle/bin/rp-speech
+          # It must start (models are fetched on first use, so none are needed here).
+          printf '{"id":1,"op":"health"}\n' | RP_SPEECH_MODELS="$RUNNER_TEMP/speech-models" server-bundle/bin/rp-speech | grep -q '"ok":true'
           mkdir -p dist-out
           tar -czf "dist-out/rpchat-server-${{ needs.version.outputs.version }}-linux-x64.tar.gz" -C server-bundle dist node_modules package.json bin
           (cd dist-out && sha256sum "rpchat-server-${{ needs.version.outputs.version }}-linux-x64.tar.gz" > "rpchat-server-${{ needs.version.outputs.version }}-linux-x64.tar.gz.sha256")
@@ -205,7 +213,7 @@ jobs:
 
             - **Linux**: AppImage or `.deb` (image and video overlays run natively via the bundled GPUI + GStreamer helper `rp-media-gpui`, and Wayland layer-shell widget overlays on Hyprland/Sway use `rp-overlay-wlr`; the `.deb` declares the GStreamer, Vulkan and xkbcommon runtime dependencies, while Wayland widget overlays also use `gtk3`, `gtk-layer-shell` and `webkit2gtk-4.1`).
             - `latest-linux.yml` is the update manifest read by the app's in-place updater (Settings → Updates); leave it attached.
-            - **Headless server**: `rpchat-server-${{ needs.version.outputs.version }}-linux-x64.tar.gz` (plus `.sha256`) — standalone Node + static `rp-tsnet` bundle used by `rpchat-server` in-place self-updates.
+            - **Headless server**: `rpchat-server-${{ needs.version.outputs.version }}-linux-x64.tar.gz` (plus `.sha256`) — standalone Node + static `rp-tsnet` + the `rp-speech` speech engine, the bundle `rpchat-server` in-place self-updates use. Speech models (about 1.7 GB) are downloaded into the data directory on first use.
             - **Android phone companion**: `companion-${{ needs.version.outputs.version }}.apk` (in-app self-update managed by the server, or sideload / Obtainium). It is signed with the companion release key, so it installs over earlier builds; its checksum is in the `.apk.sha256` file.
             - Windows and macOS builds are not produced yet.
 
