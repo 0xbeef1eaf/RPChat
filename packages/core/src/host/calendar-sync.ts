@@ -12,7 +12,7 @@
  * Hidden events never leave the desktop. Calls are never queued: a phone that is offline gets
  * the full state at its next connection instead.
  */
-import type { OwnCalendarChange, OwnCalendarFile, OwnEvent, OwnWeek } from '../capabilities/own-calendar.js';
+import type { OwnCalendarChange, OwnCalendarFile, OwnEvent, OwnWeek } from './own-calendar.js';
 
 export const CALENDAR_ABILITY = 'calendar';
 /** Events the phone gets: those ending at most this long ago … */

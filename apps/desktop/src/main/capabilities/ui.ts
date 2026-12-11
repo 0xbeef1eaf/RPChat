@@ -11,7 +11,7 @@ import type { PendingPrompts } from '../prompts.js';
 import { ACTION_WAIT_MAX_MS, LinuxActionNotifier, parseActions } from './notify-actions.js';
 import type { ActionNotification, ActionNotifier } from './notify-actions.js';
 import { parseTrayItems } from './tray-menu.js';
-import type { NotificationCard } from '../notification-cards.js';
+import type { NotificationCard } from '@rp/core';
 import type { TrayMenuStore } from './tray-menu.js';
 
 /**
@@ -65,7 +65,7 @@ export interface UiHandlerDeps {
   transcript?: QuestionTranscript;
   /**
    * Keep a notification with buttons in the conversation as a card the user can answer from
-   * (notification-cards.ts), since the notification itself is gone in seconds.
+   * (@rp/core notification-cards), since the notification itself is gone in seconds.
    */
   cards?: { add(card: NotificationCard): Promise<unknown> };
 }

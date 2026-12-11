@@ -196,6 +196,15 @@ class Companion extends ChangeNotifier {
 
   /// Unpairing (and pairing with another desktop) is allowed by the policy.
   bool get canUnpair => _policy.allowUnpair;
+
+  /// The user may clear or remove geofences in Settings (the policy can keep them for the characters).
+  bool get canClearGeofences => _policy.allowClearGeofences;
+
+  /// The user may delete the characters' calendar events (the policy can keep them).
+  bool get canDeleteCalendarEvents => _policy.allowDeleteCalendarEvents;
+
+  /// The user may decline to-dos (the policy can leave "done" as the only way to close them).
+  bool get canRemoveTodos => _policy.allowRemoveTodos;
   final BlobCache blobs;
   final Notifier notifier;
   final DeviceBridge device;
@@ -919,6 +928,7 @@ class Companion extends ChangeNotifier {
   /// The user ticked, snoozed, declined or opened a to-do item. Applied to the phone's copy at
   /// once and sent as `todo-action` (queued while offline). Returns why it was refused, or null.
   Future<String?> todoAction(String characterRef, String id, TodoActionKind action) async {
+    if (action == TodoActionKind.decline && !canRemoveTodos) return 'Declining to-dos is turned off by ${_policy.byLine}.';
     final no = await todo.apply(characterRef, id, action, DateTime.fromMillisecondsSinceEpoch(_now()));
     if (no != null) return no;
     await sendEvent(TodoActionEventData(characterRef: characterRef, id: id, action: action));

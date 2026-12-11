@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Character } from '@rp/companion-protocol';
-import { Engine, FileStorage } from '@rp/core';
+import { CALENDAR_ABILITY, CalendarSync, Engine, FileStorage, NotificationCards, OWN_CALENDAR_ROUTE, OwnCalendarStore, TODO_ABILITY, TodoPhoneSync, TodoStore } from '@rp/core';
 import type { Logger, ProviderFactory } from '@rp/core';
 import { createProvider } from '@rp/llm';
 import { mimeFor, resolveAssetPath } from '@rp/pack';
@@ -18,6 +18,7 @@ import { createStandardRegistry } from '@rp/sdk';
 import type {
   AppSettings,
   CompanionPairing,
+  Json,
   PermissionDecision,
   PermissionRequest,
   PolicySnapshot,
@@ -27,16 +28,11 @@ import type {
 import { IPC_EVENT_CHANNELS, RpError, parseCharacterRef } from '@rp/shared';
 import { ControlServer, controlSocketPath } from './control.js';
 import { ClientGateway, DEFAULT_SERVER_PORT } from './gateway.js';
+import { migrateLegacyHostData } from './host-data.js';
 import type { GatewayTiming } from './gateway.js';
 import { ServerPolicyService } from './policy.js';
 import { renderTerminalQr } from './qr.js';
-import {
-  ServerCalendarStore,
-  ServerFilesStore,
-  ServerPresenceProvider,
-  ServerTodoStore,
-  buildServerHostHandlers,
-} from './remote-handlers.js';
+import { ServerFilesStore, ServerPresenceProvider, buildServerHostHandlers, serverCalendarHandler } from './remote-handlers.js';
 import { createServerRpcRouter } from './rpc.js';
 import { ServerSecretStore } from './secrets.js';
 import { ServerTailnet, formatTailscaleSetupGuide, type TailnetStatus } from './tailnet.js';
@@ -115,8 +111,8 @@ export interface RpServer {
   readonly policy: ServerPolicyService;
   readonly gateway: ClientGateway;
   readonly secrets: ServerSecretStore;
-  readonly todo: ServerTodoStore;
-  readonly calendars: ServerCalendarStore;
+  readonly todo: TodoStore;
+  readonly calendars: OwnCalendarStore;
   readonly tailnetAdmin: TailnetAdminClient;
   readonly updates: ServerUpdateManager;
   tailnetStatus(): TailnetStatus;
@@ -208,8 +204,6 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
   const presence = new ServerPresenceProvider(() => gateway);
 
   const files = new ServerFilesStore(charactersDir);
-  const todo = new ServerTodoStore(todoDir, (event) => engine.hostEvents.emit(event));
-  const calendars = new ServerCalendarStore(calendarsDir);
   const trayMenus = new ServerTrayMenus(path.join(opts.dataDir, 'data'));
 
   const characterName = (ref: string): string => {
@@ -220,15 +214,77 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     }
   };
 
+  // `sdk.todo` and the characters' own calendars (`sdk.calendar`), shared with the old desktop host
+  // through @rp/core. Files an older server wrote move to the stores' layout first.
+  migrateLegacyHostData({ todo: todoDir, calendars: calendarsDir }, logger);
+  const todo = new TodoStore({
+    dir: todoDir,
+    emit: (event) => engine.hostEvents.emit(event),
+    // A webcam item ticked on a desktop: the photo comes from that desktop, which also uploads it
+    // into the character's home here. No desktop with a webcam: the item closes with proofPending.
+    takeWebcamImage: async (ref) => {
+      if (!gateway?.hasDesktopClient('webcam')) return undefined;
+      const { packId, characterId } = parseCharacterRef(ref);
+      const shot = (await gateway.callDesktop('webcam', 'takeImage', {
+        args: [],
+        context: { packId, characterId, sessionId: '', trigger: { kind: 'sandbox', runId: 'todo-proof' } },
+      })) as { path?: unknown } | undefined;
+      return shot && typeof shot.path === 'string' ? { source: 'home', path: shot.path } : undefined;
+    },
+    logger,
+  });
+  // Every change goes to the clients (`calendar:changed`) and to the phones' Calendar screen.
+  let calendarSync: CalendarSync | undefined;
+  const calendars = new OwnCalendarStore({
+    dir: calendarsDir,
+    onChange: (owner, change) => {
+      void calendarSync?.onChange(owner, change);
+      gateway?.broadcastEvent(IPC_EVENT_CHANNELS.calendarChanged, `${owner.packId}/${owner.characterId}`);
+    },
+  });
+  const calendar = serverCalendarHandler({
+    gateway: () => gateway,
+    settings: () => engine.settings.get(),
+    ownCalendars: calendars,
+    characterName,
+    // Served by the gateway itself (`GET /calendar/<token>.ics`), on its advertised address.
+    feedUrl: (token) => {
+      if (!gateway) throw new RpError('CAPABILITY_FAILED', 'Server gateway is not ready');
+      return gateway.httpUrl(`${OWN_CALENDAR_ROUTE}${token}.ics`);
+    },
+    logger,
+  });
+  const calendarOwner = (ref: string): { packId: string; characterId: string; characterName: string } => ({ ...parseCharacterRef(ref), characterName: characterName(ref) });
+
   const packRoot = (packId: string): string | undefined => engine.packs.tryGetLoaded(packId)?.root;
 
+  // Notifications with buttons are kept in the conversation as cards, so every client's chat shows
+  // the question and its answer (the notification itself is gone in seconds).
+  const notificationCards = new NotificationCards({
+    sessions: {
+      get: (id) => engine.sessions.get(id),
+      list: () => engine.sessions.list(),
+      messages: (id) => engine.sessions.messages(id),
+      addMessage: (m) => engine.sessions.addMessage(m),
+      persistMessage: (m) => engine.sessions.persistMessage(m),
+    },
+    resolveThread: (sessionId, threadId) => engine.threads.resolve(sessionId, threadId),
+    updated: (message) => engine.events.emit('chat', { type: 'message-updated', sessionId: message.sessionId, message }),
+    logger,
+  });
+
   const hostHandlers = buildServerHostHandlers({
+    cards: notificationCards,
+    threadOf: async (sessionId, threadId) => {
+      const thread = (await engine.threads.resolve(sessionId, threadId)).thread;
+      return thread ? { id: thread.id, title: thread.title, ...(thread.muted ? { muted: true } : {}) } : null;
+    },
     gateway: () => gateway,
     presence,
     secrets,
     files,
     todo,
-    calendars,
+    calendar,
     settings: () => engine.settings.get(),
     packRoot,
     characterName,
@@ -270,6 +326,14 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     logger,
     senses: presence,
   });
+
+  // Every `notify-action` (a click on the desktop notification, a tap on the phone's, a tap on its
+  // card in any chat) also answers the notification's card in the conversation.
+  const rawEmitHostEvent = engine.hostEvents.emit.bind(engine.hostEvents);
+  engine.hostEvents.emit = (event) => {
+    rawEmitHostEvent(event);
+    if (event.name === 'notify-action') void notificationCards.answered(event).catch((err: unknown) => logger.warn('[ui] could not mark a notification answered', err));
+  };
 
   // Authoritative policy-enforced settings wrapper
   const rawGet = engine.settings.get.bind(engine.settings);
@@ -371,6 +435,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     files,
     todo,
     calendars,
+    calendarOwner,
     permissionPrompts,
     logger,
     onSettingsChanged: pushConfigToClients,
@@ -405,7 +470,8 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
       try {
         const { pack, character } = engine.packs.getCharacter(blobId.slice('avatar:'.length));
         root = pack.root;
-        relPath = character.definition.avatar;
+        // The pack-relative path the loader checked, not `definition.avatar` (relative to the character's folder).
+        relPath = character.avatarPath;
       } catch {
         return undefined;
       }
@@ -426,7 +492,8 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
       const ref = blobId.slice('avatar:'.length);
       try {
         const { pack, character } = engine.packs.getCharacter(ref);
-        const avatarPath = character.definition.avatar;
+        // Pack-relative (`characters/<id>/avatar.png`); `definition.avatar` is relative to the character's folder.
+        const avatarPath = character.avatarPath;
         if (!avatarPath) return undefined;
         const file = resolveAssetPath(pack.root, avatarPath);
         const buf = await fs.promises.readFile(file);
@@ -528,6 +595,11 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     onClientReady: (client) => {
       void updates.notifyClientIfOutdated(client.id, client.appVersion);
       if (client.clientKind === 'desktop') replayTrayMenus(client.id);
+      if (client.clientKind === 'phone') {
+        // The phone's To-do and Calendar screens: everything again on each connection, nothing queued.
+        if (client.abilities.includes(TODO_ABILITY)) void todoSync.deviceReady(client.id);
+        if (client.abilities.includes(CALENDAR_ABILITY)) void calendarSync?.syncDevice({ id: client.id, name: client.name });
+      }
     },
     ...(opts.confirmPairing ? { confirmPairing: opts.confirmPairing } : {}),
     safeStop: async (info) => {
@@ -541,7 +613,57 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
       engine.hostEvents.emit({ name: 'safe-stop', data: info, at: info.at });
     },
     todoAction: async (action) => {
-      await todo.act(action.characterRef, action.id, action.action, { by: 'phone' });
+      try {
+        if (action.action === 'decline') policy.requireUserMay('removeTodo');
+        await todo.act(action.characterRef, action.id, action.action, { by: 'phone', device: action.device });
+      } catch (err) {
+        // Not applied (gone, closed, no snoozes left): put the phone's copy right again.
+        logger.info(`[todo] a ${action.action} from ${action.device} was not applied: ${(err as Error).message}`);
+        void todoSync.listChanged(action.characterRef);
+      }
+    },
+    calendarIcs: (token) => calendars.icsForToken(token),
+    calendarAnswer: async (characterRef, eventId, answerId) => {
+      const { packId, characterId } = parseCharacterRef(characterRef);
+      const ev = await calendars.event(packId, characterId, eventId);
+      const answer = ev && !ev.hidden ? ev.answers?.find((a) => a.id === answerId) : undefined;
+      return ev && answer ? { label: answer.label, title: ev.title } : undefined;
+    },
+    calendarEventEdit: async (edit) => {
+      const owner = calendarOwner(edit.characterRef);
+      const c = edit.change;
+      if (c.remove) {
+        if (!edit.id) return;
+        try {
+          policy.requireUserMay('deleteCalendarEvent');
+        } catch (err) {
+          // The phone dropped its copy already: send the event back to it.
+          logger.info(`[calendar] a delete from ${edit.device} was refused: ${(err as Error).message}`);
+          void calendarSync?.onChange(parseCharacterRef(edit.characterRef), { kind: 'events', upserted: [edit.id], removed: [] });
+          return { refused: true };
+        }
+        const removed = await calendars.deleteByUser(owner, edit.id);
+        return removed ? { deleted: { id: removed.id, title: removed.title } } : undefined;
+      }
+      if (edit.id) {
+        const patch: Record<string, Json> = {};
+        if (c.title !== undefined) patch['title'] = c.title;
+        if (c.from !== undefined) patch['start'] = c.from;
+        if (c.until !== undefined) patch['end'] = c.until;
+        if (c.allDay !== undefined) patch['allDay'] = c.allDay;
+        if (c.description !== undefined) patch['description'] = c.description;
+        else if (c.note !== undefined) patch['description'] = c.note;
+        await calendars.update(owner, edit.id, patch);
+        return;
+      }
+      if (!c.from) throw new RpError('INVALID_ARGUMENT', 'calendar event edit needs from (start date/time)');
+      await calendars.create(owner, {
+        title: c.title ?? 'Event',
+        start: c.from,
+        ...(c.until ? { end: c.until } : {}),
+        ...(c.allDay !== undefined ? { allDay: c.allDay } : {}),
+        ...(c.description !== undefined ? { description: c.description } : c.note !== undefined ? { description: c.note } : {}),
+      });
     },
     onClientsChange: () => {
       gateway?.broadcastEvent('clients:changed', gateway.clients());
@@ -570,12 +692,26 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     }
   });
 
+  const todoSync = new TodoPhoneSync({
+    lists: () => todo.all(),
+    list: (ref) => todo.list(ref),
+    gateway: {
+      liveDevices: (ability) => gateway?.livePhones(ability).map((d) => d.id) ?? [],
+      call: (device, ability, method, args) => gateway!.call(device, ability, method, args),
+    },
+    logger,
+  });
   const offTodo = todo.onChange((ref) => {
     gateway?.broadcastEvent(IPC_EVENT_CHANNELS.todoChanged, ref);
+    void todoSync.listChanged(ref);
   });
 
-  const offCal = calendars.onChange((ref) => {
-    gateway?.broadcastEvent(IPC_EVENT_CHANNELS.calendarChanged, ref);
+  calendarSync = new CalendarSync({
+    store: calendars,
+    devices: () => gateway?.livePhones(CALENDAR_ABILITY) ?? [],
+    call: (deviceId, method, args, timeoutMs) => gateway!.call(deviceId, CALENDAR_ABILITY, method, args, timeoutMs),
+    characterName: (ref) => engine.packs.characters().find((c) => c.ref === ref)?.name,
+    logger,
   });
 
   await engine.start();
@@ -777,7 +913,6 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
       offPolicy();
       offPacks();
       offTodo();
-      offCal();
       permissionPrompts.dispose();
       await control?.stop();
       await tailnet?.stop();

@@ -797,6 +797,7 @@ export function PolicyForm({
             <div className="stack" style={{ gap: 2 }}>
               <SwitchRow label="Phones may unpair" hint="Off takes Unpair and pairing with another desktop away on the phone, and Revoke away in Settings → Companion here." checked={draft.companion.allowUnpair} disabled={busy} onChange={(allowUnpair) => setDraft({ ...draft, companion: { ...draft.companion, allowUnpair } })} />
               <SwitchRow label="Per-character permissions" hint="Off locks the per-character switches on the phone: every character follows the phone’s own switch for each ability." checked={draft.companion.allowCharacterOverrides} disabled={busy} onChange={(allowCharacterOverrides) => setDraft({ ...draft, companion: { ...draft.companion, allowCharacterOverrides } })} />
+              <SwitchRow label="Phones may clear geofences" hint="Off takes Clear all and removing a single geofence away in the phone’s location settings: only the characters remove their fences. Pin Location and geofences on too, or turning location off still clears them." checked={draft.companion.allowClearGeofences} disabled={busy} onChange={(allowClearGeofences) => setDraft({ ...draft, companion: { ...draft.companion, allowClearGeofences } })} />
             </div>
             <div className="field">
               <span className="field-label">Pinned phone settings</span>

@@ -23,10 +23,12 @@ import {
   PAIRING_CODE_TTL_MS,
   PROTOCOL_VERSION,
   blobChunks,
+  validateEventData,
 } from '@rp/companion-protocol';
 import type {
   Battery,
   ByeReason,
+  CalendarChange,
   Character,
   ClientKind,
   DrivingSource,
@@ -51,6 +53,7 @@ import type {
   Session,
 } from '@rp/shared';
 import { RpError } from '@rp/shared';
+import { chatButtonEvent, parseWireFenceId, tokenFromCalendarPath } from '@rp/core';
 import {
   ChangeJournal,
   ClientRegistry,
@@ -131,6 +134,15 @@ export interface ClientGatewayDeps {
   confirmPairing?(client: { name: string; platform: string; clientKind: ClientKind; abilities: string[] }): Promise<boolean>;
   safeStop?(info: { at: string; source: string; device: string }): Promise<void>;
   todoAction?(action: { characterRef: string; id: string; action: 'done' | 'snooze' | 'decline' | 'open'; device: string; deviceId: string }): Promise<void>;
+  /** The label and title behind a `calendar-answer` tap; undefined when the event or answer is gone (or hidden). */
+  calendarAnswer?(characterRef: string, eventId: string, answerId: string): Promise<{ label: string; title: string } | undefined>;
+  /**
+   * The user created, edited or deleted one of a character's events on the phone (`calendar-edit`
+   * with `kind: "event"`). Resolves `deleted` when an event went, for `calendar-deleted`.
+   */
+  calendarEventEdit?(edit: { characterRef: string; id?: string; change: CalendarChange; device: string }): Promise<{ deleted?: { id: string; title: string }; refused?: boolean } | void>;
+  /** The ICS text behind a calendar feed secret (`GET /calendar/<token>.ics`), or undefined. */
+  calendarIcs?(token: string): Promise<string | undefined>;
   onUploadComplete?(upload: CompletedUpload, client: PairedClient): Promise<void> | void;
   onClientReady?(client: PairedClient): void;
   onClientsChange?(): void;
@@ -298,6 +310,11 @@ export class ClientGateway {
         );
         return;
       }
+      const token = tokenFromCalendarPath((req.url ?? '/').split('?')[0] ?? '/');
+      if (token && this.deps.calendarIcs && (req.method === 'GET' || req.method === 'HEAD')) {
+        void this.serveCalendar(req, res, token);
+        return;
+      }
       res.writeHead(404, { 'Content-Type': 'text/plain' });
       res.end('rpchat server');
     };
@@ -372,6 +389,32 @@ export class ClientGateway {
       this.server = undefined;
     }
     this.listeningPort = null;
+  }
+
+  /** A character's calendar feed, read-only, for calendar apps that subscribe to it. */
+  private async serveCalendar(req: http.IncomingMessage, res: http.ServerResponse, token: string): Promise<void> {
+    let ics: string | undefined;
+    try {
+      ics = await this.deps.calendarIcs?.(token);
+    } catch (err) {
+      this.deps.logger.warn('[gateway] could not read a calendar feed', err);
+    }
+    if (!ics) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('Not found');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Length': String(Buffer.byteLength(ics, 'utf8')), 'Cache-Control': 'no-cache' });
+    res.end(req.method === 'HEAD' ? undefined : ics);
+  }
+
+  /** The http(s) address of a path on this server, on its first advertised endpoint (the tailnet one when there is one). */
+  httpUrl(pathname: string): string {
+    const ws = this.endpoints()[0] ?? this.localWsUrl();
+    const url = new URL(ws.replace(/^ws/i, 'http'));
+    url.pathname = pathname;
+    url.search = '';
+    return url.toString();
   }
 
   localWsUrl(): string {
@@ -609,14 +652,44 @@ export class ClientGateway {
   callPhone(device: string | undefined, ability: string, method: string, args: Record<string, unknown> = {}, timeoutMs = CALL_TIMEOUT_MS): Promise<unknown> {
     const target = this.pickPhone(device, ability);
     if (!target) {
+      // When the phone was last here, so a character can say "your phone has been off since …".
+      const known = this.phoneDevice(device ?? 'phone');
       return Promise.reject(
         new RpError('CAPABILITY_FAILED', device ? `Phone "${device}" is not connected` : `No phone client with "${ability}" capability is connected`, {
           reason: 'device-offline',
           ability,
+          lastSeen: known?.lastSeen ?? null,
         }),
       );
     }
     return this.call(target.id, ability, method, args, timeoutMs);
+  }
+
+  /**
+   * A paired phone by id or name; `"phone"` is a connected phone, else the one seen most recently.
+   * Undefined when no paired phone matches.
+   */
+  phoneDevice(device: string): { id: string; name: string; online: boolean; lastSeen: string | null } | undefined {
+    const phones = this.registry.list().filter((c) => c.clientKind === 'phone');
+    const view = (c: PairedClient) => ({ id: c.id, name: c.name, online: this.live.get(c.id)?.state === 'ready', lastSeen: c.lastSeen ?? null });
+    if (device !== 'phone') {
+      const found = phones.find((c) => c.id === device) ?? phones.find((c) => c.name === device);
+      return found ? view(found) : undefined;
+    }
+    const online = phones.find((c) => this.live.get(c.id)?.state === 'ready');
+    if (online) return view(online);
+    const recent = [...phones].sort((a, b) => (b.lastSeen ?? '').localeCompare(a.lastSeen ?? ''))[0];
+    return recent ? view(recent) : undefined;
+  }
+
+  /** Connected phones that offer `ability`. */
+  livePhones(ability: string): Array<{ id: string; name: string }> {
+    const out: Array<{ id: string; name: string }> = [];
+    for (const conn of this.live.values()) {
+      if (conn.state !== 'ready' || conn.client?.clientKind !== 'phone' || !conn.client.abilities.includes(ability)) continue;
+      out.push({ id: conn.client.id, name: conn.client.name });
+    }
+    return out;
   }
 
   hasDesktopClient(ability?: string): boolean {
@@ -1159,11 +1232,28 @@ export class ClientGateway {
       }
       return;
     }
+    if (name === 'geofence' || name === 'calendar-edit' || name === 'calendar-answer' || name === 'lock-changed' || name === 'lock-request' || name === 'lock-proposal') {
+      await this.handleCharacterEvent(client, name, data, at);
+      return;
+    }
+    if (name === 'button') {
+      await this.handleButton(client, data, at);
+      return;
+    }
     if (name === 'notify-action') {
       const notifId = typeof data.notificationId === 'string' ? data.notificationId : '';
       const actionId = typeof data.actionId === 'string' ? data.actionId : '';
       const shown = notifId ? this.stateStore.notification(client.id, notifId) : undefined;
       const action = shown?.actions.find((a) => a.id === actionId);
+      if (shown?.message) {
+        // A button under a sdk.messaging notify message: the same event as a tap in Telegram.
+        this.deps.emit({
+          name: 'message-button',
+          data: { characterRef: shown.characterRef, channel: client.name, kind: 'companion', id: actionId, label: action?.label ?? actionId, messageId: notifId, threadId: shown.message.threadId },
+          at,
+        });
+        return;
+      }
       this.deps.emit({
         name: 'notify-action',
         data: {
@@ -1184,6 +1274,125 @@ export class ClientGateway {
         data: { ...(data as Record<string, Json>), device: client.name },
         at,
       });
+    }
+  }
+
+  /**
+   * A tap on a button under a chat message on the phone (`button { messageId, buttonId }`): the
+   * same `message-button` as a tap in the app, or the card's `notify-action` for a notification
+   * kept in the conversation. The label comes from the message; a button it lacks is no tap.
+   */
+  private async handleButton(client: PairedClient, data: Record<string, unknown>, at: string): Promise<void> {
+    const check = validateEventData('button', data);
+    if (!check.ok) {
+      this.deps.logger.info(`[gateway] ${client.name} sent a bad button event: ${check.errors.join('; ')}`);
+      return;
+    }
+    const { messageId, buttonId } = check.value as { messageId: string; buttonId: string };
+    for (const session of await this.deps.sessions.list()) {
+      const message = (await this.deps.sessions.messages(session.id)).find((m) => m.id === messageId);
+      if (!message) continue;
+      const tap = chatButtonEvent(session, message, buttonId, { kind: 'companion', channel: client.name }, at);
+      if (tap) this.deps.emit(tap);
+      else this.deps.logger.info(`[gateway] a tap from ${client.name} on a button the message does not have (or a card already answered)`);
+      return;
+    }
+    this.deps.logger.info(`[gateway] a button tap from ${client.name} on a message that is gone`);
+  }
+
+  /**
+   * Phone events that belong to one character. Each is checked against the protocol, sent only
+   * to that character (`characterRef` scopes the dispatch), and dropped when the character is gone.
+   */
+  private async handleCharacterEvent(
+    client: PairedClient,
+    name: 'geofence' | 'calendar-edit' | 'calendar-answer' | 'lock-changed' | 'lock-request' | 'lock-proposal',
+    data: Record<string, unknown>,
+    at: string,
+  ): Promise<void> {
+    const check = validateEventData(name, data);
+    if (!check.ok) {
+      this.deps.logger.warn(`[gateway] ${client.name} sent a bad ${name} event: ${check.errors.join('; ')}`);
+      return;
+    }
+    const known = (ref: string): boolean => this.deps.characters().some((c) => c.ref === ref);
+    const device = client.name;
+    switch (name) {
+      case 'geofence': {
+        // Fence ids on the phone are `<characterRef>:<id>` (@rp/core host/location.ts); the character gets its own id.
+        const d = check.value as { id: string; transition: string; at: number };
+        const fence = parseWireFenceId(d.id);
+        if (!fence || !known(fence.characterRef)) {
+          this.deps.logger.info(`[gateway] a geofence crossing from ${device} for a character that is gone`);
+          return;
+        }
+        this.deps.emit({
+          name: 'geofence',
+          data: { characterRef: fence.characterRef, id: fence.id, transition: d.transition, at: new Date(d.at).toISOString(), device },
+          at,
+        });
+        return;
+      }
+      case 'calendar-edit': {
+        const d = check.value as { characterRef: string; kind: string; id?: string; change: CalendarChange };
+        if (!known(d.characterRef)) {
+          this.deps.logger.info(`[gateway] a calendar edit from ${device} for an unknown character`);
+          return;
+        }
+        let deleted: { id: string; title: string } | undefined;
+        let refused = false;
+        if (d.kind === 'event' && this.deps.calendarEventEdit) {
+          const outcome = await this.deps
+            .calendarEventEdit({ characterRef: d.characterRef, ...(d.id !== undefined ? { id: d.id } : {}), change: d.change, device })
+            .catch((err: unknown) => {
+              this.deps.logger.info(`[gateway] a calendar event edit from ${device} was not applied: ${(err as Error).message}`);
+              return undefined;
+            });
+          deleted = outcome?.deleted;
+          refused = outcome?.refused === true;
+        }
+        // Refused by the policy: the character is not told about a change that did not happen.
+        if (refused) return;
+        if (deleted) {
+          this.deps.emit({ name: 'calendar-deleted', data: { characterRef: d.characterRef, eventId: deleted.id, title: deleted.title, by: 'phone', device }, at });
+        }
+        this.deps.emit({
+          name: 'calendar-edit',
+          data: { characterRef: d.characterRef, kind: d.kind, ...(d.id !== undefined ? { id: d.id } : {}), change: { ...(d.change as unknown as Record<string, Json>) }, by: 'phone', device },
+          at,
+        });
+        return;
+      }
+      case 'calendar-answer': {
+        const d = check.value as { characterRef: string; eventId: string; answerId: string };
+        const found = known(d.characterRef) ? await this.deps.calendarAnswer?.(d.characterRef, d.eventId, d.answerId).catch(() => undefined) : undefined;
+        if (!found) {
+          this.deps.logger.info(`[gateway] a calendar answer from ${device} for an event or answer that is gone`);
+          return;
+        }
+        this.deps.emit({
+          name: 'calendar-answer',
+          data: { characterRef: d.characterRef, eventId: d.eventId, id: d.answerId, label: found.label, title: found.title, by: 'phone', device },
+          at,
+        });
+        return;
+      }
+      default: {
+        // lock-changed / lock-request / lock-proposal: only to the keyholder, and only while it exists.
+        const d = check.value as unknown as Record<string, Json>;
+        const ref = typeof d['characterRef'] === 'string' ? d['characterRef'] : '';
+        if (!known(ref)) {
+          this.deps.logger.info(`[gateway] a ${name} from ${device} for an unknown character`);
+          return;
+        }
+        const out: Record<string, Json> = {};
+        for (const [k, v] of Object.entries(d)) {
+          if (v === undefined) continue;
+          out[k] = k === 'endsAt' && typeof v === 'number' ? new Date(v).toISOString() : v;
+        }
+        out['device'] = device;
+        this.deps.emit({ name, data: out, at });
+      }
     }
   }
 

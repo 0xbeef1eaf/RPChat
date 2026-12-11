@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { CharacterCalendarEvent, CharacterCalendarEventInput } from '@rp/shared';
 import { api, errorMessage } from '../../api';
+import { useAppState } from '../../store/store';
 
 /** A character's calendar events, kept fresh by `calendar:changed`. */
 export function useCharacterCalendar(characterRef: string): {
@@ -141,6 +142,8 @@ interface CalendarPanelProps {
 /** Month calendar inside a character's conversation: view, add, edit, delete, and answer dated & timed events. */
 export function CalendarPanel({ characterRef, characterName, onClose }: CalendarPanelProps) {
   const { events, error, setEvents } = useCharacterCalendar(characterRef);
+  // The policy (`app.allowDeleteCalendarEvents`) can keep the characters' events from being deleted.
+  const canDelete = useAppState((s) => s.restrictions.allowDeleteCalendarEvents);
   const today = useMemo(() => new Date(), []);
   const todayYmd = useMemo(() => toYmd(today), [today]);
   const [viewYear, setViewYear] = useState(today.getFullYear());
@@ -483,15 +486,17 @@ export function CalendarPanel({ characterRef, characterName, onClose }: Calendar
                     >
                       Edit
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-ghost"
-                      disabled={busy}
-                      onClick={() => void removeEvent(ev.id)}
-                      title="Delete event"
-                    >
-                      ✕
-                    </button>
+                    {canDelete ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        disabled={busy}
+                        onClick={() => void removeEvent(ev.id)}
+                        title="Delete event"
+                      >
+                        ✕
+                      </button>
+                    ) : null}
                   </div>
                 ))}
               </div>

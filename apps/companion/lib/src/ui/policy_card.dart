@@ -39,6 +39,9 @@ class _PolicyCardState extends State<PolicyCard> {
       if (pinned > 0) '$pinned setting${pinned == 1 ? '' : 's'} pinned',
       if (!p.allowUnpair) 'unpairing disabled',
       if (!p.allowCharacterOverrides) 'per-character permissions locked',
+      if (!p.allowClearGeofences) 'geofences cannot be cleared',
+      if (!p.allowDeleteCalendarEvents) 'calendar events cannot be deleted',
+      if (!p.allowRemoveTodos) 'to-dos cannot be declined',
     ];
     final owner = p.deviceOwner;
     final engaged = <String>[

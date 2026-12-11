@@ -167,11 +167,31 @@ describe('the user side', () => {
       },
     });
     await t.store.add(V, { id: 'cam', title: 'Show me', proof: 'webcam' });
-    await expect(t.store.act(V, 'cam', 'done', { by: 'phone' })).rejects.toThrow(/on the computer/);
     const done = await t.store.act(V, 'cam', 'done', { by: 'desktop' });
     expect(shots).toEqual([1]);
     expect(done.proofAsset).toEqual({ source: 'home', path: 'webcam/shot.jpg' });
+    expect(done.proofPending).toBeUndefined();
     expect(t.emitted.at(-1)).toMatchObject({ name: 'todo-done', data: { characterRef: V, id: 'cam', by: 'desktop', proof: { source: 'home', path: 'webcam/shot.jpg' } } });
+  });
+
+  it('closes a webcam item with proofPending when ticked on the phone or with no webcam to reach', async () => {
+    const shots: number[] = [];
+    const t = setup({
+      webcam: async () => {
+        shots.push(1);
+        return undefined;
+      },
+    });
+    await t.store.add(V, { id: 'phone', title: 'Show me', proof: 'webcam' });
+    await t.store.add(V, { id: 'nodesk', title: 'Show me', proof: 'webcam' });
+    expect((await t.store.act(V, 'phone', 'done', { by: 'phone', device: 'Pixel 9' })).proofPending).toBe(true);
+    expect(shots).toEqual([]);
+    expect((await t.store.act(V, 'nodesk', 'done', { by: 'desktop' })).proofPending).toBe(true);
+    expect(shots).toEqual([1]);
+    expect(t.emitted.map((e) => e.data)).toEqual([
+      { characterRef: V, id: 'phone', by: 'phone', device: 'Pixel 9', proofPending: true },
+      { characterRef: V, id: 'nodesk', by: 'desktop', proofPending: true },
+    ]);
   });
 
   it('leaves the item open when the webcam fails', async () => {

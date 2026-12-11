@@ -605,6 +605,8 @@ const RESTRICTION_LABELS: Record<keyof AppRestrictions, string> = {
   allowDeleteMemories: 'memories cannot be deleted',
   allowRemoveEvents: 'event handlers cannot be removed',
   allowCloseMedia: 'media cannot be closed by hand',
+  allowDeleteCalendarEvents: 'characters’ calendar events cannot be deleted',
+  allowRemoveTodos: 'to-dos cannot be declined or deleted',
   allowSandbox: 'sandbox disabled',
   allowActionLog: 'action log disabled',
   allowServerUnpair: 'this desktop cannot unpair from its server',

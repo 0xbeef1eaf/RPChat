@@ -611,6 +611,8 @@ when a reply is genuinely being cut short, and retry/reset/delete keep working o
 | `allowDeleteMemories` | `true` | No *Forget* in the memories panel (and no *Reset character*); add/edit still work. | `memories:remove`, `characters:resetState` |
 | `allowRemoveEvents` | `true` | No *Remove* in the events drawer. Also the side door out of *Reset character*. | `events:remove` |
 | `allowCloseMedia` | `true` | No *Close media* in the chat header. Characters' own `sdk.media.close`/`closeAll` still work — they never cross this channel. | `media:closeAll` |
+| `allowDeleteCalendarEvents` | `true` | No *Delete* on a character's calendar event, on the desktop or the phones (the server pushes it to the phones with their `companion` policy). A phone's `calendar-edit` remove is refused by the server, which sends the event back and tells the character nothing. Editing and answering stay; the characters' own `sdk.calendar` is unaffected. | `calendar:remove` |
+| `allowRemoveTodos` | `true` | No *Can't do it* and no *Delete* on a character's to-do, on the desktop or the phones. A decline (`todo:act` or a phone's `todo-action`) is refused by the server, which sends the item back to the phone: items close only by being done. The characters' own `sdk.todo` is unaffected. | `todo:remove`, plus `todo:act` with `decline` |
 | `allowSandbox` | `true` | Sandbox tab closed; nav entry hidden. Characters' own scripts unaffected. | `sandbox:run`, `sandbox:cancel` |
 | `allowActionLog` | `true` | Action log tab closed; nav entry hidden, `navigate('log')` is a no-op. Actions are still recorded. | `audit:*` |
 | `allowServerUnpair` | `true` | Thin-client desktops only (the server policy; a thin client never reads the machine policy's restrictions). No *Unpair this desktop* or *Pair with a different server* in Settings → Server. `server:pair` is refused in its handler (client-ipc.ts), and only while the desktop is paired and not revoked (`ServerConnectionStatus.revoked`), so a desktop the server revoked can pair again. The policy form shows it on the server scope only. | `server:unpair` |
@@ -642,7 +644,7 @@ field), and present in both shipped templates.
 `CompanionPolicy` in `@rp/shared/companion-policy.ts`; validated identically by `parseCompanion`
 (app) and `validate_companion` (daemon), unknown keys refused on both sides. `settings` maps a key
 of `COMPANION_POLICY_SETTINGS` to a boolean, or a number inside that key's range (all exact pins,
-the safety caps included); `allowUnpair`, `allowCharacterOverrides` booleans (default true);
+the safety caps included); `allowUnpair`, `allowCharacterOverrides`, `allowClearGeofences` booleans (default true);
 `deviceOwner` an object of the six booleans in `COMPANION_DEVICE_OWNER_KEYS` (defaults
 `DEFAULT_COMPANION_DEVICE_OWNER`). The daemon only stores it. The app sends it to every connected
 phone with the `policy` ability (`policy-sync.ts`) and shows each phone's answer as

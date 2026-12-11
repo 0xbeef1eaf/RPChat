@@ -154,6 +154,8 @@ export const POLICY_RESTRICTIONS: ReadonlyArray<{ key: keyof AppRestrictions; la
   },
   { key: 'allowDeleteMemories', label: 'Delete memories', hint: 'Remove what a character remembers.' },
   { key: 'allowRemoveEvents', label: 'Remove event handlers', hint: 'Unsubscribe a character’s handlers by hand.' },
+  { key: 'allowDeleteCalendarEvents', label: 'Delete calendar events', hint: 'Delete a character’s calendar event, here or on a phone. Off hides Delete on both; the server refuses one that arrives anyway and sends it back to the phone. Editing and answering events stay.' },
+  { key: 'allowRemoveTodos', label: 'Decline or delete to-dos', hint: 'Decline (“Can’t do it”) or delete a character’s to-do, here or on a phone. Off hides those buttons on both and the server refuses them: items close only by being done.' },
   {
     key: 'allowServerUnpair',
     label: 'Desktops may unpair',
@@ -255,6 +257,7 @@ export interface PolicyCompanionDraft {
   values: Partial<Record<CompanionPolicySettingKey, boolean | number>>;
   allowUnpair: boolean;
   allowCharacterOverrides: boolean;
+  allowClearGeofences: boolean;
   /** Off leaves the `deviceOwner` block out: the phones let go of whatever they blocked. */
   deviceOwner: boolean;
   owner: Required<CompanionDeviceOwnerPolicy>;
@@ -274,6 +277,7 @@ export function companionDraftFrom(policy: CompanionPolicy | undefined): PolicyC
     values,
     allowUnpair: policy?.allowUnpair !== false,
     allowCharacterOverrides: policy?.allowCharacterOverrides !== false,
+    allowClearGeofences: policy?.allowClearGeofences !== false,
     deviceOwner: policy?.deviceOwner !== undefined,
     owner: { ...DEFAULT_COMPANION_DEVICE_OWNER, ...(policy?.deviceOwner ?? {}) },
   };
@@ -289,6 +293,7 @@ export function companionDraftToPolicy(draft: PolicyCompanionDraft): CompanionPo
   if (Object.keys(settings).length > 0) out.settings = settings;
   if (!draft.allowUnpair) out.allowUnpair = false;
   if (!draft.allowCharacterOverrides) out.allowCharacterOverrides = false;
+  if (!draft.allowClearGeofences) out.allowClearGeofences = false;
   if (draft.deviceOwner) out.deviceOwner = { ...draft.owner };
   return companionPolicyActive(out) ? out : undefined;
 }
@@ -664,6 +669,7 @@ export function policyEffects(draft: PolicyDraft): Array<{ text: string; strict:
       Object.keys(phone.settings ?? {}).length > 0 ? `${Object.keys(phone.settings ?? {}).length} phone setting${Object.keys(phone.settings ?? {}).length === 1 ? '' : 's'} pinned` : '',
       phone.allowUnpair === false ? 'no unpairing' : '',
       phone.allowCharacterOverrides === false ? 'per-character permissions locked' : '',
+      phone.allowClearGeofences === false ? 'geofences kept' : '',
       phone.deviceOwner ? 'Android device-owner hardening' : '',
     ].filter(Boolean);
     out.push({ text: `phones: ${parts.join(', ')}`, strict: true });

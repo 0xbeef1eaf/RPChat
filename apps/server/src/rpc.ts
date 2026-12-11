@@ -6,7 +6,8 @@
  * services.
  */
 import * as fs from 'node:fs';
-import type { Engine, Logger } from '@rp/core';
+import type { Engine, Logger, OwnCalendarStore, TodoStore } from '@rp/core';
+import { OWN_CALENDAR_ROUTE, chatButtonEvent, webcalUrl } from '@rp/core';
 import type {
   AppSettings,
   CharacterCalendarEvent,
@@ -16,6 +17,7 @@ import type {
   Json,
   MemoryEntry,
   MemoryImportance,
+  OwnCalendarInfo,
   PermissionDecision,
   ProviderConfig,
   SandboxRunRequest,
@@ -28,6 +30,7 @@ import type {
 } from '@rp/shared';
 import {
   RpError,
+  parseCharacterRef,
   globalToyCaps,
   isRestrictable,
   refusalFor,
@@ -37,7 +40,7 @@ import {
 } from '@rp/shared';
 import type { ClientGateway } from './gateway.js';
 import type { ServerPolicyService } from './policy.js';
-import type { ServerCalendarStore, ServerFilesStore, ServerPresenceProvider, ServerTodoStore } from './remote-handlers.js';
+import type { ServerFilesStore, ServerPresenceProvider } from './remote-handlers.js';
 import type { ServerSecretStore } from './secrets.js';
 import type { PairedClient } from './store.js';
 import type { TailnetAdminClient } from './tailnet-api.js';
@@ -55,8 +58,11 @@ export interface ServerRpcDeps {
   presence: ServerPresenceProvider;
   secrets: ServerSecretStore;
   files: ServerFilesStore;
-  todo: ServerTodoStore;
-  calendars: ServerCalendarStore;
+  todo: TodoStore;
+  /** The characters' own calendars (`sdk.calendar.create`). */
+  calendars: OwnCalendarStore;
+  /** The calendar owner a character ref names, with the character's display name. */
+  calendarOwner(ref: string): { packId: string; characterId: string; characterName: string };
   permissionPrompts: PendingPermissionStore;
   logger: Logger;
   onSettingsChanged(): Promise<void>;
@@ -158,7 +164,23 @@ export const ADMIN_ONLY_RPC_METHODS: ReadonlySet<string> = new Set([
 ]);
 
 export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, args: unknown[], client: PairedClient) => Promise<unknown> {
-  const { engine, policy, presence, secrets, files, todo, calendars, permissionPrompts, logger } = deps;
+  const { engine, policy, presence, secrets, files, todo, calendars, calendarOwner, permissionPrompts, logger } = deps;
+
+  /** A character's calendar as the clients show it: never its hidden events. */
+  const listCharacterCalendar = async (ref: string): Promise<CharacterCalendarEvent[]> =>
+    (await calendars.list(calendarOwner(ref)))
+      .filter((e) => !e.hidden)
+      .map((e) => ({
+        id: e.id,
+        title: e.title,
+        start: e.start,
+        ...(e.end ? { end: e.end } : {}),
+        allDay: e.allDay,
+        ...(e.description ? { description: e.description } : {}),
+        ...(e.discreetTitle ? { discreetTitle: e.discreetTitle } : {}),
+        ...(e.answers ? { answers: e.answers.map((a) => ({ ...a })) } : {}),
+      }));
+  const by = (client: PairedClient): 'phone' | 'desktop' => (client.clientKind === 'phone' ? 'phone' : 'desktop');
 
   const routes: Record<string, (args: unknown[], client: PairedClient) => Promise<unknown>> = {
     // ---- packs -------------------------------------------------------------
@@ -230,7 +252,8 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
       await secrets.clearOwner(ref);
       await files.clearOwner(ref);
       await todo.clearOwner(ref);
-      await calendars.clearOwner(ref);
+      const { packId, characterId } = parseCharacterRef(ref);
+      await calendars.clearOwner(packId, characterId);
       deps.trayMenus?.clearOwner(ref);
     },
 
@@ -269,7 +292,11 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
 
     // ---- senses ------------------------------------------------------------
     'senses:snapshot': async () => presence.snapshot(),
-    'senses:ownCalendars': async () => [],
+    'senses:ownCalendars': async (): Promise<OwnCalendarInfo[]> =>
+      (await calendars.all()).map((f) => {
+        const url = deps.gateway().httpUrl(`${OWN_CALENDAR_ROUTE}${f.token}.ics`);
+        return { packId: f.packId, characterId: f.characterId, name: f.name, events: f.events.filter((e) => !e.hidden).length, url, webcalUrl: webcalUrl(url), file: calendars.icsPath(f.packId, f.characterId) };
+      }),
 
     // ---- todo --------------------------------------------------------------
     'todo:list': async (args) => todo.list(requireString(args[0], 'characterRef')),
@@ -280,7 +307,8 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
       if (action !== 'done' && action !== 'snooze' && action !== 'decline' && action !== 'open') {
         throw new RpError('INVALID_ARGUMENT', 'action must be done, snooze, decline or open');
       }
-      await todo.act(ref, id, action, { by: client.clientKind === 'phone' ? 'phone' : 'desktop' });
+      if (action === 'decline') policy.requireUserMay('removeTodo');
+      await todo.act(ref, id, action, { by: by(client), device: client.name });
       return todo.list(ref);
     },
     'todo:remove': async (args) => {
@@ -290,53 +318,66 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
     },
 
     // ---- calendar ----------------------------------------------------------
-    'calendar:list': async (args) => calendars.list(requireString(args[0], 'characterRef')),
+    'calendar:list': async (args) => listCharacterCalendar(requireString(args[0], 'characterRef')),
+    // The character's regular week (`sdk.calendar.setWeek`), or null before it set one.
+    'calendar:week': async (args) => calendars.week(parseCharacterRef(requireString(args[0], 'characterRef'))),
     'calendar:create': async (args, client) => {
       const ref = requireString(args[0], 'characterRef');
-      const input = args[1] as Omit<CharacterCalendarEvent, 'id'>;
+      const input = args[1] as Partial<CharacterCalendarEvent> | undefined;
       if (!input || typeof input !== 'object') throw new RpError('INVALID_ARGUMENT', 'input must be an object');
-      const created = await calendars.create(ref, input);
-      engine.hostEvents.emit({
-        name: 'calendar-edit',
-        data: { characterRef: ref, kind: 'event', id: created.id, change: { title: created.title, from: created.start }, by: client.clientKind },
-        at: new Date().toISOString(),
-      });
-      return calendars.list(ref);
+      const created = await calendars.create(calendarOwner(ref), input as unknown as Json);
+      const change: Record<string, Json> = {
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.start !== undefined ? { from: input.start } : {}),
+        ...(input.end ? { until: input.end } : {}),
+        ...(input.allDay !== undefined ? { allDay: input.allDay } : {}),
+        ...(input.description ? { description: input.description } : {}),
+      };
+      engine.hostEvents.emit({ name: 'calendar-edit', data: { characterRef: ref, kind: 'event', id: created.id, change, by: by(client), device: client.name }, at: new Date().toISOString() });
+      return listCharacterCalendar(ref);
     },
     'calendar:update': async (args, client) => {
       const ref = requireString(args[0], 'characterRef');
       const id = requireString(args[1], 'id');
-      const patch = args[2] as Partial<Omit<CharacterCalendarEvent, 'id'>>;
+      const patch = args[2] as Partial<CharacterCalendarEvent> | undefined;
       if (!patch || typeof patch !== 'object') throw new RpError('INVALID_ARGUMENT', 'patch must be an object');
-      await calendars.update(ref, id, patch);
-      engine.hostEvents.emit({
-        name: 'calendar-edit',
-        data: { characterRef: ref, kind: 'event', id, change: patch as unknown as Json, by: client.clientKind },
-        at: new Date().toISOString(),
-      });
-      return calendars.list(ref);
+      // Hidden events are the character's alone: a client cannot see them, so it cannot edit them.
+      const { packId, characterId } = parseCharacterRef(ref);
+      const current = await calendars.event(packId, characterId, id);
+      if (!current || current.hidden) throw new RpError('NOT_FOUND', `No event ${id} in this calendar`);
+      await calendars.update(calendarOwner(ref), id, patch as unknown as Json);
+      const change: Record<string, Json> = {
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.start !== undefined ? { from: patch.start } : {}),
+        ...(patch.end ? { until: patch.end } : {}),
+        ...(patch.allDay !== undefined ? { allDay: patch.allDay } : {}),
+        ...(patch.description ? { description: patch.description } : {}),
+      };
+      engine.hostEvents.emit({ name: 'calendar-edit', data: { characterRef: ref, kind: 'event', id, change, by: by(client), device: client.name }, at: new Date().toISOString() });
+      return listCharacterCalendar(ref);
     },
     'calendar:remove': async (args, client) => {
       const ref = requireString(args[0], 'characterRef');
       const id = requireString(args[1], 'id');
-      const removed = await calendars.remove(ref, id);
+      const removed = await calendars.deleteByUser(calendarOwner(ref), id);
       if (removed) {
         const at = new Date().toISOString();
-        engine.hostEvents.emit({ name: 'calendar-deleted', data: { characterRef: ref, eventId: removed.id, title: removed.title, by: client.clientKind }, at });
-        engine.hostEvents.emit({ name: 'calendar-edit', data: { characterRef: ref, kind: 'event', id: removed.id, change: { remove: true }, by: client.clientKind }, at });
+        engine.hostEvents.emit({ name: 'calendar-deleted', data: { characterRef: ref, eventId: removed.id, title: removed.title, by: by(client), device: client.name }, at });
+        engine.hostEvents.emit({ name: 'calendar-edit', data: { characterRef: ref, kind: 'event', id: removed.id, change: { remove: true }, by: by(client), device: client.name }, at });
       }
-      return calendars.list(ref);
+      return listCharacterCalendar(ref);
     },
     'calendar:answer': async (args, client) => {
       const ref = requireString(args[0], 'characterRef');
       const eventId = requireString(args[1], 'eventId');
       const answerId = requireString(args[2], 'answerId');
-      const ev = (await calendars.list(ref)).find((e) => e.id === eventId);
-      const ans = ev?.answers?.find((a) => a.id === answerId);
+      const { packId, characterId } = parseCharacterRef(ref);
+      const ev = await calendars.event(packId, characterId, eventId);
+      const ans = ev && !ev.hidden ? ev.answers?.find((a) => a.id === answerId) : undefined;
       if (!ev || !ans) throw new RpError('NOT_FOUND', 'That calendar event or answer is no longer there');
       engine.hostEvents.emit({
         name: 'calendar-answer',
-        data: { characterRef: ref, eventId, id: answerId, label: ans.label, title: ev.title, by: client.clientKind },
+        data: { characterRef: ref, eventId, id: answerId, label: ans.label, title: ev.title, by: by(client), device: client.name },
         at: new Date().toISOString(),
       });
     },
@@ -472,20 +513,11 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
       const buttonId = requireString(args[2], 'buttonId');
       const session = await engine.sessions.require(sessionId);
       const message = (await engine.sessions.messages(sessionId)).find((m) => m.id === messageId);
-      const button = message?.buttons?.find((b) => b.id === buttonId);
-      if (!message || !button) throw new RpError('NOT_FOUND', 'That button is no longer there', { sessionId, messageId, buttonId });
-      engine.hostEvents.emit({
-        name: 'message-button',
-        data: {
-          characterRef: session.characterRef,
-          sessionId,
-          messageId,
-          id: button.id,
-          label: button.label,
-          via: { kind: 'chat', channel: 'app' },
-        },
-        at: new Date().toISOString(),
-      });
+      // A plain button raises `message-button`; a notification card's raises its `notify-action`
+      // (first answer only), which marks the card answered.
+      const event = message ? chatButtonEvent(session, message, buttonId, { kind: 'chat', channel: 'app' }) : undefined;
+      if (!event) throw new RpError('NOT_FOUND', 'That button is no longer there', { sessionId, messageId, buttonId });
+      engine.hostEvents.emit(event);
     },
 
     // ---- permissions -------------------------------------------------------

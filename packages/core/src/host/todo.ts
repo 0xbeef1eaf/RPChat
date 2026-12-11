@@ -1,20 +1,18 @@
 /**
  * `sdk.todo`: a to-do list per character, stored by the host (docs/spec/companion.md §7.1).
  *
- * - One JSON file per character: `userData/todo/<pack>-<character>.json`. The file also names its
+ * - One JSON file per character: `<dir>/<pack>-<character>.json`. The file also names its
  *   owner, so a pack uninstall finds its files without parsing the name.
  * - At most 200 open items per character; the 100 most recent closed items are kept for the list.
  * - The pack adds, updates, completes and removes items. The user ticks, snoozes within the
  *   item's rule, declines ("can't do it") or opens them, in the app or on the phone. Each user
  *   action raises `todo-done` / `todo-snoozed` / `todo-declined` / `todo-opened` for that
  *   character alone, with no model turn. The user cannot delete a `locked` item.
- * - Proof: a `webcam` item ticked on the desktop takes a webcam photo first; the event carries it.
- *   A `photo` item would use the phone camera, which the companion cannot do yet: it is ticked
- *   without proof and flagged `proofPending`.
+ * - Proof: a `webcam` item ticked on a desktop takes a webcam photo first; the event carries it.
+ *   Ticked on the phone, or with no desktop webcam to reach, it closes without the photo and is
+ *   flagged `proofPending`. A `photo` item would use the phone camera, which the companion
+ *   cannot do yet: it is ticked without proof and flagged `proofPending` too.
  * - Cleared on a character reset and on pack uninstall, like the tray menu and the own calendar.
- *
- * Why the desktop and not core: the list is drawn by the app, counted in the tray, proved with
- * the desktop webcam and synced through the companion gateway, all of which live here.
  */
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
@@ -172,8 +170,12 @@ export interface TodoStoreDeps {
   /** `userData/todo`. */
   dir: string;
   emit(event: HostEvent): void;
-  /** `webcam.takeImage` for the character: the proof photo of a `webcam` item. */
-  takeWebcamImage?(characterRef: string): Promise<{ source: 'home'; path: string }>;
+  /**
+   * `webcam.takeImage` for the character: the proof photo of a `webcam` item ticked on a desktop.
+   * Undefined when no webcam can be reached now (the item then closes with `proofPending`); a
+   * throw leaves the item open.
+   */
+  takeWebcamImage?(characterRef: string): Promise<{ source: 'home'; path: string } | undefined>;
   logger: { warn(message: string, ...rest: unknown[]): void };
   now?: () => number;
 }
@@ -393,9 +395,9 @@ export class TodoStore {
           let proof: { source: 'home'; path: string } | undefined;
           let proofPending = false;
           if (item.proof === 'webcam') {
-            if (opts.by !== 'desktop') throw new RpError('INVALID_ARGUMENT', 'This item needs a webcam photo: tick it on the computer');
-            if (!this.deps.takeWebcamImage) throw new RpError('CAPABILITY_FAILED', 'The webcam is not available');
-            proof = await this.deps.takeWebcamImage(ref);
+            // Only a desktop tick has a webcam in front of the user; anything else owes the photo.
+            if (opts.by === 'desktop' && this.deps.takeWebcamImage) proof = await this.deps.takeWebcamImage(ref);
+            if (!proof) proofPending = true;
           } else if (item.proof === 'photo') {
             // The phone camera (companion upload) is not built yet: tick without the photo.
             proofPending = true;

@@ -161,7 +161,7 @@ class TodoDetailScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final core = CompanionScope.of(context);
     return ListenableBuilder(
-      listenable: core.todo,
+      listenable: Listenable.merge([core, core.todo]),
       builder: (context, _) {
         final e = core.todo.find(characterRef, id);
         if (e == null) {
@@ -173,7 +173,7 @@ class TodoDetailScreen extends StatelessWidget {
           body: ListView(padding: const EdgeInsets.all(16), children: [
             if (due != null) Text(due, style: Theme.of(context).textTheme.labelLarge),
             if (e.notes != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(e.notes!)),
-            if (e.locked) const Padding(padding: EdgeInsets.only(top: 8), child: Text('Locked: it can only be ticked, snoozed or declined.')),
+            if (e.locked) Padding(padding: const EdgeInsets.only(top: 8), child: Text(core.canRemoveTodos ? 'Locked: it can only be ticked, snoozed or declined.' : 'Locked: it can only be ticked or snoozed.')),
             if (e.steps.isNotEmpty) ...[
               const SizedBox(height: 16),
               Text('Steps', style: Theme.of(context).textTheme.titleMedium),
@@ -210,6 +210,7 @@ class TodoDetailScreen extends StatelessWidget {
                   label: Text(e.canSnooze ? 'Snooze ${e.snoozeMinutes} min (${e.snoozesLeft} left)' : 'No snoozes left'),
                   onPressed: e.canSnooze ? () => core.todoAction(characterRef, id, TodoActionKind.snooze) : null,
                 ),
+              if (core.canRemoveTodos)
               OutlinedButton.icon(
                 key: const Key('detail-decline'),
                 icon: const Icon(Icons.block),
