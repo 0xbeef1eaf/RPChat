@@ -504,11 +504,8 @@ export class ChatService {
   }
 
   /** Timer fired: dispatch by kind (`wake` → onTimer behaviour or LLM turn; `code` → run the code; `prompt` → self-wake). */
-  async handleTimer(timer: ScheduledTimer): Promise<void> {
-    if (timer.sessionId.startsWith(INSTALL_SESSION_PREFIX)) {
-      await this.handleInstallTimer(timer);
-      return;
-    }
+  async handleTimer(timer: ScheduledTimer): Promise<void | 'defer'> {
+    if (timer.sessionId.startsWith(INSTALL_SESSION_PREFIX)) return this.handleInstallTimer(timer);
     const session = await this.o.sessions.get(timer.sessionId);
     if (!session) {
       this.o.logger.info(`[chat] timer ${timer.id} dropped: session ${timer.sessionId} no longer exists`);
@@ -564,11 +561,13 @@ export class ChatService {
   }
 
   /**
-   * A timer scheduled from `onInstall`, under the synthetic `install:<packId>` session. There is
-   * no conversation behind it, so only `code` timers run, sessionless, the way the install hook
-   * itself did: off any turn queue, with no thread checks.
+   * A timer scheduled from `onInstall` before the character had a conversation, under the
+   * synthetic `install:<packId>` session. It belongs to the character, not to that id: it fires in
+   * the character's main session (so whatever it schedules or wakes binds there). With no session
+   * yet, a `code` timer runs sessionless, as the install hook did, and a `wake` or `prompt` timer
+   * waits (deferred, then caught up) until there is one to wake.
    */
-  private async handleInstallTimer(timer: ScheduledTimer): Promise<void> {
+  private async handleInstallTimer(timer: ScheduledTimer): Promise<void | 'defer'> {
     const packId = timer.sessionId.slice(INSTALL_SESSION_PREFIX.length);
     let owner: string;
     try {
@@ -584,9 +583,11 @@ export class ChatService {
       this.o.logger.info(`[chat] timer ${timer.id} dropped: pack ${packId} is not installed`);
       return;
     }
+    const primary = await this.o.sessions.forCharacter(timer.characterRef);
+    if (primary) return this.handleTimer({ ...timer, sessionId: primary.id });
     if (timer.kind !== 'code') {
-      this.o.logger.info(`[chat] timer ${timer.id} dropped: a ${timer.kind} timer from onInstall has no conversation to wake`);
-      return;
+      this.o.logger.info(`[chat] timer ${timer.id} deferred: ${timer.characterRef} has no conversation to wake yet`);
+      return 'defer';
     }
     const runAs = { id: timer.sessionId, characterRef: timer.characterRef };
     await this.runInBackground(runAs.id, `timer:${timer.id}`, (signal) => this.runCodeTimer(runAs, timer, signal));

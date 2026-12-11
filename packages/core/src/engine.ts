@@ -276,6 +276,7 @@ export class Engine {
     this.dispatcher.registerHandler(new RoutineHandler(this.routine));
 
     this.behaviours = new BehaviourRunner({
+      primarySession: async (ref) => (await this.sessions.forCharacter(ref))?.id,
       packs: this.packs,
       permissions: this.permissions,
       settings: this.settings,
