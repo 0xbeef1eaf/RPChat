@@ -35,7 +35,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   events: { permission: 'trusted', methods: ['on', 'off', 'list', 'emit'] },
   avatar: { permission: 'pack', methods: ['show', 'set', 'say', 'animate', 'moveTo', 'hide', 'state', 'expressions'] },
   widgets: { permission: 'pack', methods: ['show', 'ask', 'update', 'navigate', 'close', 'closeAll', 'list'] },
-  voice: { permission: 'pack', methods: ['speak', 'stop', 'transcribe', 'listen', 'listenFor', 'stopListening'] },
+  voice: { permission: 'pack', methods: ['speak', 'stop', 'emotions', 'transcribe', 'listen', 'listenFor', 'stopListening'] },
   desktop: {
     permission: 'pack',
     methods: ['launch', 'listWindows', 'focusWindow', 'moveWindow', 'closeWindow', 'workspace', 'currentWorkspace', 'setVolume', 'getVolume', 'setBrightness'],

@@ -169,6 +169,12 @@ async function loadCharacter(
       problems.push(`${defRel}: voice reference "${rel}" not found`);
     }
   }
+  for (const [name, rel] of Object.entries(definition.voice?.emotions ?? {})) {
+    const abs = safeResolve(rootAbs, joinRelative(dir, rel), problems, defRel);
+    if (abs && (await kindOf(abs)) !== 'file') {
+      problems.push(`${defRel}: voice emotion "${name}" clip "${rel}" not found`);
+    }
+  }
 
   // behaviour scripts (optional; each must exist)
   const behaviourSources: Partial<Record<BehaviourHook, string>> = {};

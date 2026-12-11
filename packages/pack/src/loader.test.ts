@@ -242,6 +242,20 @@ describe('validatePack / loadPack problems', () => {
     ]);
   });
 
+  it('reports a voice emotion clip that is not there', async () => {
+    const files = minimalPackFiles();
+    files['characters/a/character.json'] = JSON.stringify({
+      id: 'a',
+      name: 'A',
+      persona: 'persona.md',
+      voice: { reference: 'voice/a.wav', emotions: { happy: 'voice/happy.wav', sad: 'voice/sad.wav' } },
+    });
+    files['characters/a/voice/a.wav'] = 'RIFF';
+    files['characters/a/voice/happy.wav'] = 'RIFF';
+    const { problems } = await validatePack(await packWith(files));
+    expect(problems).toEqual(['characters/a/character.json: voice emotion "sad" clip "voice/sad.wav" not found']);
+  });
+
   it('rejects a second character, whether the manifest lists it or it only sits on disk', async () => {
     const files = minimalPackFiles();
     const manifest = JSON.parse(files['pack.json']!) as { characters: string[] };

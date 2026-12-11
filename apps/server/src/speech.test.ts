@@ -7,7 +7,7 @@ import { SpeechService } from './speech.js';
 /** A stand-in for rp-speech that speaks the same protocol. */
 const FAKE = `
 const rl = require('node:readline').createInterface({ input: process.stdin });
-const version = Number(process.env.FAKE_VERSION || 1);
+const version = Number(process.env.FAKE_VERSION || 2);
 console.log(JSON.stringify({ ready: true, version }));
 console.error('[speech] fake engine up, models in ' + process.env.RP_SPEECH_MODELS);
 rl.on('line', (line) => {
@@ -19,7 +19,7 @@ rl.on('line', (line) => {
     return answer({ ok: true, text: 'heard ' + require('node:path').basename(req.file), language: req.language ?? null, durationMs: 1200 });
   }
   if (req.op === 'speak') {
-    require('node:fs').writeFileSync(req.out, 'wav:' + req.text + ':' + req.seed);
+    require('node:fs').writeFileSync(req.out, 'wav:' + req.parts.map((p) => p.text + '@' + p.reference).join('|') + ':' + req.seed);
     return answer({ ok: true, file: req.out, durationMs: 900, sampleRate: 24000 });
   }
   if (req.op === 'hang') return;
@@ -56,9 +56,9 @@ describe('SpeechService', () => {
     const t = await s.transcribe('/x/note.m4a', { language: 'en' });
     expect(t).toEqual({ text: 'heard note.m4a', language: 'en', durationMs: 1200 });
     const out = path.join(dir, 'line.wav');
-    const spoken = await s.speak('Hello [chuckle]', out, { reference: '/x/ref.wav', seed: 7 });
+    const spoken = await s.speak([{ text: 'Hello [chuckle]', reference: '/x/ref.wav' }, { text: 'Bye.', reference: '/x/sad.wav' }], out, { seed: 7 });
     expect(spoken).toEqual({ file: out, durationMs: 900, sampleRate: 24000 });
-    expect(fs.readFileSync(out, 'utf8')).toBe('wav:Hello [chuckle]:7');
+    expect(fs.readFileSync(out, 'utf8')).toBe('wav:Hello [chuckle]@/x/ref.wav|Bye.@/x/sad.wav:7');
     expect(lines.filter((l) => l.includes('fake engine up'))).toHaveLength(1);
     expect(lines.join('\n')).toContain(path.join(dir, 'models'));
   });
@@ -74,8 +74,8 @@ describe('SpeechService', () => {
   });
 
   it('refuses an engine of another protocol version', async () => {
-    const s = service({ env: { FAKE_VERSION: '2' } });
-    await expect(s.transcribe('/x/a.wav')).rejects.toThrow('protocol 2');
+    const s = service({ env: { FAKE_VERSION: '1' } });
+    await expect(s.transcribe('/x/a.wav')).rejects.toThrow('protocol 1');
   });
 
   it('times a stuck request out and recovers', async () => {
