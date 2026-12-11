@@ -241,12 +241,13 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 icon: const Icon(Icons.edit_outlined),
                 onPressed: () => Navigator.pop(c, 'edit'),
               ),
-              IconButton(
-                key: const Key('event-delete'),
-                tooltip: 'Delete',
-                icon: const Icon(Icons.delete_outline),
-                onPressed: () => Navigator.pop(c, 'delete'),
-              ),
+              if (core.canDeleteCalendarEvents)
+                IconButton(
+                  key: const Key('event-delete'),
+                  tooltip: 'Delete',
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: () => Navigator.pop(c, 'delete'),
+                ),
             ]),
             const SizedBox(height: 4),
             Text('${MaterialLocalizations.of(c).formatMediumDate(e.startsAt)} · ${_formatTime(c, e)}'),
@@ -270,7 +271,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
       messenger.showSnackBar(SnackBar(content: Text(core.online ? '"${action.label}" sent.' : '"${action.label}" queued. It goes out when the server is reachable.')));
     } else if (action == 'edit') {
       await _openEventDialog(context, core, initialDate: e.startsAt, targetRef: ref, characters: characters, existing: e);
-    } else if (action == 'delete') {
+    } else if (action == 'delete' && core.canDeleteCalendarEvents) {
       await core.editCalendar(eventRemoveEdit(ref, e.id));
       messenger.showSnackBar(SnackBar(content: Text('Removed "${e.title}".')));
     }

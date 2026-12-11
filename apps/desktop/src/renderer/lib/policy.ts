@@ -154,6 +154,8 @@ export const POLICY_RESTRICTIONS: ReadonlyArray<{ key: keyof AppRestrictions; la
   },
   { key: 'allowDeleteMemories', label: 'Delete memories', hint: 'Remove what a character remembers.' },
   { key: 'allowRemoveEvents', label: 'Remove event handlers', hint: 'Unsubscribe a character’s handlers by hand.' },
+  { key: 'allowDeleteCalendarEvents', label: 'Delete calendar events', hint: 'Delete a character’s calendar event, here or on a phone. Off hides Delete on both; the server refuses one that arrives anyway and sends it back to the phone. Editing and answering events stay.' },
+  { key: 'allowRemoveTodos', label: 'Decline or delete to-dos', hint: 'Decline (“Can’t do it”) or delete a character’s to-do, here or on a phone. Off hides those buttons on both and the server refuses them: items close only by being done.' },
   {
     key: 'allowServerUnpair',
     label: 'Desktops may unpair',

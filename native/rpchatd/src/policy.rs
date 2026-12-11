@@ -134,6 +134,10 @@ pub struct AppPolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_close_media: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_delete_calendar_events: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_remove_todos: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_sandbox: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_action_log: Option<bool>,
@@ -1811,6 +1815,8 @@ mod tests {
             "allowResetState": false,
             "allowDeleteMemories": false,
             "allowRemoveEvents": false,
+            "allowDeleteCalendarEvents": false,
+            "allowRemoveTodos": false,
             "allowCloseMedia": false,
             "allowSandbox": false,
             "allowActionLog": false,

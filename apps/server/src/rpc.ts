@@ -307,6 +307,7 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
       if (action !== 'done' && action !== 'snooze' && action !== 'decline' && action !== 'open') {
         throw new RpError('INVALID_ARGUMENT', 'action must be done, snooze, decline or open');
       }
+      if (action === 'decline') policy.requireUserMay('removeTodo');
       await todo.act(ref, id, action, { by: by(client), device: client.name });
       return todo.list(ref);
     },

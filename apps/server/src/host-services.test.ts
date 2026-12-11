@@ -330,6 +330,42 @@ describe('server host services (todo, calendar, location)', () => {
     expect(await server.calendars.list({ packId: 'com.test.sample', characterId: 'aria', characterName: 'Aria' })).toEqual([]);
   });
 
+  it('app.allowDeleteCalendarEvents / allowRemoveTodos: refused for desktops and phones, sent back to the phone', async () => {
+    const policy = { version: 1, app: { allowDeleteCalendarEvents: false, allowRemoveTodos: false } };
+    const { server, run, events, desktop } = await start((dir) => {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'policy.json'), JSON.stringify(policy));
+    });
+    await run(`await sdk.todo.add({ id: 'water', title: 'Water' }); await sdk.calendar.create({ title: 'Gym', start: Date.now() + 86_400_000 });`);
+    const [ev] = await desktop.rpc<Array<{ id: string }>>('calendar:list', REF);
+
+    // The desktop: delete and decline are refused; ticking and editing still work.
+    await expect(desktop.rpc('calendar:remove', REF, ev!.id)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    await expect(desktop.rpc('todo:remove', REF, 'water')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    await expect(desktop.rpc('todo:act', REF, 'water', 'decline')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    await desktop.rpc('calendar:update', REF, ev!.id, { title: 'Gym (late)' });
+
+    // The phone is told, so it hides the buttons.
+    const phone = await pairPhone(server, ['todo', 'calendar', 'policy'], (call) => (call.ability === 'policy' ? {} : undefined));
+    const applied = await phone.waitFor((f) => f.t === 'call' && f.ability === 'policy' && f.method === 'apply');
+    expect((applied.args as { policy: Record<string, unknown> }).policy).toMatchObject({ allowDeleteCalendarEvents: false, allowRemoveTodos: false });
+    await phone.waitFor((f) => f.t === 'call' && f.ability === 'calendar' && f.method === 'sync');
+
+    // A phone that deletes anyway gets the event back; the character hears nothing.
+    phone.event('calendar-edit', { characterRef: REF, kind: 'event', id: ev!.id, change: { remove: true } });
+    const back = await phone.waitFor((f) => f.t === 'call' && f.ability === 'calendar' && f.method === 'upsert');
+    expect((back.args as { events: Array<{ id: string }> }).events.map((e) => e.id)).toEqual([ev!.id]);
+    expect(events.some((e) => e.name === 'calendar-deleted' || (e.name === 'calendar-edit' && (e.data as { by?: string }).by === 'phone'))).toBe(false);
+
+    // A phone's decline is refused and its copy of the list is sent again.
+    const syncs = phone.calls.filter((c) => c.ability === 'todo' && c.method === 'sync').length;
+    phone.event('todo-action', { characterRef: REF, id: 'water', action: 'decline' });
+    await phone.waitFor(() => phone.calls.filter((c) => c.ability === 'todo' && c.method === 'sync').length > syncs);
+    expect(events.some((e) => e.name === 'todo-declined')).toBe(false);
+    expect((await server.todo.list(REF)).items.find((i) => i.id === 'water')?.status).toBe('open');
+    expect(await server.calendars.list({ packId: 'com.test.sample', characterId: 'aria', characterName: 'Aria' })).toHaveLength(1);
+  });
+
   it('sends geofence calls with dot-free methods and per-character ids, and scopes crossings back to the character', async () => {
     const { server, run, events } = await start();
     const phone = await pairPhone(server, ['location'], (call) => {
