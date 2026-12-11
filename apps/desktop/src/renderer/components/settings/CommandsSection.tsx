@@ -41,15 +41,6 @@ const GROUPS: TemplateGroup[] = [
     ],
   },
   {
-    title: 'Voice',
-    hint: 'text to speech and speech to text',
-    templates: [
-      { name: 'tts', label: 'Speak', placeholders: '{text} {file}', help: 'Speak {text}, or write a wav to {file} to have the app play it. Empty and no default: the built-in speech synthesis when available.' },
-      { name: 'stt', label: 'Listen', placeholders: '{seconds}', help: 'Record for {seconds} and print the transcript on stdout. Required for sdk.voice.listen; there is no platform default.' },
-      { name: 'sttFile', label: 'Transcribe file', placeholders: '{file}', help: 'Transcribe the audio of {file} (a recording, e.g. a webcam clip) and print the text on stdout. Used by sdk.webcam.takeVideo with transcribe; there is no platform default.' },
-    ],
-  },
-  {
     title: 'Desktop',
     hint: 'sdk.desktop — launching apps, audio and brightness',
     templates: [

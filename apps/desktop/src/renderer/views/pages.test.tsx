@@ -626,10 +626,7 @@ function makeFakeApi(mode: FixtureMode): IpcApi {
       installToApp: async () => ({}) as never,
       revealInFolder: async () => undefined,
       behaviourTemplates: async () => [],
-      voiceStudio: async () => ({ available: false, models: [], voices: [] }) as never,
-      installVoiceModel: async () => ({}) as never,
       pickVoice: async () => ({}) as never,
-      previewVoice: async () => ({}) as never,
     },
     media: {
       report: async () => undefined,

@@ -32,7 +32,7 @@ export interface HfInstallerDeps {
   /** Directory the model directory is created in. */
   rootDir: string;
   logger: Pick<Console, 'warn' | 'info' | 'debug'>;
-  /** Prefix for this model's log lines (`qwen-model`, `embed-model`). */
+  /** Prefix for this model's log lines (`embed-model`). */
   tag: string;
   /** Injectable for tests. */
   fetchImpl?: typeof fetch;

@@ -128,12 +128,6 @@ export interface CommandTemplates {
   mediaControl: CommandTemplate;
   /** Screenshot to `{file}` (png). Hyprland default: grim. Optional `{monitor}`. */
   screenshot: CommandTemplate;
-  /** Text to speech. `{text}`; may write audio to `{file}` (wav) instead of playing. */
-  tts: CommandTemplate;
-  /** Speech to text: record for `{seconds}` and print the transcript on stdout. */
-  stt: CommandTemplate;
-  /** Speech to text from a recording: transcribe the audio of `{file}` (wav, mp3, mp4…) and print the transcript on stdout. */
-  sttFile: CommandTemplate;
   /** Launch an application: `{app}` `{args}`. Default: direct spawn. */
   launch: CommandTemplate;
   /** Set output volume 0..100: `{level}`. */
@@ -171,9 +165,6 @@ export const COMMAND_TEMPLATE_INFO: Record<keyof CommandTemplates, CommandTempla
   callState: { label: 'Calls and screen sharing', usedBy: 'sdk.presence.status (inCall, screenSharing, cameraInUseBy), the call-*/screen-share-*/camera-* events and the <senses> prompt line', defaults: 'built in on Linux: PipeWire (pw-dump) and the processes holding /dev/video*; elsewhere unknown until you set a command' },
   mediaControl: { label: 'Media control', usedBy: 'sdk.media.control', defaults: 'playerctl when installed' },
   screenshot: { label: 'Screenshot', usedBy: 'sdk.screen.look', defaults: 'grim on Hyprland/Wayland, grim/scrot/import on other Linux desktops, screencapture on macOS; not needed where Electron can capture the screen' },
-  tts: { label: 'Speak', usedBy: 'sdk.voice.speak', defaults: 'espeak-ng, espeak or spd-say on Linux, say on macOS, PowerShell speech on Windows; otherwise the built-in speech synthesis' },
-  stt: { label: 'Listen', usedBy: 'sdk.voice.listen', defaults: 'none (no platform default; a recorder/transcriber command is required)' },
-  sttFile: { label: 'Transcribe file', usedBy: 'sdk.webcam.takeVideo with transcribe', defaults: 'none (no platform default; a transcriber that reads {file} is required, e.g. whisper-cli)' },
   launch: { label: 'Launch app', usedBy: 'sdk.desktop.launch', defaults: 'none needed: the app is spawned directly when empty' },
   volumeSet: { label: 'Set volume', usedBy: 'sdk.desktop.setVolume', defaults: 'wpctl or pactl on Linux, osascript on macOS' },
   volumeGet: { label: 'Get volume', usedBy: 'sdk.desktop.getVolume', defaults: 'wpctl or pactl on Linux, osascript on macOS' },
@@ -181,32 +172,6 @@ export const COMMAND_TEMPLATE_INFO: Record<keyof CommandTemplates, CommandTempla
   webcamImage: { label: 'Camera photo', usedBy: 'sdk.webcam.takeImage', defaults: 'fswebcam, else ffmpeg with v4l2, on Linux; ffmpeg with avfoundation on macOS' },
   webcamVideo: { label: 'Camera video', usedBy: 'sdk.webcam.takeVideo', defaults: 'ffmpeg with v4l2 on Linux, ffmpeg with avfoundation on macOS' },
 };
-
-/**
- * Neural text-to-speech through sherpa-onnx, used by `sdk.voice.speak` when no `tts` command
- * template is set. Models are directories unpacked under `<userData>/voices/`; a character picks
- * one with `voice.model` in its `character.json` and falls back to `defaultModel` here.
- */
-export interface VoiceSettings {
-  /** Voice model directory used by characters that name none. Empty = the only installed model, if there is exactly one. */
-  defaultModel: string;
-  /** onnxruntime threads per utterance. Kept low by default so text generation keeps the machine. */
-  numThreads: number;
-  /**
-   * Flow-matching steps for models that take them (Pocket TTS). Fewer is faster and flatter; the
-   * default is the model's own, which is what the upstream demos use.
-   */
-  steps?: number;
-  /** Turn the neural path off and fall back to the platform `tts` command even when a model is installed. */
-  disabled: boolean;
-  /**
-   * Fetch the speech engine (`sherpa-onnx-offline-tts`, ~25 MB) in the background on first start, so
-   * voices work without the user installing anything. Off means neural voices need an engine the
-   * user provides through `RP_SHERPA_TTS`, the app's `resources/bin`, or PATH. Nothing is fetched
-   * when one of those already has it. Default true.
-   */
-  autoDownload: boolean;
-}
 
 /**
  * The model that looks at images for `sdk.vision.look` and `sdk.screen.look`. With no provider set,
@@ -431,7 +396,6 @@ export interface AppSettings {
   /** Display backend: `auto` picks `hyprland` when running under Hyprland, else `electron`. */
   displayBackend: 'auto' | 'electron' | 'hyprland';
   commandTemplates: CommandTemplates;
-  voice: VoiceSettings;
   /** Hard cap for `sdk.input.lock` durations. Default 5 minutes. */
   maxInputLockMs: number;
   /** Wallpaper file to restore with `sdk.wallpaper.restore()`; empty = unknown. */
@@ -616,9 +580,6 @@ export const DEFAULT_SETTINGS: Omit<AppSettings, 'runLimits'> & { runLimits?: Ru
     callState: { command: '' },
     mediaControl: { command: '' },
     screenshot: { command: '' },
-    tts: { command: '' },
-    stt: { command: '' },
-    sttFile: { command: '' },
     launch: { command: '' },
     volumeSet: { command: '' },
     volumeGet: { command: '' },
@@ -626,7 +587,6 @@ export const DEFAULT_SETTINGS: Omit<AppSettings, 'runLimits'> & { runLimits?: Ru
     webcamImage: { command: '' },
     webcamVideo: { command: '' },
   },
-  voice: { defaultModel: '', numThreads: 4, disabled: false, autoDownload: true },
   senses: { includeInPrompt: true, pollMs: 5000, idleThresholdMs: 120_000, appIdleThresholdMs: 300_000, calendarSources: [], watchDirs: [], liveSnapshotAutoRefresh: false },
   web: { allowlist: [], maxBytes: 512 * 1024, callbackBaseUrl: '', callbackPort: 47831 },
   desktop: { launchAllowlist: [] },

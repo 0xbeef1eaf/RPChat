@@ -16,8 +16,8 @@ export const ASSET_KIND_BY_EXTENSION: Readonly<Record<string, AssetKind>> = {
   mp4: 'video', webm: 'video', mkv: 'video', mov: 'video', m4v: 'video',
   mp3: 'audio', wav: 'audio', ogg: 'audio', m4a: 'audio', flac: 'audio', aac: 'audio', opus: 'audio',
   txt: 'text', md: 'text', json: 'text', csv: 'text',
-  // A Qwen3-TTS speaker profile is not audio — it is an opaque graft the engine speaks from — so it
-  // has no kind of its own. It is listed here only so `mimeFor` can name it instead of calling it
+  // A legacy Qwen3-TTS speaker profile (from the removed desktop voice engine) is not audio — it is
+  // an opaque graft — so it has no kind of its own. It is listed here only so `mimeFor` can name it instead of calling it
   // an unknown stream; `indexAssets` gives it `role: 'voice'` so nothing offers it as media.
   qvoice: 'other',
 };
@@ -47,12 +47,12 @@ export function assetKindFor(filePath: string): AssetKind {
   return ASSET_KIND_BY_EXTENSION[extensionOf(filePath)] ?? 'other';
 }
 
-/** Extension (no dot) of a Qwen3-TTS speaker profile. */
+/** Extension (no dot) of a legacy Qwen3-TTS speaker profile (the removed desktop voice engine read it). */
 export const VOICE_PROFILE_EXTENSION = 'qvoice';
 
 /**
- * Whether a path is a `.qvoice` speaker profile: a voice the engine speaks from, opaque to
- * everything else, and therefore never media to show, play or tag. A `.wav` reference is not one —
+ * Whether a path is a legacy `.qvoice` speaker profile: opaque to everything (nothing speaks with
+ * it since the desktop voice engine was removed), and therefore never media to show, play or tag. A `.wav` reference is not one —
  * that is a real recording, and an author may well use the same file as a sound effect.
  */
 export function isVoiceProfile(filePath: string): boolean {

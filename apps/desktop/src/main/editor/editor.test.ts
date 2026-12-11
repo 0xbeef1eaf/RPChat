@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ProjectRegistry, editorAssetHost, isProjectKey, keyFromAssetHost, projectKey } from './registry.js';
 import type { TagMediaOptions } from '@rp/shared';
-import { EditorService, MAX_TAG_BATCH, extensionsFor, mediaFilters, normalizeSubfolder, voicePickFilters, voicePickTitle } from './service.js';
+import { EditorService, MAX_TAG_BATCH, extensionsFor, mediaFilters, normalizeSubfolder, readWavHeader } from './service.js';
 import type { MediaTagger, TagAsset, TagPackContext } from './tagger.js';
 import { parseAssetUrl } from '../asset-protocol.js';
 
@@ -422,26 +422,86 @@ describe('EditorService.suggestMediaTags', () => {
 });
 
 describe('voice reference picker', () => {
-  const exts = (engine?: string) => voicePickFilters(engine).flatMap((f) => f.extensions);
+  let tmp: string;
+  beforeAll(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-editor-voice-'));
+  });
+  afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
-  it('offers profiles, and only profiles, for Qwen', () => {
-    // A wav is useless to this engine: it speaks from a .qvoice built by a separate model, so
-    // offering one would let an author pick a file that is then silently ignored.
-    expect(exts('qwen')).toEqual(['qvoice']);
-    expect(voicePickTitle('qwen')).toBe('Choose a voice profile');
+  /** A wav of `ms` silence; `bits` and `format` for the ones that must be refused. */
+  function wav(ms: number, o: { bits?: number; format?: number; rate?: number; channels?: number } = {}): Buffer {
+    const rate = o.rate ?? 24000;
+    const channels = o.channels ?? 1;
+    const bits = o.bits ?? 16;
+    const bytes = Math.round((rate * ms) / 1000) * channels * (bits / 8);
+    const b = Buffer.alloc(44 + bytes);
+    b.write('RIFF', 0, 'latin1');
+    b.writeUInt32LE(36 + bytes, 4);
+    b.write('WAVEfmt ', 8, 'latin1');
+    b.writeUInt32LE(16, 16);
+    b.writeUInt16LE(o.format ?? 1, 20);
+    b.writeUInt16LE(channels, 22);
+    b.writeUInt32LE(rate, 24);
+    b.writeUInt32LE(rate * channels * (bits / 8), 28);
+    b.writeUInt16LE(channels * (bits / 8), 32);
+    b.writeUInt16LE(bits, 34);
+    b.write('data', 36, 'latin1');
+    b.writeUInt32LE(bytes, 40);
+    return b;
+  }
+
+  function service(picked: string[]): { svc: EditorService; asked: Array<{ title: string; filters: Array<{ name: string; extensions: string[] }> }> } {
+    const asked: Array<{ title: string; filters: Array<{ name: string; extensions: string[] }> }> = [];
+    const svc = new EditorService({
+      userData: tmp,
+      registry: new ProjectRegistry(path.join(tmp, 'data', 'editor-projects.json')),
+      packs: { install: async () => { throw new Error('not in test'); }, tryGetLoaded: () => undefined, installedIds: async () => [] },
+      dialogs: {
+        openDirectory: async () => undefined,
+        openFiles: async (title, filters) => {
+          asked.push({ title, filters });
+          return picked;
+        },
+        saveFile: async () => undefined,
+      },
+      reveal: () => undefined,
+      logger: { warn: () => undefined, debug: () => undefined },
+    });
+    return { svc, asked };
+  }
+
+  it('reads the format from the header', async () => {
+    const f = path.join(tmp, 'stereo.wav');
+    fs.writeFileSync(f, wav(2000, { channels: 2, rate: 22050 }));
+    expect(await readWavHeader(f)).toEqual({ format: 1, channels: 2, sampleRate: 22050, bits: 16, dataBytes: 2000 * 22050 * 2 * 2 / 1000 });
+    fs.writeFileSync(f, 'not a wav at all, but long enough to have a header in it.....');
+    await expect(readWavHeader(f)).rejects.toThrow('not a wav file');
   });
 
-  it('offers recordings, and only recordings, for the sherpa engines', () => {
-    for (const engine of ['pocket', 'kokoro', 'kitten', 'vits']) {
-      expect(exts(engine)).toEqual(['wav']);
-      expect(voicePickTitle(engine)).toBe('Choose a voice recording');
+  it('offers wav recordings only, and copies one into the character as voice.reference', async () => {
+    const src = path.join(tmp, 'luna.wav');
+    fs.writeFileSync(src, wav(5000));
+    const { svc, asked } = service([src]);
+    const project = await svc.create({ packId: 'com.test.voice', name: 'Voice', characterId: 'mia', characterName: 'Mia' });
+    const p = await svc.pickVoice(project.summary.key, 'characters/mia');
+    expect(asked).toEqual([{ title: 'Choose a voice recording', filters: [{ name: 'Voice recording', extensions: ['wav'] }] }]);
+    expect(p.characters[0]!.definition.voice?.reference).toBe('luna.wav');
+    expect(fs.existsSync(path.join(project.summary.dir, 'characters', 'mia', 'luna.wav'))).toBe(true);
+  });
+
+  it('refuses what the server cannot clone from', async () => {
+    const cases: Array<[string, Buffer | string, RegExp]> = [
+      ['short.wav', wav(500), /at least a second/],
+      ['float.wav', wav(2000, { bits: 32, format: 3 }), /not 16-bit PCM/],
+      ['bogus.wav', 'x'.repeat(100), /not a wav file/],
+      ['nyx.qvoice', 'QVCE', /not a \.wav file/],
+    ];
+    for (const [name, body, message] of cases) {
+      const src = path.join(tmp, name);
+      fs.writeFileSync(src, body);
+      const { svc } = service([src]);
+      const project = await svc.create({ packId: `com.test.voice${name.replace(/\W/g, '')}`, name: 'Voice', characterId: 'mia', characterName: 'Mia' });
+      await expect(svc.pickVoice(project.summary.key, 'characters/mia')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(message) });
     }
-  });
-
-  it('offers both when no model has been chosen yet', () => {
-    expect(exts(undefined)).toContain('wav');
-    expect(exts(undefined)).toContain('qvoice');
-    // The combined entry comes first, so the dialog opens showing everything usable.
-    expect(voicePickFilters(undefined)[0]?.extensions).toEqual(['wav', 'qvoice']);
   });
 });

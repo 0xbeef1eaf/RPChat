@@ -173,8 +173,8 @@ describe('configuration errors', () => {
       'No screenshot command is configured for sdk.screen.look; set one in Settings → Commands → Screenshot (platform default: grim on Hyprland/Wayland, grim/scrot/import on other Linux desktops, screencapture on macOS; not needed where Electron can capture the screen)',
     );
     expect(err.details).toEqual({ template: 'screenshot', usedBy: 'sdk.screen.look' });
-    expect(notConfigured('stt').message).toContain('sdk.voice.listen');
-    expect(notConfigured('stt').message).toContain('Settings → Commands → Listen');
+    expect(notConfigured('volumeGet').message).toContain('sdk.desktop.getVolume');
+    expect(notConfigured('volumeGet').message).toContain('Settings → Commands → Get volume');
     expect(notConfigured('wallpaper').message).toContain('swww or hyprpaper on Hyprland');
     // Unknown names keep the generic wording (used by buildArgv).
     expect(notConfigured('matching').message).toBe('No matching command configured; set one in Settings → Commands');
@@ -198,8 +198,8 @@ describe('configuration errors', () => {
     expect(err.code).toBe('CAPABILITY_FAILED');
     expect(err.message).toBe('Set wallpaper command ("swww img {file}") exited with 2: no daemon running; check it in Settings → Commands → Set wallpaper');
     expect(err.details).toMatchObject({ template: 'wallpaper', code: 2 });
-    expect(commandFailed('tts', { command: 'say {text}' }, { code: 1, stdout: 'out', stderr: '' }).message).toContain('exited with 1: out;');
-    expect(commandFailed('tts', { command: 'say {text}' }, { code: 1, stdout: '', stderr: '' }).message).toContain('exited with 1; check it');
+    expect(commandFailed('volumeSet', { command: 'setvol {level}' }, { code: 1, stdout: 'out', stderr: '' }).message).toContain('exited with 1: out;');
+    expect(commandFailed('volumeSet', { command: 'setvol {level}' }, { code: 1, stdout: '', stderr: '' }).message).toContain('exited with 1; check it');
   });
 
   it('isMissingExecutable recognises spawn ENOENT only', () => {

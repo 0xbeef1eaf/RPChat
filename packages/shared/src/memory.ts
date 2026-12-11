@@ -1,5 +1,29 @@
 import type { CharacterRef, SessionId } from './ids.js';
-import type { AssetInstallStatus } from './voice.js';
+
+/**
+ * State of something the app fetches for itself — the on-device embedding model, say. Anything the
+ * user already has is used instead of downloading.
+ */
+export interface AssetInstallStatus {
+  /**
+   * `present` — found on this machine already, nothing to do.
+   * `absent` — not installed and not yet fetched.
+   * `downloading` / `extracting` — in progress.
+   * `ready` — the managed copy is installed and usable.
+   * `failed` — the last attempt failed; `error` says why.
+   * `unsupported` — no published build for this platform and architecture.
+   * `disabled` — the user turned the automatic download off.
+   */
+  state: 'present' | 'absent' | 'downloading' | 'extracting' | 'ready' | 'failed' | 'unsupported' | 'disabled';
+  /** Pinned upstream release, or the name of whatever is installed. */
+  version: string;
+  /** Bytes fetched so far and the expected total, while downloading. */
+  received?: number;
+  total?: number;
+  /** Absolute path of the binary or directory once it is usable. */
+  path?: string;
+  error?: string;
+}
 
 /** Importance 1 (trivia) .. 5 (defining fact about the user or the relationship). */
 export type MemoryImportance = 1 | 2 | 3 | 4 | 5;

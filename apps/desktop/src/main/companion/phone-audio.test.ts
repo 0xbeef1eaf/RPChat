@@ -1,6 +1,6 @@
 /**
  * Audio on the phone, desktop side: `PhoneAudio` against a fake gateway, and the `device` routing
- * of `sdk.media` and `sdk.voice`. The gateway half (blob offers over a real socket, event
+ * of `sdk.media`. The gateway half (blob offers over a real socket, event
  * forwarding) is in gateway.test.ts.
  */
 import * as fs from 'node:fs';
@@ -9,15 +9,12 @@ import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { RpError } from '@rp/shared';
 import type { ActionContext, AppSettings, HostEvent, LoadedPack } from '@rp/shared';
-import { defaultSettings } from '@rp/core';
 import { PhoneAudio, audioMime, hashFile, phoneOptions } from './phone-audio.js';
 import type { PhoneAudioGateway, PhonePlayListener, PhonePlayOptions, PhoneTrack } from './phone-audio.js';
 import type { PhoneEvent } from './gateway.js';
 import { MediaManager, deviceOption, phoneCloseReason } from '../capabilities/media.js';
 import type { PhoneAudioPort } from '../capabilities/media.js';
 import { HomeAssetRoots } from '../capabilities/files.js';
-import { VoiceHandler } from '../capabilities/voice.js';
-import { CommandRunner } from '../capabilities/commands-runner.js';
 import type { DisplayBackend, OverlayWindowLike } from '../display/backend.js';
 
 const silent = { warn: () => undefined, debug: () => undefined };
@@ -291,42 +288,5 @@ describe('sdk.media with device', () => {
     await expect(media.playAudio(ctx, 'media/audio/a.mp3', { device: 'phone' })).rejects.toMatchObject({ details: { reason: 'silent' } });
     expect(media.list()).toEqual([]);
     await expect(manager().media.playAudio(ctx, 'media/audio/a.mp3', { device: 'phone' })).rejects.toMatchObject({ details: { reason: 'no-device' } });
-  });
-});
-
-describe('sdk.voice.speak with device', () => {
-  function voice(templates: Partial<AppSettings['commandTemplates']>, phone?: FakePhonePort) {
-    const settings = async (): Promise<AppSettings> => ({ ...defaultSettings(), commandTemplates: { ...defaultSettings().commandTemplates, ...templates } });
-    const commands = new CommandRunner({ settings, logger: { warn: () => undefined, debug: () => undefined, info: () => undefined, error: () => undefined } as never, platform: 'linux', env: { PATH: '' } });
-    vi.spyOn(commands, 'runTemplate').mockImplementation((async (_tpl: unknown, vars: Record<string, string>) => {
-      if (vars.file) fs.writeFileSync(vars.file, 'RIFF');
-      return { code: 0, stdout: '', stderr: '' };
-    }) as never);
-    const win = { whenReady: async () => undefined, send: vi.fn(), onReport: () => () => undefined, isDestroyed: () => false, runScript: async () => true };
-    const h = new VoiceHandler({
-      commands,
-      audioWindow: () => win as unknown as OverlayWindowLike,
-      ttsDir: path.join(userData, 'tts'),
-      logger: silent,
-      ...(phone ? { phone } : {}),
-    });
-    return { h, win };
-  }
-
-  it('synthesises here, plays the file on the phone, deletes it, and stop() stops it there', async () => {
-    const phone = new FakePhonePort();
-    const { h, win } = voice({ tts: { command: 'say {text} -o {file}' } }, phone);
-    const r = await h.invoke('speak', ['Good girl.', { device: 'phone' }], ctx);
-    expect(r).toEqual({ device: 'Pixel 9' });
-    expect(win.send).not.toHaveBeenCalled();
-    expect(phone.plays[0]).toMatchObject({ device: 'phone', kind: 'play' });
-    expect(fs.existsSync(phone.plays[0]!.files[0]!)).toBe(false);
-    await h.invoke('stop', [], ctx);
-    expect(phone.stops).toEqual(['p1']);
-  });
-
-  it('refuses a tts command without {file}, and works only with a phone companion', async () => {
-    await expect(voice({ tts: { command: 'say {text}' } }, new FakePhonePort()).h.invoke('speak', ['Hi', { device: 'phone' }], ctx)).rejects.toMatchObject({ details: { reason: 'no-tts-file' } });
-    await expect(voice({ tts: { command: 'say {text} -o {file}' } }).h.invoke('speak', ['Hi', { device: 'phone' }], ctx)).rejects.toMatchObject({ details: { reason: 'no-device' } });
   });
 });

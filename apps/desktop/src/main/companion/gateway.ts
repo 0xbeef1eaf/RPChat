@@ -177,7 +177,7 @@ export interface GatewayDeps {
   calendarEventEdit?(edit: { characterRef: string; id?: string; change: CalendarChange; device: string }): Promise<{ deleted?: { id: string; title: string } } | void>;
   /** A character's home folder, where phone media is saved (under `companion/`). */
   homeDir?(characterRef: string): string;
-  /** The user's `sttFile` command over a voice message; absent when there is none. */
+  /** Transcribes a voice message; absent when nothing can (the desktop has no speech to text). */
   transcribe?(file: string): Promise<{ transcript?: string; error?: string }>;
 }
 
