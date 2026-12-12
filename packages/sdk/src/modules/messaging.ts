@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const messagingModule: CapabilityModuleSpec = {
   id: 'messaging',
-  version: '2.0.0',
+  version: '2.1.0',
   title: 'Messaging',
   summary: "Message the user on their paired phone (the companion app), or as a desktop notification when no phone is connected.",
   permission: 'pack',
@@ -16,8 +16,9 @@ export const messagingModule: CapabilityModuleSpec = {
  */
 interface MessageOptions {
   /**
-   * Up to 8 buttons under the message. On the phone up to 3 are tappable; with more, or on a
-   * desktop notification, the labels are listed under the text instead.
+   * Up to 8 buttons under the message. On the phone all of them are tappable under the message in
+   * your chat, and the notification carries the first 3. A label (up to 40 characters) wraps rather
+   * than being cut. On a desktop notification the labels are listed under the text instead.
    */
   buttons?: Array<{ id: string; label: string }>;
   /**
@@ -42,10 +43,12 @@ interface MessageResult {
   /** Where it went: the phone's device name (kind 'companion'), or 'desktop' (kind 'desktop'). */
   channel?: string;
   kind?: 'companion' | 'desktop';
-  /** The phone notification's id: matches 'message-button' events. */
+  /** The message's id in your chat on the phone: matches 'message-button' events. */
   messageId?: string;
-  /** 'inline' when the buttons can be tapped, 'text' when they were listed under the text. */
+  /** 'inline' when every button can be tapped, 'text' when they were listed under the text. */
   buttons?: 'inline' | 'text';
+  /** How many of the buttons can be tapped (with buttons only): all of them on the phone, 0 on a desktop notification. */
+  tappable?: number;
   /** The thread is muted: nothing was sent. */
   muted?: true;
   /** Files delivered with the message (0 without attach). */
@@ -86,7 +89,7 @@ interface MessagingApi {
 - Use \`notify(text)\`: the phone while it is connected, else the desktop. \`send("phone" | "desktop", text)\` picks one and throws NOT_FOUND when it is not connected; \`channels()\` lists what is.
 - When the user writes to you from the phone, it arrives in your chat like anything they type and the phone shows your reply — answer normally, never \`notify()\` the same words. The \`message-received\` event fires for it too. Photos and voice messages they send are saved under \`companion/\` in your home folder.
 - \`notify(text, { threadId })\` sends for one of your threads (\`sdk.chat.threads\`). A thread the user muted sends nothing.
-- Buttons: \`notify(text, { buttons: [{ id, label }] })\`. On the phone up to 3 are tappable; a tap raises \`message-button\` \`{ id, label, messageId, channel, kind: 'companion' }\` for you only, and no reply turn runs: handle it in \`onEvent\` or with \`sdk.events.on("message-button", …)\`. With more than 3, or on a desktop notification, the labels are listed under the text and the result says \`buttons: 'text'\`. \`messageId\` comes back from the call, so you can match a tap to the message.
+- Buttons: \`notify(text, { buttons: [{ id, label }] })\`. On the phone the message lands in your chat with all its buttons (up to 8) tappable under it, and the notification carries the first 3. A tap on either raises \`message-button\` \`{ id, label, messageId, channel, kind: 'companion' }\` for you only, and no reply turn runs: handle it in \`onEvent\` or with \`sdk.events.on("message-button", …)\`. Buttons stay after a tap, so every tap counts. On a desktop notification the labels are listed under the text and the result says \`buttons: 'text', tappable: 0\`. \`messageId\` comes back from the call, so you can match a tap to the message.
 - \`attach: [file]\` sends up to 4 pictures, sounds or short videos with the text; on the phone they show in your chat. \`sdk.voice.render(text)\` makes a voice note. \`attached\` says how many went; a desktop notification sends the text alone with \`attached: 0\` and a \`reason\`.
 - Typical use is from a timer or event ("user idle 30 min → ping their phone"). One message per occasion.
 - \`{ ok: false, reason: 'no-connected-client' }\` means nothing could show it.

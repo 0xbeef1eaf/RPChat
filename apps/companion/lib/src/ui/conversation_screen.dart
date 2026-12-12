@@ -494,7 +494,8 @@ class MessageBubble extends StatelessWidget {
                     await core.pressButton(message.id, b.id);
                     if (!core.online) messenger.showSnackBar(const SnackBar(content: Text('Queued until the server is reachable.')));
                   },
-                  child: Text(b.label),
+                  // Labels are up to 40 characters: a long one wraps, nothing is cut.
+                  child: Text(b.label, softWrap: true, textAlign: TextAlign.center),
                 ),
             ]),
           ),
