@@ -29,6 +29,12 @@ export interface PhoneHandlerDeps {
   allowNotify?: (characterRef: string) => boolean;
   /** `CompanionGateway.capture`: `capture.take`, then the proof checked and the file saved in the character's home. */
   capture?: (device: string, characterRef: string, opts: CaptureOptions) => Promise<PhoneCapture>;
+  /**
+   * Remember a widget's tap action, so the phone's `notify-action { notificationId: widgetId,
+   * actionId }` raises `message-button` for that character (`GatewayDeps` keeps it with the
+   * notifications it showed). Absent: taps raise nothing.
+   */
+  widgetTap?: (device: string, widgetId: string, characterRef: string, action: { id: string; label: string }) => void;
 }
 
 /** The gateway calls the handler needs, wired by the engine. */
@@ -211,6 +217,68 @@ export function assetPath(v: Json | undefined): string | undefined {
   throw new RpError('INVALID_ARGUMENT', 'asset must be an AssetRef or a pack-relative path');
 }
 
+// ---- widget -----------------------------------------------------------------------------
+
+export const WIDGET_TITLE_MAX = 60;
+export const WIDGET_LINE_MAX = 200;
+export const WIDGET_BUTTON_ID_MAX = 64;
+export const WIDGET_LABEL_MAX = 40;
+export const WIDGET_UNTIL_MAX_MS = 30 * DAY_MS;
+
+export interface WidgetContent {
+  title?: string;
+  line?: string;
+  asset?: string;
+  tapAction?: { buttonId: string; label: string };
+  until?: number;
+  discreet?: { title?: string; line?: string };
+}
+
+function text(v: unknown, what: string, max: number): string | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'string') throw new RpError('INVALID_ARGUMENT', `${what} must be a string`);
+  const t = v.trim();
+  if (t.length > max) throw new RpError('INVALID_ARGUMENT', `${what} must be at most ${max} characters`);
+  return t || undefined;
+}
+
+/** `sdk.phone.widget.set(opts)`'s content, checked: at least a title, a line or a picture. */
+export function widgetContent(v: unknown, now: number): WidgetContent {
+  const o = optsOf(v);
+  const out: WidgetContent = {};
+  const title = text(o['title'], 'title', WIDGET_TITLE_MAX);
+  const line = text(o['line'], 'line', WIDGET_LINE_MAX);
+  const asset = assetPath(o['asset'] as Json | undefined);
+  if (title) out.title = title;
+  if (line) out.line = line;
+  if (asset) out.asset = asset;
+  if (!title && !line && !asset) throw new RpError('INVALID_ARGUMENT', 'give a title, a line or an asset');
+  const tap = o['tapAction'];
+  if (tap !== undefined && tap !== null) {
+    if (typeof tap !== 'object' || Array.isArray(tap)) throw new RpError('INVALID_ARGUMENT', 'tapAction must be { buttonId, label? }');
+    const t = tap as Record<string, unknown>;
+    const buttonId = text(t['buttonId'], 'tapAction.buttonId', WIDGET_BUTTON_ID_MAX);
+    if (!buttonId) throw new RpError('INVALID_ARGUMENT', 'tapAction.buttonId is required');
+    out.tapAction = { buttonId, label: text(t['label'], 'tapAction.label', WIDGET_LABEL_MAX) ?? buttonId };
+  }
+  const until = o['until'];
+  if (until !== undefined && until !== null) {
+    const ms = typeof until === 'number' ? until : typeof until === 'string' ? Date.parse(until) : NaN;
+    if (!Number.isFinite(ms)) throw new RpError('INVALID_ARGUMENT', 'until must be an ISO time or epoch milliseconds');
+    if (ms <= now) throw new RpError('INVALID_ARGUMENT', 'until must be in the future');
+    if (ms > now + WIDGET_UNTIL_MAX_MS) throw new RpError('INVALID_ARGUMENT', 'until must be at most 30 days ahead');
+    out.until = Math.round(ms);
+  }
+  const d = o['discreet'];
+  if (d !== undefined && d !== null) {
+    if (typeof d !== 'object' || Array.isArray(d)) throw new RpError('INVALID_ARGUMENT', 'discreet must be { title?, line? }');
+    const dt = text((d as Record<string, unknown>)['title'], 'discreet.title', WIDGET_TITLE_MAX);
+    const dl = text((d as Record<string, unknown>)['line'], 'discreet.line', WIDGET_LINE_MAX);
+    if (dt || dl) out.discreet = { ...(dt ? { title: dt } : {}), ...(dl ? { line: dl } : {}) };
+  }
+  return out;
+}
+
 // ---- capture ----------------------------------------------------------------------------
 
 export const CAPTURE_MAX_SECONDS = 60;
@@ -371,6 +439,33 @@ export class PhoneHandler implements CapabilityHandler {
         const device = phoneDevice(opts['device']);
         const value = await this.call(device, 'phone-notifications', 'list', { ...ref });
         return cleanPhoneNotifications(value);
+      }
+      case 'widget.set': {
+        if (!context) throw new RpError('INVALID_ARGUMENT', 'widget.set needs a pack context');
+        const opts = optsOf(args[0]);
+        const content = widgetContent(opts, this.deps.now?.() ?? Date.now());
+        const device = phoneDevice(opts['device']);
+        const characterRefValue = characterRef(context.packId, context.characterId);
+        const widgetId = globalThis.crypto.randomUUID();
+        const call: Record<string, unknown> = { ...ref, widgetId };
+        if (content.title) call['title'] = content.title;
+        if (content.line) call['line'] = content.line;
+        if (content.tapAction) call['tap'] = { buttonId: content.tapAction.buttonId };
+        if (content.until !== undefined) call['until'] = content.until;
+        if (content.discreet) call['discreet'] = content.discreet;
+        let target = device;
+        if (content.asset) {
+          const shared = this.share(device, context.packId, content.asset);
+          call['blob'] = shared.blob;
+          target = shared.device;
+        }
+        const value = await this.call(target, 'widget', 'set', call, content.asset ? PHONE_BLOB_CALL_TIMEOUT_MS : undefined);
+        if (content.tapAction) this.deps.widgetTap?.(target, widgetId, characterRefValue, { id: content.tapAction.buttonId, label: content.tapAction.label });
+        return { ...(result(value, device) as Record<string, Json>), widgetId };
+      }
+      case 'widget.clear': {
+        const device = phoneDevice(optsOf(args[0])['device']);
+        return result(await this.call(device, 'widget', 'clear', { ...ref }), device);
       }
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `phone.${method} does not exist`);

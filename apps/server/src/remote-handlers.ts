@@ -11,14 +11,14 @@
  *   desktop has no voice capability.
  * - Phone capabilities: `location` (the shared handler, fence ids kept per character), and
  *   `phone`, `toys`, `lock` forwarded as they are (plus `wallpaper` when targeting
- *   `{ device: 'phone' }`). `ui.notify` runs here: the phone (named, or when no desktop is
+ *   `{ device: 'phone' }`, and `media.control` / `media.openUri` on a phone's `media-control`). `ui.notify` runs here: the phone (named, or when no desktop is
  *   connected) or the desktop shows it, and one with buttons is kept in the chat as a card.
  */
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { NotificationCard, OwnCalendarStore, SensesProvider, TodoStore } from '@rp/core';
-import { CalendarHandler, LocationHandler, PhoneHandler, TodoHandler } from '@rp/core';
+import { CONTROL_SETTLE_MS, CalendarHandler, LocationHandler, PhoneHandler, TodoHandler, checkMediaUri, cleanNowPlaying, parseControlRequest } from '@rp/core';
 import { mimeFor, normalizeRelativePath, resolveAssetPath } from '@rp/pack';
 import type {
   ActionContext,
@@ -162,6 +162,7 @@ function abilityFor(moduleId: string, method: string): string {
     if (method === 'overlay') return 'overlay';
     if (method === 'playVideo') return 'video';
     if (method === 'playAudio' || method === 'playPlaylist') return 'audio';
+    if (method === 'control' || method === 'openUri') return 'media-control';
   }
   if (moduleId === 'webcam') return method === 'motion' ? 'motion' : 'camera-silent';
   if (moduleId === 'ui' && method === 'notify') return 'notify';
@@ -169,7 +170,7 @@ function abilityFor(moduleId: string, method: string): string {
 }
 
 /** Calls that may run on a phone too; everything else needs a desktop. */
-const PHONE_CAPABLE = new Set(['ui.notify', 'media.showImage', 'media.overlay', 'media.playAudio', 'wallpaper.set', 'wallpaper.restore']);
+const PHONE_CAPABLE = new Set(['ui.notify', 'media.showImage', 'media.overlay', 'media.playAudio', 'media.control', 'media.openUri', 'wallpaper.set', 'wallpaper.restore']);
 
 function originOf(context: ActionContext): NonNullable<NotificationCard['origin']> {
   switch (context.trigger.kind) {
@@ -214,7 +215,17 @@ export class RemoteDesktopHandler implements CapabilityHandler {
     const ability = abilityFor(this.moduleId, method);
     const wanted = deviceOption(args);
     const device = PHONE_CAPABLE.has(`${this.moduleId}.${method}`) ? wanted : wanted && wanted !== 'auto' && wanted !== 'phone' ? wanted : 'desktop';
-    const picked = presence.pick(ability, device, { characterRef: `${context.packId}/${context.characterId}`, sessionId: context.sessionId });
+    const ctx = { characterRef: `${context.packId}/${context.characterId}`, sessionId: context.sessionId };
+    const picked = presence.pick(ability, device, ctx);
+    // "auto" for the player: where the user is, unless something plays elsewhere and nothing there.
+    if (this.moduleId === 'media' && method === 'control' && (device === undefined || device === 'auto')) {
+      const playing = (d: { desktop?: { nowPlaying?: { status?: string } | null }; phone?: { nowPlaying?: { status?: string } | null } }) =>
+        (d.desktop?.nowPlaying ?? d.phone?.nowPlaying)?.status === 'playing';
+      if (!playing(picked)) {
+        const other = presence.status(ctx).devices.find((d) => d.id !== picked.id && d.can.includes(ability) && playing(d));
+        if (other) return { id: other.id, kind: other.kind };
+      }
+    }
     return { id: picked.id, kind: picked.kind };
   }
 
@@ -262,6 +273,11 @@ export class RemoteDesktopHandler implements CapabilityHandler {
       if (this.moduleId === 'media' && (method === 'showImage' || method === 'overlay')) return phoneOverlay(gw, target.id, method, args, context, this.files());
       if (this.moduleId === 'media' && method === 'playAudio') return phoneAudio(gw, target.id, args, context, this.files());
       if (this.moduleId === 'wallpaper' && (method === 'set' || method === 'restore')) return this.phoneWallpaper(gw, target.id, method, args, context);
+      if (this.moduleId === 'media' && method === 'control') return this.phoneMediaControl(gw, target.id, args, context);
+      if (this.moduleId === 'media' && method === 'openUri') {
+        await gw.call(target.id, 'media-control', 'open', { characterRef: `${context.packId}/${context.characterId}`, uri: checkMediaUri(args[0]) });
+        return;
+      }
       throw new RpError('CAPABILITY_FAILED', `sdk.${this.moduleId}.${method} cannot run on a phone`, { reason: 'no-device', ability: abilityFor(this.moduleId, method) } as never);
     }
     // Routed here by the server: the desktop must not route again. Other calls keep their device
@@ -308,6 +324,22 @@ export class RemoteDesktopHandler implements CapabilityHandler {
     if (expect === undefined) return { transcript };
     const { matched, score } = matchTranscript(transcript, expect);
     return { transcript, matched, matchScore: score };
+  }
+
+  /**
+   * `sdk.media.control` on a phone: its `media-control` ability drives the playing app's media
+   * session; after a short settle the phone says what plays (a `NowPlaying`, or null).
+   */
+  private async phoneMediaControl(gw: ClientGateway, deviceId: string, args: Json[], context: ActionContext): Promise<Json> {
+    const req = parseControlRequest(args[0]);
+    const value = await gw.call(deviceId, 'media-control', 'control', {
+      characterRef: `${context.packId}/${context.characterId}`,
+      action: req.action,
+      ...(req.value !== undefined ? { value: req.value } : {}),
+      settleMs: CONTROL_SETTLE_MS,
+    });
+    const np = value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>)['nowPlaying'] : undefined;
+    return cleanNowPlaying(np) as unknown as Json;
   }
 
   private async phoneWallpaper(gw: ClientGateway, deviceId: string, method: 'set' | 'restore', args: Json[], context: ActionContext): Promise<Json> {
@@ -431,6 +463,7 @@ export function serverPhoneHandler(
     },
     allowNotify,
     capture: (device, characterRef, opts) => camera.phoneCapture(gw(), phoneId(device), characterRef, opts),
+    widgetTap: (device, widgetId, characterRef, action) => gw().rememberWidgetTap(phoneId(device), widgetId, characterRef, action),
   });
 }
 
