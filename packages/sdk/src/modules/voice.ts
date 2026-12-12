@@ -2,9 +2,9 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const voiceModule: CapabilityModuleSpec = {
   id: 'voice',
-  version: '2.2.0',
+  version: '2.3.0',
   title: 'Voice',
-  summary: 'Speak out loud in your own voice, transcribe recordings, and ask the user to record something for you.',
+  summary: 'Speak out loud in your own voice, transcribe recordings, ask the user to record something for you, and call them.',
   permission: 'pack',
   apiTypeName: 'VoiceApi',
   typings: `/** One open recording request, as sdk.voice.pending() lists it. */
@@ -40,6 +40,16 @@ interface VoiceApi {
    * @example await sdk.voice.speak("I missed you.", { emotion: "sad" });
    */
   speak(text: string, opts?: { emotion?: string; wait?: boolean; device?: "auto" | "desktop" | "phone" | string }): Promise<{ device?: string; file: AssetRef; durationMs: number; text: string; emotions: string[]; unknownEmotions?: string[] }>;
+  /**
+   * Make a line of speech without playing it: the same voice, moods and direction as speak, saved
+   * as a wav in your home (voice/, the most recent 200 lines kept). Send it on with
+   * sdk.messaging.notify(text, { attach: [file] }) or play it later with sdk.media.playAudio(file).
+   * @param text What to say, up to 2000 characters, as plain speech.
+   * @param opts emotion: the mood to start in, one of emotions().
+   * @returns The saved clip, its length, text: the line as it was performed, the moods used, and unknownEmotions as for speak.
+   * @example const note = await sdk.voice.render("Good morning, sleepyhead.", { emotion: "happy" });
+   */
+  render(text: string, opts?: { emotion?: string }): Promise<{ file: AssetRef; durationMs: number; text: string; emotions: string[]; unknownEmotions?: string[] }>;
   /**
    * The moods your voice has (character.json voice.emotions), e.g. ["happy", "sad", "teasing"], for speak's emotion option.
    * @returns Their names; empty when your voice has only one.
@@ -79,17 +89,35 @@ interface VoiceApi {
    * @example await sdk.voice.cancel("goodnight");
    */
   cancel(id: string): Promise<boolean>;
+  /**
+   * Call the user live: their device rings (~45 s) with your name and picture. Once answered you
+   * say \`opening\`, then each thing they say gets your reply spoken in your voice; they can talk
+   * over you, hang up, or press Stop. Returns at once; then 'voice-call-answered',
+   * 'voice-call-declined' { reason } or 'voice-call-ended' { seconds, transcript, reason }.
+   * @param opts opening: first line (≤2000 chars); maxMinutes: default 10, max 30; device: 'auto'
+   *   (default), "desktop", "phone", an id or name; note: a turn note for every reply (≤1000 chars).
+   * @throws CAPABILITY_FAILED { reason: 'busy' | 'driving' | 'no-device' | 'no-speech' | 'no-voice' }.
+   * @example const { callId } = await sdk.voice.call({ opening: "Hey you. Got a minute?", note: "Keep it light." });
+   */
+  call(opts?: { opening?: string; maxMinutes?: number; device?: 'auto' | 'desktop' | 'phone' | string; note?: string }): Promise<{ callId: string; device: string }>;
+  /**
+   * Hang up your call (ringing or answered). Returns false when that call is not in progress.
+   * @example await sdk.voice.endCall(callId);
+   */
+  endCall(callId: string): Promise<boolean>;
 }`,
-  docs: `Talk out loud, transcribe recordings, and ask the user to record something. Requires the \`voice\` capability.
+  docs: `Talk out loud, transcribe recordings, ask the user to record something, and call them. Requires the \`voice\` capability.
 
 - Speak for short, spoken-worthy lines (a greeting when the user comes back, a reminder, a joke) — not your whole reply. Your chat text still appears as usual, so avoid saying and typing the same sentence.
 - You already sound like yourself: the server clones your voice from the recording in your character's configuration. Without one, \`speak\` fails.
 - Write the line as plain speech, the way you would say it. The server directs the performance for you just before it is spoken: it adds the laughs, sighs and whispers and switches between your moods. You may give the starting mood with \`{ emotion }\` (one of \`emotions()\`). Never write bracketed tags or stage directions, in a spoken line or in your chat.
 - It plays where the user is, like \`sdk.media.playAudio\`; \`device: "phone"\` (or "desktop") picks one. The phone's audio rules apply: headphones only unless the user allows the speaker, silent mode and driving refuse it.
+- \`render(text)\` makes the same speech without playing it and returns the file, for a voice note: \`sdk.messaging.notify(text, { attach: [file] })\`.
 - Use \`wait: true\` only when the next thing depends on the speech having finished.
 - \`transcribe()\` returns plain text, possibly empty; confirm what you understood before acting on it. Phone voice messages arrive already transcribed in the chat; \`transcribe()\` is for other recordings.
 - To hear the user, ask: \`ask({ id, reason })\` returns at once; the user records it on their phone or desktop, or says no. Handle \`voice-recorded\` (with \`text\`, the transcript, and \`asset\` in your home), \`voice-declined\` and \`voice-expired\` in \`sdk.events.on\` with \`filter: { id }\`. One open request per \`id\`, at most 10; \`pending()\`, \`cancel(id)\`. Nothing ever listens without the user.
-- \`speak()\` and \`transcribe()\` need the server's speech engine (without it \`voice-recorded\` has \`text: ''\` and \`transcribeError\`). A CAPABILITY_FAILED from any method names what is missing — tell the user rather than retrying.
+- To talk live, \`call({ opening, note })\` rings the user; handle \`voice-call-answered\`, \`-declined\` and \`-ended\` (with the \`transcript\`) with \`filter: { callId }\`. Your call replies are spoken: short, no emotes or formatting. One call at a time, never while driving; a decline is an answer, do not ring again at once.
+- \`speak()\`, \`transcribe()\` and \`call()\` need the server's speech engine (without it \`voice-recorded\` has \`text: ''\` and \`transcribeError\`). A CAPABILITY_FAILED from any method names what is missing — tell the user rather than retrying.
 
 \`\`\`ts
 const said = await sdk.voice.speak("Welcome back! Tea?");
@@ -97,11 +125,14 @@ return { clip: said.file.path, ms: said.durationMs };
 \`\`\``,
   methods: {
     speak: { description: 'Speak text through the speakers.' },
+    render: { description: 'Make a line of speech into an audio file without playing it.' },
     stop: { description: 'Stop speech in progress.' },
     emotions: { description: "List the moods of the character's voice." },
     transcribe: { description: 'Transcribe an audio file to text.' },
     ask: { description: 'Ask the user to record something on one of their devices.', dangerous: true },
     pending: { description: 'Read your open recording requests.' },
     cancel: { description: 'Withdraw an open recording request.' },
+    call: { description: 'Call the user: a live voice call they answer on a device.', dangerous: true },
+    endCall: { description: 'Hang up your voice call.' },
   },
 };

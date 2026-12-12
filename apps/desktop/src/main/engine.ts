@@ -10,7 +10,7 @@ import { QuickJsRunner } from '@rp/sandbox';
 import { createProvider } from '@rp/llm';
 import { resolveAssetPath } from '@rp/pack';
 import type { AppSettings, DevRules, Json, LoadedPack, PermissionDecision, PermissionRequest, Session, Storage, TelegramChat, UiPromptAnswer, UiPromptRequest } from '@rp/shared';
-import { SYSTEM_INSTALL_DIR, clampVisionMaxImagePx } from '@rp/shared';
+import { HOME_ASSET_PREFIX, SYSTEM_INSTALL_DIR, characterRef, clampVisionMaxImagePx } from '@rp/shared';
 import { IPC_EVENT_CHANNELS, RpError, assetUrl, formatQuestionContent, parseCharacterRef } from '@rp/shared';
 import { defaultSettings, mergeSettings } from '@rp/core';
 import { CALENDAR_ABILITY, CalendarHandler, CalendarSync, LocationHandler, OWN_CALENDAR_ROUTE, OwnCalendarStore, TodoHandler, TodoPhoneSync, TodoStore, ownCalendarUrl, tokenFromCalendarPath } from '@rp/core';
@@ -20,7 +20,7 @@ import { AVATAR_STATE_FILENAME, AvatarFileStore } from './capabilities/avatar-st
 import { BrowserHandler } from './capabilities/browser.js';
 import { isFetchOriginApproved, parseFetchOrigins, withFetchOrigin } from './capabilities/browser-fetch.js';
 import { DesktopHandler } from './capabilities/desktop.js';
-import { FilesHandler, HomeAssetRoots, characterHomeDir } from './capabilities/files.js';
+import { FilesHandler, HomeAssetRoots, characterHomeDir, resolveHomePath } from './capabilities/files.js';
 import { CryptoHandler, CryptoService } from './capabilities/crypto.js';
 import { WebcamHandler } from './capabilities/webcam.js';
 import { ToysHandler } from './capabilities/toys.js';
@@ -83,7 +83,7 @@ import { MediaHandler, MediaManager } from './capabilities/media.js';
 import type { MediaRecord } from './capabilities/media.js';
 import { SystemHandler } from './capabilities/system.js';
 import { UiHandler, titleWithThread } from './capabilities/ui.js';
-import { NotificationCards } from '@rp/core';
+import { NotificationCards, ffmpegVoiceNote } from '@rp/core';
 import { TrayMenuStore } from './capabilities/tray-menu.js';
 import { VIDEO_CACHE_DIRNAME, VIDEO_CACHE_PACK_ID, VideoCompat } from './capabilities/video-compat.js';
 import { REMOTE_MEDIA_DIRNAME, REMOTE_MEDIA_PACK_ID, RemoteMediaCache } from './capabilities/remote-media.js';
@@ -616,6 +616,13 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     runCommand: (tpl, vars, label) => commands.runTemplate(tpl, vars, label),
     threadOf: async (sessionId, threadId) => messagingThreadOf(await engine.threads.resolve(sessionId, threadId)),
     topics: telegramTopics,
+    // `attach` files: pack assets and files in the character home, as the dispatcher normalised them.
+    locate: (asset, context) =>
+      asset.startsWith(HOME_ASSET_PREFIX)
+        ? resolveHomePath(characterHomeDir(opts.userData, characterRef(context.packId, context.characterId)), asset.slice(HOME_ASSET_PREFIX.length)).absolute
+        : resolveAssetPath(packs.getLoaded(context.packId).root, asset),
+    // A wav (sdk.voice.render) becomes a Telegram voice note with ffmpeg when it is installed.
+    toVoice: ffmpegVoiceNote(),
     // A connected phone takes a character's personal messages instead of its Telegram thread.
     phone: {
       device: () => {

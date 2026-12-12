@@ -35,7 +35,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   events: { permission: 'trusted', methods: ['on', 'off', 'list', 'emit'] },
   avatar: { permission: 'pack', methods: ['show', 'set', 'say', 'animate', 'moveTo', 'hide', 'state', 'expressions'] },
   widgets: { permission: 'pack', methods: ['show', 'ask', 'update', 'navigate', 'close', 'closeAll', 'list'] },
-  voice: { permission: 'pack', methods: ['speak', 'stop', 'emotions', 'transcribe', 'ask', 'pending', 'cancel'] },
+  voice: { permission: 'pack', methods: ['speak', 'render', 'stop', 'emotions', 'transcribe', 'ask', 'pending', 'cancel', 'call', 'endCall'] },
   desktop: {
     permission: 'pack',
     methods: ['launch', 'listWindows', 'focusWindow', 'moveWindow', 'closeWindow', 'workspace', 'currentWorkspace', 'setVolume', 'getVolume', 'setBrightness'],
@@ -49,7 +49,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   toys: { permission: 'pack', methods: ['list', 'vibrate', 'pattern', 'stop', 'status'] },
   todo: { permission: 'pack', methods: ['add', 'update', 'complete', 'remove', 'list'] },
   location: { permission: 'pack', methods: ['current', 'distanceFrom', 'geofence.add', 'geofence.remove', 'geofence.list'] },
-  phone: { permission: 'pack', methods: ['health', 'vibrate', 'stopVibrate', 'alarm', 'cancelAlarm', 'focus', 'flash', 'capture', 'notifications'] },
+  phone: { permission: 'pack', methods: ['health', 'vibrate', 'stopVibrate', 'alarm', 'cancelAlarm', 'focus', 'flash', 'capture', 'notifications', 'widget.set', 'widget.clear'] },
   lock: { permission: 'pack', methods: ['status', 'propose', 'setInitialTime', 'addTime', 'removeTime', 'freeze', 'unfreeze', 'setHidden', 'setSettings', 'release', 'allowHygiene', 'task', 'verify'] },
   camera: { permission: 'pack', methods: ['ask', 'pending', 'cancel'] },
   images: { permission: 'pack', methods: ['generate', 'status'] },
@@ -78,7 +78,7 @@ const OVERRIDES: Record<string, { prompt?: string[]; dangerous?: string[] }> = {
   phone: { dangerous: ['health', 'vibrate', 'alarm', 'focus', 'flash', 'capture', 'notifications'] },
   lock: { dangerous: ['propose', 'setInitialTime', 'addTime', 'removeTime', 'freeze', 'unfreeze', 'setHidden', 'setSettings', 'release', 'allowHygiene', 'task', 'verify'] },
   camera: { dangerous: ['ask'] },
-  voice: { dangerous: ['ask'] },
+  voice: { dangerous: ['ask', 'call'] },
   system: {
     dangerous: ['openExternal', 'exec', 'readFile', 'writeFile', 'clipboardWrite', 'clipboardRead', 'vtSwitchBack', 'vtPreventSwitching', 'vtAllowSwitching'],
   },

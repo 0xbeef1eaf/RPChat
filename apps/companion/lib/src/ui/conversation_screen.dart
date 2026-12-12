@@ -10,6 +10,7 @@ import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
 
 import '../chat/chat_model.dart';
 import '../media/media.dart';
+import 'attachments.dart';
 import 'calendar_screen.dart';
 import 'character_settings_screen.dart';
 import 'common.dart';
@@ -467,6 +468,13 @@ class MessageBubble extends StatelessWidget {
       leading: characterRef == null || mine ? null : CharacterAvatar(characterRef: characterRef!, radius: 14),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         if (media != null) MediaHeader(kind: media.kind, localPath: cm == null ? null : core.localMedia(cm), color: color),
+        if (message.attachments?.isNotEmpty ?? false)
+          MessageAttachments(
+            attachments: message.attachments!,
+            fetch: (blob) => core.blobs.get(blob, timeout: attachmentFetchTimeout),
+            newPlayer: core.audio.newPlayer,
+            color: color,
+          ),
         if (emote)
           Text(text, style: TextStyle(color: color, fontStyle: FontStyle.italic))
         else if (text.isNotEmpty)

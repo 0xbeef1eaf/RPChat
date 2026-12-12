@@ -12,6 +12,8 @@ import '../calendar/phone_calendar.dart';
 import '../core/driving_guard.dart';
 import '../core/settings.dart';
 import '../lock/lock_model.dart';
+import '../device/home_widget.dart';
+import '../device/media_remote.dart';
 import '../device/phone_actions.dart';
 import '../health/health_source.dart';
 import '../location/location_service.dart';
@@ -29,6 +31,7 @@ import 'focus.dart';
 import 'health.dart';
 import 'location.dart';
 import 'lock.dart';
+import 'media_control.dart';
 import 'notifications.dart';
 import 'overlay.dart';
 import 'phone_notifications.dart';
@@ -37,7 +40,9 @@ import 'record.dart';
 import 'todo.dart';
 import 'toys.dart';
 import 'vibrate.dart';
+import 'voice_call.dart';
 import 'wallpaper.dart';
+import 'widget.dart';
 
 /// What abilities may need from the app.
 class AbilityContext {
@@ -65,12 +70,18 @@ class AbilityContext {
     this.cancelCapture,
     required this.record,
     this.cancelRecord,
+    this.callUi,
+    this.callMic,
+    this.callPlayer,
+    this.callAlert,
     this.toys,
     this.onToysPlaying,
     this.lock,
     this.applyPolicy,
     this.activePhoneNotifications,
     this.phoneNotificationsReady,
+    this.mediaRemote,
+    this.homeWidget,
   });
 
   final Notifier notifier;
@@ -123,6 +134,16 @@ class AbilityContext {
   /// Closes the record screen of a request in progress (Stop, or voice requests switched off).
   final void Function()? cancelRecord;
 
+  /// The call screen for `voice-call`, once the app has a navigator.
+  final CallUi? Function()? callUi;
+
+  /// The microphone and speaker of a voice call. Null: no `voice-call` ability.
+  final CallMic? callMic;
+  final CallPlayer? callPlayer;
+
+  /// Tells the user who is calling while the app is in the background.
+  final Future<void> Function(CallSession call)? callAlert;
+
   /// The toys paired over Bluetooth. Null: no `toys` ability.
   final ToyManager? toys;
 
@@ -138,6 +159,12 @@ class AbilityContext {
   /// Active phone notifications (`phone-notifications.list`). Null: no `phone-notifications` ability.
   final Future<List<PhoneNotificationEventData>> Function()? activePhoneNotifications;
   final bool Function()? phoneNotificationsReady;
+
+  /// The music player on the phone. Null: no `media-control` ability.
+  final MediaRemote? mediaRemote;
+
+  /// The home-screen widget. Null: no `widget` ability.
+  final HomeWidget? homeWidget;
 }
 
 List<Ability> buildAbilities(AbilityContext ctx) => [
@@ -149,6 +176,8 @@ List<Ability> buildAbilities(AbilityContext ctx) => [
       FocusAbility(phone: ctx.phone, caps: ctx.phoneCaps, on: () => ctx.settings.anyAllowedFor('focus'), drivingGuard: ctx.drivingGuard, docs: ctx.docs, now: ctx.now),
       LocationAbility(service: ctx.location),
       if (ctx.lock case final lock?) LockAbility(model: lock, on: () => ctx.settings.anyLockAllowed, allowed: (ref) => ctx.settings.lockAllowedFor(ref)),
+      if (ctx.mediaRemote case final remote?)
+        MediaControlAbility(remote: remote, phone: ctx.phone, on: () => ctx.settings.anyAllowedFor('media-control'), drivingGuard: ctx.drivingGuard),
       NotificationsAbility(notifier: ctx.notifier, on: () => ctx.settings.anyAllowedFor('notifications'), avatarFor: ctx.avatarFor),
       if (ctx.activePhoneNotifications case final list?)
         PhoneNotificationsAbility(
@@ -158,6 +187,17 @@ List<Ability> buildAbilities(AbilityContext ctx) => [
         ),
       if (ctx.applyPolicy case final apply?) PolicyAbility(apply: apply),
       RecordAbility(on: () => ctx.settings.anyAllowedFor('record'), take: ctx.record, cancel: ctx.cancelRecord),
+      // Calls go with voice requests: both are the character asking for the microphone.
+      if ((ctx.callMic, ctx.callPlayer) case (final mic?, final player?))
+        VoiceCallAbility(
+          on: () => ctx.settings.anyAllowedFor('record'),
+          allowed: (ref) => ctx.settings.abilityAllowedFor(ref, 'record'),
+          drivingGuard: ctx.drivingGuard,
+          ui: ctx.callUi ?? () => null,
+          mic: mic,
+          player: player,
+          alert: ctx.callAlert,
+        ),
       OverlayAbility(phone: ctx.phone, caps: ctx.phoneCaps, on: () => ctx.settings.anyAllowedFor('overlay'), drivingGuard: ctx.drivingGuard, fetchBlob: ctx.fetchBlob),
       TodoAbility(model: ctx.todo),
       if (ctx.toys case final toys?)
@@ -179,4 +219,14 @@ List<Ability> buildAbilities(AbilityContext ctx) => [
           drivingGuard: ctx.drivingGuard,
           docs: ctx.docs,
           fetchBlob: ctx.fetchBlob),
+      if (ctx.homeWidget case final home?)
+        WidgetAbility(
+          home: home,
+          on: () => ctx.settings.anyAllowedFor('widget'),
+          neutral: () => ctx.settings.neutralWidget,
+          docs: ctx.docs,
+          fetchBlob: ctx.fetchBlob,
+          sendEvent: ctx.sendEvent,
+          now: ctx.now,
+        ),
     ];

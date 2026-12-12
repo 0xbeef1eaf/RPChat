@@ -11,14 +11,14 @@
  *   desktop has no voice capability.
  * - Phone capabilities: `location` (the shared handler, fence ids kept per character), and
  *   `phone`, `toys`, `lock` forwarded as they are (plus `wallpaper` when targeting
- *   `{ device: 'phone' }`). `ui.notify` runs here: the phone (named, or when no desktop is
+ *   `{ device: 'phone' }`, and `media.control` / `media.openUri` on a phone's `media-control`). `ui.notify` runs here: the phone (named, or when no desktop is
  *   connected) or the desktop shows it, and one with buttons is kept in the chat as a card.
  */
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { NotificationCard, OwnCalendarStore, SensesProvider, TodoStore } from '@rp/core';
-import { CalendarHandler, LocationHandler, PhoneHandler, TodoHandler } from '@rp/core';
+import { CONTROL_SETTLE_MS, CalendarHandler, LocationHandler, PhoneHandler, TodoHandler, checkMediaUri, cleanNowPlaying, parseControlRequest } from '@rp/core';
 import { mimeFor, normalizeRelativePath, resolveAssetPath } from '@rp/pack';
 import type {
   ActionContext,
@@ -37,7 +37,9 @@ import type { ServerPresenceProvider } from './presence.js';
 import type { SpeechService } from './speech.js';
 import { ServerVoiceHandler, type ServerVoiceDeps } from './voice.js';
 import type { VoiceAskService } from './voice-ask.js';
+import type { VoiceCallService } from './voice-call.js';
 import { ServerImagesHandler, type ImageGenService } from './images.js';
+import { ServerMessagingHandler, type ServerMessagingDeps } from './messaging.js';
 import type { ServerSecretStore } from './secrets.js';
 import type { ServerTrayMenus } from './tray-menus.js';
 
@@ -162,6 +164,7 @@ function abilityFor(moduleId: string, method: string): string {
     if (method === 'overlay') return 'overlay';
     if (method === 'playVideo') return 'video';
     if (method === 'playAudio' || method === 'playPlaylist') return 'audio';
+    if (method === 'control' || method === 'openUri') return 'media-control';
   }
   if (moduleId === 'webcam') return method === 'motion' ? 'motion' : 'camera-silent';
   if (moduleId === 'ui' && method === 'notify') return 'notify';
@@ -169,7 +172,7 @@ function abilityFor(moduleId: string, method: string): string {
 }
 
 /** Calls that may run on a phone too; everything else needs a desktop. */
-const PHONE_CAPABLE = new Set(['ui.notify', 'media.showImage', 'media.overlay', 'media.playAudio', 'wallpaper.set', 'wallpaper.restore']);
+const PHONE_CAPABLE = new Set(['ui.notify', 'media.showImage', 'media.overlay', 'media.playAudio', 'media.control', 'media.openUri', 'wallpaper.set', 'wallpaper.restore']);
 
 function originOf(context: ActionContext): NonNullable<NotificationCard['origin']> {
   switch (context.trigger.kind) {
@@ -214,7 +217,17 @@ export class RemoteDesktopHandler implements CapabilityHandler {
     const ability = abilityFor(this.moduleId, method);
     const wanted = deviceOption(args);
     const device = PHONE_CAPABLE.has(`${this.moduleId}.${method}`) ? wanted : wanted && wanted !== 'auto' && wanted !== 'phone' ? wanted : 'desktop';
-    const picked = presence.pick(ability, device, { characterRef: `${context.packId}/${context.characterId}`, sessionId: context.sessionId });
+    const ctx = { characterRef: `${context.packId}/${context.characterId}`, sessionId: context.sessionId };
+    const picked = presence.pick(ability, device, ctx);
+    // "auto" for the player: where the user is, unless something plays elsewhere and nothing there.
+    if (this.moduleId === 'media' && method === 'control' && (device === undefined || device === 'auto')) {
+      const playing = (d: { desktop?: { nowPlaying?: { status?: string } | null }; phone?: { nowPlaying?: { status?: string } | null } }) =>
+        (d.desktop?.nowPlaying ?? d.phone?.nowPlaying)?.status === 'playing';
+      if (!playing(picked)) {
+        const other = presence.status(ctx).devices.find((d) => d.id !== picked.id && d.can.includes(ability) && playing(d));
+        if (other) return { id: other.id, kind: other.kind };
+      }
+    }
     return { id: picked.id, kind: picked.kind };
   }
 
@@ -262,6 +275,11 @@ export class RemoteDesktopHandler implements CapabilityHandler {
       if (this.moduleId === 'media' && (method === 'showImage' || method === 'overlay')) return phoneOverlay(gw, target.id, method, args, context, this.files());
       if (this.moduleId === 'media' && method === 'playAudio') return phoneAudio(gw, target.id, args, context, this.files());
       if (this.moduleId === 'wallpaper' && (method === 'set' || method === 'restore')) return this.phoneWallpaper(gw, target.id, method, args, context);
+      if (this.moduleId === 'media' && method === 'control') return this.phoneMediaControl(gw, target.id, args, context);
+      if (this.moduleId === 'media' && method === 'openUri') {
+        await gw.call(target.id, 'media-control', 'open', { characterRef: `${context.packId}/${context.characterId}`, uri: checkMediaUri(args[0]) });
+        return;
+      }
       throw new RpError('CAPABILITY_FAILED', `sdk.${this.moduleId}.${method} cannot run on a phone`, { reason: 'no-device', ability: abilityFor(this.moduleId, method) } as never);
     }
     // Routed here by the server: the desktop must not route again. Other calls keep their device
@@ -308,6 +326,22 @@ export class RemoteDesktopHandler implements CapabilityHandler {
     if (expect === undefined) return { transcript };
     const { matched, score } = matchTranscript(transcript, expect);
     return { transcript, matched, matchScore: score };
+  }
+
+  /**
+   * `sdk.media.control` on a phone: its `media-control` ability drives the playing app's media
+   * session; after a short settle the phone says what plays (a `NowPlaying`, or null).
+   */
+  private async phoneMediaControl(gw: ClientGateway, deviceId: string, args: Json[], context: ActionContext): Promise<Json> {
+    const req = parseControlRequest(args[0]);
+    const value = await gw.call(deviceId, 'media-control', 'control', {
+      characterRef: `${context.packId}/${context.characterId}`,
+      action: req.action,
+      ...(req.value !== undefined ? { value: req.value } : {}),
+      settleMs: CONTROL_SETTLE_MS,
+    });
+    const np = value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>)['nowPlaying'] : undefined;
+    return cleanNowPlaying(np) as unknown as Json;
   }
 
   private async phoneWallpaper(gw: ClientGateway, deviceId: string, method: 'set' | 'restore', args: Json[], context: ActionContext): Promise<Json> {
@@ -431,6 +465,7 @@ export function serverPhoneHandler(
     },
     allowNotify,
     capture: (device, characterRef, opts) => camera.phoneCapture(gw(), phoneId(device), characterRef, opts),
+    widgetTap: (device, widgetId, characterRef, action) => gw().rememberWidgetTap(phoneId(device), widgetId, characterRef, action),
   });
 }
 
@@ -883,51 +918,6 @@ export class ServerWebHandler implements CapabilityHandler {
   }
 }
 
-// ---- Server Messaging Handler -----------------------------------------------
-
-export class ServerMessagingHandler implements CapabilityHandler {
-  readonly moduleId = 'messaging';
-
-  constructor(
-    private readonly gateway: () => ClientGateway | undefined,
-    private readonly characterName: (ref: string) => string,
-  ) {}
-
-  async invoke(method: string, args: Json[], context: ActionContext): Promise<Json> {
-    const ref = `${context.packId}/${context.characterId}`;
-    if (method === 'notify' || method === 'send') {
-      const payload = (args[0] && typeof args[0] === 'object' ? args[0] : { text: String(args[0] ?? '') }) as {
-        text?: string;
-        body?: string;
-        title?: string;
-        buttons?: Array<{ id: string; label: string }>;
-      };
-      const gw = this.gateway();
-      if (gw?.hasPhoneClient('notifications')) {
-        const res = await gw.notifyPhone(undefined, {
-          characterRef: ref,
-          title: payload.title ?? this.characterName(ref),
-          body: payload.text ?? payload.body ?? '',
-          ...(payload.buttons ? { actions: payload.buttons } : {}),
-          // A tap on one of its buttons is a `message-button`, like a tap in Telegram.
-          message: { threadId: null },
-        });
-        return { ok: true, id: res.id, via: 'phone' };
-      }
-      if (gw?.hasDesktopClient('ui')) {
-        await gw.callDesktop('ui', 'notify', {
-          args: [{ title: payload.title ?? this.characterName(ref), body: payload.text ?? payload.body ?? '' }],
-          context: { packId: context.packId, characterId: context.characterId, sessionId: context.sessionId, trigger: context.trigger },
-        });
-        return { ok: true, via: 'desktop' };
-      }
-      return { ok: false, reason: 'no-connected-client' };
-    }
-    if (method === 'channels') return [];
-    throw new RpError('CAPABILITY_UNKNOWN', `Unknown messaging method "${method}"`);
-  }
-}
-
 /** `sdk.location` on the server: the shared handler, calling the phone through the gateway. */
 export function serverLocationHandler(gateway: () => ClientGateway | undefined): LocationHandler {
   return new LocationHandler({
@@ -982,8 +972,12 @@ export function buildServerHostHandlers(opts: {
   speech?: { service: SpeechService; character: ServerVoiceDeps['character']; complete?: ServerVoiceDeps['complete']; logger?: ServerVoiceDeps['logger'] };
   /** `sdk.voice.ask` / `pending` / `cancel`. Absent: they fail with CAPABILITY_FAILED. */
   voiceAsk?: VoiceAskService;
+  /** `sdk.voice.call` / `endCall`. Absent: `call` fails with CAPABILITY_FAILED. */
+  voiceCall?: VoiceCallService;
   /** `sdk.images`: pictures drawn by the ComfyUI in Settings → Images. Absent: not registered. */
   images?: ImageGenService;
+  /** Keeps a message sent to the phone with files in the character's chat (`sdk.messaging` attach). */
+  recordMessage?: ServerMessagingDeps['record'];
   trayMenus?: ServerTrayMenus;
   cards?: RemoteDesktopHandlerOptions['cards'];
   threadOf?: RemoteDesktopHandlerOptions['threadOf'];
@@ -1004,7 +998,12 @@ export function buildServerHostHandlers(opts: {
     opts.calendar,
     serverLocationHandler(opts.gateway),
     ...(opts.camera ? [new CameraHandler(opts.camera), serverPhoneHandler(opts.gateway, opts.camera, opts.packRoot, opts.allowNotify)] : []),
-    new ServerMessagingHandler(opts.gateway, opts.characterName),
+    new ServerMessagingHandler({
+      gateway: opts.gateway,
+      characterName: opts.characterName,
+      files: { packRoot: opts.packRoot, homeDir: (ref) => opts.files.homeDir(ref) },
+      ...(opts.recordMessage ? { record: opts.recordMessage } : {}),
+    }),
     new ServerScreenHandler(opts.gateway, opts.describeImage),
     new ServerVisionHandler(opts.packRoot, opts.files, opts.look),
     ...(opts.images ? [new ServerImagesHandler(opts.images)] : []),
@@ -1037,6 +1036,7 @@ export function buildServerHostHandlers(opts: {
       files: { packRoot: opts.packRoot, homeDir: (ref) => opts.files.homeDir(ref) },
       media: proxies.get('media')!,
       ...(opts.voiceAsk ? { asks: opts.voiceAsk } : {}),
+      ...(opts.voiceCall ? { calls: opts.voiceCall } : {}),
       ...(opts.speech?.complete ? { complete: opts.speech.complete } : {}),
       ...(opts.speech?.logger ? { logger: opts.speech.logger } : {}),
     }),

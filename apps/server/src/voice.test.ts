@@ -304,3 +304,34 @@ describe('splitEmotions', () => {
     expect(splitEmotions('Just text.')).toEqual([{ text: 'Just text.' }]);
   });
 });
+
+describe('ServerVoiceHandler.render', () => {
+  it('makes the same directed speech as speak, saves it in the home and plays nothing', async () => {
+    for (const m of ['happy', 'sad']) fs.writeFileSync(path.join(charDir, 'voice', `${m}.wav`), wav(4000));
+    voice = { reference: 'voice/luna.wav', emotions: { happy: 'voice/happy.wav', sad: 'voice/sad.wav' } };
+    const h = handler(async () => '[emotion: sad] I missed you. [emotion: happy] Come home! [laugh]');
+    const r = (await h.invoke('render', ['I missed you. Come home!', { emotion: 'sad' }], ctx)) as Record<string, unknown>;
+    expect(media).toEqual([]);
+    expect(spoken).toHaveLength(1);
+    expect(spoken[0]!.parts.map((p) => p.text)).toEqual(['I missed you.', 'Come home! [laugh]']);
+    const file = r.file as { path: string; source: string };
+    expect(file.source).toBe('home');
+    expect(file.path).toMatch(/^voice\/[0-9a-f]{20}\.wav$/);
+    expect(fs.existsSync(path.join(home, file.path))).toBe(true);
+    expect(r.durationMs).toBe(1500);
+    expect(r.emotions).toEqual(['sad', 'happy']);
+    expect(r.text).toBe('[emotion: sad] I missed you. [emotion: happy] Come home! [laugh]');
+    expect(r).not.toHaveProperty('device');
+  });
+
+  it('shares the clip with speak, and fails like speak, naming render', async () => {
+    const h = handler();
+    const a = (await h.invoke('render', ['Hello.'], ctx)) as Record<string, unknown>;
+    const b = (await h.invoke('speak', ['Hello.'], ctx)) as Record<string, unknown>;
+    expect(spoken).toHaveLength(1);
+    expect(a.file).toEqual(b.file);
+    await expect(h.invoke('render', ['  '], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('sdk.voice.render') });
+    voice = undefined;
+    await expect(h.invoke('render', ['Hello.'], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_FAILED', message: expect.stringContaining('sdk.voice.render: the character has no voice') });
+  });
+});
