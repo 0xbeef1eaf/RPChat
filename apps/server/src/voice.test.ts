@@ -150,10 +150,10 @@ describe('ServerVoiceHandler.speak', () => {
     expect(media.at(-1)).toEqual({ method: 'close', args: [{ id: 'phone-audio:ph1:p', kind: 'audio', device: 'ph1' }] });
   });
 
-  it('has no one-shot listen; listenFor needs the listen service', async () => {
-    await expect(handler().invoke('listen', [], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_UNKNOWN' });
-    await expect(handler().invoke('listenFor', [['red']], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_FAILED' });
-    await expect(handler().invoke('stopListening', [], ctx)).resolves.toBe(false);
+  it('has no listening: unknown methods fail with CAPABILITY_UNKNOWN', async () => {
+    for (const method of ['listen', 'listenFor', 'stopListening']) {
+      await expect(handler().invoke(method, [], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_UNKNOWN' });
+    }
   });
 
   it('without a speech engine at all, speak and transcribe say so', async () => {

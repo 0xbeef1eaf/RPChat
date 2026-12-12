@@ -49,7 +49,7 @@ const PHONE_DRIVING_BLOCKED = new Set<string>([...DRIVING_BLOCKED_ABILITIES, 'wa
  * What a desktop can do, from the modules it offered. Module names (`ui`, `media`…) are kept so a
  * pack can ask for a module, plus finer abilities: `notify`, `image`, `overlay`, `video`, `audio`,
  * `camera-silent`, `motion`, `camera-ask` (from `webcam`), `voice-ask` (from `recorder`, the desktop's
- * own microphone window), `listen` (the desktop lends its microphone to `sdk.voice.listenFor`).
+ * own microphone window).
  */
 function desktopAbilities(modules: string[]): string[] {
   const out = new Set(modules);
@@ -231,7 +231,7 @@ export class ServerPresenceProvider implements SensesProvider {
       let why: DeviceBlockReason | undefined;
       if (!d.online) why = 'offline';
       else if (snap?.screenSharing === true && ['image', 'overlay', 'video', 'widgets', 'avatar', 'camera-silent', 'motion', 'camera-ask'].includes(a)) why = 'screen-share';
-      else if (snap?.inCall === true && ['audio', 'camera-silent', 'motion', 'camera-ask', 'voice-ask', 'listen'].includes(a)) why = 'call';
+      else if (snap?.inCall === true && ['audio', 'camera-silent', 'motion', 'camera-ask', 'voice-ask'].includes(a)) why = 'call';
       // Asking for a photo or a recording at the desktop only makes sense while the user is there.
       else if ((a === 'camera-ask' || a === 'voice-ask') && !active) continue;
       if (why) blocked[a] = why;

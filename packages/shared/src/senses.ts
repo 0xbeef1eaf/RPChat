@@ -212,7 +212,6 @@ export type HostEventName =
   | 'camera-declined'    // data: { characterRef, id, requestId, device }  the user said not now to an sdk.camera.ask; only that character gets it
   | 'camera-expired'     // data: { characterRef, id, requestId }  an sdk.camera.ask was not answered in time; only that character gets it
   | 'voice-recorded'     // data: { characterRef, id, requestId, asset, durationMs, device, text, language?, transcribeError?, capture?: { takenAt, location?, device, verified }, recordedAt }  the user recorded what sdk.voice.ask asked for (text: the server's transcript, '' with transcribeError when it could not be made); only that character gets it
-  | 'voice-heard'        // data: { characterRef, id, heard, hits: Array<{ phrase, count }>, text, device }  a background sdk.voice.listenFor heard one of its phrases (one event per chunk with a hit); only that character gets it
   | 'image-ready'        // data: { characterRef, id, requestId, image: { file, prompt, seed, width, height, durationMs } }  a picture sdk.images.generate({ wait: false }) asked for is ready; only that character gets it
   | 'image-failed'       // data: { characterRef, id, requestId, error }  that picture could not be made
   | 'voice-declined'     // data: { characterRef, id, requestId, device }  the user said not now to an sdk.voice.ask; only that character gets it

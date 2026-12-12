@@ -56,8 +56,6 @@ import { UiHandler } from './capabilities/ui.js';
 import { VIDEO_CACHE_DIRNAME, VIDEO_CACHE_PACK_ID, VideoCompat } from './capabilities/video-compat.js';
 import { WallpaperHandler } from './capabilities/wallpaper.js';
 import { WebcamHandler } from './capabilities/webcam.js';
-import { ListenHandler } from './capabilities/listen.js';
-import { listenerMicSource } from './capabilities/listen-window.js';
 import { RecorderHandler } from './capabilities/recorder.js';
 import { askMicrophoneAccess, recorderWindowOpener } from './capabilities/recorder-window.js';
 import { WidgetsHandler } from './capabilities/widgets.js';
@@ -503,8 +501,6 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
       await server.rpc('files:saveHome', charRef, relPath, Buffer.from(bytes).toString('base64'));
     },
   });
-  // `sdk.voice.listenFor`: the server asks for the microphone a chunk at a time and transcribes it itself.
-  const listenHandler = new ListenHandler({ mic: listenerMicSource({ windows, logger }), micAccess: askMicrophoneAccess });
   const systemHandler = new SystemHandler({ home: os.homedir(), logger, ...(process.platform === 'linux' ? { daemon } : {}) });
 
   // Register every local desktop capability on `DesktopServerClient` so server character scripts can invoke them!
@@ -522,7 +518,6 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
     filesHandler,
     webcamHandler,
     recorderHandler,
-    listenHandler,
     cryptoHandler,
     systemHandler,
   ];

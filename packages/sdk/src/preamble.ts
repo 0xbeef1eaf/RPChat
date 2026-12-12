@@ -478,9 +478,6 @@ interface CalendarEvent {
  * 'image-ready' { characterRef, id, requestId, image: { file, prompt, seed, width, height, durationMs } } (a picture
  * sdk.images.generate({ wait: false }) asked for is drawn; file is in your home) and 'image-failed' { characterRef, id,
  * requestId, error }; only the asking character gets them, filter { id? };
- * 'voice-heard' { characterRef, id, heard, hits: Array<{ phrase, count }>, text, device } (a background
- * sdk.voice.listenFor({ background: true }) heard one of its phrases; one event per chunk of speech with a hit, count says
- * how often; only the listening character gets it; filter { id?, heard? }),
  * 'voice-recorded' { characterRef, id, requestId, asset, durationMs, device, text, language?, transcribeError?, capture?,
  * recordedAt } (they recorded what your sdk.voice.ask asked for; text is the server's transcript, '' with
  * transcribeError when it could not be made; capture is a phone's signed facts), 'voice-declined' { characterRef, id,
@@ -550,7 +547,6 @@ type HostEventName =
   | 'camera-declined'
   | 'camera-expired'
   | 'voice-recorded'
-  | 'voice-heard'
   | 'image-ready'
   | 'image-failed'
   | 'voice-declined'

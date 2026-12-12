@@ -35,7 +35,6 @@ import { ServerPolicyService } from './policy.js';
 import { renderTerminalQr } from './qr.js';
 import { CameraService } from './camera.js';
 import { VoiceAskService } from './voice-ask.js';
-import { VoiceListenService } from './voice-listen.js';
 import { ImageGenService } from './images.js';
 import { handleSendMedia } from './phone-media.js';
 import { SpeechService, type SpeechServiceOptions } from './speech.js';
@@ -302,15 +301,6 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     characterName,
     logger,
   });
-  // `sdk.voice.listenFor`: a desktop lends its microphone a chunk at a time, transcribed here.
-  const voiceListen = new VoiceListenService({
-    gateway: () => gateway,
-    presence,
-    ...(speech ? { speech } : {}),
-    tmpDir: path.join(opts.dataDir, 'tmp', 'listen'),
-    emit: (event) => engine.hostEvents.emit(event),
-    logger,
-  });
   // `sdk.images`: pictures drawn by the ComfyUI in Settings → Images, saved in the character home.
   const images = new ImageGenService({
     settings: async () => (await engine.settings.get()).images,
@@ -370,7 +360,6 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     describeImage: (sessionId, pngBase64, question) => engine.llm.describeImage(sessionId, pngBase64, question),
     camera,
     voiceAsk,
-    voiceListen,
     images,
     // The voice director marks a line up for the speech engine with the session's own model.
     ...(speech ? { speech: { service: speech, character: characterVoice, complete: (sessionId, request) => engine.llm.complete(sessionId, request), logger } } : {}),
@@ -738,7 +727,6 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     ...(opts.confirmPairing ? { confirmPairing: opts.confirmPairing } : {}),
     safeStop: async (info) => {
       engine.hush.start(info.device);
-      voiceListen.stopAll();
       if (gateway?.hasPhoneClient('toys')) {
         await gateway.callPhone(undefined, 'toys', 'stopAll', {}).catch(() => undefined);
       }
@@ -1046,7 +1034,6 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     setClientAdmin: (deviceId: string, isAdmin: boolean) => gateway!.setClientAdmin(deviceId, isAdmin),
     stop: async () => {
       updates.stop();
-      voiceListen.stopAll();
       offPolicy();
       offPacks();
       offTodo();
