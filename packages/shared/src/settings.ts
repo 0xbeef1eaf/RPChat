@@ -197,6 +197,36 @@ export interface VisionSettings {
   maxImagePx: number;
 }
 
+/**
+ * The image generator behind `sdk.images.generate`: a ComfyUI the server reaches over HTTP (this
+ * machine, or a GPU machine on the tailnet). Empty `comfyUrl` = no image generation.
+ */
+export interface ImageGenSettings {
+  /** Base URL of ComfyUI, e.g. "http://127.0.0.1:8188" or "http://gpu-box:8188". Empty = off. */
+  comfyUrl: string;
+  /** Checkpoint used when the character names none, as ComfyUI lists it ("sdxl/model.safetensors"). */
+  checkpoint: string;
+  /** Sampler steps, 1..150. Default 28. */
+  steps: number;
+  /** Classifier-free guidance, 1..30. Default 6. */
+  cfg: number;
+  /** KSampler sampler and scheduler names. Defaults dpmpp_2m / karras. */
+  sampler: string;
+  scheduler: string;
+  /** The longest one picture may take, ms. Default 600000 (10 minutes). */
+  timeoutMs: number;
+}
+
+export const DEFAULT_IMAGE_GEN_SETTINGS: ImageGenSettings = {
+  comfyUrl: '',
+  checkpoint: '',
+  steps: 28,
+  cfg: 6,
+  sampler: 'dpmpp_2m',
+  scheduler: 'karras',
+  timeoutMs: 600_000,
+};
+
 export const VISION_MAX_IMAGE_PX_MIN = 512;
 export const VISION_MAX_IMAGE_PX_MAX = 2048;
 export const DEFAULT_VISION_SETTINGS: VisionSettings = { localOnly: false, maxImagePx: 1024 };
@@ -365,6 +395,8 @@ export interface AppSettings {
   defaultProviderId?: string;
   /** Which model describes images (`sdk.vision`, `sdk.screen.look`), and whether it must be local. */
   vision: VisionSettings;
+  /** The ComfyUI that draws pictures for `sdk.images.generate`. */
+  images: ImageGenSettings;
   /** Max LLM ⇄ action rounds per user message. Default 4. */
   maxActionRounds: number;
   /**
@@ -560,6 +592,7 @@ export interface AppSettings {
 export const DEFAULT_SETTINGS: Omit<AppSettings, 'runLimits'> & { runLimits?: RunLimits } = {
   providers: [],
   vision: DEFAULT_VISION_SETTINGS,
+  images: DEFAULT_IMAGE_GEN_SETTINGS,
   maxActionRounds: 4,
   maxActionRepairs: 2,
   contextTokenBudget: 64_000,
