@@ -44,6 +44,7 @@ void main() {
   late FakeHomeWidget home;
   late MemoryDocStore docs;
   late List<EventData> events;
+  late List<String?> ids;
   var now = 1000000;
   var neutral = false;
   var on = true;
@@ -61,7 +62,10 @@ void main() {
           await f.writeAsString(content);
           return f;
         },
-        sendEvent: (e) async => events.add(e),
+        sendEvent: (e, {id}) async {
+          events.add(e);
+          ids.add(id);
+        },
         now: () => now,
       );
   Matcher code(String c) => throwsA(isA<AbilityError>().having((e) => e.code, 'code', c));
@@ -71,6 +75,7 @@ void main() {
     home = FakeHomeWidget(Directory('${tmp.path}/widget'));
     docs = MemoryDocStore();
     events = [];
+    ids = [];
     now = 1000000;
     neutral = false;
     on = true;
@@ -136,11 +141,20 @@ void main() {
   });
 
   test('taps become notify-action events, also the ones made while the app was away', () async {
-    home.queued = [(widgetId: 'w0', buttonId: 'early')];
+    home.queued = [(widgetId: 'w0', buttonId: 'early', tapId: null)];
     await ability().start();
-    home.listener!((widgetId: 'w1', buttonId: 'drank'));
+    home.listener!((widgetId: 'w1', buttonId: 'drank', tapId: 't1'));
     expect(events.map((e) => (e as NotifyActionEventData).notificationId), ['w0', 'w1']);
     expect((events.last as NotifyActionEventData).actionId, 'drank');
+    expect(ids, [null, 'widget-tap-t1']);
+  });
+
+  test('the same tap delivered again is sent once', () async {
+    home.queued = [(widgetId: 'w1', buttonId: 'drank', tapId: 't1')];
+    await ability().start();
+    home.listener!((widgetId: 'w1', buttonId: 'drank', tapId: 't1'));
+    home.listener!((widgetId: 'w1', buttonId: 'drank', tapId: 't2'));
+    expect(ids, ['widget-tap-t1', 'widget-tap-t2']);
   });
 
   test('refuses bad content, a missing picture, and anything while off', () async {

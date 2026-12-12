@@ -41,7 +41,10 @@ class WidgetAbility with AbilityHooks implements Ability {
   final bool Function() neutral;
   final DocStore docs;
   final Future<File?> Function(String id, Duration timeout) fetchBlob;
-  final Future<void> Function(EventData data) sendEvent;
+  final Future<void> Function(EventData data, {String? id}) sendEvent;
+
+  /// Taps already sent, newest last: the same tap again is not sent twice.
+  final _sentTaps = <String>[];
   final int Function() now;
 
   final Map<String, WidgetEntry> _entries = {};
@@ -71,7 +74,14 @@ class WidgetAbility with AbilityHooks implements Ability {
   }
 
   void _tapped(WidgetTap t) {
-    sendEvent(NotifyActionEventData(notificationId: t.widgetId, actionId: t.buttonId));
+    final tapId = t.tapId;
+    if (tapId != null) {
+      if (_sentTaps.contains(tapId)) return;
+      _sentTaps.add(tapId);
+      if (_sentTaps.length > 32) _sentTaps.removeAt(0);
+    }
+    // The tap's id is the event's id, so the host counts a resent tap once.
+    sendEvent(NotifyActionEventData(notificationId: t.widgetId, actionId: t.buttonId), id: tapId == null ? null : 'widget-tap-$tapId');
   }
 
   /// Drops what expired and draws the widget again (the neutral setting changed, the app started).
