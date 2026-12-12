@@ -220,6 +220,39 @@ const voiceSchema = z
     }
   });
 
+/** Image files a character may use as `images.reference`. */
+export const IMAGE_REFERENCE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp'] as const;
+/** Width and height a character may ask for (`images.width` / `images.height`). */
+export const IMAGE_SIZE_MIN = 256;
+export const IMAGE_SIZE_MAX = 2048;
+
+const imageSizeSchema = z
+  .number()
+  .int()
+  .min(IMAGE_SIZE_MIN)
+  .max(IMAGE_SIZE_MAX)
+  .refine((n) => n % 8 === 0, 'image sizes must be multiples of 8');
+
+const imagesSchema = z.object({
+  prompt: z.string().trim().min(1).max(2000),
+  negative: z.string().max(2000).optional(),
+  checkpoint: z.string().min(1).max(300).optional(),
+  workflow: relativePathSchema
+    .check((ctx) => {
+      if (extensionOf(ctx.value) !== 'json') ctx.issues.push({ code: 'custom', message: `images.workflow "${ctx.value}" must be a ComfyUI API workflow (.json)`, input: ctx.value });
+    })
+    .optional(),
+  reference: relativePathSchema
+    .check((ctx) => {
+      if (!(IMAGE_REFERENCE_EXTENSIONS as readonly string[]).includes(extensionOf(ctx.value))) {
+        ctx.issues.push({ code: 'custom', message: `images.reference "${ctx.value}" must be a png, jpg or webp image`, input: ctx.value });
+      }
+    })
+    .optional(),
+  width: imageSizeSchema.optional(),
+  height: imageSizeSchema.optional(),
+});
+
 const exampleDialogueTurnSchema = z.object({
   user: z.string(),
   character: z.string(),
@@ -260,6 +293,7 @@ const characterDefinitionObject = z.object({
   promptLibrary: promptLibrarySchema.optional(),
   mood: moodSchema.optional(),
   voice: voiceSchema.optional(),
+  images: imagesSchema.optional(),
   [IGNORED_CAPABILITIES_KEY]: ignoredCapabilitiesSchema,
   modelHints: modelHintsSchema.optional(),
 });

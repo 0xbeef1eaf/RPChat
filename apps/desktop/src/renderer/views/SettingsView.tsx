@@ -24,6 +24,7 @@ import { ServerSection } from '../components/settings/ServerSection';
 import { ServerPolicySection } from '../components/settings/ServerPolicySection';
 import { ProviderEditor } from '../components/settings/ProviderEditor';
 import { VisionFields } from '../components/settings/VisionFields';
+import { ImageGenFields } from '../components/settings/ImageGenFields';
 import { ConfirmDialog } from '../components/common/Modal';
 import { ErrorBoundary } from '../components/common/ErrorBoundary';
 import { newId } from '../lib/ids';
@@ -482,6 +483,7 @@ export function SettingsView() {
           </div>
         ) : null}
         {settings.providers.length > 0 ? <VisionFields settings={settings} patch={patchSettings} /> : null}
+        <ImageGenFields settings={settings} patch={patchSettings} />
       </section>
 
       <section className="section" hidden={tab !== 'engine'}>

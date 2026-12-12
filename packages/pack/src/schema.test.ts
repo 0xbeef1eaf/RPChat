@@ -93,6 +93,16 @@ describe('packManifestSchema', () => {
 });
 
 describe('characterDefinitionSchema', () => {
+  it('accepts an images block and rejects bad sizes and file types', () => {
+    const ok = (images: unknown) => characterDefinitionSchema.safeParse({ ...goodCharacter(), images }).success;
+    expect(ok({ prompt: 'goth girl, black bob', negative: 'blonde', checkpoint: 'sdxl/a.safetensors', workflow: 'comfy/selfie.json', reference: 'expressions/neutral.png', width: 832, height: 1216 })).toBe(true);
+    expect(ok({ prompt: '' })).toBe(false);
+    expect(ok({ prompt: 'x', width: 1001 })).toBe(false);
+    expect(ok({ prompt: 'x', workflow: 'flow.yaml' })).toBe(false);
+    expect(ok({ prompt: 'x', reference: 'face.gif' })).toBe(false);
+    expect(ok({ prompt: 'x', workflow: '../escape.json' })).toBe(false);
+  });
+
   it('accepts the example characters', async () => {
     for (const file of [
       path.join(LUNA_DIR, 'characters/luna/character.json'),
