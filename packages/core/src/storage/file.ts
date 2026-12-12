@@ -174,17 +174,35 @@ export class FileStorage implements Storage {
     return path.join('messages', `${fileNameFor(sessionId)}.json`);
   }
 
+  /** Message files already checked for oversized action results this run. */
+  private readonly slimmed = new Set<string>();
+
+  /**
+   * A session's messages. The first load of a file drops oversized `compiledCode` from its action results and
+   * rewrites the file when anything went (older runners kept the whole function library there, on every action).
+   */
+  private async loadMessages(rel: string): Promise<ChatMessage[]> {
+    const list = await this.loadList<ChatMessage>(rel);
+    if (!this.slimmed.has(rel)) {
+      this.slimmed.add(rel);
+      if (list.reduce((n, m) => n + (slimActionResults(m) ? 1 : 0), 0) > 0) await this.save(rel, list);
+    }
+    return list;
+  }
+
   readonly messages: Storage['messages'] = {
-    list: async (sessionId) => [...(await this.loadList<ChatMessage>(this.messagesFile(sessionId)))],
+    list: async (sessionId) => [...(await this.loadMessages(this.messagesFile(sessionId)))],
     append: async (message) => {
       const rel = this.messagesFile(message.sessionId);
-      const list = await this.loadList<ChatMessage>(rel);
+      const list = await this.loadMessages(rel);
+      slimActionResults(message);
       list.push(message);
       await this.save(rel, list);
     },
     update: async (message) => {
       const rel = this.messagesFile(message.sessionId);
-      const list = await this.loadList<ChatMessage>(rel);
+      const list = await this.loadMessages(rel);
+      slimActionResults(message);
       const idx = list.findIndex((m) => m.id === message.id);
       if (idx >= 0) list[idx] = message;
       else list.push(message);
@@ -192,7 +210,7 @@ export class FileStorage implements Storage {
     },
     remove: async (sessionId, messageId) => {
       const rel = this.messagesFile(sessionId);
-      const list = await this.loadList<ChatMessage>(rel);
+      const list = await this.loadMessages(rel);
       const next = list.filter((m) => m.id !== messageId);
       if (next.length !== list.length) await this.save(rel, next);
     },
@@ -387,4 +405,20 @@ export class FileStorage implements Storage {
     const keys = [...this.cache.keys(), 'audit.jsonl'];
     await Promise.all(keys.map((k) => this.queue.run(k, async () => undefined)));
   }
+}
+
+/** Longest `compiledCode` an action result keeps in a stored message; it is only shown on the action card. */
+export const MAX_STORED_COMPILED_CODE = 64 * 1024;
+
+/** Drop an action result's `compiledCode` past MAX_STORED_COMPILED_CODE, in place. True when anything went. */
+export function slimActionResults(message: ChatMessage): boolean {
+  let changed = false;
+  for (const action of message.actions ?? []) {
+    const code = action.result?.compiledCode;
+    if (typeof code === 'string' && code.length > MAX_STORED_COMPILED_CODE) {
+      delete action.result!.compiledCode;
+      changed = true;
+    }
+  }
+  return changed;
 }
