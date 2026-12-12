@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const voiceModule: CapabilityModuleSpec = {
   id: 'voice',
-  version: '2.2.0',
+  version: '2.3.0',
   title: 'Voice',
   summary: 'Speak out loud in your own voice, transcribe recordings, and ask the user to record something for you.',
   permission: 'pack',
@@ -40,6 +40,16 @@ interface VoiceApi {
    * @example await sdk.voice.speak("I missed you.", { emotion: "sad" });
    */
   speak(text: string, opts?: { emotion?: string; wait?: boolean; device?: "auto" | "desktop" | "phone" | string }): Promise<{ device?: string; file: AssetRef; durationMs: number; text: string; emotions: string[]; unknownEmotions?: string[] }>;
+  /**
+   * Make a line of speech without playing it: the same voice, moods and direction as speak, saved
+   * as a wav in your home (voice/, the most recent 200 lines kept). Send it on with
+   * sdk.messaging.notify(text, { attach: [file] }) or play it later with sdk.media.playAudio(file).
+   * @param text What to say, up to 2000 characters, as plain speech.
+   * @param opts emotion: the mood to start in, one of emotions().
+   * @returns The saved clip, its length, text: the line as it was performed, the moods used, and unknownEmotions as for speak.
+   * @example const note = await sdk.voice.render("Good morning, sleepyhead.", { emotion: "happy" });
+   */
+  render(text: string, opts?: { emotion?: string }): Promise<{ file: AssetRef; durationMs: number; text: string; emotions: string[]; unknownEmotions?: string[] }>;
   /**
    * The moods your voice has (character.json voice.emotions), e.g. ["happy", "sad", "teasing"], for speak's emotion option.
    * @returns Their names; empty when your voice has only one.
@@ -86,6 +96,7 @@ interface VoiceApi {
 - You already sound like yourself: the server clones your voice from the recording in your character's configuration. Without one, \`speak\` fails.
 - Write the line as plain speech, the way you would say it. The server directs the performance for you just before it is spoken: it adds the laughs, sighs and whispers and switches between your moods. You may give the starting mood with \`{ emotion }\` (one of \`emotions()\`). Never write bracketed tags or stage directions, in a spoken line or in your chat.
 - It plays where the user is, like \`sdk.media.playAudio\`; \`device: "phone"\` (or "desktop") picks one. The phone's audio rules apply: headphones only unless the user allows the speaker, silent mode and driving refuse it.
+- \`render(text)\` makes the same speech without playing it and returns the file, for a voice note: \`sdk.messaging.notify(text, { attach: [file] })\`.
 - Use \`wait: true\` only when the next thing depends on the speech having finished.
 - \`transcribe()\` returns plain text, possibly empty; confirm what you understood before acting on it. Phone voice messages arrive already transcribed in the chat; \`transcribe()\` is for other recordings.
 - To hear the user, ask: \`ask({ id, reason })\` returns at once; the user records it on their phone or desktop, or says no. Handle \`voice-recorded\` (with \`text\`, the transcript, and \`asset\` in your home), \`voice-declined\` and \`voice-expired\` in \`sdk.events.on\` with \`filter: { id }\`. One open request per \`id\`, at most 10; \`pending()\`, \`cancel(id)\`. Nothing ever listens without the user.
@@ -97,6 +108,7 @@ return { clip: said.file.path, ms: said.durationMs };
 \`\`\``,
   methods: {
     speak: { description: 'Speak text through the speakers.' },
+    render: { description: 'Make a line of speech into an audio file without playing it.' },
     stop: { description: 'Stop speech in progress.' },
     emotions: { description: "List the moods of the character's voice." },
     transcribe: { description: 'Transcribe an audio file to text.' },
