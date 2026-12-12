@@ -810,7 +810,7 @@ final class Character {
     return Character(
       ref: checkString(m['ref'], '$path.ref', minLength: 3, maxLength: 200),
       name: checkString(m['name'], '$path.name', minLength: 1, maxLength: 200),
-      avatar: m.containsKey('avatar') ? checkString(m['avatar'], '$path.avatar', pattern: r'^[A-Za-z0-9_.:/-]{1,128}$') : null,
+      avatar: m.containsKey('avatar') ? checkString(m['avatar'], '$path.avatar', pattern: r'^[A-Za-z0-9_.:/-]{1,1400}$') : null,
     );
   }
 
@@ -2832,7 +2832,7 @@ final class BlobRequestFrame extends Frame {
     return BlobRequestFrame(
       seq: checkInt(m['seq'], '$path.seq', minimum: 1, maximum: 9007199254740991),
       ack: m.containsKey('ack') ? checkInt(m['ack'], '$path.ack', minimum: 0, maximum: 9007199254740991) : null,
-      id: checkString(m['id'], '$path.id', pattern: r'^[A-Za-z0-9_.:/-]{1,128}$'),
+      id: checkString(m['id'], '$path.id', pattern: r'^[A-Za-z0-9_.:/-]{1,1400}$'),
       offset: m.containsKey('offset') ? checkInt(m['offset'], '$path.offset', minimum: 0, maximum: 67108864) : null,
     );
   }
@@ -2891,7 +2891,7 @@ final class BlobChunkFrame extends Frame {
     return BlobChunkFrame(
       seq: checkInt(m['seq'], '$path.seq', minimum: 1, maximum: 9007199254740991),
       ack: m.containsKey('ack') ? checkInt(m['ack'], '$path.ack', minimum: 0, maximum: 9007199254740991) : null,
-      id: checkString(m['id'], '$path.id', pattern: r'^[A-Za-z0-9_.:/-]{1,128}$'),
+      id: checkString(m['id'], '$path.id', pattern: r'^[A-Za-z0-9_.:/-]{1,1400}$'),
       offset: checkInt(m['offset'], '$path.offset', minimum: 0, maximum: 67108864),
       total: checkInt(m['total'], '$path.total', minimum: 0, maximum: 67108864),
       mime: m.containsKey('mime') ? checkString(m['mime'], '$path.mime', pattern: r'^[a-z]+/[a-zA-Z0-9.+-]{1,100}$') : null,

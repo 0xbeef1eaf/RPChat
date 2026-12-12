@@ -186,6 +186,14 @@ class FakeDesktop {
 
   Future<void> sendLive(Frame f) => send(live!, f);
 
+  /// Sends raw JSON as a frame, bypassing the frame types: for what the phone cannot parse.
+  Future<void> sendRawJsonLive(Map<String, Object?> json) {
+    final s = live!;
+    final sess = _sessions[s]!;
+    sess.tx = sess.tx.then((_) async => s.deliver(await sess.noise!.send.encrypt(utf8.encode(jsonEncode({...json, 'seq': ++_seq})))));
+    return sess.tx;
+  }
+
   Future<void> ack() => sendLive(AckFrame(seq: 0, ack: lastReliable));
 
   void _closed(FakeSocket s) {}

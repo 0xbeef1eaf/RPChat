@@ -20,7 +20,7 @@ export type Timestamp = number;
 /** An ISO 8601 date-time string. */
 export type IsoTime = string;
 
-/** A blob the desktop serves with blob.request (avatars; later photos). */
+/** A blob the server serves with blob.request: avatars, and message attachments by their wire id (`b64:<base64url>` for an id outside [A-Za-z0-9_.:/-]{1,128}; see blob-id.ts). Older phone apps accept at most 128 of those characters. */
 export type BlobId = string;
 
 /** A phone ability, e.g. notify. */
@@ -983,9 +983,9 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
         maxLength: 64
       },
       BlobId: {
-        description: "A blob the desktop serves with blob.request (avatars; later photos).",
+        description: "A blob the server serves with blob.request: avatars, and message attachments by their wire id (`b64:<base64url>` for an id outside [A-Za-z0-9_.:/-]{1,128}; see blob-id.ts). Older phone apps accept at most 128 of those characters.",
         type: "string",
-        pattern: "^[A-Za-z0-9_.:/-]{1,128}$"
+        pattern: "^[A-Za-z0-9_.:/-]{1,1400}$"
       },
       AbilityName: {
         description: "A phone ability, e.g. notify.",

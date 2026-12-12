@@ -468,14 +468,20 @@ class _Session {
       await transmit(c.outbox.send(h), c.outbox.state(), extraFields: authExtra);
       while (await it!.moveNext()) {
         final Frame? decoded;
+        final String text;
         try {
-          final String text;
           if (tlsJsonMode) {
             text = utf8.decode(it!.current);
           } else {
             final plain = await noise!.receive.decrypt(it!.current);
             text = utf8.decode(plain);
           }
+        } on Object {
+          // The channel itself is broken (a frame that does not decrypt): end the session.
+          await close(CloseCodes.protocolError);
+          break;
+        }
+        try {
           final Object? parsedJson = jsonDecode(text);
           if (tlsJsonMode && parsedJson is Map && parsedJson['t'] == 'welcome' && parsedJson['token'] is String) {
             final issued = parsedJson['token'] as String;
@@ -493,9 +499,11 @@ class _Session {
           if (decoded != null && decoded.info.direction == FrameDirection.phoneToDesktop) {
             throw const FormatException('wrong direction');
           }
-        } on Object {
-          await close(CloseCodes.protocolError);
-          break;
+        } on Object catch (e) {
+          // One frame this app cannot read (a newer server, a value outside the schema) is dropped,
+          // not the session: closing would reconnect, get the same frame again, and loop.
+          debugPrint('[companion] dropped a frame it cannot read: ${_describe(text, e)}');
+          continue;
         }
         if (decoded != null) await _handle(decoded);
       }
@@ -655,4 +663,11 @@ String describeConnectError(Object e) {
   }
   final detail = text.length > 160 ? '${text.substring(0, 157)}…' : text;
   return '$kind — $detail';
+}
+
+/// A dropped frame for the log: its type and why, never its contents.
+String _describe(String text, Object e) {
+  final type = RegExp(r'"t"\s*:\s*"([^"]{1,40})"').firstMatch(text)?.group(1) ?? '?';
+  final why = e.toString();
+  return '$type (${why.length > 200 ? '${why.substring(0, 200)}…' : why})';
 }

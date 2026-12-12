@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ActionContext, ChatMessage, Json } from '@rp/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { blobIdFromWire } from '@rp/companion-protocol';
 import type { ClientGateway } from './gateway.js';
 import { ServerMessagingHandler, type RecordedMessage } from './messaging.js';
 import { wireMessage } from './sync.js';
@@ -159,5 +160,10 @@ describe('wireMessage attachments', () => {
     };
     expect(wireMessage(m).attachments).toEqual([{ kind: 'image', blob: 'pack:pk/media/wave.png', mime: 'image/png', size: 3, name: 'wave.png' }]);
     expect(wireMessage({ ...m, attachments: undefined } as ChatMessage)).not.toHaveProperty('attachments');
+    // A home file's id holds `%2F`: it goes out as its b64: wire id, which every phone app reads.
+    const home = 'home:pk%2Fluna/images/a.png';
+    const wired = wireMessage({ ...m, attachments: [{ kind: 'image', blob: home, mime: 'image/png', size: 3 }] }).attachments![0]!.blob;
+    expect(wired).toMatch(/^b64:[A-Za-z0-9_-]+$/);
+    expect(blobIdFromWire(wired)).toBe(home);
   });
 });
