@@ -291,6 +291,9 @@ class ClientConnection {
     this.ackTimer.unref?.();
   }
 
+  /** The client said `bye` (for the disconnect log). */
+  closedByClientBye = false;
+
   bye(reason: ByeReason, code: number): void {
     if (this.state === 'closed') return;
     try {
@@ -894,7 +897,7 @@ export class ClientGateway {
       void this.onMessage(conn, text);
     });
 
-    ws.on('close', () => this.onClose(conn));
+    ws.on('close', (code, reason) => this.onClose(conn, code, reason.toString()));
     ws.on('error', (err) => this.deps.logger.debug(`[gateway] socket error: ${err.message}`));
   }
 
@@ -1124,6 +1127,7 @@ export class ClientGateway {
         return;
 
       case 'bye':
+        conn.closedByClientBye = true;
         conn.close(CLOSE_CODES.normal, typeof msg.reason === 'string' ? msg.reason : 'bye');
         return;
 
@@ -1735,7 +1739,10 @@ export class ClientGateway {
     }
   }
 
-  private onClose(conn: ClientConnection): void {
+  private onClose(conn: ClientConnection, code?: number, reason?: string): void {
+    // Already closed here means the server ended it (idle, replaced, shutdown…); otherwise the
+    // client or the network did.
+    const by = conn.closedByClientBye ? 'client bye' : conn.state === 'closed' ? 'server' : 'client/network';
     conn.close();
     this.allConns.delete(conn);
     const client = conn.client;
@@ -1751,7 +1758,10 @@ export class ClientGateway {
           pending.reject(new RpError('CAPABILITY_FAILED', `Client "${client.name}" disconnected`, { reason: 'device-offline', deviceId: client.id }));
         }
       }
-      this.deps.logger.info(`[gateway] ${client.clientKind} client "${client.name}" (${client.id}) disconnected`);
+      const idleS = Math.round((this.now() - conn.lastFrameAt) / 1000);
+      this.deps.logger.info(
+        `[gateway] ${client.clientKind} client "${client.name}" (${client.id}) disconnected (code ${code ?? '?'}${reason ? `: ${reason}` : ''}, closed by ${by}, last frame ${idleS}s ago)`,
+      );
       this.deps.onClientsChange?.();
     }
   }
