@@ -76,8 +76,11 @@ class WidgetEntry {
   }
 }
 
-/// A tap on a widget with a tap action.
-typedef WidgetTap = ({String widgetId, String buttonId});
+/// A tap on a widget with a tap action. [tapId]: one per tap, so a tap delivered twice is sent once
+/// (null from an app that queued it before tap ids existed).
+typedef WidgetTap = ({String widgetId, String buttonId, String? tapId});
+
+String? _tapId(Object? v) => v is String && v.isNotEmpty ? v : null;
 
 abstract interface class HomeWidget {
   /// Where the widget's pictures are kept (one per character).
@@ -105,7 +108,7 @@ class PlatformHomeWidget implements HomeWidget {
       final a = call.arguments;
       // Not listening yet: Kotlin keeps the tap for drainTaps.
       if (fn == null || a is! Map) throw PlatformException(code: 'not-ready');
-      fn((widgetId: '${a['widgetId']}', buttonId: '${a['buttonId']}'));
+      fn((widgetId: '${a['widgetId']}', buttonId: '${a['buttonId']}', tapId: _tapId(a['tapId'])));
       return true;
     });
   }
@@ -131,7 +134,7 @@ class PlatformHomeWidget implements HomeWidget {
     final list = await _ch.invokeListMethod<Object?>('drainTaps') ?? const [];
     return [
       for (final t in list)
-        if (t is Map && t['widgetId'] is String && t['buttonId'] is String) (widgetId: t['widgetId'] as String, buttonId: t['buttonId'] as String),
+        if (t is Map && t['widgetId'] is String && t['buttonId'] is String) (widgetId: t['widgetId'] as String, buttonId: t['buttonId'] as String, tapId: _tapId(t['tapId'])),
     ];
   }
 }
