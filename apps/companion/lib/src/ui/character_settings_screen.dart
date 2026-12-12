@@ -140,7 +140,7 @@ class CharacterSettingsScreen extends StatelessWidget {
                   characterRef: characterRef,
                   ability: 'health',
                   title: 'Health data',
-                  subtitle: 'Read steps and workouts from Health Connect.',
+                  subtitle: 'Read steps, workouts and sleep from Health Connect.',
                 ),
               _PermTile(
                 characterRef: characterRef,

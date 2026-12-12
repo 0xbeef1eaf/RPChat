@@ -33,7 +33,7 @@ class Settings extends ChangeNotifier {
   /// Forward notifications from other apps on this phone to the desktop. Off by default.
   bool phoneNotifications = false;
 
-  /// Let characters read steps and workouts from Health Connect (the `health` ability). Off by default.
+  /// Let characters read steps, workouts and sleep from Health Connect (the `health` ability). Off by default.
   bool health = false;
   /// Let the desktop show characters' calendars here (the `calendar` ability).
   bool calendar = true;

@@ -81,6 +81,7 @@ class PermissionState {
     this.notificationAccess,
     this.healthInstalled,
     this.health,
+    this.healthSleep,
     this.caps,
     this.camera,
     this.microphone,
@@ -96,6 +97,9 @@ class PermissionState {
   final NotificationForwardMode? notificationAccess;
   final bool? healthInstalled;
   final bool? health;
+
+  /// Sleep sessions may be read too. False for access given before sleep was added: asked again.
+  final bool? healthSleep;
   final PhoneCaps? caps;
   final bool? camera;
   final bool? microphone;
@@ -204,6 +208,8 @@ List<PermissionGap> policyPermissionGaps(Settings settings, PermissionState p, {
       gaps.add(const PermissionGap(setting: 'health', title: 'Health data', problem: 'Health Connect is not installed on this phone.'));
     } else if (p.health == false) {
       gaps.add(const PermissionGap(setting: 'health', title: 'Health data', problem: 'Health Connect has not given Companion access to steps and workouts.', fix: PermissionFix.health));
+    } else if (p.health == true && p.healthSleep == false) {
+      gaps.add(const PermissionGap(setting: 'health', title: 'Health data', problem: 'Health Connect has not given Companion access to sleep.', fix: PermissionFix.health));
     }
   }
   if (on('phoneFocus') && caps?.policyAccess == false) {

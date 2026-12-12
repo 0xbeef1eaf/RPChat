@@ -1713,6 +1713,7 @@ class Companion extends ChangeNotifier {
       notificationAccess: sensors?.notificationMode,
       healthInstalled: h == null ? null : _healthAvailable,
       health: h == null || !_healthAvailable ? null : await _safe<bool?>(h.permitted, null),
+      healthSleep: h == null || !_healthAvailable ? null : await _safe<bool?>(h.sleepPermitted, null),
       caps: _capsKnown ? _caps : null,
       camera: await _safe<bool?>(runtimePermissions.camera, null),
       microphone: await _safe<bool?>(runtimePermissions.microphone, null),
