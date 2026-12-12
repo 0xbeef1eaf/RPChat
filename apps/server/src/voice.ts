@@ -14,10 +14,13 @@
  * already carries tags is spoken as written; if the call fails or changes the words, the line is
  * spoken plain.
  *
+ * `listenFor` / `stopListening` listen on a desktop microphone for a few phrases (`VoiceListenService`,
+ * voice-listen.ts): the desktop records, the server transcribes and matches.
+ *
  * `ask` / `pending` / `cancel` ask the user for a recording on their phone or desktop
  * (`VoiceAskService`, voice-ask.ts); the answer comes later as `voice-recorded` with its transcript.
  *
- * Voice is the server's alone: the desktop has none. Without the server's speech engine, or for a
+ * Voice is the server's alone: a desktop only lends its microphone. Without the server's speech engine, or for a
  * character whose voice the server cannot make (no wav reference clip, or `speak(text, { voice })`
  * naming another model), `speak` fails with CAPABILITY_FAILED saying what is missing; so does
  * `transcribe` without the engine.
@@ -31,6 +34,7 @@ import { RpError } from '@rp/shared';
 import { assetFile, deviceOption, type AssetFiles } from './routing.js';
 import type { SpeechService } from './speech.js';
 import { invokeVoiceAsk, type VoiceAskService } from './voice-ask.js';
+import { parseListenFor, type VoiceListenService } from './voice-listen.js';
 
 /** The folder in a character's home that spoken lines are saved in. */
 export const VOICE_DIR = 'voice';
@@ -54,6 +58,8 @@ export interface ServerVoiceDeps {
   sleep?: (ms: number) => Promise<void>;
   /** Recordings asked of the user (`ask`, `pending`, `cancel`). Absent: those fail. */
   asks?: VoiceAskService;
+  /** Listening on a desktop microphone (`listenFor`, `stopListening`). Absent: those fail. */
+  listen?: Pick<VoiceListenService, 'start' | 'stop'>;
   /** A side completion with the session's model, for the voice director. Absent: lines are spoken as written. */
   complete?: (sessionId: string, request: DirectorRequest) => Promise<string>;
   /** Warnings (a director call that failed). */
@@ -105,6 +111,15 @@ export class ServerVoiceHandler implements CapabilityHandler {
       case 'cancel':
         if (!this.deps.asks) throw new RpError('CAPABILITY_FAILED', `sdk.voice.${method}: this server cannot ask for recordings`);
         return invokeVoiceAsk(this.deps.asks, method, args, context);
+      case 'listenFor': {
+        if (!this.deps.listen) throw new RpError('CAPABILITY_FAILED', 'sdk.voice.listenFor: this server cannot listen');
+        return (await this.deps.listen.start(parseListenFor(args[0], args[1]), refOf(context))) as unknown as Json;
+      }
+      case 'stopListening': {
+        const id = args[0];
+        if (id !== undefined && id !== null && typeof id !== 'string') throw new RpError('INVALID_ARGUMENT', 'id must be a string');
+        return this.deps.listen?.stop(refOf(context), typeof id === 'string' ? id : undefined) ?? false;
+      }
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.voice.${method}`);
     }

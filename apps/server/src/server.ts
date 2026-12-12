@@ -35,6 +35,7 @@ import { ServerPolicyService } from './policy.js';
 import { renderTerminalQr } from './qr.js';
 import { CameraService } from './camera.js';
 import { VoiceAskService } from './voice-ask.js';
+import { VoiceListenService } from './voice-listen.js';
 import { handleSendMedia } from './phone-media.js';
 import { SpeechService, type SpeechServiceOptions } from './speech.js';
 import { ServerFilesStore, ServerPresenceProvider, buildServerHostHandlers, serverCalendarHandler } from './remote-handlers.js';
@@ -300,6 +301,15 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     characterName,
     logger,
   });
+  // `sdk.voice.listenFor`: a desktop lends its microphone a chunk at a time, transcribed here.
+  const voiceListen = new VoiceListenService({
+    gateway: () => gateway,
+    presence,
+    ...(speech ? { speech } : {}),
+    tmpDir: path.join(opts.dataDir, 'tmp', 'listen'),
+    emit: (event) => engine.hostEvents.emit(event),
+    logger,
+  });
   const characterVoice = (ref: string): { voice?: CharacterVoice; dir: string } | undefined => {
     try {
       const { pack, character } = engine.packs.getCharacter(ref);
@@ -344,6 +354,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     describeImage: (sessionId, pngBase64, question) => engine.llm.describeImage(sessionId, pngBase64, question),
     camera,
     voiceAsk,
+    voiceListen,
     // The voice director marks a line up for the speech engine with the session's own model.
     ...(speech ? { speech: { service: speech, character: characterVoice, complete: (sessionId, request) => engine.llm.complete(sessionId, request), logger } } : {}),
     look: (sessionId, images, request, subject) =>
@@ -710,6 +721,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     ...(opts.confirmPairing ? { confirmPairing: opts.confirmPairing } : {}),
     safeStop: async (info) => {
       engine.hush.start(info.device);
+      voiceListen.stopAll();
       if (gateway?.hasPhoneClient('toys')) {
         await gateway.callPhone(undefined, 'toys', 'stopAll', {}).catch(() => undefined);
       }
@@ -1017,6 +1029,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     setClientAdmin: (deviceId: string, isAdmin: boolean) => gateway!.setClientAdmin(deviceId, isAdmin),
     stop: async () => {
       updates.stop();
+      voiceListen.stopAll();
       offPolicy();
       offPacks();
       offTodo();

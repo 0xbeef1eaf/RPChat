@@ -221,7 +221,7 @@ export class WindowManager {
     };
   }
 
-  private load(win: BrowserWindow, page: 'index.html' | 'media.html' | 'prompt.html' | 'recorder.html'): void {
+  private load(win: BrowserWindow, page: 'index.html' | 'media.html' | 'prompt.html' | 'recorder.html' | 'listener.html'): void {
     const url = this.opts.rendererUrl;
     if (url) void win.loadURL(`${url.replace(/\/+$/, '')}/${page}`);
     else void win.loadFile(path.join(this.rendererDir, page));
@@ -498,6 +498,26 @@ export class WindowManager {
       win.focus();
     });
     this.load(win, 'recorder.html');
+    return win;
+  }
+
+  /**
+   * The hidden page that holds the microphone open for `sdk.voice.listenFor` (listen-window.ts):
+   * never shown, no `window.rp`, its own session. It only records and hands samples to main.
+   */
+  createListenerWindow(options: { session: Session }): BrowserWindow {
+    const win = new BrowserWindow({
+      width: 200,
+      height: 100,
+      show: false,
+      skipTaskbar: true,
+      focusable: false,
+      title: 'Listening',
+      webPreferences: { ...this.webPreferences(), preload: this.preloadFile('listener'), session: options.session },
+    });
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (event) => event.preventDefault());
+    this.load(win, 'listener.html');
     return win;
   }
 
