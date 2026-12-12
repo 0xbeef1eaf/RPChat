@@ -46,7 +46,7 @@ export const INVOKE_METHODS: { [K in Namespaces]: ReadonlyArray<keyof IpcApi[K] 
   sessions: ['list', 'create', 'get', 'update', 'remove', 'messages', 'removeMessage', 'clearMessages', 'resetState', 'setThreadMuted', 'closeThread'],
   chat: ['send', 'retry', 'abort', 'queued', 'unqueue', 'tapButton'],
   permissions: ['respond'],
-  settings: ['get', 'managed', 'update', 'testProvider', 'listModels', 'testCommand', 'defaultCommands', 'telegramChats', 'webCallbacks', 'revokeWebCallback'],
+  settings: ['get', 'managed', 'update', 'testProvider', 'listModels', 'testCommand', 'defaultCommands', 'webCallbacks', 'revokeWebCallback'],
   audit: ['list'],
   sandbox: ['run', 'cancel'],
   memories: ['list', 'add', 'update', 'remove', 'search', 'consolidate', 'embeddingStatus', 'embeddingInstall'],

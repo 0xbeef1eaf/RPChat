@@ -93,13 +93,13 @@ export const MessageItem = memo(function MessageItem({ message, characterName, a
           {origin ? <span className="badge">{origin}</span> : null}
           {message.via ? (
             <span className="badge" title={`Sent from the "${message.via.channel}" channel; the reply went back there too`}>
-              via {message.via.kind === 'telegram' ? 'Telegram' : message.via.kind}
+              via {message.via.kind === 'companion' ? 'phone' : message.via.kind}
               {message.via.photos?.length ? ` · ${message.via.photos.length} photo${message.via.photos.length === 1 ? '' : 's'}` : ''}
             </span>
           ) : null}
           {message.sentVia ? (
             <span className="badge" title={`Also sent to the "${message.sentVia.channel}" channel`}>
-              sent to {message.sentVia.kind === 'telegram' ? 'Telegram' : message.sentVia.kind}
+              sent to {message.sentVia.kind === 'companion' ? 'phone' : message.sentVia.kind}
             </span>
           ) : null}
           <span>{formatTime(message.createdAt)}</span>

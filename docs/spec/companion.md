@@ -212,7 +212,7 @@ counters as nonces. Consequences:
   Firebase project. They are pasted into Settings → Companion and stored in `SecretStore`. The
   desktop sends pushes directly to Apple and Google. Nothing private is in a push.
 - **When nothing reaches the phone** (no service, no push, or it is off), frames wait in the outbox,
-  and **Telegram remains the fallback channel** for replies (`replyTo` §5.2).
+  and replies stay in the chat until it is back (`replyTo` §5.2).
 
 ## 5. The chat client
 
@@ -229,7 +229,7 @@ with no per-character opt-in (user decision, 2026-12-06).
   and `text-delta` events are forwarded as `stream.delta`, so the phone shows typing indicators while the
   character thinks or runs actions and streams replies as tokens arrive.
 - **Sending.** A message from the phone enters `ChatService.send(sessionId, text, { via: { kind:
-  'companion', channel: '<device name>' } })`. That is exactly the path Telegram replies take, so
+  'companion', channel: '<device name>' } })`, so
   `onUserMessage` sees `source.kind === 'companion'`, and the reply goes back to the phone.
 - **Avatar and expressions** come from the same avatar store as the desktop chat. Images are served
   through the gateway, never from the loopback asset server.
@@ -237,38 +237,37 @@ with no per-character opt-in (user decision, 2026-12-06).
   its speech engine (as `webcam.takeVideo({ transcribe })` does) and keeps the clip in the
   character home.
 - **Photos taken in the app** (§6.2, built in M2) carry trusted metadata and are saved under `companion/` in the
-  character home, named in the message like Telegram photos are.
+  character home and named in the message (`[photo: companion/<file>]`).
 
 ### 5.2 Routing: which device she's reading
 
 This is the main pay-off of round 2's `ReplyChannel` (`packages/core/src/services/chat.ts`):
 
 - **A new channel kind.** The desktop's `ReplyChannel.channelFor(ref)` returns `{ kind:
-  'companion', channel: <device> }` when the character is allowed on a paired, reachable phone. It
-  prefers that over Telegram.
+  'companion', channel: <device> }` when the character is allowed on a paired, reachable phone, and
+  nothing otherwise (the reply stays in the chat).
 - **`chatVisible()` becomes "visible on any device".** The phone reports, in `presence` frames,
   whether a chat screen of that character is open and in the foreground.
 - **`replyTo: "auto"`** therefore means "where she is reading": the desktop chat if it is seen,
-  else the phone, else Telegram. Pack code is unchanged.
+  else the phone. Pack code is unchanged.
 - **Every reply is shown on both devices.** `sentVia` records that it was also pushed to the phone,
   so the desktop does not also notify.
 
 ### 5.3 Cards
 
 Buttons under a chat message (`sdk.chat.say(text, { buttons })`, kept as `ChatMessage.buttons`) render as
-native buttons in the companion chat. `sdk.messaging.notify(text, { buttons })` goes to a connected phone instead of Telegram (§5.4), its buttons as notification actions. A tap raises the same `message-button`
-event with `kind: 'companion'`. Packs that handle Telegram taps already handle these.
+native buttons in the companion chat. `sdk.messaging.notify(text, { buttons })` goes to a connected phone (§5.4), its buttons as notification actions. A tap raises the same `message-button`
+event with `kind: 'companion'`.
 
 ### 5.4 The phone first
 
-While a phone is connected and lets the desktop show notifications, it takes a character's personal
-messages: `sdk.messaging.notify`, and `sdk.messaging.send` to the character's own channel, become a
-notification from the character (its name, the thread's title, its avatar) instead of a Telegram
-message. Up to three buttons are notification actions. A tap raises `message-button` with `kind:
+`sdk.messaging` (2.0.0) has no outside channels. While a phone is connected and lets the host show
+notifications, `sdk.messaging.notify` (and `send("phone", …)`) becomes a notification from the
+character (its name, the thread's title, its avatar). Up to three buttons are notification actions. A tap raises `message-button` with `kind:
 'companion'` and the notification id as `messageId`. More buttons are listed under the text. The
-result says `kind: 'companion'`. A character without a channel of its own can `notify` then too.
-When the phone cannot take the message, it goes to the character's channel after all. A muted thread
-still sends nothing. Shared channels (`send` to a channel every character may use) are unchanged.
+result says `kind: 'companion'`. Without a phone, or when the phone cannot take it, `notify` shows a
+desktop notification instead (`kind: 'desktop'`, buttons listed under the text). A muted thread
+sends nothing.
 
 ## 6. Phone abilities
 
@@ -448,13 +447,9 @@ Built on the desktop and the phone. Details for pack authors: `docs/spec/living.
   - `onUserMessage` input has `threadId` (null in the main session).
   - `sdk.llm.wake`, `sdk.messaging.notify` and `sdk.ui.notify` take `{ threadId }`.
   - `ReplyChannel.channelFor(ref, threadId)` and `deliver(..., threadId)` carry the thread.
-  - Telegram: in a forum supergroup each thread gets its own topic (`createForumTopic`, stored on the
-    thread). A message in the topic goes into the thread. Elsewhere, thread messages start with
-    `[Title]`, and a reply to one goes into that thread.
 - **Limits:** archived threads get no wakes, timers or events. The user can mute a thread (no
   notifications, replies stay in the app) or close it (it is archived).
-- **One session per character, fixed:** `SessionService.forCharacter` returns the main session; the
-  Telegram inbox routes by topic or label; the app lists threads under their parent; `onEvent` and
+- **One session per character, fixed:** `SessionService.forCharacter` returns the main session; the app lists threads under their parent; `onEvent` and
   routine wakes use the main session.
 - **On the phone:** a thread list under each conversation. The protocol `Session` has `parentId` and
   `thread: { id, title, icon?, archived?, muted? }`, and `sync.batch` has `removedSessionIds`.
@@ -510,7 +505,7 @@ The order below follows the Velvet pack's priorities (2026-12-06).
 
 | | Scope | Depends on |
 |---|---|---|
-| **M0** (now, no app) | Toys on the desktop's own Bluetooth through the built-in engine; toys on the phone through Intiface Central's mobile server over Tailscale (an external server, under Advanced in Settings → Toys); buttons through Telegram (#146) | round 2 |
+| **M0** (now, no app) | Toys on the desktop's own Bluetooth through the built-in engine; toys on the phone through Intiface Central's mobile server over Tailscale (an external server, under Advanced in Settings → Toys) | round 2 |
 | **M1** | `CompanionGateway`, pairing, Noise channel, Android app: chats (sync, send, stream), notifications with buttons, foreground service, `presence.devices`, `ReplyChannel` kind `companion`, Stop button and `safe-stop` | — |
 | **M2** | Trusted capture (built), voice messages (built), location now / `distanceFrom`, geofences, presence (driving, on a call, headphones) | M1 |
 | **M3** | `sdk.todo` with steps and the set timer (desktop and phone), and the vibration pulse code | M1 |
@@ -574,7 +569,7 @@ Answered by the Velvet pack (2026-12-06) and folded in above:
   with `blob.request`.
 - **Chat**: `sync.request` paged by cursor (every character's sessions); live `sync.batch` and
   `stream.delta`; `send` into the chat with `via: { kind: 'companion' }`, deduped.
-- **Routing**: `ReplyChannel` prefers a reachable phone over Telegram; a chat open on a phone counts
+- **Routing**: `ReplyChannel` sends to a reachable phone; a chat open on a phone counts
   as seen.
 - **Abilities**: `notifications.show` (`sdk.ui.notify(..., { device: "phone" })`), with
   `notify-action` taps (`by: 'phone'`) and `button` taps (`message-button`, `kind: 'companion'`).
@@ -633,7 +628,7 @@ The design is §7.2. What was built:
   `companion/`, transcribes it with its speech engine, and sends `[voice: companion/<file>]` plus the transcript
   (or "(not transcribed)") as the user's message, with `via.voice`. `message-received` gets `voice`.
 - **Photos in the chat**: the composer's camera button uses the same trusted capture. The message is
-  `[photo: companion/<file>]` plus the caption, with `via.photos`, like a Telegram photo.
+  `[photo: companion/<file>]` plus the caption, with `via.photos`.
 - **Location in captures:** only while the location ability is on and allowed. The phone takes a
   fix, rounds it to 3 decimals (about 100 m, like `sdk.location`'s default) and signs it.
 - **Not yet:** a dropped connection fails a

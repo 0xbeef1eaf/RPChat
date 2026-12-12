@@ -322,7 +322,6 @@ export function registerClientIpc(opts: RegisterClientIpcOptions): () => void {
         return services.commands.runTemplate(effective, vars, `test:${name}`);
       },
       defaultCommands: async () => services.commands.defaults(),
-      telegramChats: async () => [],
       webCallbacks: async () => (server.isConnected() ? rpc('settings:webCallbacks') : ({ callbacks: [], port: 0, configuredPort: 0, source: 'off', baseUrl: null, cloudflaredAvailable: false } as never)),
       revokeWebCallback: async (_e, characterRef, id) => rpc('settings:revokeWebCallback', characterRef, id),
     },

@@ -28,14 +28,13 @@ export interface ChatMessage {
    */
   turnId?: string;
   /**
-   * For a user message that did not come from the chat box: the messaging channel it arrived on
-   * (a reply from the user's phone in a character's own Telegram thread). The reply to it goes
-   * back there too.
+   * For a user message that did not come from the chat box: where it arrived from (the companion
+   * phone, kind `companion`). Older transcripts may hold other kinds.
    */
   via?: MessageVia;
   /**
-   * For an assistant message: the messaging channel it was also delivered to (a self-wake with
-   * `replyTo`, or the answer to a message from the phone), so the app need not announce it again.
+   * For an assistant message: where it was also delivered (the companion phone, for a self-wake
+   * with `replyTo` or a `sdk.messaging` message with files), so the app need not announce it again.
    */
   sentVia?: MessageVia;
   /**
@@ -189,11 +188,6 @@ export interface SessionThread {
   archived?: boolean;
   /** Muted by the user: no desktop or phone notifications for it. */
   muted?: boolean;
-  /**
-   * Messaging topics opened for the thread, by channel name (a Telegram forum topic). The host keeps
-   * these; `chatId` is the chat the topic lives in, so a channel moved to another chat opens a new one.
-   */
-  topics?: Record<string, { chatId: string; topicId: number }>;
 }
 
 /** Most active (not archived) threads one character may have. */
@@ -249,11 +243,11 @@ export interface QueuedMessage {
 
 /** Where a user message came in from, when it was not typed into the app (`ChatMessage.via`). */
 export interface MessageVia {
-  /** The messaging channel's kind, e.g. `telegram`. */
+  /** Where it came from: `companion` (the paired phone). Kept a string so older transcripts still load. */
   kind: string;
-  /** The messaging channel's name in Settings → Integrations. */
+  /** The device's name. */
   channel: string;
-  /** Photos that came with it, saved in the character's home folder (paths relative to it, e.g. `telegram/….jpg`). */
+  /** Photos that came with it, saved in the character's home folder (paths relative to it, e.g. `companion/….jpg`). */
   photos?: string[];
   /** A voice message that came with it (a companion phone's), saved in the character's home folder (relative path, e.g. `companion/….m4a`). */
   voice?: string;
@@ -345,8 +339,7 @@ export type TimerCatchUp = 'once' | 'all' | 'skip';
 
 /**
  * Where a turn's spoken reply is delivered: `chat` (the app, the default), `messaging` (also sent to
- * the character's own messaging thread, like the answer to a message from the phone), or `auto`
- * (the host picks the thread when the user cannot see the chat).
+ * the user's paired phone), or `auto` (the phone, only when the user cannot see the chat).
  */
 export type ReplyTarget = 'chat' | 'messaging' | 'auto';
 

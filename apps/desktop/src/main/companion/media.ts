@@ -7,7 +7,7 @@
  *   phone sent in `hello`, pinned at first sight), the device id and the time, then saves the file
  *   under `companion/` in the character's home and remembers the proof in a ledger keyed by hash.
  *   `sdk.vision.meta()` looks a file up there (and checks the signature again).
- * - **Voice messages and photos** (`send.media`) become user messages, like Telegram ones: the
+ * - **Voice messages and photos** (`send.media`) become user messages: the
  *   file is saved under `companion/`, the text names it (`[voice: …]` with the transcript,
  *   `[photo: …]`), `via` carries it, and `message-received` is raised.
  */

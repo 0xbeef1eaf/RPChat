@@ -307,8 +307,7 @@ A character can open side threads (`sdk.chat.threads`, at most 8 active). Each t
 session (`Session.parentId`, `Session.thread`) with its own transcript, history summary and session
 state; character state, memories and the persona are shared. A thread's `note` is a standing
 `<turn_note>` and its `promptLibrary` its `<library>` listing. Archived threads get no wakes, and muted
-ones no notifications. The app and the phone list threads under their main session; on Telegram a
-thread is a forum topic when the chat has topics, else its messages carry a `[Title]` label. `onTimer` runs when a scheduled
+ones no notifications. The app and the phone list threads under their main session. `onTimer` runs when a scheduled
 timer fires; if no `onTimer` script exists the engine instead wakes the LLM
 with a system-authored message describing the timer payload.
 

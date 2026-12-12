@@ -1415,7 +1415,7 @@ export class ClientGateway {
       const shown = notifId ? this.stateStore.notification(client.id, notifId) : undefined;
       const action = shown?.actions.find((a) => a.id === actionId);
       if (shown?.message) {
-        // A button under a sdk.messaging notify message: the same event as a tap in Telegram.
+        // A button under a sdk.messaging notify message: `message-button`, not `notify-action`.
         this.deps.emit({
           name: 'message-button',
           data: { characterRef: shown.characterRef, channel: client.name, kind: 'companion', id: actionId, label: action?.label ?? actionId, messageId: notifId, threadId: shown.message.threadId },

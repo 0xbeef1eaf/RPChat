@@ -36,7 +36,7 @@ all mirroring `@rp/shared` (add them to the structural-identity test where they 
 | `files` | pack | character home dir: `write(path, text): void`; `append(path, text): void`; `read(path, maxBytes?): string`; `list(prefix?): Array<{ path; bytes; modifiedAt }>`; `delete(path): boolean`; `open(path): void` (open with the default app, D); `homePath(): string` |
 | `mood` | trusted | `get(): MoodState`; `nudge(delta: { mood?: number; energy?: number }, reason: string): MoodState` (deltas clamped ±0.5); `set(state: { mood?; energy?; tags? }, reason: string): MoodState` |
 | `routine` | trusted | `set(entries: RoutineEntry[]): RoutineStatus`; `get(): { entries: RoutineEntry[]; status: RoutineStatus }`; `now(): RoutineStatus`; `override(state: RoutineStateName, opts?: { minutes?: number; label? }): RoutineStatus` |
-| `messaging` | pack | `send(channel: string, text: string, opts?: MessageOptions): { ok: boolean; messageId?; buttons? }` (D); `notify(text: string, opts?: MessageOptions): { ok: boolean; channel: string; messageId?; buttons? }` (D; `MessageOptions { buttons?: Array<{ id; label }>; keepButtons?: boolean }` — up to 8 buttons, id `[A-Za-z0-9_.:-]{1,48}`, label ≤ 40. On the caller's own telegram channel that the inbox reads they become an inline keyboard (callback data `rpb:<id>`, or `rpk:<id>` with `keepButtons`) and `buttons: 'inline'`; anywhere else the labels are appended to the text and `buttons: 'text'`. `messageId` is Telegram's `message_id` as a string. The inbox asks `getUpdates` for `callback_query` (`allowed_updates`); a tap from the channel's own chat is answered with `answerCallbackQuery`, raises `message-button` `{ characterRef, channel, kind, id, label, messageId }` (label read back from the message's keyboard; no model turn; scoped to the character, so it reaches `onEvent` when no subscription handles it), and unless `rpk:` the message is edited to end with `✓ <label>` and lose its keyboard. Taps from other chats are answered and dropped; the character's own channel — one whose `character` is its `<packId>/<characterId>` — and never a shared one, NOT_FOUND without one); `channels(): Array<{ name; kind; own: boolean }>` (own channels first, then shared; channels tied to another character are hidden from `channels`, `send` and its errors alike). Replies: the desktop app long-polls each character-tied telegram channel's bot (`receive !== false`; `apps/desktop/src/main/capabilities/telegram-inbox.ts`); a text message from the channel's own chat is delivered with `chat.send(session, text, { via: { kind, channel } })` into the character's session (a character with no session is never started from a message: the thread is told to start a chat in the app first), raises `message-received` `{ characterRef, channel, kind, text, photos: Array<{ path, mime, bytes, asFile, caption? }>, location?: { lat, lon, accuracyM?, live } }` (a location pin or the first position of a live one; the text says only `[location shared]`) (dispatched before the message is queued; its handlers run independently of `onUserMessage`, which receives `{ text, source: { kind, channel, photos? } }`), (photos — compressed ones at their largest size, and images sent as files with their EXIF — are downloaded to `<home>/telegram/` and named in the text as `[photo: telegram/<file>]`, albums as one message), and the turn's assistant messages (those with a `turnId`) are sent back to the thread. Other chats and bots are ignored; the read position is kept per bot id in `data/telegram-inbox.json`, and a bot's first read skips its backlog |
+| `messaging` | pack | (messaging 2.0.0) `notify(text: string, opts?: MessageOptions): MessageResult` (D); `send(channel: 'phone' \| 'desktop', text, opts?): MessageResult` (D); `channels(): Array<{ name: 'phone' \| 'desktop'; kind: 'companion' \| 'desktop' }>`. `MessageOptions { buttons?: Array<{ id; label }>; threadId?: string \| null; attach?: Array<AssetRef \| string> }` — up to 8 buttons, id `[A-Za-z0-9_.:-]{1,48}`, label ≤ 40. A message goes to the user's paired phone (the companion app) as a notification from the character, else to a desktop notification; there are no outside channels. On the phone up to 3 buttons are notification actions (`buttons: 'inline'`), and a tap raises `message-button` `{ characterRef, channel, kind: 'companion', id, label, messageId }` (no model turn); with more, or on the desktop, the labels are appended to the text (`buttons: 'text'`). `messageId` is the phone notification's id. `send` to a name that is not connected right now fails with NOT_FOUND. Messages the user writes on the phone reach the character's chat with `via: { kind: 'companion', channel: <device> }` and raise `message-received` (docs/spec/companion.md). |
 | `webcam` | pack | `takeImage(): AssetRef` (D); `takeVideo(seconds: number, { transcribe?, expect? }): AssetRef & { transcript?, matched?, matchScore?, transcribeError? }` (D; 1..60; the desktop records the clip and the server transcribes it with its speech engine (`RemoteDesktopHandler.takeVideo`, which strips `transcribe`/`expect` before forwarding), `matched` is `matchTranscript` (`apps/server/src/transcript-match.ts`): the expected words in order, each ≥ 75% similar, ≥ 80% of them found; no speech engine or a failing one leaves the clip and sets `transcribeError`); `motion(opts?: { durationMs?, fps?, stillBelow?, keep? }): { samples: number[]; max; mean; still; movedAt: number \| null; durationMs; frames; clip? }` (D; `capabilities/webcam-motion.ts`: records `ceil(durationMs / 1000) + 1` s with `webcamVideo` (durationMs 1 s..5 min, default 5 s), ffmpeg decodes it from 1 s in (the camera's warm-up) to 64×48 `gray` raw frames at `fps` (1..10, default 4); a sample per second is the largest `frameDiff` of neighbouring frames in it — the share of pixels that changed by more than 24 grey levels after the mean brightness shift is taken out; `still` = no sample above `stillBelow` (default 0.02), `movedAt` the first that is; the clip and the raw frames are deleted unless `keep`, which returns the clip. No ffmpeg: CAPABILITY_FAILED before the camera is touched. No model is involved) — both write into the character home under `webcam/` and return a `source: 'home'` ref, which `sdk.media` takes as `home:<path>` |
 | `crypto` | pack | `encrypt(path: string): void` (D); `decrypt(path: string): void` (D) — one of the user's own files, in place, under an app-managed AES-256-GCM key (`docs/spec/system.md` "`sdk.crypto` key storage"); paths outside the home directory or that look like a system/session file (`.service`, `.desktop`, `.conf`, ...) are refused before anything is touched |
 | `todo` | pack | `add({ id?, title, notes?, due?, steps?, proof?, locked?, discreetTitle?, snooze? }): { id, created }`; `update(id, patch): TodoItem`; `complete(id): { completed }`; `remove(id): { removed }`; `list({ open? }): TodoItem[]` — a per-character to-do list the host stores (`userData/todo/<pack>-<character>.json`, 200 open items max) and shows under the character, in the tray and on the phone; the user's actions raise `todo-done` / `todo-snoozed` / `todo-declined` / `todo-opened`; see docs/spec/companion.md §7.1 |
@@ -320,13 +320,7 @@ transitions + wake, mood decay/nudge/prompt words, senses line rendering.
   `pactl`; brightness `brightnessctl set {level}%`), `input` additions (`type`/`key`/`click`/`moveMouse`, daemon-only since the system
   integration — see `docs/spec/system.md`), `files` (home `<userData>/characters/<encoded
   ref>/home`, path guard like assets, 5 MB per file, 200 files, `open` via `shell.openPath`),
-  `messaging` (discord/slack/generic JSON POST, telegram, `command` template; 10 s
-  timeout; `channels()` from settings; a telegram channel holds the @BotFather `token` and the
-  `chatId` to send to as their own fields — channels saved earlier, with the whole
-  `…/bot<token>/sendMessage?chat_id=<id>` endpoint in `url`, still send, and the editor splits
-  such a URL back onto the two fields; `settings.telegramChats(token)` reads `getUpdates` so
-  Settings can offer the chats the bot has heard from, which is the only way a chat id is
-  discoverable), `webcam` (`webcamImage`/`webcamVideo` templates writing to
+  `messaging` (the paired phone, else a desktop notification; see the table above), `webcam` (`webcamImage`/`webcamVideo` templates writing to
   `{file}` in the character home under `webcam/`; a clip raises the command timeout to
   `seconds + 30 s`; a command that exits 0 without writing, or writes an empty file, is a
   CAPABILITY_FAILED and the file is removed), `system.clipboardRead`. The `media` handler (`MediaManager`,
@@ -456,7 +450,7 @@ its microphone to `sdk.voice.listenFor` (below), and both play.
 - **Settings**: Permissions page (global policy toggles per non-trusted module from
   `capabilities.list()`, grouped by permission level, with the note that packs get the intersection),
   Senses section (poll, idle threshold, calendar sources, watch dirs, include-in-prompt, live snapshot
-  from `senses.snapshot()`), Web allowlist, Desktop launch allowlist, Messaging channels editor,
+  from `senses.snapshot()`), Web allowlist, Desktop launch allowlist,
   and the new command templates in the Commands section (grouped: senses, desktop, input).
 - **Packs**: no per-pack permission UI (permissions are app-wide, Settings → Permissions; each card
   links there); "Inspect" button on the install picker showing `PackInspection` before confirming install.
@@ -513,7 +507,7 @@ A character can open side threads next to its main conversation (docs/spec/compa
   `promptLibrary` the `<library>` listing unless the turn or the session chose one
   (`threadExtras`, `promptLibraryFor`). Its `replyTo` applies when a turn asks for none.
 - **Routing.** `onUserMessage` input has `threadId` (null in the main session). `sdk.llm.wake` (llm 1.4.0),
-  `sdk.messaging.notify` (messaging 1.2.0) and `sdk.ui.notify` (ui 1.5.0) take `{ threadId }`
+  `sdk.messaging.notify` (messaging 1.2.0; 2.0.0 now) and `sdk.ui.notify` (ui 1.5.0) take `{ threadId }`
   (undefined: the calling session; null: the main one). `ReplyChannel.channelFor(ref, threadId?)` and
   `deliver(ref, texts, via, threadId?)` carry it.
 - **Archived threads** receive no wakes: `llm.wake` refuses them, and timers, wakes and event
@@ -521,15 +515,11 @@ A character can open side threads next to its main conversation (docs/spec/compa
 - **Muted threads** (the user's switch): `ui.notify` returns `{ muted: true }`, `messaging.notify`
   returns `{ ok: false, muted: true }`, replies stay in the app, and neither the desktop nor the phone
   notifies.
-- **Telegram.** In a forum supergroup each thread gets a topic (`createForumTopic`, then
-  `message_thread_id`), stored in `thread.topics[<channel>]`. A message in that topic goes into the
-  thread and its answer back to the topic. Without topics, thread messages start with `[Title] `, and a
-  reply to such a message goes into that thread. `message-received` and `message-button` carry
-  `threadId` when a thread is involved.
+- `message-received` and `message-button` carry `threadId` when a thread is involved.
 - **The app** shows threads under their main session, with mute and close (close archives). Chat
   events `session-updated` and `session-removed` keep the list current.
 - **The phone** gets `parentId` and `thread: { id, title, icon?, archived?, muted? }` on the protocol
-  `Session`, and `removedSessionIds` on `sync.batch`. The note, function list and topics stay on the desktop.
+  `Session`, and `removedSessionIds` on `sync.batch`. The note and function list stay on the desktop.
 
 ## Chat message buttons
 
@@ -570,7 +560,7 @@ The phone app talks to the desktop's `CompanionGateway` (docs/spec/companion.md)
 - **`sdk.phone.capture(opts)`** (phone 1.0.0, M2): see §1. The phone signs `{ sha256, takenAt, deviceId,
   location? }` with an Ed25519 key it sends in `hello.signingKey`; the desktop pins the first one it sees.
 - **Routing.** `replyTo: "auto"` counts a chat open on a phone as seen. `"messaging"` and `"auto"` send the
-  reply to a connected phone (or one that dropped off in the last 2 minutes) before Telegram.
+  reply to a connected phone (or one that dropped off in the last 2 minutes); without one it stays in the chat.
 - **`sdk.todo`** (todo 1.0.0) shows on the phone too: a To-do tab, a set timer for steps and due
   reminders. Ticks there raise `todo-done` and the others with `by: 'phone'` and `device`
   (docs/spec/companion.md §7.1).

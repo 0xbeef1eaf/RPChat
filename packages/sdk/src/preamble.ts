@@ -440,18 +440,17 @@ interface CalendarEvent {
  * for a text console" and { ours: true } is "they came back"; Linux, filter { ours?, vt? });
  * 'message-received' { characterRef, channel, kind, text, photos: Array<{ path, mime, bytes, asFile, caption?, capture? }>,
  * location?: { lat, lon, accuracyM?, live }, voice?: { path, mime, bytes, durationMs?, transcript? } } (the user wrote to
- * you in your own messaging thread — a reply from their phone in your Telegram chat, or from the rpchat companion app
- * (kind 'companion'); each photo's path is in your home folder ("telegram/….jpg", "companion/….jpg"), for
- * sdk.vision.look()/meta(), and only asFile photos can carry EXIF; a companion photo was taken in the app's own camera and
- * has capture { takenAt, location?, device, verified: true }; a companion voice message is saved as "companion/….m4a" and
+ * you from the rpchat companion app on their phone (kind 'companion'); each photo's path is in your home folder
+ * ("companion/….jpg"), for sdk.vision.look()/meta(); a photo taken in the app's own camera
+ * has capture { takenAt, location?, device, verified: true }; a voice message is saved as "companion/….m4a" and
  * the chat text is "[voice: companion/….m4a]" plus the transcript, or "(not transcribed)" when it could not be; a shared location's coordinates are only here — the chat says "[location shared]"; raised before the message is queued, but its
- * handler runs on its own, so it may finish before or after onUserMessage, whose input carries the same origin as source; it also reaches your chat as an ordinary user message and your
- * answer to it is sent back to that thread automatically, so do not notify() in reply; filter { channel? });
+ * handler runs on its own, so it may finish before or after onUserMessage, whose input carries the same origin as source; it also reaches your chat as an ordinary user message, and the
+ * phone shows your answer there, so do not notify() in reply; filter { channel? });
  * 'app-started' { downSince: string | null, downMs: number | null } (the app just started; downSince is when it was last
  * seen running, null the very first time — settle what should have happened while it was off),
  * 'message-button' { characterRef, channel, kind, id, label, messageId, threadId? } (the user tapped a button you put under a
- * message with sdk.messaging notify()/send() buttons (kind 'telegram') or sdk.chat.say() buttons (kind 'chat' in the
- * app, 'companion' on the phone); messageId matches what that call returned; threadId is the chat thread of a chat
+ * message with sdk.messaging notify()/send() buttons (kind 'companion', on the phone) or sdk.chat.say() buttons (kind
+ * 'chat' in the app, 'companion' on the phone); messageId matches what that call returned; threadId is the chat thread of a chat
  * message (null: the main conversation); no model turn runs; filter { id?, channel?, messageId? });
  * 'notify-action' { characterRef, id, label, notificationId, by?: 'phone', device? } (the user clicked an action button on
  * a notification you showed with sdk.ui.notify(..., { actions }); by: 'phone' when it was on their phone; filter { id?, notificationId? });
