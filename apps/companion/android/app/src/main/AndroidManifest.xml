@@ -125,6 +125,19 @@
             </intent-filter>
         </service>
 
+        <!-- The home-screen widget (sdk.phone.widget). Taps and expiry come back as explicit broadcasts. -->
+        <receiver
+            android:name=".CharacterWidgetProvider"
+            android:exported="false"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_character_info" />
+        </receiver>
+
         <receiver android:name=".StopReceiver" android:exported="false" />
         <receiver android:name=".UpdateInstallReceiver" android:exported="false" />
 

@@ -179,7 +179,8 @@ class MediaPlaybackMonitor(private val context: Context) {
         return pausedCandidate
     }
 
-    private fun extract(controller: MediaController): Map<String, Any>? {
+    /** What [controller] plays (title, artist, album, app, status, durationMs), or null. Also used by [MediaRemoteChannel]. */
+    internal fun extract(controller: MediaController): Map<String, Any>? {
         val state = controller.playbackState?.state ?: return null
         val status = when (state) {
             PlaybackState.STATE_PLAYING,
