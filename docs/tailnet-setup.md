@@ -2,7 +2,7 @@
 
 RPChat connects your headless server (`rpchat-server`), desktop app (`@rp/desktop`), and mobile app (`apps/companion`) over an **app-local userspace Tailscale network (`tsnet`) by default**, with **end-to-end pinned TLS (`wss://`)** inside the WireGuard tunnel.
 
-- **No root or host `tailscaled` needed** on the server or desktop.
+- **No root or host `tailscaled` needed** on the server or desktop. The desktop app never uses the machine's system Tailscale: it reaches tailnet addresses only through its own bundled node (`rp-tsnet`). A build without `rp-tsnet` says *reinstall RPChat* instead of falling back to system Tailscale. (Developers only: `RP_TAILNET=0` makes the desktop dial tailnet addresses directly, which needs system Tailscale.)
 - **No separate Tailscale VPN app, Android `VpnService`, or iOS `NetworkExtension` needed** on your phone.
 - **Direct peer-to-peer on the same LAN**, and automatic NAT traversal / relay coordination via Tailscale when away from home.
 
