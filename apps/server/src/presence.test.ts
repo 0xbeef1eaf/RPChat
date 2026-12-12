@@ -2,7 +2,7 @@ import { createStandardRegistry } from '@rp/sdk';
 import type { ActionContext, HostEvent, Json, PresenceStatus } from '@rp/shared';
 import { describe, expect, it } from 'vitest';
 import type { GatewayDevice, PhoneActivity } from './gateway.js';
-import { DESKTOP_PRESENCE_STALE_MS, ServerPresenceHandler, ServerPresenceProvider } from './remote-handlers.js';
+import { DESKTOP_PRESENCE_STALE_MS, RemoteDesktopHandler, ServerPresenceHandler, ServerPresenceProvider } from './remote-handlers.js';
 import { withoutDevice } from './routing.js';
 
 const ctx: ActionContext = { packId: 'p', characterId: 'c', sessionId: 's1', packRoot: '/x', trigger: { kind: 'sandbox', runId: 'r' } };
@@ -183,6 +183,35 @@ describe('ServerPresenceProvider', () => {
     provider.updateDesktopSnapshot({ idleMs: 0, atKeyboard: true }, 'pc');
     state.devices = [desktop(), phone()];
     expect(provider.pick('overlay').id).toBe('pc');
+  });
+
+  it("routes media.control: auto picks where the user is, else where something plays; never a phone on a call", async () => {
+    const { provider, state } = setup();
+    const calls: string[] = [];
+    const gw = {
+      call: async (id: string, module: string, method: string) => {
+        calls.push(`${id}:${module}.${method}`);
+        return module === 'media-control' ? { nowPlaying: { title: 'On phone', status: 'playing' } } : { title: 'On pc', status: 'paused' };
+      },
+    };
+    const media = new RemoteDesktopHandler({ moduleId: 'media', gateway: () => gw as never, presence: provider });
+    state.devices = [desktop(), phone({ nowPlaying: { title: 'Song' } }, { abilities: [...PHONE_ABILITIES, 'media-control'] })];
+    provider.updateDesktopSnapshot({ idleMs: 0, atKeyboard: true, nowPlaying: null }, 'pc');
+    expect(dev(provider.status(), 'pc').can).toContain('media-control');
+    expect(dev(provider.status(), 'ph1').can).toContain('media-control');
+
+    // At the desktop, but only the phone plays: auto goes to the phone.
+    expect(await media.invoke('control', [{ action: 'pause' }], ctx)).toEqual({ title: 'On phone', status: 'playing' });
+    // The desktop plays too: it stays where the user is.
+    provider.updateDesktopSnapshot({ idleMs: 0, atKeyboard: true, nowPlaying: { title: 'Desk', status: 'playing' } }, 'pc');
+    await media.invoke('control', [{ action: 'pause', device: 'auto' }], ctx);
+    await media.invoke('openUri', ['spotify:track:1', { device: 'phone' }], ctx);
+    expect(calls).toEqual(['ph1:media-control.control', 'pc:media.control', 'ph1:media-control.open']);
+
+    // A phone on a call is never driven.
+    state.devices = [phone({ onCall: true }, { abilities: [...PHONE_ABILITIES, 'media-control'] })];
+    expect(dev(provider.status(), 'ph1').blocked).toMatchObject({ 'media-control': 'call' });
+    await expect(media.invoke('control', [{ action: 'play', device: 'phone' }], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_FAILED', details: { reason: 'no-device', devices: [{ id: 'ph1', why: 'call' }] } });
   });
 
   it('says why no device can, per device', () => {

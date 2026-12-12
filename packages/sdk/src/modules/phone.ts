@@ -7,9 +7,9 @@ import type { CapabilityModuleSpec } from '@rp/shared';
  */
 export const phoneModule: CapabilityModuleSpec = {
   id: 'phone',
-  version: '1.0.0',
+  version: '1.1.0',
   title: 'Phone',
-  summary: "Things only the user's paired phone (the rpchat companion app) can do: health data (steps and workouts), active phone notifications, vibration patterns, one-off alarms, Do Not Disturb, short overlays, and trusted photos and clips from its own camera.",
+  summary: "Things only the user's paired phone (the rpchat companion app) can do: health data (steps, workouts and sleep), active phone notifications, a home-screen widget, vibration patterns, one-off alarms, Do Not Disturb, short overlays, and trusted photos and clips from its own camera.",
   permission: 'pack',
   apiTypeName: 'PhoneApi',
   typings: `/** Which paired phone: "phone" (the default: the one seen most recently) or a device id or name from sdk.presence.status().devices. */
@@ -23,7 +23,7 @@ interface PhoneVibrateStep {
   durationMs: number;
 }
 
-/** Steps and workouts from the phone's Health Connect (from sdk.phone.health()). */
+/** Steps, workouts and sleep from the phone's Health Connect (from sdk.phone.health()). */
 interface PhoneHealth {
   /** Where the data starts (ISO). Never more than 30 days back. */
   since: string;
@@ -39,6 +39,14 @@ interface PhoneHealth {
     durationMin: number;
     energyKcal?: number;
     distanceKm?: number;
+  }>;
+  /** Present when asked for: Health Connect sleep sessions that start in the window, oldest first (at most 100). No stages. */
+  sleep?: Array<{
+    /** ISO times, rounded to 5 minutes. */
+    start: string;
+    end: string;
+    /** The session's real length in whole minutes. */
+    durationMin: number;
   }>;
 }
 
@@ -79,6 +87,24 @@ interface PhoneNotification {
   postedAt: string;
 }
 
+/** What sdk.phone.widget.set() shows on the companion's home-screen widget. */
+interface PhoneWidgetContent {
+  /** At most 60 characters. */
+  title?: string;
+  /** One line under the title, at most 200 characters. */
+  line?: string;
+  /** A pack image, shown beside the text. */
+  asset?: AssetRef | string;
+  /** A tap raises message-button { id: buttonId, kind: "companion", messageId: widgetId, … } for you alone. Without it a tap opens the app. */
+  tapAction?: { buttonId: string; label?: string };
+  /** When the widget clears itself: an ISO time or epoch ms, in the future, at most 30 days ahead. */
+  until?: string | number;
+  /** What the neutral card says when the user turned on "Neutral widget" (no picture then). Default: the app's name alone. */
+  discreet?: { title?: string; line?: string };
+  device?: PhoneDevice;
+}
+
+
 /**
  * The user's paired phone. A phone that is offline fails at once with CAPABILITY_FAILED,
  * details { reason: "device-offline", lastSeen }: nothing is queued. Check
@@ -90,15 +116,17 @@ interface PhoneNotification {
  */
 interface PhoneApi {
   /**
-   * Read the user's steps and workouts from Health Connect on the phone. Off by default: the user
-   * switches it on in the app (Settings → Health) and grants access there; phones without Health
-   * Connect never offer it.
+   * Read the user's steps, workouts and sleep from Health Connect on the phone. Off by default: the
+   * user switches it on in the app (Settings → Health) and grants access there; phones without Health
+   * Connect never offer it. Sleep needs its own grant: a phone that only allowed steps and workouts
+   * fails a "sleep" read with PERMISSION_DENIED (and still reads the other kinds).
    * @param opts since: ISO time or epoch ms, at most 30 days back (older is moved up to 30 days);
-   *   kinds: "steps", "workouts" or both (the default); device: which phone.
-   * @returns The data asked for, rounded (steps whole, km to 0.01, kcal whole).
+   *   kinds: any of "steps", "workouts", "sleep" (default: steps and workouts; ask for sleep by name);
+   *   device: which phone.
+   * @returns The data asked for, rounded (steps whole, km to 0.01, kcal whole, sleep times to 5 minutes).
    * @example const h = await sdk.phone.health({ since: new Date(Date.now() - 86400000).toISOString(), kinds: ["steps"] }); return h.steps?.total;
    */
-  health(opts: { since: string | number; kinds?: Array<"steps" | "workouts">; device?: PhoneDevice }): Promise<PhoneHealth>;
+  health(opts: { since: string | number; kinds?: Array<"steps" | "workouts" | "sleep">; device?: PhoneDevice }): Promise<PhoneHealth>;
   /**
    * Play a vibration pattern on the phone's own vibrator (the pulse code). Returns at once; the phone
    * plays it. The phone cuts every run at the user's cap (60 s unless they changed it).
@@ -163,19 +191,32 @@ interface PhoneApi {
    * @example const list = await sdk.phone.notifications(); return list.map(n => [n.app ?? n.packageName, n.title, n.text]);
    */
   notifications(opts?: { device?: PhoneDevice }): Promise<PhoneNotification[]>;
+  /** The companion app's home-screen widget: one per character, showing the most recently set. */
+  widget: {
+    /**
+     * Show something on the user's home-screen widget, replacing what you showed before. The user
+     * places the widget from the launcher; until then this is kept and shows once they do.
+     * @returns widgetId: the messageId of a tap's message-button; placed: a widget is on the home screen;
+     *   shown: yours is the one it shows now (another character may have set theirs later).
+     * @example await sdk.phone.widget.set({ title: "Luna", line: "Water. Now.", asset: "media/images/luna-small.png", tapAction: { buttonId: "drank", label: "Done" }, until: Date.now() + 3600000 });
+     */
+    set(content: PhoneWidgetContent): Promise<{ widgetId: string; placed: boolean; shown: boolean; device?: string }>;
+    /** Take your content off the widget (it then shows the next character's, or nothing). */
+    clear(opts?: { device?: PhoneDevice }): Promise<{ cleared: boolean; device?: string }>;
+  };
 }`,
   docs: `Abilities of the user's paired phone (the rpchat companion app).
 
 - Every method fails fast when the phone is offline (\`CAPABILITY_FAILED\`, \`details.reason: "device-offline"\`). Nothing is queued.
 - Each ability is switched on in the app by the user. Off, it fails with \`PERMISSION_DENIED\`.
-- \`health\` reads steps and workouts only. It is private: use it for what the user agreed to (a step goal, a workout check-in), and do not repeat the numbers to anyone else.
+- \`health\` reads steps, workouts and sleep sessions (start, end and length; no stages) only. It is private: use it for what the user agreed to (a step goal, a workout check-in, a bedtime), and do not repeat the numbers to anyone else.
 - \`notifications\` reads the active notifications currently on the phone (opt-in on Android; newest first, at most 50). Live incoming notifications fire \`phone-notification\`, and tapped/dismissed/cleared ones fire \`phone-notification-removed\` with matching \`id\` and \`reason\`. They are private: respect the user's trust and do not repeat sensitive codes or private messages to anyone else.
 - \`capture\` asks the user to take a photo or clip now, with the app's own camera. It cannot come from the gallery. The phone signs it and this app checks the signature before saving it under \`companion/\` in your home. \`sdk.vision.meta(asset)\` shows the signed time, place and phone again later (\`capture\`). The signature proves which phone made these bytes and when, not what was in front of the camera: use \`overlay\` for a fresh code word or gesture, and check it with \`sdk.vision.look\`. The user may cancel (\`details.reason: "cancelled"\`): ask once, do not loop.
 - **Safety lives on the phone.** It refuses everything while the user is driving (\`details.reason: "driving"\`), caps vibration time itself, and its Stop button stops vibration, takes overlays down, ends Do Not Disturb and puts the wallpaper back.
 - **After Stop** the host keeps you quiet for 15 minutes: \`vibrate\`, \`alarm\` and \`flash\` return \`{ hushed: true }\` and do nothing.
 - \`vibrate\` uses the same steps as \`sdk.toys.pattern\`, so the pulse code works on a toy or the phone alike.
 - \`alarm\` labels show on the phone's screen when it rings: keep them discreet.
-- \`flash\` is for private moments only. Check the user's situation before using it.
+- \`flash\` is for private moments only. Check the user's situation before using it. \`widget.set\` puts a title, a line and a pack picture on the companion's home-screen widget, one per character: the widget shows whoever set theirs last, and clears yours at \`until\`. Anyone who sees the home screen sees it, so keep it discreet. The user's "Neutral widget" setting swaps picture and text for a neutral card that shows only your \`discreet\` title and line. With \`tapAction\` a tap raises \`message-button\` (\`{ id: buttonId, label, kind: "companion", messageId: widgetId, characterRef }\`) for you alone; without it a tap opens the app. Stop clears every widget. Off for a character when the user turns "Home screen widget" off.
 - Wallpaper is \`sdk.wallpaper.set(asset, { device: "phone", screen })\`.
 
 \`\`\`ts
@@ -185,7 +226,7 @@ const h = await sdk.phone.health({ since: new Date(Date.now() - 7 * 86400000).to
 return { steps: h.steps?.total, workouts: h.workouts?.length };
 \`\`\``,
   methods: {
-    health: { description: "Read the user's steps and workouts from their phone (Health Connect).", dangerous: true },
+    health: { description: "Read the user's steps, workouts and sleep from their phone (Health Connect).", dangerous: true },
     vibrate: { description: "Play a vibration pattern on the user's phone.", dangerous: true },
     stopVibrate: { description: "Stop a vibration on the user's phone." },
     alarm: { description: "Set a one-off alarm on the user's phone.", dangerous: true },
@@ -194,5 +235,7 @@ return { steps: h.steps?.total, workouts: h.workouts?.length };
     flash: { description: "Show a short overlay above other apps on the user's phone.", dangerous: true },
     capture: { description: "Ask the user for a trusted photo or clip from their phone's own camera.", dangerous: true },
     notifications: { description: "Read the active notifications currently on the user's phone.", dangerous: true },
+    'widget.set': { description: "Show a title, a line and a picture on the companion's home-screen widget." },
+    'widget.clear': { description: "Take your content off the companion's home-screen widget." },
   },
 };

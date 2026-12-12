@@ -21,6 +21,8 @@ import '../location/location_service.dart';
 import '../lock/lock_model.dart';
 import '../lock/memory_clear.dart';
 import '../health/health_source.dart';
+import '../device/home_widget.dart';
+import '../device/media_remote.dart';
 import '../device/phone_actions.dart';
 import '../media/capture_service.dart';
 import '../media/media.dart';
@@ -46,6 +48,7 @@ import '../abilities/overlay.dart';
 import '../abilities/registry.dart';
 import '../abilities/toys.dart';
 import '../abilities/vibrate.dart';
+import '../abilities/widget.dart';
 import '../audio/audio_cache.dart';
 import '../audio/audio_platform.dart';
 import 'calls.dart';
@@ -143,6 +146,8 @@ class Companion extends ChangeNotifier {
     this.sensors,
     this.health,
     this.phone = const PlatformPhoneActions(),
+    this.mediaRemote,
+    this.homeWidget,
     Transport? transport,
     MobileTailnet? tailnet,
     this.timings = const ConnectionTimings(),
@@ -173,6 +178,12 @@ class Companion extends ChangeNotifier {
 
   final SecretStore secrets;
   final DocStore docs;
+
+  /// The music player's media session and music links (`media-control`). Null: no such ability.
+  final MediaRemote? mediaRemote;
+
+  /// The home-screen widget (`widget`). Null: no such ability.
+  final HomeWidget? homeWidget;
 
   /// The toys paired over Bluetooth (Toys screen; the `toys` ability).
   final ToyManager toys;
@@ -323,6 +334,8 @@ class Companion extends ChangeNotifier {
       onToysPlaying: (playing) => _conn?.fastKeepAlive = playing,
       lock: lock,
       applyPolicy: applyPolicy,
+      mediaRemote: mediaRemote,
+      homeWidget: homeWidget,
       activePhoneNotifications: switch (sensors) { final s? => s.activeNotifications, null => null },
       phoneNotificationsReady: () => sensors?.notificationMode == NotificationForwardMode.active,
     )),
@@ -1582,6 +1595,8 @@ class Companion extends ChangeNotifier {
         if (!settings.anyAllowedFor('capture')) await _safe(() async => calls.find<CaptureAbility>()?.onSafeStop(), null);
       case 'record':
         if (!settings.anyAllowedFor('record')) await _safe(() async => calls.find<RecordAbility>()?.onSafeStop(), null);
+      case 'widget':
+        if (!settings.anyAllowedFor('widget')) await _safe(() async => calls.find<WidgetAbility>()?.onSafeStop(), null);
       default:
         break;
     }
@@ -1664,8 +1679,14 @@ class Companion extends ChangeNotifier {
     int? vibrateMaxMs,
     bool? wallpaper,
     bool? wallpaperLockScreen,
+    bool? mediaControl,
+    bool? widget,
+    bool? neutralWidget,
   }) async {
     await settings.update(
+      phoneMediaControl: mediaControl,
+      phoneWidget: widget,
+      neutralWidget: neutralWidget,
       phoneAlarms: alarms,
       phoneFocus: focus,
       phoneOverlay: overlay,
@@ -1678,6 +1699,9 @@ class Companion extends ChangeNotifier {
     if (focus == false && !settings.phoneFocus) await _safe(() async => calls.find<FocusAbility>()?.onSafeStop(), null);
     if (overlay == false && !settings.phoneOverlay) await _safe(() async => calls.find<OverlayAbility>()?.onSafeStop(), null);
     if (vibrate == false && !settings.phoneVibrate) await _safe(() async => calls.find<VibrateAbility>()?.onSafeStop(), null);
+    // Off clears the widget; the neutral card takes over (or lets go) at once.
+    if (widget == false && !settings.anyAllowedFor('widget')) await _safe(() async => calls.find<WidgetAbility>()?.onSafeStop(), null);
+    if (neutralWidget != null) await _safe(() async => calls.find<WidgetAbility>()?.refresh(), null);
     await _offerAbilitiesAgain();
   }
 
@@ -1713,6 +1737,7 @@ class Companion extends ChangeNotifier {
       notificationAccess: sensors?.notificationMode,
       healthInstalled: h == null ? null : _healthAvailable,
       health: h == null || !_healthAvailable ? null : await _safe<bool?>(h.permitted, null),
+      healthSleep: h == null || !_healthAvailable ? null : await _safe<bool?>(h.sleepPermitted, null),
       caps: _capsKnown ? _caps : null,
       camera: await _safe<bool?>(runtimePermissions.camera, null),
       microphone: await _safe<bool?>(runtimePermissions.microphone, null),

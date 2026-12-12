@@ -162,3 +162,4 @@ export * from './host/calendar-sync.js';
 export * from './host/location.js';
 export * from './host/phone.js';
 export * from './host/message-attachments.js';
+export * from './host/media-control.js';

@@ -400,6 +400,36 @@ describe('server host services (todo, calendar, location)', () => {
     expect(events.find((e) => e.name === 'message-button')?.data).toMatchObject({ characterRef: REF, kind: 'companion', channel: 'Pixel', id: 'a', label: 'Apples', messageId: msg!.id });
   });
 
+  it("sets the phone's widget, and turns its tap into message-button for that character only", async () => {
+    const { server, run, events } = await start();
+    const phone = await pairPhone(server, ['widget'], (call) => (call.method === 'set' ? { placed: true, shown: true } : { cleared: true }));
+    const set = (await run(`return await sdk.phone.widget.set({ title: 'Aria', line: 'Water. Now.', tapAction: { buttonId: 'drank', label: 'Done' }, until: Date.now() + 3600000, discreet: { title: 'Reminder' } });`)).returnValue as { widgetId: string; placed: boolean };
+    expect(set).toMatchObject({ placed: true, shown: true, device: 'phone' });
+    const call = phone.calls.find((c) => c.ability === 'widget' && c.method === 'set')!;
+    expect(call.args).toMatchObject({ characterRef: REF, widgetId: set.widgetId, title: 'Aria', line: 'Water. Now.', tap: { buttonId: 'drank' }, discreet: { title: 'Reminder' } });
+    expect(typeof (call.args as { until: unknown }).until).toBe('number');
+    phone.event('notify-action', { notificationId: set.widgetId, actionId: 'drank' });
+    await vi.waitFor(() => expect(events.some((e) => e.name === 'message-button')).toBe(true));
+    expect(events.find((e) => e.name === 'message-button')?.data).toMatchObject({ characterRef: REF, kind: 'companion', channel: 'Pixel', id: 'drank', label: 'Done', messageId: set.widgetId });
+    expect((await run(`return await sdk.phone.widget.clear();`)).returnValue).toMatchObject({ cleared: true });
+    const bad = await run(`try { await sdk.phone.widget.set({ tapAction: { buttonId: 'x' } }); } catch (e) { return e.code; }`);
+    expect(bad.returnValue).toBe('INVALID_ARGUMENT');
+  });
+
+  it("controls the phone's media player with device: 'phone' and opens only media links there", async () => {
+    const { server, run } = await start();
+    const phone = await pairPhone(server, ['media-control'], (call) => (call.method === 'control' ? { nowPlaying: { title: 'Song B', artist: 'X', app: 'Spotify', status: 'playing', extra: 1 } } : { opened: true }));
+    const np = (await run(`return await sdk.media.control({ action: 'next', device: 'phone' });`)).returnValue;
+    expect(np).toEqual({ title: 'Song B', artist: 'X', app: 'Spotify', status: 'playing' });
+    expect(phone.calls.find((c) => c.ability === 'media-control' && c.method === 'control')?.args).toMatchObject({ characterRef: REF, action: 'next' });
+    await run(`await sdk.media.openUri('spotify:playlist:abc', { device: 'phone' });`);
+    expect(phone.calls.find((c) => c.ability === 'media-control' && c.method === 'open')?.args).toMatchObject({ uri: 'spotify:playlist:abc' });
+    const refused = await run(`try { await sdk.media.openUri('https://evil.example/x', { device: 'phone' }); } catch (e) { return e.code; }`);
+    expect(refused.returnValue).toBe('INVALID_ARGUMENT');
+    const vol = await run(`try { await sdk.media.control({ action: 'volume', device: 'phone' }); } catch (e) { return e.code; }`);
+    expect(vol.returnValue).toBe('INVALID_ARGUMENT');
+  });
+
   it('sends geofence calls with dot-free methods and per-character ids, and scopes crossings back to the character', async () => {
     const { server, run, events } = await start();
     const phone = await pairPhone(server, ['location'], (call) => {

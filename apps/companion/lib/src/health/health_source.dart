@@ -1,4 +1,4 @@
-/// Steps and workouts from Health Connect (the `health` plugin). Read only.
+/// Steps, workouts and sleep sessions from Health Connect (the `health` plugin). Read only.
 library;
 
 import 'package:health/health.dart';
@@ -14,24 +14,40 @@ class Workout {
   final double? distanceKm;
 }
 
+/// One Health Connect sleep session (no stages).
+class SleepSession {
+  const SleepSession({required this.start, required this.end});
+  final DateTime start;
+  final DateTime end;
+}
+
 abstract interface class HealthSource {
   /// Health Connect is installed and usable here.
   Future<bool> available();
 
-  /// Steps and workouts may be read.
+  /// Steps and workouts may be read: the access the health switch needs.
   Future<bool> permitted();
 
-  /// Opens Health Connect's permission screen. True when both reads were granted.
+  /// Sleep sessions may be read too. Asked for with the rest but checked on its own, so access
+  /// given before sleep was added still reads steps and workouts.
+  Future<bool> sleepPermitted();
+
+  /// Opens Health Connect's permission screen for steps, workouts and sleep. True when steps and
+  /// workouts were granted (the user may leave sleep out).
   Future<bool> requestPermission();
 
   Future<int> steps(DateTime from, DateTime to);
   Future<List<Workout>> workouts(DateTime from, DateTime to);
+
+  /// The sessions that start in [from]..[to].
+  Future<List<SleepSession>> sleep(DateTime from, DateTime to);
 }
 
 class HealthConnectSource implements HealthSource {
   HealthConnectSource();
 
   static const _types = [HealthDataType.STEPS, HealthDataType.WORKOUT];
+  static const _sleep = [HealthDataType.SLEEP_SESSION];
   final Health _health = Health();
   bool _configured = false;
 
@@ -62,9 +78,22 @@ class HealthConnectSource implements HealthSource {
   }
 
   @override
+  Future<bool> sleepPermitted() async {
+    try {
+      await _configure();
+      return await _health.hasPermissions(_sleep) == true;
+    } on Object {
+      return false;
+    }
+  }
+
+  @override
   Future<bool> requestPermission() async {
     await _configure();
-    return _health.requestAuthorization(_types);
+    // One screen for all three. requestAuthorization is true only when every one was granted, so
+    // check the two the switch needs on their own.
+    await _health.requestAuthorization([..._types, ..._sleep]);
+    return permitted();
   }
 
   @override
@@ -88,5 +117,12 @@ class HealthConnectSource implements HealthSource {
             distanceKm: w.totalDistance == null ? null : w.totalDistance! / 1000,
           ),
     ];
+  }
+
+  @override
+  Future<List<SleepSession>> sleep(DateTime from, DateTime to) async {
+    await _configure();
+    final points = await _health.getHealthDataFromTypes(types: _sleep, startTime: from, endTime: to);
+    return [for (final p in points) SleepSession(start: p.dateFrom, end: p.dateTo)];
   }
 }

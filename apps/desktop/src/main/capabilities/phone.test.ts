@@ -41,6 +41,26 @@ describe('sdk.phone.health', () => {
     });
   });
 
+  it('reads sleep only when asked, with times rounded to 5 minutes', async () => {
+    const { h, calls } = handler({
+      sleep: [
+        { start: '2026-12-05T22:57:29.000Z', end: '2026-12-06T06:33:00.000Z', durationMin: 455.5, stages: ['deep'] },
+        { start: 'nope', end: '2026-12-06T06:33:00.000Z' },
+        { start: '2026-12-06T13:01:00.000Z', end: '2026-12-06T13:44:00.000Z' },
+        'junk',
+      ],
+    });
+    const r = await h.invoke('health', [{ since: NOW - DAY, kinds: ['sleep'] }]);
+    expect(calls[0]).toMatchObject({ args: { kinds: ['sleep'] } });
+    expect(r).toEqual({
+      since: new Date(NOW - DAY).toISOString(),
+      sleep: [
+        { start: '2026-12-05T22:55:00.000Z', end: '2026-12-06T06:35:00.000Z', durationMin: 456 },
+        { start: '2026-12-06T13:00:00.000Z', end: '2026-12-06T13:45:00.000Z', durationMin: 45 },
+      ],
+    });
+  });
+
   it('passes the device and only the kinds asked for', async () => {
     const { h, calls } = handler({ steps: { total: 10, days: [] }, workouts: [{ start: 'a', end: 'b' }] });
     const r = await h.invoke('health', [{ since: NOW - DAY, kinds: ['steps', 'steps'], device: 'Pixel 9' }]);

@@ -54,7 +54,7 @@ const PHONE_DRIVING_BLOCKED = new Set<string>([...DRIVING_BLOCKED_ABILITIES, 'wa
 function desktopAbilities(modules: string[]): string[] {
   const out = new Set(modules);
   if (out.has('ui')) out.add('notify');
-  if (out.has('media')) for (const a of ['image', 'overlay', 'video', 'audio']) out.add(a);
+  if (out.has('media')) for (const a of ['image', 'overlay', 'video', 'audio', 'media-control']) out.add(a);
   if (out.has('webcam')) for (const a of ['camera-silent', 'motion', 'camera-ask']) out.add(a);
   if (out.has('recorder')) out.add('voice-ask');
   return [...out];
@@ -72,8 +72,8 @@ function phoneAbilities(abilities: string[]): string[] {
   if (has('audio')) for (const a of ['audio', 'media']) out.add(a);
   if (has('capture')) out.add('camera-ask');
   if (has('record')) out.add('voice-ask');
-  for (const a of ['wallpaper', 'toys', 'lock', 'location', 'vibrate', 'alarm', 'focus', 'health', 'calendar', 'todo']) if (has(a)) out.add(a);
-  if (['vibrate', 'alarm', 'focus', 'health', 'capture', 'overlay', 'phone-notifications'].some(has)) out.add('phone');
+  for (const a of ['wallpaper', 'toys', 'lock', 'location', 'vibrate', 'alarm', 'focus', 'health', 'calendar', 'todo', 'media-control', 'widget']) if (has(a)) out.add(a);
+  if (['vibrate', 'alarm', 'focus', 'health', 'capture', 'overlay', 'phone-notifications', 'widget'].some(has)) out.add('phone');
   return [...out];
 }
 
@@ -280,7 +280,7 @@ export class ServerPresenceProvider implements SensesProvider {
       // An ask waits for the phone: offline only delays it.
       if (!online && a !== 'camera-ask' && a !== 'voice-ask') why = 'offline';
       else if (online && p?.driving === true && PHONE_DRIVING_BLOCKED.has(phoneGuardAbility(a))) why = 'driving';
-      else if (online && p?.onCall === true && (a === 'overlay' || a === 'image' || a === 'voice-ask')) why = 'call';
+      else if (online && p?.onCall === true && (a === 'overlay' || a === 'image' || a === 'voice-ask' || a === 'media-control')) why = 'call';
       if (why) blocked[a] = why;
       else can.push(a);
     }
