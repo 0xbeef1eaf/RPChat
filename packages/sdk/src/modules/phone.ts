@@ -9,7 +9,7 @@ export const phoneModule: CapabilityModuleSpec = {
   id: 'phone',
   version: '1.1.0',
   title: 'Phone',
-  summary: "Things only the user's paired phone (the rpchat companion app) can do: health data (steps, workouts and sleep), active phone notifications, vibration patterns, one-off alarms, Do Not Disturb, short overlays, and trusted photos and clips from its own camera.",
+  summary: "Things only the user's paired phone (the rpchat companion app) can do: health data (steps, workouts and sleep), active phone notifications, a home-screen widget, vibration patterns, one-off alarms, Do Not Disturb, short overlays, and trusted photos and clips from its own camera.",
   permission: 'pack',
   apiTypeName: 'PhoneApi',
   typings: `/** Which paired phone: "phone" (the default: the one seen most recently) or a device id or name from sdk.presence.status().devices. */
@@ -86,6 +86,24 @@ interface PhoneNotification {
   /** When the notification was posted (ISO-8601). */
   postedAt: string;
 }
+
+/** What sdk.phone.widget.set() shows on the companion's home-screen widget. */
+interface PhoneWidgetContent {
+  /** At most 60 characters. */
+  title?: string;
+  /** One line under the title, at most 200 characters. */
+  line?: string;
+  /** A pack image, shown beside the text. */
+  asset?: AssetRef | string;
+  /** A tap raises message-button { id: buttonId, kind: "companion", messageId: widgetId, … } for you alone. Without it a tap opens the app. */
+  tapAction?: { buttonId: string; label?: string };
+  /** When the widget clears itself: an ISO time or epoch ms, in the future, at most 30 days ahead. */
+  until?: string | number;
+  /** What the neutral card says when the user turned on "Neutral widget" (no picture then). Default: the app's name alone. */
+  discreet?: { title?: string; line?: string };
+  device?: PhoneDevice;
+}
+
 
 /**
  * The user's paired phone. A phone that is offline fails at once with CAPABILITY_FAILED,
@@ -173,6 +191,19 @@ interface PhoneApi {
    * @example const list = await sdk.phone.notifications(); return list.map(n => [n.app ?? n.packageName, n.title, n.text]);
    */
   notifications(opts?: { device?: PhoneDevice }): Promise<PhoneNotification[]>;
+  /** The companion app's home-screen widget: one per character, showing the most recently set. */
+  widget: {
+    /**
+     * Show something on the user's home-screen widget, replacing what you showed before. The user
+     * places the widget from the launcher; until then this is kept and shows once they do.
+     * @returns widgetId: the messageId of a tap's message-button; placed: a widget is on the home screen;
+     *   shown: yours is the one it shows now (another character may have set theirs later).
+     * @example await sdk.phone.widget.set({ title: "Luna", line: "Water. Now.", asset: "media/images/luna-small.png", tapAction: { buttonId: "drank", label: "Done" }, until: Date.now() + 3600000 });
+     */
+    set(content: PhoneWidgetContent): Promise<{ widgetId: string; placed: boolean; shown: boolean; device?: string }>;
+    /** Take your content off the widget (it then shows the next character's, or nothing). */
+    clear(opts?: { device?: PhoneDevice }): Promise<{ cleared: boolean; device?: string }>;
+  };
 }`,
   docs: `Abilities of the user's paired phone (the rpchat companion app).
 
@@ -185,7 +216,7 @@ interface PhoneApi {
 - **After Stop** the host keeps you quiet for 15 minutes: \`vibrate\`, \`alarm\` and \`flash\` return \`{ hushed: true }\` and do nothing.
 - \`vibrate\` uses the same steps as \`sdk.toys.pattern\`, so the pulse code works on a toy or the phone alike.
 - \`alarm\` labels show on the phone's screen when it rings: keep them discreet.
-- \`flash\` is for private moments only. Check the user's situation before using it.
+- \`flash\` is for private moments only. Check the user's situation before using it. \`widget.set\` puts a title, a line and a pack picture on the companion's home-screen widget, one per character: the widget shows whoever set theirs last, and clears yours at \`until\`. Anyone who sees the home screen sees it, so keep it discreet. The user's "Neutral widget" setting swaps picture and text for a neutral card that shows only your \`discreet\` title and line. With \`tapAction\` a tap raises \`message-button\` (\`{ id: buttonId, label, kind: "companion", messageId: widgetId, characterRef }\`) for you alone; without it a tap opens the app. Stop clears every widget. Off for a character when the user turns "Home screen widget" off.
 - Wallpaper is \`sdk.wallpaper.set(asset, { device: "phone", screen })\`.
 
 \`\`\`ts
@@ -204,5 +235,7 @@ return { steps: h.steps?.total, workouts: h.workouts?.length };
     flash: { description: "Show a short overlay above other apps on the user's phone.", dangerous: true },
     capture: { description: "Ask the user for a trusted photo or clip from their phone's own camera.", dangerous: true },
     notifications: { description: "Read the active notifications currently on the user's phone.", dangerous: true },
+    'widget.set': { description: "Show a title, a line and a picture on the companion's home-screen widget." },
+    'widget.clear': { description: "Take your content off the companion's home-screen widget." },
   },
 };

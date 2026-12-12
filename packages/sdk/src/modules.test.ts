@@ -49,7 +49,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   toys: { permission: 'pack', methods: ['list', 'vibrate', 'pattern', 'stop', 'status'] },
   todo: { permission: 'pack', methods: ['add', 'update', 'complete', 'remove', 'list'] },
   location: { permission: 'pack', methods: ['current', 'distanceFrom', 'geofence.add', 'geofence.remove', 'geofence.list'] },
-  phone: { permission: 'pack', methods: ['health', 'vibrate', 'stopVibrate', 'alarm', 'cancelAlarm', 'focus', 'flash', 'capture', 'notifications'] },
+  phone: { permission: 'pack', methods: ['health', 'vibrate', 'stopVibrate', 'alarm', 'cancelAlarm', 'focus', 'flash', 'capture', 'notifications', 'widget.set', 'widget.clear'] },
   lock: { permission: 'pack', methods: ['status', 'propose', 'setInitialTime', 'addTime', 'removeTime', 'freeze', 'unfreeze', 'setHidden', 'setSettings', 'release', 'allowHygiene', 'task', 'verify'] },
   camera: { permission: 'pack', methods: ['ask', 'pending', 'cancel'] },
   images: { permission: 'pack', methods: ['generate', 'status'] },
