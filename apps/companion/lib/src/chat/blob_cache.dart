@@ -26,6 +26,11 @@ class BlobCache extends ChangeNotifier {
   final Set<String> _inFlight = {};
   final Map<String, Future<void>> _writes = {};
   final Set<Future<void>> _fetches = {};
+
+  /// Fetches of an id that ended without its file (an error chunk, a dropped session), so a blob
+  /// that keeps failing is not asked for again after every reconnect.
+  final Map<String, int> _failures = {};
+  static const _maxAttempts = 3;
   bool _closed = false;
 
   /// Stop fetching and wait for the file work already running (the app is going away, or a test
@@ -38,15 +43,17 @@ class BlobCache extends ChangeNotifier {
   File _file(String id) => File('${dir.path}/${fileKey(id)}');
   File _part(String id) => File('${dir.path}/${fileKey(id)}.part');
 
-  /// The cached file, if there is one (no fetching).
+  /// The cached file, if there is one (no fetching). Every id is keyed by its wire id
+  /// ([blobWireId]): an attachment's id may hold characters a `blob.chunk` id cannot.
   File? cached(String id) {
-    final f = _file(id);
+    final f = _file(blobWireId(id));
     return f.existsSync() ? f : null;
   }
 
   /// The file for [id]: from the cache, or fetched (waiting up to [timeout]). Null when it cannot
   /// be had in time.
-  Future<File?> get(String id, {Duration timeout = const Duration(seconds: 5)}) async {
+  Future<File?> get(String blob, {Duration timeout = const Duration(seconds: 5)}) async {
+    final id = blobWireId(blob);
     final f = _file(id);
     if (await f.exists()) {
       final age = DateTime.now().difference(await f.lastModified());
@@ -55,12 +62,21 @@ class BlobCache extends ChangeNotifier {
     }
     final c = Completer<File?>();
     _waiters.putIfAbsent(id, () => []).add(c);
+    // Asked for afresh: a blob that failed before gets its attempts back.
+    _failures.remove(id);
     unawaited(_fetch(id));
-    return c.future.timeout(timeout, onTimeout: () => null);
+    return c.future.timeout(timeout, onTimeout: () {
+      // Nobody waits for it any more: a reconnect does not ask for it again on this waiter's behalf.
+      final ws = _waiters[id];
+      ws?.remove(c);
+      if (ws != null && ws.isEmpty) _waiters.remove(id);
+      return null;
+    });
   }
 
   /// Starts fetching [id] unless it is already on its way.
-  Future<void> prefetch(String id) async {
+  Future<void> prefetch(String blob) async {
+    final id = blobWireId(blob);
     if (!await _file(id).exists()) await _fetch(id);
   }
 
@@ -82,11 +98,20 @@ class BlobCache extends ChangeNotifier {
     if (!await send(id, offset)) _inFlight.remove(id);
   }
 
-  /// After a reconnect: ask again for what was in flight, from the bytes already here.
+  /// After a reconnect: ask again, from the bytes already here, for what someone still waits for
+  /// (a picture whose waiter timed out is asked for again only when it is shown again).
   Future<void> resume() async {
-    final ids = [..._inFlight, ..._waiters.keys.where((k) => !_inFlight.contains(k))];
+    final ids = [..._waiters.keys];
     _inFlight.clear();
     for (final id in ids) {
+      // Each resume follows a session that ended with this blob still unfinished.
+      final n = (_failures[id] ?? 0) + 1;
+      _failures[id] = n;
+      if (n >= _maxAttempts) {
+        debugPrint('[blobs] giving up on $id after $n attempts');
+        _finish(id, null);
+        continue;
+      }
       await _fetch(id);
     }
   }
@@ -121,6 +146,7 @@ class BlobCache extends ChangeNotifier {
     await part.writeAsBytes(bytes, mode: FileMode.append, flush: c.last);
     if (!c.last) return;
     final f = await part.rename(_file(c.id).path);
+    _failures.remove(c.id);
     _finish(c.id, f);
     notifyListeners();
   }

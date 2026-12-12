@@ -8,3 +8,4 @@ export * from './outbox.js';
 export * from './capture.js';
 export { toBase64Url, fromBase64Url } from './base64url.js';
 export { DRIVING_ALLOWED_METHODS, DRIVING_BLOCKED_ABILITIES, drivingRefuses } from './abilities.js';
+export { LEGACY_BLOB_ID, blobWireId, blobIdFromWire } from './blob-id.js';
