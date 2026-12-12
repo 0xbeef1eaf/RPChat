@@ -73,6 +73,24 @@ export interface DesktopServerClientOptions {
   callBusyIntervalMs?: number;
   /** How long a connected socket may hear nothing before it is dropped as dead (default 75s; for tests). */
   silenceTimeoutMs?: number;
+  /** Overrides for the app's own userspace tailnet node (`rp-tsnet`); for tests. */
+  tailnet?: {
+    findBinary?: () => string | undefined;
+    openTunnel?: typeof openDesktopTailnetTunnel;
+  };
+}
+
+/** Shown when a tailnet endpoint cannot be reached because this build lacks `rp-tsnet`. */
+export const TAILNET_MISSING_BINARY_ERROR = 'This build has no rp-tsnet, so it cannot reach the server over the tailnet; reinstall RPChat';
+
+/**
+ * Whether the developer opt-out `RP_TAILNET=0` (or `false`) is set. Only then may a tailnet
+ * endpoint (`*.ts.net`, `100.64.0.0/10`) be dialed directly, which relies on the machine's
+ * system Tailscale. Without it, tailnet endpoints are reached only through the app's own
+ * userspace node (`rp-tsnet`).
+ */
+export function tailnetDirectDialOptOut(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.RP_TAILNET === '0' || env.RP_TAILNET === 'false';
 }
 
 export type LocalAbilityHandler = (method: string, args: Record<string, unknown>) => Promise<unknown> | unknown;
@@ -191,6 +209,9 @@ export class DesktopServerClient {
   private readonly configListeners = new Set<(push: ClientConfigPush) => void>();
   private readonly eventListeners = new Set<(channel: string, payload: unknown) => void>();
 
+  private readonly findTsnetBinary: () => string | undefined;
+  private readonly openTailnetTunnel: typeof openDesktopTailnetTunnel;
+
   constructor(opts: DesktopServerClientOptions) {
     this.userData = opts.userData;
     this.connFile = path.join(opts.userData, 'server-connection.json');
@@ -202,6 +223,8 @@ export class DesktopServerClient {
     this.autoReconnect = opts.autoReconnect ?? true;
     this.callBusyIntervalMs = opts.callBusyIntervalMs ?? CALL_BUSY_INTERVAL_MS;
     this.silenceTimeoutMs = opts.silenceTimeoutMs ?? SILENCE_TIMEOUT_MS;
+    this.findTsnetBinary = opts.tailnet?.findBinary ?? findDesktopTsnetBinary;
+    this.openTailnetTunnel = opts.tailnet?.openTunnel ?? openDesktopTailnetTunnel;
     this.logger = opts.logger ?? { info: () => undefined, warn: () => undefined, debug: () => undefined };
 
     const persisted = readJson<PersistedConnectionFile>(this.connFile);
@@ -613,10 +636,10 @@ export class DesktopServerClient {
   ): Promise<string | undefined> {
     let lastErr: Error | undefined;
     const errors: string[] = [];
-    // App-local userspace Tailnet (`rp-tsnet dial`) is the default transport for tailnet endpoints
-    // whenever `rp-tsnet` is available (disable with RP_TAILNET=0).
-    const allowEmbeddedTailnet = process.env.RP_TAILNET !== '0' && process.env.RP_TAILNET !== 'false';
-    const hasEmbeddedTailnet = allowEmbeddedTailnet && Boolean(findDesktopTsnetBinary());
+    // Tailnet endpoints are reached only through the app's own userspace node (`rp-tsnet dial`);
+    // the app never relies on the machine's system Tailscale. `RP_TAILNET=0` is a developer
+    // opt-out that dials tailnet endpoints directly instead (which needs system Tailscale).
+    const directTailnet = tailnetDirectDialOptOut();
 
     for (const endpoint of config.endpoints) {
       if (attempt !== this.attempt) throw new Error('Connection attempt superseded');
@@ -626,16 +649,18 @@ export class DesktopServerClient {
       } catch {
         continue;
       }
-      const isTailnet = isTailnetHost(host);
 
-      // 1. Default for tailnet endpoints: app-local userspace tailnet (`rp-tsnet dial`),
-      //    so desktop uses its own isolated tailnet node (direct P2P on LAN, Tailscale-coordinated remotely).
-      if (isTailnet && hasEmbeddedTailnet) {
+      if (isTailnetHost(host) && !directTailnet) {
+        if (!this.findTsnetBinary()) {
+          errors.push(`${endpoint}: ${TAILNET_MISSING_BINARY_ERROR}`);
+          this.logger.warn(`[server-client] ${endpoint}: rp-tsnet not found in this build; not dialing the tailnet address directly`);
+          continue;
+        }
         try {
           await this.closeTailnetTunnel();
           const controlUrl = config.tailnetControlUrl ?? process.env.TS_CONTROL_URL;
           const authKey = tailnetAuthKey ?? process.env.TS_AUTHKEY;
-          const tunnel = await openDesktopTailnetTunnel({
+          const tunnel = await this.openTailnetTunnel({
             remoteUrl: endpoint,
             stateDir: path.join(this.userData, 'tsnet'),
             hostname: config.deviceName.toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 48) || 'rpchat-desktop',
@@ -653,14 +678,13 @@ export class DesktopServerClient {
         } catch (err) {
           await this.closeTailnetTunnel();
           lastErr = err instanceof Error ? err : new Error(String(err));
-          errors.push(`${endpoint} (tailnet): ${lastErr.message}`);
-          this.logger.warn(`[server-client] userspace tailnet connect to ${endpoint} failed: ${lastErr.message}`);
+          errors.push(`${endpoint} (app tailnet): ${lastErr.message}`);
+          this.logger.warn(`[server-client] app tailnet connect to ${endpoint} failed: ${lastErr.message}`);
         }
-      } else if (isTailnet && allowEmbeddedTailnet) {
-        errors.push(`${endpoint}: embedded rp-tsnet binary not found in this build`);
+        continue;
       }
 
-      // 2. Direct TLS dial (non-tailnet endpoints, local loopback, or fallback when rp-tsnet is absent).
+      // Direct TLS dial: LAN, loopback and public endpoints (and tailnet ones under RP_TAILNET=0).
       try {
         return await this.connectEndpoint(endpoint, config, pairCode, undefined, attempt);
       } catch (err) {
