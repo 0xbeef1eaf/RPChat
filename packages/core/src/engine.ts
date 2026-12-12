@@ -24,7 +24,7 @@ import { CapabilityDispatcher } from './dispatcher.js';
 import { TypedEmitter } from './emitter.js';
 import { ChatHandler } from './handlers/chat.js';
 import { LlmHandler } from './handlers/llm.js';
-import type { VisionImage } from './handlers/llm.js';
+import type { SideCompletion, VisionImage } from './handlers/llm.js';
 import type { VisionRequest, VisionResult, VisionSubject } from './vision.js';
 import { EventsHandler, MoodHandler, RoutineHandler } from './handlers/living.js';
 import { HelpHandler } from './handlers/help.js';
@@ -133,6 +133,8 @@ export class Engine {
   readonly llm: {
     describeImage(sessionId: string, pngBase64: string, question?: string): Promise<string>;
     look(sessionId: string, images: VisionImage[], request: VisionRequest, subject: VisionSubject): Promise<VisionResult>;
+    /** A tool-less side completion with the session's provider, off the transcript (`LlmHandler.complete`). */
+    complete(sessionId: string, request: SideCompletion): Promise<string>;
   };
   readonly dispatcher: CapabilityDispatcher;
   readonly behaviours: BehaviourRunner;
@@ -369,6 +371,7 @@ export class Engine {
     this.llm = {
       describeImage: (sessionId, png, question) => llmHandler.describeImage(sessionId, png, question),
       look: (sessionId, images, request, subject) => llmHandler.look(sessionId, images, request, subject),
+      complete: (sessionId, request) => llmHandler.complete(sessionId, request),
     };
 
     this.capabilities = {
