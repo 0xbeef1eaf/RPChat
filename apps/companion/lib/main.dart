@@ -11,6 +11,7 @@ import 'src/location/geofence_platform.dart';
 import 'src/location/location_platform.dart';
 import 'src/location/location_service.dart';
 import 'src/health/health_source.dart';
+import 'src/audio/call_audio.dart';
 import 'src/media/plugin_recorder.dart';
 import 'src/notify/local_notifier.dart';
 import 'src/sensors/phone_sensors.dart';
@@ -48,6 +49,9 @@ Future<void> main() async {
     phoneCalendar: Platform.isIOS ? const NoPhoneCalendar() : PlatformPhoneCalendar(),
     mediaDir: Directory('${support.path}/media'),
     voiceRecorder: PluginVoiceRecorder(),
+    // Voice calls: the microphone streamed to the server, the character's lines played here.
+    callMic: PluginCallMic(),
+    callPlayer: JustAudioCallPlayer(getTemporaryDirectory),
     // Android's device-owner powers for the policy's `deviceOwner` switches (GuardChannel.kt).
     deviceOwner: Platform.isIOS ? const NoDeviceOwner() : const PlatformDeviceOwner(),
     // The camera, the microphone and exact alarms, for the policy's permission gaps (permission_gaps.dart).

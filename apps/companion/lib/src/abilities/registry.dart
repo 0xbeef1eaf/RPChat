@@ -37,6 +37,7 @@ import 'record.dart';
 import 'todo.dart';
 import 'toys.dart';
 import 'vibrate.dart';
+import 'voice_call.dart';
 import 'wallpaper.dart';
 
 /// What abilities may need from the app.
@@ -65,6 +66,10 @@ class AbilityContext {
     this.cancelCapture,
     required this.record,
     this.cancelRecord,
+    this.callUi,
+    this.callMic,
+    this.callPlayer,
+    this.callAlert,
     this.toys,
     this.onToysPlaying,
     this.lock,
@@ -123,6 +128,16 @@ class AbilityContext {
   /// Closes the record screen of a request in progress (Stop, or voice requests switched off).
   final void Function()? cancelRecord;
 
+  /// The call screen for `voice-call`, once the app has a navigator.
+  final CallUi? Function()? callUi;
+
+  /// The microphone and speaker of a voice call. Null: no `voice-call` ability.
+  final CallMic? callMic;
+  final CallPlayer? callPlayer;
+
+  /// Tells the user who is calling while the app is in the background.
+  final Future<void> Function(CallSession call)? callAlert;
+
   /// The toys paired over Bluetooth. Null: no `toys` ability.
   final ToyManager? toys;
 
@@ -158,6 +173,17 @@ List<Ability> buildAbilities(AbilityContext ctx) => [
         ),
       if (ctx.applyPolicy case final apply?) PolicyAbility(apply: apply),
       RecordAbility(on: () => ctx.settings.anyAllowedFor('record'), take: ctx.record, cancel: ctx.cancelRecord),
+      // Calls go with voice requests: both are the character asking for the microphone.
+      if ((ctx.callMic, ctx.callPlayer) case (final mic?, final player?))
+        VoiceCallAbility(
+          on: () => ctx.settings.anyAllowedFor('record'),
+          allowed: (ref) => ctx.settings.abilityAllowedFor(ref, 'record'),
+          drivingGuard: ctx.drivingGuard,
+          ui: ctx.callUi ?? () => null,
+          mic: mic,
+          player: player,
+          alert: ctx.callAlert,
+        ),
       OverlayAbility(phone: ctx.phone, caps: ctx.phoneCaps, on: () => ctx.settings.anyAllowedFor('overlay'), drivingGuard: ctx.drivingGuard, fetchBlob: ctx.fetchBlob),
       TodoAbility(model: ctx.todo),
       if (ctx.toys case final toys?)
