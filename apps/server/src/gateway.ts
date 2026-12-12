@@ -22,8 +22,10 @@ import {
   FRAME_INFO,
   MAX_BLOB_BYTES,
   PAIRING_CODE_TTL_MS,
+  LEGACY_BLOB_ID,
   PROTOCOL_VERSION,
   blobChunks,
+  blobIdFromWire,
   validateEventData,
 } from '@rp/companion-protocol';
 import type {
@@ -1570,13 +1572,24 @@ export class ClientGateway {
   }
 
   private async handleBlobRequest(conn: ClientConnection, client: PairedClient, blobId: string, offset: number): Promise<void> {
+    // Phone apps before blob wire ids drop the whole session on a blob.chunk whose id they cannot
+    // parse, then ask again after reconnecting: a loop. Such a request (an attachment id with `%`,
+    // a space, or over 128 characters, from a message synced before wire ids) gets no answer; the
+    // app shows the picture as not loaded. Current apps ask by the `b64:` wire id instead.
+    if (client.clientKind === 'phone' && !blobId.startsWith('b64:') && !LEGACY_BLOB_ID.test(blobId)) {
+      this.deps.logger.info(`[gateway] not answering blob.request from ${client.name} for an id its app cannot read back (update the app): ${blobId.slice(0, 160)}`);
+      return;
+    }
+    // The chunks answer the id as asked (a `b64:` wire id stays one); the blob is the real id's.
+    const wireId = blobId;
+    blobId = blobIdFromWire(blobId);
     this.pruneSharedBlobs();
     if (client.clientKind === 'desktop' && !this.sharedBlobs.has(blobId) && this.deps.blobFile) {
       const file = await this.deps.blobFile(blobId).catch(() => undefined);
       if (file) {
-        await this.streamBlobFile(conn, blobId, file, offset).catch((err: unknown) => {
+        await this.streamBlobFile(conn, wireId, file, offset).catch((err: unknown) => {
           this.deps.logger.warn(`[gateway] streaming ${blobId} to ${client.id} failed: ${(err as Error).message}`);
-          conn.send({ t: 'blob.chunk', id: blobId, offset, total: file.size, data: '', last: true, error: { code: 'READ_FAILED', message: (err as Error).message } });
+          conn.send({ t: 'blob.chunk', id: wireId, offset, total: file.size, data: '', last: true, error: { code: 'READ_FAILED', message: (err as Error).message } });
         });
         return;
       }
@@ -1591,7 +1604,7 @@ export class ClientGateway {
     if (!blob || blob.data.byteLength > MAX_BLOB_BYTES) {
       conn.send({
         t: 'blob.chunk',
-        id: blobId,
+        id: wireId,
         offset: 0,
         total: 0,
         data: '',
@@ -1600,7 +1613,7 @@ export class ClientGateway {
       });
       return;
     }
-    const chunks = blobChunks(blobId, blob.data, blob.mime, offset);
+    const chunks = blobChunks(wireId, blob.data, blob.mime, offset);
     for (const c of chunks) {
       conn.send(c as unknown as Record<string, unknown>);
     }

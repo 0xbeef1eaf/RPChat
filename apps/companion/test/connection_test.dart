@@ -179,6 +179,31 @@ void main() {
     await r.conn.stop();
   });
 
+  test('a frame it cannot read is dropped, not the session (no reconnect loop)', () async {
+    final r = await Rig.paired();
+    r.conn.start();
+    await r.online();
+    final phases = <ConnectionPhase>[];
+    final sub = r.conn.phases.listen(phases.add);
+    // What a server sent for an attachment id with `%2F` before wire ids: outside the id pattern.
+    await r.desktop.sendRawJsonLive({
+      't': 'blob.chunk',
+      'id': 'home:p%2Fluna/images/a.png',
+      'offset': 0,
+      'total': 1,
+      'data': 'AA==',
+      'last': true,
+    });
+    // The session goes on: the next frame still arrives on the same connection.
+    final typing = r.conn.frames.firstWhere((f) => f is TypingFrame).timeout(const Duration(seconds: 2));
+    await r.desktop.sendLive(const TypingFrame(seq: 0, sessionId: 's', typing: true));
+    await typing;
+    expect(phases, isNot(contains(ConnectionPhase.backoff)));
+    expect(r.conn.online, isTrue);
+    await sub.cancel();
+    await r.conn.stop();
+  });
+
   test('bye revoked stops for good', () async {
     final r = await Rig.paired();
     r.conn.start();
