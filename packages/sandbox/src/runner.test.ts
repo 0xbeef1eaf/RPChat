@@ -379,6 +379,14 @@ describe('QuickJsRunner', () => {
   describe('prelude (the character\'s function library)', () => {
     const prelude = ['const lib = __rp_lib({', '  "double": (async (n) => n * 2),', '});'].join('\n');
 
+    it('keeps the library out of the result\'s compiledCode (it can be megabytes; every action card stores it)', async () => {
+      const result = await runner.run(req('return await lib.double(2);', { prelude }));
+      expect(result.returnValue).toBe(4);
+      expect(result.compiledCode).toContain('return await lib.double(2);');
+      expect(result.compiledCode).toContain('/* function library (3 lines) */');
+      expect(result.compiledCode).not.toContain('__rp_lib(');
+    });
+
     it('defines lib in front of the user code, inside the same async wrapper', async () => {
       const result = await runner.run(req('const four = await lib.double(2);\nreturn { four, keys: Object.keys(lib), source: String(lib.double) };', { prelude }));
       expect(result.error).toBeUndefined();

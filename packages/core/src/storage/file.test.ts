@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AuditEntry, ChatMessage, MemoryEntry, Session } from '@rp/shared';
 import { makeTempDir } from '../test/helpers.js';
-import { FileStorage, LEGACY_GRANTS_FILE } from './file.js';
+import { FileStorage, LEGACY_GRANTS_FILE, MAX_STORED_COMPILED_CODE } from './file.js';
 
 let dir: string;
 
@@ -26,6 +26,26 @@ function audit(i: number, sessionId = 's1'): AuditEntry {
 }
 
 describe('FileStorage', () => {
+  it('drops oversized compiledCode from stored action results, and heals a file that has it', async () => {
+    dir = await makeTempDir();
+    const big = 'x'.repeat(MAX_STORED_COMPILED_CODE + 1);
+    const action = (id: string, compiledCode: string) =>
+      ({ id, purpose: 'p', code: 'return 1;', language: 'ts', source: 'tool', startedAt: 't', result: { ok: true, logs: [], calls: [], durationMs: 1, compiledCode } }) as never;
+    const old: ChatMessage = { id: 'm1', sessionId: 's1', role: 'assistant', content: '', createdAt: 't', actions: [action('a1', big), action('a2', 'small')] };
+    const rel = path.join(dir, 'messages', 's1.json');
+    await fs.mkdir(path.dirname(rel), { recursive: true });
+    await fs.writeFile(rel, JSON.stringify([old]));
+
+    const a = new FileStorage(dir);
+    const [m] = await a.messages.list('s1');
+    expect(m!.actions!.map((x) => x.result?.compiledCode)).toEqual([undefined, 'small']);
+    expect((await fs.readFile(rel, 'utf8')).length).toBeLessThan(MAX_STORED_COMPILED_CODE);
+
+    await a.messages.append({ ...old, id: 'm2', actions: [action('a3', big)] });
+    const again = await new FileStorage(dir).messages.list('s1');
+    expect(again[1]!.actions![0]!.result).not.toHaveProperty('compiledCode');
+  });
+
   it('round-trips every aggregate and re-reads it from disk', async () => {
     dir = await makeTempDir();
     const a = new FileStorage(dir);

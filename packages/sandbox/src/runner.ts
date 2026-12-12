@@ -141,12 +141,15 @@ export class QuickJsRunner implements CodeRunner {
     const hostCallTimeoutMs = this.options.hostCallTimeoutMs ?? DEFAULT_HOST_CALL_TIMEOUT_MS;
 
     let compiledCode: string;
+    /** What the result carries: the compiled action without the function library (which can be megabytes). */
+    let shownCode: string;
     let mapper: SourceMapper | undefined;
     try {
       if (request.prelude !== undefined) this.checkPreludeOnce(request.prelude);
       const transpileOptions = request.prelude !== undefined ? { prelude: request.prelude } : {};
       const transpiled = transpile(request.code, request.language, transpileOptions);
       compiledCode = transpiled.js;
+      shownCode = withoutPrelude(transpiled.js, transpiled.preludeAt, transpiled.preludeLines);
       // Positions the isolate reports are in the wrapped, reformatted output;
       // this maps them back to the lines the model actually wrote (skipping the prelude).
       if (transpiled.map) {
@@ -164,7 +167,7 @@ export class QuickJsRunner implements CodeRunner {
 
     const lane = await this.acquireLane();
     try {
-      const baseResult = { logs: [] as LogEntry[], calls: [] as CallRecord[], compiledCode };
+      const baseResult = { logs: [] as LogEntry[], calls: [] as CallRecord[], compiledCode: shownCode };
       if (request.signal?.aborted) {
         return {
           ok: false,
@@ -193,7 +196,7 @@ export class QuickJsRunner implements CodeRunner {
         logs: session.logs,
         calls: session.calls,
         durationMs: elapsed(started),
-        compiledCode,
+        compiledCode: shownCode,
       };
       if (outcome.ok) result.returnValue = outcome.value;
       else if (outcome.unparsable && request.prelude !== undefined) {
@@ -804,4 +807,15 @@ function truncateUtf8(text: string, maxBytes: number): string {
 
 function elapsed(since: number): number {
   return Math.round((performance.now() - since) * 100) / 100;
+}
+
+/**
+ * The compiled action with the function library's lines replaced by one comment line. Results (and so every chat
+ * message with an action card) keep this; a pack's library is evaluated on every run and can be megabytes.
+ */
+export function withoutPrelude(js: string, preludeAt: number | undefined, preludeLines: number): string {
+  if (preludeAt === undefined || preludeLines === 0) return js;
+  const lines = js.split('\n');
+  lines.splice(preludeAt, preludeLines, `  /* function library (${preludeLines} lines) */`);
+  return lines.join('\n');
 }
