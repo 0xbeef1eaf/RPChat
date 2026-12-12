@@ -7,12 +7,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
-import { PROTOCOL_VERSION } from '@rp/companion-protocol';
+import { PROTOCOL_VERSION, blobWireId } from '@rp/companion-protocol';
 import { createStandardRegistry } from '@rp/sdk';
 import type { ActionContext, HostEvent, Json, LlmProvider, ProviderConfig } from '@rp/shared';
 import { parseServerPairPayload } from '@rp/shared';
 import { dedupeTodoItems, legacyTodoItem, migrateLegacyHostData } from './host-data.js';
-import { buildServerHostHandlers, ServerFilesStore, ServerPresenceProvider, serverCalendarHandler } from './remote-handlers.js';
+import { buildServerHostHandlers, ServerFilesStore, ServerPresenceProvider, serverCalendarHandler, serverCharacterHomeDir } from './remote-handlers.js';
 import { ServerSecretStore } from './secrets.js';
 import { createServer, type RpServer } from './server.js';
 import { OwnCalendarStore, TodoStore } from '@rp/core';
@@ -484,6 +484,34 @@ describe('server host services (todo, calendar, location)', () => {
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.reduce((n, c) => n + Buffer.from(String(c.data), 'base64').length, 0)).toBe(70_000);
     expect(chunks[0]).toMatchObject({ total: 70_000, mime: 'image/png' });
+  });
+
+  it('serves an attachment by its b64: wire id, and never answers an id an older phone app cannot read back', async () => {
+    const { server } = await start((dataDir) => {
+      const home = serverCharacterHomeDir(path.join(dataDir, 'characters'), REF);
+      fs.mkdirSync(path.join(home, 'images'), { recursive: true });
+      fs.writeFileSync(path.join(home, 'images', 'pic one.png'), Buffer.alloc(40_000, 3));
+    });
+    const pair = parseServerPairPayload(server.pair().qr);
+    const phone = new Client({ deviceId: 'phone-att', name: 'Pixel', clientKind: 'phone', abilities: [] });
+    cleanups.push(() => phone.close());
+    const welcome = phone.waitFor((f) => f.t === 'welcome');
+    await phone.connect(pair.endpoints[0]!, pair.code);
+    await welcome;
+    const raw = `home:${encodeURIComponent(REF)}/images/pic one.png`;
+    const wire = blobWireId(raw);
+    expect(wire).toMatch(/^b64:[A-Za-z0-9_-]+$/);
+    const chunks: WireMsg[] = [];
+    phone.send({ t: 'blob.request', id: raw, offset: 0 });
+    const last = phone.waitFor((f) => {
+      if (f.t === 'blob.chunk') chunks.push(f);
+      return f.t === 'blob.chunk' && f.last === true;
+    });
+    phone.send({ t: 'blob.request', id: wire, offset: 0 });
+    expect((await last).error).toBeUndefined();
+    // Only the wire id was answered, and every chunk carries it.
+    expect(new Set(chunks.map((c) => c.id))).toEqual(new Set([wire]));
+    expect(chunks.reduce((n, c) => n + Buffer.from(String(c.data), 'base64').length, 0)).toBe(40_000);
   });
 
   it('says when an offline phone was last seen', async () => {
