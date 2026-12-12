@@ -1063,6 +1063,8 @@ class Companion extends ChangeNotifier {
         _navigation.add(sessionId);
       case DesktopAction():
         unawaited(sendEvent(t.event));
+      case MessageButtonTap():
+        unawaited(sendEvent(t.event));
       case OpenDesktopNotice():
         break;
     }

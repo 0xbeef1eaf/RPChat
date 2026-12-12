@@ -394,7 +394,8 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     recordMessage: async (sessionId, threadId, m) => {
       const target = await engine.threads.resolve(sessionId, threadId);
       const { turnId, ...rest } = m;
-      await engine.sessions.addMessage({ sessionId: target.id, role: 'assistant', ...rest, ...(turnId !== undefined && target.id === sessionId ? { turnId } : {}) });
+      const message = await engine.sessions.addMessage({ sessionId: target.id, role: 'assistant', ...rest, ...(turnId !== undefined && target.id === sessionId ? { turnId } : {}) });
+      return message.id;
     },
     // The voice director marks a line up for the speech engine with the session's own model.
     ...(speech ? { speech: { service: speech, character: characterVoice, complete: (sessionId, request) => engine.llm.complete(sessionId, request), logger } } : {}),

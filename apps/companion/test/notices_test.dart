@@ -18,6 +18,18 @@ void main() {
       expect(r.payload, 'session:s-1');
     });
 
+    test('a message with buttons carries the first three as actions; the chat has them all', () {
+      final buttons = [for (var i = 1; i <= 5; i++) MessageButton(id: 'b$i', label: 'Choice $i')];
+      final r = n(msg('m9', buttons: buttons))!;
+      expect([for (final a in r.actions) a.id], ['b1', 'b2', 'b3']);
+      expect(r.actions.first.label, 'Choice 1');
+      final tap = NoticeTap.parse(r.payload, 'b2')! as MessageButtonTap;
+      expect(tap.event.toJson(), {'messageId': 'm9', 'buttonId': 'b2'});
+      final open = NoticeTap.parse(r.payload, null)! as OpenSession;
+      expect(open.sessionId, 's-1');
+      expect(n(msg('m'))!.actions, isEmpty);
+    });
+
     test('user and system messages do not', () {
       expect(n(msg('m', role: MessageRole.user)), isNull);
       expect(n(msg('m', role: MessageRole.system)), isNull);
@@ -113,6 +125,8 @@ void main() {
     test('unknown payloads are ignored', () {
       expect(NoticeTap.parse(null, null), isNull);
       expect(NoticeTap.parse('other', 'x'), isNull);
+      expect(NoticeTap.parse('message:not json', 'x'), isNull);
+      expect(NoticeTap.parse('message:["only-one"]', 'x'), isNull);
     });
   });
 }
