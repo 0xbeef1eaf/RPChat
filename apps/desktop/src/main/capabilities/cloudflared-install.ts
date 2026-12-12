@@ -1,10 +1,10 @@
 /**
- * Getting `cloudflared` for the companion's Cloudflare tunnels and the web callbacks' quick tunnel.
+ * Getting `cloudflared` for the web callbacks' quick tunnel.
  *
- * Settings → Companion → "Install cloudflared" downloads one pinned upstream release into
+ * `install()` downloads one pinned upstream release into
  * `<userData>/bin/cloudflared` (mode 0755). Unlike the speech engine, cloudflare publishes sha256
  * checksums with each release, so the hash is pinned here and checked before the file is kept.
- * The app's own copy is preferred over one on PATH, so both features run the same binary.
+ * The app's own copy is preferred over one on PATH.
  */
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
