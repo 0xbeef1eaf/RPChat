@@ -135,7 +135,7 @@ class SettingsScreen extends StatelessWidget {
               SwitchListTile(
                 key: const Key('setting-health'),
                 title: const Text('Health data'),
-                subtitle: const Text('Characters can read your steps and workouts from Health Connect.'),
+                subtitle: const Text('Characters can read your steps, workouts and sleep from Health Connect.'),
                 value: s.health,
                 onChanged: s.isPinned('health') ? null : (on) async {
                   final messenger = ScaffoldMessenger.of(context);

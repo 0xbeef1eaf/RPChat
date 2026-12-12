@@ -21,9 +21,10 @@
          driving falls back to speed from the location permission above, while the app is open. -->
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <uses-permission android:name="com.google.android.gms.permission.ACTIVITY_RECOGNITION" />
-    <!-- Health (opt-in, asked in the app through Health Connect): steps and workouts, read only. -->
+    <!-- Health (opt-in, asked in the app through Health Connect): steps, workouts and sleep, read only. -->
     <uses-permission android:name="android.permission.health.READ_STEPS" />
     <uses-permission android:name="android.permission.health.READ_EXERCISE" />
+    <uses-permission android:name="android.permission.health.READ_SLEEP" />
     <!-- Optional copies of a character's events in the phone's own calendar. Asked at runtime,
          only when the user turns it on in the Calendar screen. -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />

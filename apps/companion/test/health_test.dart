@@ -46,6 +46,30 @@ void main() {
       ]);
     });
 
+    test('sleep sessions come oldest first, rounded to 5 minutes, without stages', () async {
+      final src = FakeHealthSource()
+        ..sleepList = [
+          SleepSession(start: DateTime.utc(2026, 12, 6, 0, 3, 10), end: DateTime.utc(2026, 12, 6, 7, 2)),
+          SleepSession(start: DateTime.utc(2026, 12, 4, 22, 57), end: DateTime.utc(2026, 12, 5, 6, 33)),
+          SleepSession(start: DateTime.utc(2026, 12, 5, 13), end: DateTime.utc(2026, 12, 5, 13)),
+        ];
+      final r = await ability(src).call('read', {'since': now.subtract(const Duration(days: 2)).toIso8601String(), 'kinds': ['sleep']}) as Map;
+      expect(r.keys, unorderedEquals(['since', 'sleep']));
+      expect(r['sleep'], [
+        {'start': '2026-12-04T22:55:00.000Z', 'end': '2026-12-05T06:35:00.000Z', 'durationMin': 456},
+        {'start': '2026-12-06T00:05:00.000Z', 'end': '2026-12-06T07:00:00.000Z', 'durationMin': 418},
+      ]);
+    });
+
+    test('sleep without sleep access (given before sleep was added) is refused; steps still read', () async {
+      final src = FakeHealthSource()..sleepGranted = false;
+      final since = now.subtract(const Duration(hours: 1)).toIso8601String();
+      expect(ability(src).call('read', {'since': since, 'kinds': ['steps', 'sleep']}),
+          throwsA(isA<AbilityError>().having((e) => e.code, 'code', ErrorCodes.permissionDenied)));
+      expect(await ability(src).call('read', {'since': since, 'kinds': ['steps']}), isA<Map>());
+      expect(ability(src).enabled, isTrue);
+    });
+
     test('since is moved up to 30 days back', () async {
       final src = FakeHealthSource();
       final r = await ability(src).call('read', {'since': '2020-01-01T00:00:00Z', 'kinds': ['workouts']}) as Map;

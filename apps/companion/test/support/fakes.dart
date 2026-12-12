@@ -392,11 +392,15 @@ class FakeHealthSource implements HealthSource {
   bool installed = true;
   bool granted = true;
   bool grantOnRequest = true;
+
+  /// Sleep access, granted with the rest unless set false (as for access given before sleep).
+  bool sleepGranted = true;
   int requests = 0;
 
   /// Steps per hour of the day, so a day split is easy to check.
   int stepsPerHour = 100;
   List<Workout> workoutList = [];
+  List<SleepSession> sleepList = [];
   final List<(DateTime, DateTime)> stepCalls = [];
 
   @override
@@ -404,9 +408,12 @@ class FakeHealthSource implements HealthSource {
   @override
   Future<bool> permitted() async => granted;
   @override
+  Future<bool> sleepPermitted() async => granted && sleepGranted;
+  @override
   Future<bool> requestPermission() async {
     requests++;
     granted = grantOnRequest;
+    if (granted) sleepGranted = true;
     return granted;
   }
 
@@ -418,6 +425,9 @@ class FakeHealthSource implements HealthSource {
 
   @override
   Future<List<Workout>> workouts(DateTime from, DateTime to) async => workoutList;
+
+  @override
+  Future<List<SleepSession>> sleep(DateTime from, DateTime to) async => sleepList;
 }
 
 

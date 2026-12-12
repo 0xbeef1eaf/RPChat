@@ -35,7 +35,9 @@ export interface PhoneHandlerDeps {
 export type PhoneCalls = Required<Pick<PhoneHandlerDeps, 'call' | 'shareAsset'>>;
 
 export const HEALTH_MAX_DAYS = 30;
-export const HEALTH_KINDS = ['steps', 'workouts'] as const;
+export const HEALTH_KINDS = ['steps', 'workouts', 'sleep'] as const;
+/** Without `kinds`: sleep only when asked, so phones that granted steps and workouts alone still answer. */
+export const HEALTH_DEFAULT_KINDS = ['steps', 'workouts'] as const;
 export const PHONE_NOTIFICATIONS_MAX = 50;
 const HEALTH_TIMEOUT_MS = 30_000;
 const DAY_MS = 86_400_000;
@@ -62,7 +64,7 @@ export function healthSince(v: unknown, now: number): number {
 }
 
 export function healthKinds(v: unknown): string[] {
-  if (v === undefined || v === null) return [...HEALTH_KINDS];
+  if (v === undefined || v === null) return [...HEALTH_DEFAULT_KINDS];
   if (!Array.isArray(v) || v.length === 0 || v.some((k) => !(HEALTH_KINDS as readonly unknown[]).includes(k))) {
     throw new RpError('INVALID_ARGUMENT', `kinds must be a non-empty list of ${HEALTH_KINDS.map((k) => `"${k}"`).join(', ')}`);
   }
@@ -71,6 +73,12 @@ export function healthKinds(v: unknown): string[] {
 
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 const str = (v: unknown, max = 64): string | undefined => (typeof v === 'string' && v.length > 0 ? v.slice(0, max) : undefined);
+const FIVE_MIN_MS = 5 * 60_000;
+/** An ISO time rounded to the nearest 5 minutes, or undefined when it does not parse. */
+const round5 = (v: unknown): string | undefined => {
+  const ms = typeof v === 'string' ? Date.parse(v) : NaN;
+  return Number.isFinite(ms) ? new Date(Math.round(ms / FIVE_MIN_MS) * FIVE_MIN_MS).toISOString() : undefined;
+};
 
 /** Keeps only the documented fields of the phone's answer, bounded and rounded. */
 export function cleanHealth(raw: unknown, since: number, kinds: string[]): Json {
@@ -103,6 +111,18 @@ export function cleanHealth(raw: unknown, since: number, kinds: string[]): Json 
           ...(distance !== undefined ? { distanceKm: Math.round(distance * 100) / 100 } : {}),
         };
       });
+  }
+  if (kinds.includes('sleep')) {
+    const sessions: Json[] = [];
+    for (const item of (Array.isArray(r['sleep']) ? r['sleep'] : []).slice(0, 100)) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const s = item as Record<string, unknown>;
+      const start = round5(s['start']);
+      const end = round5(s['end']);
+      if (!start || !end) continue;
+      sessions.push({ start, end, durationMin: Math.max(0, Math.round(num(s['durationMin']) ?? (Date.parse(end) - Date.parse(start)) / 60_000)) });
+    }
+    out['sleep'] = sessions;
   }
   return out;
 }
