@@ -4,11 +4,10 @@
  *
  * - A separate HTTP server on 127.0.0.1 (`settings.web.callbackPort`) that serves only
  *   `/cb/<token>[/<path>]`. It is not the loopback server (loopback.ts), whose asset and bridge
- *   routes must never be reachable from the internet. When the companion's Cloudflare tunnel is
- *   running, `CompanionGateway` forwards `/cb/<token>` requests straight into this handler.
- * - The public base URL, in order: the user's own tunnel (`settings.web.callbackBaseUrl`), the
- *   app's Cloudflare tunnel from Settings → Companion (named tunnel or companion quick tunnel), or
- *   a standalone Cloudflare quick tunnel started on demand when `cloudflared` is installed.
+ *   routes must never be reachable from the internet.
+ * - The public base URL, in order: the user's own tunnel (`settings.web.callbackBaseUrl`), a
+ *   shared tunnel when one is wired in (`sharedTunnel`), or a standalone Cloudflare quick tunnel
+ *   started on demand when `cloudflared` is installed.
  *
  * Each token is 192 random bits, tied to (characterRef, id), persisted in userData and revocable. A
  * request to it becomes a `web-callback` host event scoped to that character.
@@ -596,7 +595,7 @@ export class QuickTunnel {
 }
 
 /**
- * How the app's Cloudflare tunnel (Settings → Companion) can carry `/cb/<token>` right now:
+ * How a shared Cloudflare tunnel can carry `/cb/<token>` right now:
  * - `companion`: the companion gateway is running behind the tunnel and forwards `/cb/*` here.
  * - `callback-port`: the companion does not own the named tunnel, so it can forward straight to
  *   `CallbackServer`'s port.
@@ -624,7 +623,7 @@ export interface WebCallbacksDeps {
   /** Ask the user once per character before a first public URL. */
   confirm(owner: string, context: ActionContext): Promise<boolean>;
   cloudflaredAvailable(): boolean;
-  /** The app's Cloudflare tunnel (Settings → Companion), shared with callbacks when configured/running. */
+  /** A Cloudflare tunnel shared with callbacks when configured/running; none in the desktop app. */
   sharedTunnel?: SharedTunnel;
   tunnel?: Pick<QuickTunnel, 'start' | 'stop' | 'url'>;
   /** The cloudflared binary at each start (the app's own copy first); `cloudflared` on PATH without it. */
@@ -635,7 +634,7 @@ export interface WebCallbacksDeps {
 }
 
 const NO_TUNNEL_MESSAGE =
-  'No public URL is available. Either set a callback base URL under Settings → Integrations → Web access (your own Tailscale Funnel, ngrok or Cloudflare tunnel forwarding to the callback port shown there), set up a Cloudflare tunnel under Settings → Companion, or install cloudflared so the app can start a Cloudflare quick tunnel.';
+  'No public URL is available. Either set a callback base URL under Settings → Integrations → Web access (your own tunnel, such as ngrok or Cloudflare, forwarding to the callback port shown there), or install cloudflared so the app can start a Cloudflare quick tunnel.';
 
 function idArg(v: unknown): string {
   if (typeof v !== 'string' || !WEB_CALLBACK_ID_PATTERN.test(v)) throw new RpError('INVALID_ARGUMENT', 'id must match [a-zA-Z0-9_.-]{1,64}');

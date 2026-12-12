@@ -19,7 +19,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ActionContext, CapabilityHandler, HostEvent, Json, ToyCaps, ToyDeviceView, ToyPhoneStatus, ToysSettings, ToysStatus } from '@rp/shared';
 import { RpError, characterRef, globalToyCaps, stricterToyCaps } from '@rp/shared';
-import type { PhoneEvent } from '../companion/gateway.js';
 
 export const PHONE_TOY_PREFIX = 'phone:';
 /** Maximum number of steps allowed in one `pattern` call. */
@@ -34,7 +33,16 @@ export const PHONE_TOYS_STATUS_TIMEOUT_MS = 4000;
  */
 export const PHONE_TOY_EVENT_MAX_AGE_MS = 120_000;
 
-/** The part of `CompanionGateway` the phone toys need. */
+/** An event from a phone that the gateway does not handle itself. */
+export interface PhoneEvent {
+  device: { id: string; name: string };
+  name: string;
+  data: Record<string, unknown>;
+  /** When it happened on the phone (ms). */
+  at: number;
+}
+
+/** The part of a phone gateway the phone toys need. */
 export interface PhoneToysGateway {
   call(device: string, ability: string, method: string, args: Record<string, unknown>, timeoutMs?: number): Promise<unknown>;
   onlineWith(ability: string): Array<{ id: string; name: string }>;

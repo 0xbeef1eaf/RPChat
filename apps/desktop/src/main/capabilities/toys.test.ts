@@ -3,9 +3,8 @@ import type { HostEvent, ToysSettings } from '@rp/shared';
 import { DEFAULT_TOYS_SETTINGS, RpError } from '@rp/shared';
 import { mergeSettings } from '@rp/core';
 import { drivingRefuses } from '@rp/companion-protocol';
-import type { PhoneEvent } from '../companion/gateway.js';
 import { PHONE_TOY_EVENT_MAX_AGE_MS, ToysHandler } from './toys.js';
-import type { PhoneToysGateway } from './toys.js';
+import type { PhoneEvent, PhoneToysGateway } from './toys.js';
 
 const ctx = { packId: 'p', characterId: 'c', sessionId: 's', packRoot: '/', trigger: { kind: 'llm', actionId: 'a', messageId: 'm' } as const };
 
