@@ -17,6 +17,7 @@ import { UiPromptModal } from './modals/UiPromptModal';
 import { Sidebar } from './Sidebar';
 import { ErrorBoundary } from './common/ErrorBoundary';
 import { Toasts } from './common/Toasts';
+import { TailnetPath } from './settings/TailnetPath';
 
 const SHORTCUTS: Record<string, Parameters<typeof navigate>[0]> = { '1': 'chat', '2': 'packs', '3': 'editor', '4': 'settings', '5': 'log', '6': 'sdk', '7': 'sandbox' };
 
@@ -75,6 +76,7 @@ export function App() {
                 : serverStatus.state === 'unpaired'
                   ? 'Pair this desktop client with an rpchat server to load characters, sessions, settings and policy.'
                   : serverStatus.lastError ?? 'Reconnecting to the rpchat server…'}
+              {serverStatus.state !== 'unpaired' && !serverStatus.tailnetAuthUrl ? <TailnetPath path={serverStatus.tailnetPath} compact /> : null}
             </span>
             <div className="row" style={{ gap: 8 }}>
               {serverStatus.tailnetAuthUrl ? (

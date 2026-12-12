@@ -5,16 +5,31 @@
 // NAT traversal / DERP relay when remote.
 //
 // Modes:
-//   rp-tsnet listen --state <dir> --hostname <name> --target <127.0.0.1:port> [--port 47841] [--control-url <url>]
-//   rp-tsnet dial   --state <dir> --hostname <name> --remote <host:port>      [--listen 127.0.0.1:0] [--control-url <url>]
+//
+//	rp-tsnet listen --state <dir> --hostname <name> --target <127.0.0.1:port> [--port 47841] [--control-url <url>]
+//	rp-tsnet dial   --state <dir> --hostname <name> --remote <host:port>      [--listen 127.0.0.1:0] [--control-url <url>]
 //
 // Structured JSON lines emitted on stdout:
-//   {"ev":"auth-url","url":"https://login.tailscale.com/..."}
-//   {"ev":"ready","dnsName":"...","ips":["100.x.y.z"],"listenAddr":"...","localAddr":"..."}
-//   {"ev":"error","message":"..."}
+//
+//	{"ev":"auth-url","url":"https://login.tailscale.com/..."}
+//	{"ev":"ready","dnsName":"...","ips":["100.x.y.z"],"listenAddr":"...","localAddr":"..."}
+//	{"ev":"error","message":"..."}
+//	{"ev":"path","kind":"direct|derp|peer-relay|connecting|peer-missing|down","endpoint":"ip:port",
+//	 "derpRegion":"lhr","derpRegionName":"London","homeDerp":"lhr","peerOnline":true,"health":[...]}
+//	  (dial mode: on start, whenever the route to the remote changes, and on a "status" command)
+//	{"ev":"dial-error","message":"...","path":{...}}  (dial mode: a forwarded connection could not reach the remote)
+//
+// Dial mode reads commands from stdin, one per line:
+//
+//	status   emit a "path" event now
+//	rebind   re-bind sockets and re-STUN (after the host's network changed), then emit "path"
+//
+// Without --verbose, tsnet log lines about links, DERP, health and control-plane trouble still go
+// to stderr (prefixed "[tsnet] "), at most 20 a minute.
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"flag"
@@ -28,6 +43,7 @@ import (
 	"syscall"
 	"time"
 
+	"tailscale.com/client/local"
 	"tailscale.com/ipn"
 	"tailscale.com/tsnet"
 )
@@ -85,6 +101,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	logLimit := newLogLimiter(20, time.Minute)
 	srv := &tsnet.Server{
 		Dir:        *stateDir,
 		Hostname:   *hostname,
@@ -92,9 +109,20 @@ func main() {
 		ControlURL: *controlURL,
 		Ephemeral:  *ephemeral,
 		Logf: func(format string, args ...any) {
-			if *verbose {
-				fmt.Fprintf(os.Stderr, "[tsnet] "+format+"\n", args...)
+			line := strings.TrimRight(fmt.Sprintf(format, args...), "\n")
+			if !*verbose {
+				if !interestingLog.MatchString(line) {
+					return
+				}
+				ok, dropped := logLimit.allow(time.Now())
+				if !ok {
+					return
+				}
+				if dropped > 0 {
+					fmt.Fprintf(os.Stderr, "[tsnet] (%d log lines suppressed)\n", dropped)
+				}
 			}
+			fmt.Fprintf(os.Stderr, "[tsnet] %s\n", line)
 		},
 	}
 	defer srv.Close()
@@ -157,7 +185,7 @@ func main() {
 			emitError("--remote is required in dial mode")
 			os.Exit(2)
 		}
-		runDial(ctx, srv, *listenLocal, *remote, dnsName, ips)
+		runDial(ctx, srv, lc, *listenLocal, *remote, dnsName, ips)
 	default:
 		emitError(fmt.Sprintf("unknown mode %q (expected listen or dial)", mode))
 		os.Exit(2)
@@ -201,7 +229,7 @@ func runListen(ctx context.Context, srv *tsnet.Server, port int, target string, 
 	}
 }
 
-func runDial(ctx context.Context, srv *tsnet.Server, listenLocal string, remote string, dnsName string, ips []string) {
+func runDial(ctx context.Context, srv *tsnet.Server, lc *local.Client, listenLocal string, remote string, dnsName string, ips []string) {
 	ln, err := net.Listen("tcp", listenLocal)
 	if err != nil {
 		emitError(fmt.Sprintf("local listen %s failed: %v", listenLocal, err))
@@ -223,6 +251,15 @@ func runDial(ctx context.Context, srv *tsnet.Server, listenLocal string, remote 
 		"remote":    remote,
 	})
 
+	remoteHost, _, err := net.SplitHostPort(remote)
+	if err != nil {
+		remoteHost = remote
+	}
+	pw := &pathWatcher{lc: lc, remoteHost: remoteHost}
+	pw.report(ctx, true)
+	go pw.run(ctx)
+	go readCommands(ctx, lc, pw)
+
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -234,8 +271,80 @@ func runDial(ctx context.Context, srv *tsnet.Server, listenLocal string, remote 
 		go proxyConn(conn, func() (net.Conn, error) {
 			dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
-			return srv.Dial(dialCtx, "tcp", remote)
+			c, err := srv.Dial(dialCtx, "tcp", remote)
+			if err != nil {
+				path := pw.snapshot(ctx)
+				emitEvent(map[string]any{"ev": "dial-error", "message": fmt.Sprintf("dial %s: %v", remote, err), "path": path.event(nil)})
+			}
+			return c, err
 		})
+	}
+}
+
+// pathWatcher polls the node's status and emits a "path" event when the route to the remote changes.
+type pathWatcher struct {
+	lc         *local.Client
+	remoteHost string
+	mu         sync.Mutex
+	last       *pathInfo
+}
+
+func (w *pathWatcher) snapshot(ctx context.Context) pathInfo {
+	sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	st, err := w.lc.Status(sctx)
+	if err != nil {
+		return pathInfo{Kind: "down", Health: []string{fmt.Sprintf("status: %v", err)}}
+	}
+	dm, _ := w.lc.CurrentDERPMap(sctx)
+	return computePath(st, w.remoteHost, dm, time.Now())
+}
+
+// report emits the current path if it changed since the last report, or always when `force`.
+func (w *pathWatcher) report(ctx context.Context, force bool) {
+	p := w.snapshot(ctx)
+	w.mu.Lock()
+	changed := w.last == nil || !w.last.sameAs(p)
+	w.last = &p
+	w.mu.Unlock()
+	if changed || force {
+		emitEvent(p.event(nil))
+	}
+}
+
+func (w *pathWatcher) run(ctx context.Context) {
+	t := time.NewTicker(3 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			w.report(ctx, false)
+		}
+	}
+}
+
+// readCommands handles the dial-mode stdin commands ("status", "rebind").
+func readCommands(ctx context.Context, lc *local.Client, pw *pathWatcher) {
+	sc := bufio.NewScanner(os.Stdin)
+	for sc.Scan() {
+		if ctx.Err() != nil {
+			return
+		}
+		switch strings.TrimSpace(sc.Text()) {
+		case "status":
+			pw.report(ctx, true)
+		case "rebind":
+			actx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			for _, action := range []string{"rebind", "restun"} {
+				if err := lc.DebugAction(actx, action); err != nil {
+					fmt.Fprintf(os.Stderr, "[tsnet] %s failed: %v\n", action, err)
+				}
+			}
+			cancel()
+			pw.report(ctx, true)
+		}
 	}
 }
 
