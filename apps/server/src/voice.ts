@@ -260,8 +260,10 @@ export function directorPrompt(moods: string[], start?: string): string {
     moods.length > 0
       ? `The character's voice has these moods: ${moods.join(', ')}. ${start ? `The line starts in "${start}". ` : ''}Switch mood with [emotion: name] only where the feeling of the line clearly turns, and only to one of those names; [emotion: default] is the plain voice.`
       : 'Do not use [emotion: …] tags: this voice has a single mood.',
-    'Use few tags: none is fine for a plain line, one or two for most, never one on every sentence. A tag is performed, not read out.',
-    'Never add, remove, reorder or change a word, and never add quotes, notes or explanations. Write no other brackets.',
+    'Add the sounds a person would really make saying this line: a [laugh] or [chuckle] after something funny or teasing, a [sigh] when resigned, fond or tired, a [gasp] at a surprise, a [sniff] when upset, a [groan] when annoyed, a [shush] when hushing. Most lines that carry any feeling get at least one sound tag, put exactly where the sound happens. Add a tone tag where a stretch is clearly whispered, sarcastic, angry and so on.',
+    'Do not overdo it: one to three tags in a line, never one on every sentence, none for a flat factual line. A tag is performed, not read out.',
+    'Sounds the line spells out as words or actions (haha, hehe, lol, ugh, *sighs*, *giggles*, (laughs)) become the matching tag in their place.',
+    'Apart from that, never add, remove, reorder or change a word, and never add quotes, notes or explanations. Write no other brackets.',
   ].join('\n');
 }
 
@@ -281,14 +283,23 @@ export function cleanDirection(answer: string, moods: string[]): string | undefi
   return s ? s : undefined;
 }
 
-/** Whether two lines say the same words, ignoring tags, case, punctuation and spacing. */
+/** Sounds written out as words, which the director may turn into tags. */
+const WRITTEN_SOUND = /^(?:(?:ha|he|hi){2,}h?|hah|heh|lol|lmao|ugh+|argh+|pff+t?|tsk|shh+)$/;
+
+/**
+ * Whether two lines say the same words, ignoring tags, case, punctuation and spacing, and the
+ * sounds the director may turn into tags: written ones (`haha`, `ugh`) and actions (`*sighs*`, `(laughs)`).
+ */
 export function sameWords(a: string, b: string): boolean {
   const words = (s: string) =>
     s
       .replace(/\[[^\]\n]*\]/g, ' ')
+      .replace(/\*[^*\n]{1,40}\*|\([^)\n]{1,40}\)/g, ' ')
       .toLowerCase()
       .replace(/[^\p{L}\p{N}]+/gu, ' ')
-      .trim();
+      .split(' ')
+      .filter((w) => w && !WRITTEN_SOUND.test(w))
+      .join(' ');
   return words(a) === words(b);
 }
 

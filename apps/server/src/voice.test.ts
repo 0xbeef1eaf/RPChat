@@ -257,6 +257,7 @@ describe('the voice director', () => {
     expect(asked[0]!.request.text).toBe("I missed you. But you're here now!");
     expect(asked[0]!.request.system).toContain('happy, sad');
     expect(asked[0]!.request.system).toContain('starts in "sad"');
+    expect(asked[0]!.request.system).toContain('at least one sound tag');
     expect(spoken[0]!.parts.map((p) => p.text)).toEqual(['I missed you.', "But you're here now! [laugh]"]);
     expect(r.text).toBe("[emotion: sad] I missed you. [emotion: happy] But you're here now! [laugh]");
     expect(r.emotions).toEqual(['sad', 'happy']);
@@ -285,6 +286,10 @@ describe('the voice director', () => {
     expect(cleanDirection('```\n  \n```', [])).toBeUndefined();
     expect(sameWords('[laugh] Oh, you did NOT! Show me.', 'Oh you did not show me')).toBe(true);
     expect(sameWords('Oh you did not, show us', 'Oh you did not show me')).toBe(false);
+    expect(sameWords('Oh stop [laugh] you are terrible. [sigh] Fine.', 'Oh stop hahaha you are terrible. *sighs* Fine.')).toBe(true);
+    expect(sameWords('[chuckle] Come here.', '(laughs) Come here, lol')).toBe(true);
+    expect(sameWords('Come here, said.', 'Come here, he said.')).toBe(false);
+    expect(sameWords('there.', 'hi there.')).toBe(false);
   });
 });
 
