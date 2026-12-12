@@ -7,7 +7,7 @@
  */
 import type { MessageVia, PresenceSnapshot } from '@rp/shared';
 
-/** `MessageVia.kind` of the phone companion (the same as `COMPANION_KIND` in companion/gateway.ts). */
+/** `MessageVia.kind` of the phone companion, as the server names it. */
 export const COMPANION_KIND = 'companion';
 
 /** Away from the machine this long counts as not seeing the chat, even with the window up. */

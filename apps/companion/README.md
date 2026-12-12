@@ -1,7 +1,7 @@
 # Companion (phone app)
 
-The rpchat phone companion for Android and iOS, written in Flutter. It pairs with the desktop app and
-shows the same chats. Design: `docs/spec/companion.md`. Wire protocol:
+The rpchat phone companion for Android and iOS, written in Flutter. It pairs with the rpchat server
+(`rpchat-server`) and shows the same chats. Design: `docs/spec/companion.md`. Wire protocol:
 `packages/companion-protocol/README.md`.
 
 Milestone M1: pairing, chats (sync, send, streaming), notifications, Stop, and the background
@@ -10,62 +10,18 @@ Then: Bluetooth toys paired on the phone, which the desktop may drive.
 
 ## Pairing
 
-1. On the desktop, open **Settings → Companion → Pair a phone**. It shows a QR code.
+1. Make a pairing code: on a desktop paired with the server, open **Settings → Server → Pair phone
+   or desktop…**, or run `rpchat-server pair` on the server. It shows a QR code.
 2. On the phone, open Companion and tap **Scan the code**.
-3. Confirm the pairing on the desktop.
 
-The phone and the desktop must reach each other. The QR code lists the addresses to try, best
-first. A code works once, for 10 minutes.
+A code works once, for 10 minutes.
 
-### How the phone reaches the desktop
+### How the phone reaches the server
 
-Pick it in **Settings → Companion → Connection**. The default is **Automatic**: a Cloudflare tunnel
-when cloudflared is set up on the computer, else Tailscale. Settings says which one is in use and
-why. Tailscale is always listed as a fallback while it runs.
+The QR code lists the server's addresses. The app joins the tailnet with its own embedded userspace
+node, so the phone needs no Tailscale app or VPN. Setup is in `docs/tailnet-setup.md`.
 
-First, the computer needs cloudflared. Press **Install cloudflared** in Settings → Companion, or
-install it with your package manager.
-
-**Cloudflare tunnel, the easy way (cloudflared logged in).** You need a domain on Cloudflare.
-
-1. In a terminal, run `cloudflared tunnel login`. A browser opens.
-2. Log in and pick your domain.
-3. In Settings → Companion, press **Set up tunnel**.
-
-The app makes a tunnel called `rpchat-companion`. It gives it a random name on your domain, like
-`rp-k3j9x2m4p7qa.example.com`. The name stays the same across restarts and updates, so paired
-phones keep working. If the app can't look your domain up, it asks for it once.
-**New address** makes a new random name. Paired phones must then be paired again. The app deletes
-the old name from your Cloudflare DNS by itself. It also clears out old names left from before
-whenever you press **Set up tunnel** or the app starts the tunnel. It only ever deletes its own
-`rp-…` names that point at this tunnel. If it can't (for example, cloudflared's login may not edit
-DNS), Settings → Companion says which name to delete in the **DNS** tab of the Cloudflare dashboard.
-
-**Cloudflare tunnel with a token (from the dashboard).**
-
-1. Open the Cloudflare dashboard and go to **Zero Trust → Networks → Tunnels**.
-2. Press **Create a tunnel**. Pick **Cloudflared**. Give it a name, for example `rpchat`.
-3. Copy the token. It is the long text starting with `eyJ` in the install command.
-4. Skip the install step: the app runs cloudflared itself.
-5. Add a **public hostname**. Pick your domain. As the subdomain, use a hard-to-guess name.
-   Settings suggests one, like `rp-k3j9x2m4p7qa`.
-6. Set the service to **HTTP** and the URL to `127.0.0.1:47841`. Use your port if you changed it.
-7. Save the tunnel.
-8. In Settings → Companion, paste the token and press **Save**. You can paste the whole install
-   command.
-9. Type the public hostname, for example `rp-k3j9x2m4p7qa.example.com`.
-10. Pair the phone.
-
-The token is stored encrypted on the computer. It is never shown again.
-
-**Cloudflare quick tunnel (for testing).** No account needed. But the address changes every time
-the desktop app starts. After a restart, pair the phone again.
-
-**Tailscale.** Install Tailscale on the computer and the phone, on the same tailnet.
-
-**My own tunnel URL.** Any https tunnel that forwards to the companion port on 127.0.0.1.
-
-If the desktop revokes the phone, the app forgets the desktop, deletes its chats and says so.
+If the server revokes the phone, the app forgets the server, deletes its chats and says so.
 
 ## What it does
 
@@ -173,7 +129,9 @@ iOS has no foreground service, so the app cannot stay connected in the backgroun
 - The desktop sends at most one push per minute. None while Stop has hushed the characters.
 - iOS also runs the app now and then on its own (background refresh) to catch up.
 
-The push needs your Apple developer key in the desktop: **Settings → Companion → Push**.
+The push needs your Apple developer key on the sending side. The desktop's old phone gateway sent
+it (**Settings → Companion → Push**); that gateway was removed, and the rpchat server does not send
+pushes yet.
 
 ### When you have to open the app
 
@@ -392,8 +350,7 @@ a `GoogleService-Info.plist` and a Google project for nothing.
 
 Android keeps the foreground service. FCM on Android (instead of the service) is not built: it
 would need the Firebase SDK and a `google-services.json` from your own Firebase project at build
-time. The desktop can already send FCM pushes (Settings → Companion → Push), for a build that adds
-it.
+time. Nothing sends FCM pushes now: the desktop's old phone gateway did, and it was removed.
 
 ## Signing
 
@@ -423,7 +380,8 @@ There is no Apple developer account for this project yet. When you have one:
 5. Make an **APNs auth key** (Keys → +, Apple Push Notifications service). Download the `.p8`
    file; Apple lets you download it only once. The key must come from the **same account** as the
    app.
-6. In the desktop, open **Settings → Companion → Push** and paste the `.p8` file, the key id, the
+6. Push sending lived in the desktop's old phone gateway, which was removed; the rpchat server does
+   not send pushes yet. The gateway took (in **Settings → Companion → Push**) the `.p8` file, the key id, the
    team id and the bundle id. Tick **Production** for TestFlight and installed builds; untick it
    for builds run from Xcode (sandbox). The app tells the desktop which one its token is for, so
    this is only the fallback.

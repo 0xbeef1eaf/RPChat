@@ -8,7 +8,7 @@
 import { randomInt } from 'node:crypto';
 import type { ActionContext, CapabilityHandler, Json } from '@rp/shared';
 import { RpError, characterRef } from '@rp/shared';
-import type { PhoneCapture } from '../companion/media.js';
+import type { PhoneCapture } from '@rp/core';
 import { CAPTURE_TIMEOUT_MAX_MS, captureOptions, phoneDevice, type CaptureOptions } from './phone.js';
 
 export interface LockHandlerDeps {

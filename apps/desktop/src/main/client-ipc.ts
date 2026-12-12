@@ -196,21 +196,6 @@ export function registerClientIpc(opts: RegisterClientIpcOptions): () => void {
       pair: async () => rpc('companion:pair'),
       cancelPairing: async () => rpc('companion:cancelPairing'),
       revoke: async (_e, deviceId) => rpc('companion:revoke', requireString(deviceId, 'deviceId')),
-      setPush: async () => {
-        throw new RpError('CAPABILITY_FAILED', 'Push credentials are configured on the rpchat server');
-      },
-      setCloudflareToken: async () => {
-        throw new RpError('CAPABILITY_FAILED', 'Tunnels are configured on the rpchat server');
-      },
-      setupCloudflare: async () => {
-        throw new RpError('CAPABILITY_FAILED', 'Tunnels are configured on the rpchat server');
-      },
-      newCloudflareAddress: async () => {
-        throw new RpError('CAPABILITY_FAILED', 'Tunnels are configured on the rpchat server');
-      },
-      installCloudflared: async () => {
-        throw new RpError('CAPABILITY_FAILED', 'Tunnels are configured on the rpchat server');
-      },
     },
     toys: {
       status: async (): Promise<ToysStatus> => {

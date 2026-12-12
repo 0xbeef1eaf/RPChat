@@ -476,13 +476,9 @@ its microphone to `sdk.voice.listenFor` (below), and both play.
   headers, body }` through `engine.hostEvents.emit`; `characterRef` scopes it to that character. `path`
   is what followed the token (`/` when nothing did), `query` keeps the first value of each key,
   header names are lower-case, `body` is UTF-8 text.
-- **Public base URL**, in order: (a) `settings.web.callbackBaseUrl`, the user's own tunnel (Tailscale
-  Funnel, ngrok, a Cloudflare named tunnel) forwarding to the port; (b) the app's Cloudflare tunnel
-  from Settings → Companion (`CompanionTunnel`): when the companion gateway is running behind a
-  Cloudflare named or quick tunnel, `CompanionGateway` forwards `/cb/<token>` straight into the
-  callback handler so both share one tunnel; when the companion is not using Cloudflare but a
-  logged-in `rpchat-companion` named tunnel is set up, `cloudflared` forwards it directly to
-  `CallbackServer`'s port while callbacks are stored; (c) with `cloudflared` installed, a standalone
+- **Public base URL**, in order: (a) `settings.web.callbackBaseUrl`, the user's own tunnel (ngrok, a
+  Cloudflare named tunnel) forwarding to the port; (b) a shared tunnel when the host wires one in (the
+  desktop no longer has one: its companion gateway and `CompanionTunnel` were removed); (c) with `cloudflared` installed, a standalone
   quick tunnel (`cloudflared tunnel --no-autoupdate --url http://127.0.0.1:<port>`) started on demand,
   its `https://<name>.trycloudflare.com` URL read from its output, stopped on quit. A quick tunnel URL
   changes every time it starts, so a URL from it is only good until the app restarts; (d) otherwise
