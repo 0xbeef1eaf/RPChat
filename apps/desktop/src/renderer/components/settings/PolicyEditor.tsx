@@ -795,7 +795,7 @@ export function PolicyForm({
               The phone’s Stop button is never taken away.
             </p>
             <div className="stack" style={{ gap: 2 }}>
-              <SwitchRow label="Phones may unpair" hint="Off takes Unpair and pairing with another desktop away on the phone, and Revoke away in Settings → Companion here." checked={draft.companion.allowUnpair} disabled={busy} onChange={(allowUnpair) => setDraft({ ...draft, companion: { ...draft.companion, allowUnpair } })} />
+              <SwitchRow label="Phones may unpair" hint="Off takes Unpair and pairing with another desktop away on the phone, and Revoke away in Settings → Server here." checked={draft.companion.allowUnpair} disabled={busy} onChange={(allowUnpair) => setDraft({ ...draft, companion: { ...draft.companion, allowUnpair } })} />
               <SwitchRow label="Per-character permissions" hint="Off locks the per-character switches on the phone: every character follows the phone’s own switch for each ability." checked={draft.companion.allowCharacterOverrides} disabled={busy} onChange={(allowCharacterOverrides) => setDraft({ ...draft, companion: { ...draft.companion, allowCharacterOverrides } })} />
               <SwitchRow label="Phones may clear geofences" hint="Off takes Clear all and removing a single geofence away in the phone’s location settings: only the characters remove their fences. Pin Location and geofences on too, or turning location off still clears them." checked={draft.companion.allowClearGeofences} disabled={busy} onChange={(allowClearGeofences) => setDraft({ ...draft, companion: { ...draft.companion, allowClearGeofences } })} />
             </div>
@@ -837,7 +837,7 @@ export function PolicyForm({
             <div className="field">
               <SwitchRow
                 label="Android device-owner hardening"
-                hint="Uses Android’s device-owner powers where the companion app has them. A phone becomes device owner once, by hand, with no accounts on it: adb shell dpm set-device-owner app.rpchat.companion/.CompanionAdminReceiver. Phones that are not report it in Settings → Companion, and keep the in-app half only."
+                hint="Uses Android’s device-owner powers where the companion app has them. A phone becomes device owner once, by hand, with no accounts on it: adb shell dpm set-device-owner app.rpchat.companion/.CompanionAdminReceiver. Phones that are not report it in Settings → Server, and keep the in-app half only."
                 checked={draft.companion.deviceOwner}
                 disabled={busy}
                 onChange={(deviceOwner) => setDraft({ ...draft, companion: { ...draft.companion, deviceOwner } })}

@@ -14,7 +14,7 @@ import type {
   CommandTemplate,
   CliInstallNotice,
   CommandTemplates,
-  CompanionPushInput,
+  CompanionStatus,
   CreateSessionInput,
   EmbeddingStatus,
   IpcApi,
@@ -93,6 +93,9 @@ export interface RegisterIpcOptions {
   /** `rpchat --install-pack` notices held for the main window (install-pack-flag.ts `CliNoticeQueue.take`). */
   takeCliNotices?: () => CliInstallNotice[];
 }
+
+/** `companion.status` in the desktop-hosted engine: no gateway, no phones (they pair with the server). */
+const NO_COMPANION: CompanionStatus = { enabled: false, running: false, port: null, hosts: [], tailscale: { detected: false, ip: null }, endpoints: [], devices: [], pairing: null };
 
 const COMMAND_NAMES: ReadonlySet<string> = new Set<keyof CommandTemplates>([
   'wallpaper', 'browser', 'activeWindow', 'nowPlaying', 'callState', 'mediaControl', 'screenshot', 'launch', 'volumeSet', 'volumeGet', 'brightness', 'webcamImage', 'webcamVideo',
@@ -339,41 +342,14 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         engine.hostEvents.emit({ name: 'calendar-answer', data: { characterRef: ref, eventId: eId, id: aId, label: ans.label, title: ev.title, by: 'desktop' }, at: new Date().toISOString() });
       },
     },
+    // Phones pair with the rpchat server; this desktop-hosted engine (smoke runs) has no gateway.
     companion: {
-      status: () => services.companion.status(),
-      pair: () => services.companion.pair(),
-      cancelPairing: async () => services.companion.cancelPairing(),
-      revoke: async (_e, deviceId) => {
-        const id = requireString(deviceId, 'deviceId');
-        // Revoking a phone releases everything the policy holds on it, so it goes with unpairing.
-        const { policy, managedBy } = await services.policy.current();
-        if (policy?.companion?.allowUnpair === false) throw new RpError('PERMISSION_DENIED', `Revoking a phone is disabled by the system policy${managedBy ? ` (managed by ${managedBy})` : ''}`);
-        services.companion.revoke(id);
-        return services.companion.status();
+      status: async () => NO_COMPANION,
+      pair: async () => {
+        throw new RpError('CAPABILITY_FAILED', 'Phones pair with the rpchat server, not with this desktop');
       },
-      setPush: (_e, input: CompanionPushInput) => {
-        if (!input || typeof input !== 'object') throw new RpError('INVALID_ARGUMENT', 'push credentials must be an object');
-        return services.companion.setPush(input);
-      },
-      // The token goes into the secret store and is never sent back: the status only says whether one is set.
-      setCloudflareToken: async (_e, token) => {
-        if (token !== null && typeof token !== 'string') throw new RpError('INVALID_ARGUMENT', 'token must be a string or null');
-        await services.companionTunnel.setToken(token);
-        return services.companion.status();
-      },
-      setupCloudflare: async (_e, domain) => {
-        if (domain !== undefined && domain !== null && typeof domain !== 'string') throw new RpError('INVALID_ARGUMENT', 'domain must be a string');
-        await services.companionTunnel.setup(domain || undefined);
-        return services.companion.status();
-      },
-      newCloudflareAddress: async () => {
-        await services.companionTunnel.newAddress();
-        return services.companion.status();
-      },
-      installCloudflared: async () => {
-        await services.companionTunnel.install();
-        return services.companion.status();
-      },
+      cancelPairing: async () => undefined,
+      revoke: async () => NO_COMPANION,
     },
     toys: {
       status: () => services.toys.status(),

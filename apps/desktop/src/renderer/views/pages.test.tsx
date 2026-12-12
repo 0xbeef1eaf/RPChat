@@ -436,21 +436,6 @@ function makeFakeApi(mode: FixtureMode): IpcApi {
       pair: async () => ({ qr: '{}', code: '1234', expiresAt: new Date(Date.now() + 60_000).toISOString() }) as never,
       cancelPairing: async () => undefined,
       revoke: async () => ({ enabled: false, running: false, port: null, hosts: [], tailscale: { detected: false, ip: null }, endpoints: [], devices: [], pairing: null }),
-      setPush: async () => {
-        throw new Error('unused');
-      },
-      setCloudflareToken: async () => {
-        throw new Error('unused');
-      },
-      setupCloudflare: async () => {
-        throw new Error('unused');
-      },
-      newCloudflareAddress: async () => {
-        throw new Error('unused');
-      },
-      installCloudflared: async () => {
-        throw new Error('unused');
-      },
     },
     toys: {
       status: async () => toysStatus,

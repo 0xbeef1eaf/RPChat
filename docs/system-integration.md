@@ -1076,7 +1076,7 @@ app's behalf.
 | Key | Default | What it does on the phone |
 |---|---|---|
 | `settings` | `{}` | Each key pins that phone setting for every paired phone; the switch is greyed out with "Set by the desktop's system policy". A pinned ability switch (`phoneToys`, `location`, `phoneLock`, …) also overrules every character's own switch for it. Keys left out stay the user's, and a key the policy lets go of goes back to the user's own value. |
-| `allowUnpair` | `true` | `false` takes *Unpair* and pairing with another desktop away on the phone, and *Revoke* away in Settings → Companion here (refused on the IPC boundary). |
+| `allowUnpair` | `true` | `false` takes *Unpair* and pairing with another desktop away on the phone, and *Revoke* away in Settings → Server here (refused on the IPC boundary). |
 | `allowCharacterOverrides` | `true` | `false` locks the per-character permission switches: every character follows the phone's own switch. |
 | `allowClearGeofences` | `true` | `false` takes *Clear all* and removing a single geofence away in the phone's location settings, so only the characters remove their fences. Turning location off still clears them unless `settings.location` is pinned on; switching location off for one character does too unless `allowCharacterOverrides` is `false`; unpairing does unless `allowUnpair` is `false`. |
 | `deviceOwner` | absent | Present: harden the app with Android's device-owner powers (below). Absent: a phone lets go of whatever it blocked. |
@@ -1100,7 +1100,7 @@ trusted: it is the root-owned file on the machine the phone is paired with.
 when the effective policy changes (`apps/desktop/src/main/companion/policy-sync.ts`); `policy:
 null` is how a phone learns the block is gone. The phone keeps the last block it received in its
 encrypted store and applies it at start, so it holds while the desktop is out of reach. It answers
-with what it engaged, which Settings → Companion shows per phone ("Policy applied · no uninstall,
+with what it engaged, which was shown per phone in the old desktop Settings → Companion ("Policy applied · no uninstall,
 no force stop, 4 permissions locked", or the problems). A phone app too old to have the ability
 does not offer it, and is left alone.
 

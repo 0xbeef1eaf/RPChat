@@ -15,7 +15,7 @@ import type { BrowserBlock, BrowserBridgeStatus, BrowserExtensionUpdate } from '
 import type { ServerUpdateStatus, UpdatePackaging, UpdateStatus } from './updates.js';
 import type { SandboxRunRequest, SandboxRunResult } from './sandbox.js';
 import type { WebCallbackStatus } from './web-callbacks.js';
-import type { CompanionPairing, CompanionPushInput, CompanionStatus } from './companion.js';
+import type { CompanionPairing, CompanionStatus } from './companion.js';
 import type { ConnectedClientInfo, ServerConnectionStatus, ServerPolicyStatus, TailnetAdminStatus, TailnetDeviceInfo } from './server.js';
 
 export type Unsubscribe = () => void;
@@ -281,7 +281,7 @@ export interface IpcApi {
     /** The characters' own calendars (`sdk.calendar.create`), with the URL and file to subscribe to. */
     ownCalendars(): Promise<OwnCalendarInfo[]>;
   };
-  /** Settings → Companion: the phone app's gateway, pairing and paired devices. */
+  /** Phone pairing (Settings → Server): forwarded to the rpchat server, which hosts the phones. */
   companion: {
     /** Whether the gateway runs, where, what it advertises, and the paired phones. */
     status(): Promise<CompanionStatus>;
@@ -291,19 +291,6 @@ export interface IpcApi {
     cancelPairing(): Promise<void>;
     /** Revoke a paired phone: its key is refused from now on and a live connection is closed. */
     revoke(deviceId: string): Promise<CompanionStatus>;
-    /** Store or delete push credentials (APNs, FCM), checked first; kept in the secret store and never shown again. */
-    setPush(input: CompanionPushInput): Promise<CompanionStatus>;
-    /** Store (or, with null, delete) the Cloudflare named-tunnel token; it never comes back to the renderer. */
-    setCloudflareToken(token: string | null): Promise<CompanionStatus>;
-    /**
-     * Logged-in cloudflared: create or reuse the `rpchat-companion` tunnel and route its random,
-     * stable name. `domain` only when the zone could not be looked up.
-     */
-    setupCloudflare(domain?: string): Promise<CompanionStatus>;
-    /** Logged-in cloudflared: a fresh random name (paired phones must pair again). */
-    newCloudflareAddress(): Promise<CompanionStatus>;
-    /** Download the pinned cloudflared into userData/bin (sha256 checked). */
-    installCloudflared(): Promise<CompanionStatus>;
   };
   /** Settings → Toys (`sdk.toys`: toys paired with the phone companion over Bluetooth). */
   toys: {

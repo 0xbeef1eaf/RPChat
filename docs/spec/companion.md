@@ -1,5 +1,11 @@
 # Phone companion (round 3 design)
 
+> **Now:** phones pair with the rpchat server (`apps/server`), which hosts the gateway. The
+> desktop-hosted gateway this document describes (`apps/desktop/src/main/companion/`, bound to
+> `tailscale ip -4` or a Cloudflare tunnel) has been removed from the desktop app, and the desktop
+> never uses the machine's system Tailscale: it reaches the server through its own `rp-tsnet` node
+> (`docs/tailnet-setup.md`). The protocol and abilities below still apply.
+
 Status: **M1 desktop side built** (the gateway, pairing, chat sync, routing, `presence.devices`,
 notifications on the phone, `safe-stop`; see "What M1 built" at the end). **Location built** (M2:
 `sdk.location`, geofences; see "What M2 built: location"). **Phone sensors built**

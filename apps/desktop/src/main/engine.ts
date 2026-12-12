@@ -9,12 +9,12 @@ import { MEDIA_SOURCES_MODULE_ID, createStandardRegistry } from '@rp/sdk';
 import { QuickJsRunner } from '@rp/sandbox';
 import { createProvider } from '@rp/llm';
 import { resolveAssetPath } from '@rp/pack';
-import type { AppSettings, DevRules, Json, LoadedPack, PermissionDecision, PermissionRequest, Session, Storage, UiPromptAnswer, UiPromptRequest } from '@rp/shared';
+import type { AppSettings, DevRules, LoadedPack, PermissionDecision, PermissionRequest, Session, Storage, UiPromptAnswer, UiPromptRequest } from '@rp/shared';
 import { HOME_ASSET_PREFIX, SYSTEM_INSTALL_DIR, characterRef, clampVisionMaxImagePx } from '@rp/shared';
 import { IPC_EVENT_CHANNELS, RpError, assetUrl, formatQuestionContent, parseCharacterRef } from '@rp/shared';
 import { defaultSettings, mergeSettings } from '@rp/core';
-import { CALENDAR_ABILITY, CalendarHandler, CalendarSync, LocationHandler, OWN_CALENDAR_ROUTE, OwnCalendarStore, TodoHandler, TodoPhoneSync, TodoStore, ownCalendarUrl, tokenFromCalendarPath } from '@rp/core';
-import { hasExecutable, spawnCapture } from './commands.js';
+import { CalendarHandler, LocationHandler, OWN_CALENDAR_ROUTE, OwnCalendarStore, TodoHandler, TodoStore, ownCalendarUrl, tokenFromCalendarPath } from '@rp/core';
+import { hasExecutable } from './commands.js';
 import { AvatarHandler } from './capabilities/avatar.js';
 import { AVATAR_STATE_FILENAME, AvatarFileStore } from './capabilities/avatar-store.js';
 import { BrowserHandler } from './capabilities/browser.js';
@@ -24,17 +24,10 @@ import { FilesHandler, HomeAssetRoots, characterHomeDir, resolveHomePath } from 
 import { CryptoHandler, CryptoService } from './capabilities/crypto.js';
 import { WebcamHandler } from './capabilities/webcam.js';
 import { ToysHandler } from './capabilities/toys.js';
-import { CompanionPolicySync } from './companion/policy-sync.js';
 import { MessagingHandler } from './capabilities/messaging.js';
 import type { MessagingThread } from './capabilities/messaging.js';
 import { createReplyChannel } from './reply-route.js';
-import { CompanionGateway } from './companion/gateway.js';
-import { loadStaticKey, tailscaleIp } from './companion/host.js';
-import { PushCredentialStore, PushNotifier, PushSender, summarize } from './companion/push.js';
-import { createSafeStop } from './companion/safe-stop.js';
-import { CompanionTunnel } from './companion/tunnel.js';
 import { CloudflaredInstaller } from './capabilities/cloudflared-install.js';
-import { PhoneAudio } from './companion/phone-audio.js';
 import { PresenceHandler } from './capabilities/presence.js';
 import { ScreenHandler } from './capabilities/screen.js';
 import { EmbedModelInstaller } from './memory/embed-model.js';
@@ -80,15 +73,14 @@ import { InputHandler } from './capabilities/input.js';
 import { MediaHandler, MediaManager } from './capabilities/media.js';
 import type { MediaRecord } from './capabilities/media.js';
 import { SystemHandler } from './capabilities/system.js';
-import { UiHandler, titleWithThread } from './capabilities/ui.js';
+import { UiHandler } from './capabilities/ui.js';
 import { NotificationCards } from '@rp/core';
 import { TrayMenuStore } from './capabilities/tray-menu.js';
 import { VIDEO_CACHE_DIRNAME, VIDEO_CACHE_PACK_ID, VideoCompat } from './capabilities/video-compat.js';
 import { REMOTE_MEDIA_DIRNAME, REMOTE_MEDIA_PACK_ID, RemoteMediaCache } from './capabilities/remote-media.js';
 import { WallpaperHandler } from './capabilities/wallpaper.js';
-import { PHONE_BLOB_CALL_TIMEOUT_MS, PhoneHandler } from './capabilities/phone.js';
+import { PhoneHandler } from './capabilities/phone.js';
 import { LockHandler } from './capabilities/lock.js';
-import type { PhoneCalls } from './capabilities/phone.js';
 import type { DisplayBackend } from './display/backend.js';
 import { selectBackend } from './display/backend.js';
 import { findHelperBinary, findMediaHelperBinary } from './display/helper-process.js';
@@ -135,10 +127,6 @@ export interface AppServices {
   trayMenu: TrayMenuStore;
   /** `sdk.web.callbackUrl` tokens, server and tunnel; cleared like the secrets. */
   webCallbacks: WebCallbacks;
-  /** The phone companion's gateway (docs/spec/companion.md): pairing, chat sync, routing, Stop. */
-  companion: CompanionGateway;
-  /** The companion's connection: cloudflared tunnels, the token, setup and installing cloudflared. */
-  companionTunnel: CompanionTunnel;
   backend(): DisplayBackend;
   /**
    * Prepare the compositor for a window about to open with this title: under Hyprland the prompt
@@ -319,11 +307,12 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   const emit = (event: Parameters<typeof senses.provider.push>[0]): void => senses.provider.push(event);
   const video = new VideoCompat({ cacheDir: videoCacheDir, logger });
   const remote = new RemoteMediaCache({ dir: remoteMediaDir, locate: (assetPath, context) => engine.mediaSources.locate(assetPath, context), logger });
-  // The phone companion's gateway; created once the engine runs, used through these closures before that.
-  let companion: CompanionGateway | undefined;
-  // Audio on a paired phone: `sdk.media.playAudio`/`playPlaylist` with `{ device }`.
-  const phoneAudio = new PhoneAudio({ gateway: () => companion, logger });
-  const media = new MediaManager({ backend: () => backend, audioWindow: () => windows.audioWindow(), packs, homes, remote, settings: settingsOf, logger, emit, video, phone: phoneAudio });
+  // Phones pair with the rpchat server, never with this desktop-hosted engine (smoke runs only):
+  // phone abilities here fail with `no-device`.
+  const noPhone = (): never => {
+    throw new RpError('CAPABILITY_FAILED', 'Phones pair with the rpchat server, not with this desktop', { reason: 'no-device' });
+  };
+  const media = new MediaManager({ backend: () => backend, audioWindow: () => windows.audioWindow(), packs, homes, remote, settings: settingsOf, logger, emit, video });
   const trayMenu = new TrayMenuStore({
     file: path.join(dataDir, 'tray-menu.json'),
     alive: (characterRef) => {
@@ -360,10 +349,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       const thread = (await engine.threads.resolve(sessionId, threadId)).thread;
       return thread ? { id: thread.id, title: thread.title, ...(thread.muted ? { muted: true } : {}) } : null;
     },
-    phoneNotify: (device, n) => {
-      if (!companion) throw new RpError('CAPABILITY_FAILED', 'The phone companion is not ready yet', { reason: 'device-offline', lastSeen: null });
-      return companion.notify(device, n);
-    },
     deliver: (request: UiPromptRequest) => windows.openPromptWindow({ kind: 'ui', prompt: request }) || windows.sendToMain(IPC_EVENT_CHANNELS.uiPrompt, request),
     transcript: {
       add: async (sessionId, question, origin) => {
@@ -392,43 +377,9 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     },
     logger,
   });
-  // `sdk.phone` and `{ device: "phone" }` on sdk.wallpaper: ability calls through the gateway, with
-  // pack images shared as one-use blobs only that phone may fetch.
-  const phoneCalls = (): PhoneCalls => {
-    const gw = companion;
-    if (!gw) throw new RpError('CAPABILITY_FAILED', 'The phone companion is not ready yet', { reason: 'device-offline', lastSeen: null });
-    return {
-      call: (device, ability, method, args, timeoutMs) => gw.call(device, ability, method, args, timeoutMs),
-      shareAsset: (device, packId, asset) => {
-        const file = resolveAssetPath(packs.getLoaded(packId).root, asset);
-        const mime = imageMime(file);
-        if (!mime?.startsWith('image/')) throw new RpError('INVALID_ARGUMENT', 'only images (png, jpg, webp, gif) can be sent to the phone');
-        return gw.shareBlob(device, async () => {
-          const data = await fs.promises.readFile(file).catch(() => undefined);
-          return data ? { data: new Uint8Array(data), mime } : undefined;
-        });
-      },
-    };
-  };
-  // `sdk.phone`: health, vibration, alarms, Do Not Disturb and overlays, all through the gateway.
-  const phone = new PhoneHandler({
-    call: (device, ability, method, args, timeoutMs) => phoneCalls().call(device, ability, method, args, timeoutMs),
-    shareAsset: (device, packId, asset) => phoneCalls().shareAsset(device, packId, asset),
-    allowNotify: (ref) => engine.hush.allowNotify(ref),
-    capture: (device, ref, o) => {
-      if (!companion) throw new RpError('CAPABILITY_FAILED', 'The phone companion is not ready yet', { reason: 'device-offline', lastSeen: null });
-      return companion.capture(device, ref, o);
-    },
-  });
+  // `sdk.phone`: without a paired phone every call fails with `no-device`.
+  const phone = new PhoneHandler({ allowNotify: (ref) => engine.hush.allowNotify(ref) });
   const wallpaper = new WallpaperHandler({
-    phone: {
-      set: (device, packId, asset, screen, ref) => {
-        const p = phoneCalls();
-        const shared = p.shareAsset(device, packId, asset);
-        return p.call(shared.device, 'wallpaper', 'set', { blob: shared.blob, screen, ...(ref ? { characterRef: ref } : {}) }, PHONE_BLOB_CALL_TIMEOUT_MS);
-      },
-      restore: (device, ref) => phoneCalls().call(device, 'wallpaper', 'restore', ref ? { characterRef: ref } : {}),
-    },
     commands,
     packs,
     backend: () => backend,
@@ -536,7 +487,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   const desktop = new DesktopHandler({ commands, ...(hypr ? { hypr } : {}), launchAllowlist: async () => (await settingsOf()).desktop.launchAllowlist, logger });
   const files = new FilesHandler({ userData: opts.userData, openPath: (p) => shell.openPath(p) });
   const webcam = new WebcamHandler({ commands, userData: opts.userData });
-  // `sdk.todo`: the lists, their tray counts and (below, once the gateway exists) the phone sync.
+  // `sdk.todo`: the lists and their tray counts.
   const todo = new TodoStore({
     dir: path.join(opts.userData, 'todo'),
     emit: (event) => engine.hostEvents.emit(event),
@@ -547,15 +498,10 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     },
     logger,
   });
-  // `sdk.lock`: keyholding on the phone; tasks are this character's to-do items.
+  // `sdk.lock`: keyholding on the phone; tasks are this character's to-do items. No phone here.
   const lock = new LockHandler({
-    call: (device, ability, method, args, timeoutMs) => phoneCalls().call(device, ability, method, args, timeoutMs),
     addTodo: (ref, item) => todo.add(ref, item),
     removeTodo: (ref, id) => todo.remove(ref, id),
-    capture: (device, ref, o) => {
-      if (!companion) throw new RpError('CAPABILITY_FAILED', 'The phone companion is not ready yet', { reason: 'device-offline', lastSeen: null });
-      return companion.capture(device, ref, o);
-    },
   });
   const todoCount = async (ref: string): Promise<void> => {
     const { packId, characterId } = parseCharacterRef(ref);
@@ -566,14 +512,9 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     windows.sendToMain(IPC_EVENT_CHANNELS.todoChanged, ref);
   });
   // `sdk.toys`: toys paired with the phone companion over Bluetooth.
-  const toys = new ToysHandler({ settings: async () => (await settingsOf()).toys, gateway: () => companion, emit, logger });
-  // `sdk.location`: the phone's location and geofences, through the companion's `location` ability.
-  const location = new LocationHandler({
-    call: (device, ability, method, args, timeoutMs) => {
-      if (!companion) throw new RpError('CAPABILITY_FAILED', 'The phone companion is not ready yet', { reason: 'device-offline', lastSeen: null });
-      return companion.call(device, ability, method, args, timeoutMs);
-    },
-  });
+  const toys = new ToysHandler({ settings: async () => (await settingsOf()).toys, gateway: () => undefined, emit, logger });
+  // `sdk.location`: the phone's location and geofences. No phone here.
+  const location = new LocationHandler({ call: async () => noPhone() });
   const vision = new VisionHandler({
     packs,
     homes,
@@ -586,7 +527,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       return llm.look(sessionId, images, request, subject);
     },
     tmpDir: path.join(opts.userData, 'tmp'),
-    captures: { forFile: (file) => companion?.captureInfo(file) ?? Promise.resolve(null) },
     logger,
   });
   // Chat threads (`sdk.chat.threads`) on the messaging side: the phone names them in the title.
@@ -603,45 +543,14 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       asset.startsWith(HOME_ASSET_PREFIX)
         ? resolveHomePath(characterHomeDir(opts.userData, characterRef(context.packId, context.characterId)), asset.slice(HOME_ASSET_PREFIX.length)).absolute
         : resolveAssetPath(packs.getLoaded(context.packId).root, asset),
-    // A connected phone takes a character's messages.
-    phone: {
-      device: () => {
-        const id = companion?.liveDevices('notifications')[0];
-        return id ? companion?.resolveDevice(id) : undefined;
-      },
-      show: async (device, m) => {
-        if (!companion) throw new RpError('CAPABILITY_FAILED', 'The phone companion is not ready yet', { reason: 'device-offline', lastSeen: null });
-        let name = m.characterRef;
-        try {
-          name = engine.packs.getCharacter(m.characterRef).character.definition.name;
-        } catch {
-          /* uninstalled meanwhile: the ref will do */
-        }
-        const actions = m.buttons?.map((b) => ({ id: b.id, label: b.label }));
-        return companion.notify(device, { characterRef: m.characterRef, title: titleWithThread(name, m.thread), body: m.text, ...(actions ? { actions } : {}), message: { threadId: m.thread?.id ?? null } });
-      },
-    },
   });
   // Credentials packs store with sdk.secrets / sdk.oauth: encrypted with the OS keyring, never handed back to pack code.
   const secretStore = new SecretStore({ file: path.join(opts.userData, 'secrets.json'), safeStorage, logger });
   const secrets = new SecretsHandler({ store: secretStore, askSecret: (question, placeholder, context) => ui.askSecret(question, placeholder, context) });
   let oauth: OAuthHandler | undefined;
-  // cloudflared for the companion's tunnels and web callbacks: the app's own copy (userData/bin) first, then PATH.
+  // cloudflared for web callbacks: the app's own copy (userData/bin) first, then PATH.
   const cloudflared = new CloudflaredInstaller({ dir: path.join(opts.userData, 'bin'), env, logger });
-  // The companion's connection (Tailscale, Cloudflare named or quick tunnel, own URL); the token stays in the secret store.
-  const companionTunnel = new CompanionTunnel({
-    secrets: secretStore,
-    installer: cloudflared,
-    settings: async () => (await settingsOf()).companion,
-    saveSettings: async (patch) => {
-      const current = (await settingsOf()).companion;
-      await engine.settings.update({ companion: { ...current, ...patch } });
-    },
-    run: (command, args, o) => spawnCapture(command, args, { timeoutMs: o.timeoutMs, env }),
-    env,
-    logger,
-  });
-  // sdk.web.callbackUrl: a 127.0.0.1 server of its own (never the loopback one) behind the user's tunnel, the Cloudflare tunnel from Settings → Companion, or a quick tunnel.
+  // sdk.web.callbackUrl: a 127.0.0.1 server of its own (never the loopback one) behind the user's tunnel or a quick tunnel.
   const webCallbacks = new WebCallbacks({
     store: new CallbackStore({ file: path.join(opts.userData, 'web-callbacks.json'), logger }),
     settings: async () => (await settingsOf()).web,
@@ -652,7 +561,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
         context,
       ),
     cloudflaredAvailable: () => cloudflared.available(),
-    sharedTunnel: companionTunnel,
     cloudflaredCommand: () => cloudflared.command(),
     logger,
   });
@@ -664,12 +572,9 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   });
   oauth = new OAuthHandler({ store: secretStore, openExternal: (url) => shell.openExternal(url), assertAllowed: (url) => web.assertAllowed(url), logger });
   // A character's own calendar: files in userData/calendars, served read-only for subscribing.
-  // Every change also goes to the phone's Calendar screen (@rp/core host/calendar-sync.ts).
-  let calendarSync: CalendarSync | undefined;
   const ownCalendars = new OwnCalendarStore({
     dir: path.join(opts.userData, 'calendars'),
-    onChange: (owner, change) => {
-      void calendarSync?.onChange(owner, change);
+    onChange: (owner) => {
       windows.sendToMain(IPC_EVENT_CHANNELS.calendarChanged, `${owner.packId}/${owner.characterId}`);
     },
   });
@@ -691,11 +596,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       store: ownCalendars,
       characterName: (context) => characterOf(context.packId, context.characterId).name,
       feedUrl: (token) => ownCalendarUrl(loopback.listeningPort, token),
-      device: (device) => {
-        const found = companion?.device(device);
-        if (!found) throw new RpError('CAPABILITY_FAILED', 'No phone is paired with rpchat (Settings → Companion)', { reason: 'no-device' });
-        return { name: found.name, online: found.online };
-      },
+      device: () => noPhone(),
     },
   });
 
@@ -819,11 +720,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     replies: createReplyChannel({
       mainWindow: () => windows.getMainWindow(),
       presence: () => senses.provider.snapshot(),
-      // A paired phone comes first: it is where the user reads when not at the desk.
-      companion: {
-        reachableDevice: () => companion?.reachableDevice(),
-        chatVisible: (sessionId) => companion?.chatVisible(sessionId) ?? false,
-      },
     }),
   });
 
@@ -844,8 +740,8 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     await rawUpdate(stripManagedPatch(patch ?? {}, state.managed));
     // Tighter caps: the phone toys follow at once, not on the next call.
     if (patch && 'toys' in patch) await toys.applySettings().catch((err: unknown) => logger.warn('[toys] applying settings failed', err));
-    // On, off, another port or tunnel: the gateway follows at once.
-    if (patch && ('companion' in patch || 'web' in patch)) await refreshCompanion();
+    // Another port or tunnel: the callback server follows at once.
+    if (patch && 'web' in patch) await webCallbacks.refresh();
     return engine.settings.get();
   };
   // System install (docs/system-integration.md): the executable runs from /opt/rpchat/current
@@ -983,163 +879,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   });
 
   await engine.start();
-  /**
-   * Start, stop or rebind the gateway and callback server/tunnel to match the settings. Without a
-   * companion tunnel URL of its own, the callback server's tunnel carries it; with a Cloudflare
-   * tunnel in Settings → Companion, callbacks share that tunnel too.
-   */
-  async function refreshCompanion(): Promise<void> {
-    await companion?.refresh();
-    const all = await settingsOf();
-    await webCallbacks.holdOpen(all.companion.enabled && !all.companion.publicUrl.trim() && Boolean(all.web.callbackBaseUrl.trim()));
-    await webCallbacks.refresh();
-  }
-  // Content-free pushes to an offline phone, with the user's own APNs key / FCM service account (§4).
-  const pushCredentials = new PushCredentialStore(secretStore);
-  const pushNotifier = new PushNotifier({
-    sender: new PushSender({ credentials: () => pushCredentials.load() }),
-    hushed: () => engine.hush.state() !== null,
-    onInvalidToken: (deviceId) => companion?.forgetPushToken(deviceId),
-    logger,
-  });
-  // The phone companion (docs/spec/companion.md): its own server, only while switched on.
-  companion = new CompanionGateway({
-    dir: path.join(opts.userData, 'companion'),
-    settings: async () => {
-      const all = await settingsOf();
-      return { companion: all.companion, callbackBaseUrl: all.web.callbackBaseUrl };
-    },
-    staticKey: () => loadStaticKey(secretStore),
-    tailscaleIp: () => tailscaleIp(),
-    tunnel: companionTunnel,
-    onRequest: (req, res) => webCallbacks.handleRequest(req, res),
-    desktopName: () => os.hostname() || 'rpchat',
-    characters: () =>
-      engine.packs.characters().map((c) => ({
-        ref: c.ref,
-        name: c.name.slice(0, 200) || c.characterId,
-        ...(c.avatarUrl && AVATAR_BLOB_ID.test(`avatar:${c.ref}`) ? { avatar: `avatar:${c.ref}` } : {}),
-      })),
-    blob: async (id) => {
-      if (!id.startsWith('avatar:')) return undefined;
-      const ref = id.slice('avatar:'.length);
-      const pack = engine.packs.tryGetLoaded(ref.split('/')[0] ?? '');
-      const character = pack?.characters.find((c) => `${pack.manifest.id}/${c.definition.id}` === ref);
-      if (!pack || !character?.avatarPath) return undefined;
-      const file = path.resolve(pack.root, character.avatarPath);
-      if (!file.startsWith(path.resolve(pack.root) + path.sep)) return undefined;
-      const data = await fs.promises.readFile(file).catch(() => undefined);
-      return data ? { data: new Uint8Array(data), ...(imageMime(file) ? { mime: imageMime(file)! } : {}) } : undefined;
-    },
-    sessions: {
-      list: () => engine.sessions.list(),
-      get: (id) => engine.sessions.get(id),
-      messages: (id) => engine.sessions.messages(id),
-    },
-    onChat: (listener) => engine.events.on('chat', listener),
-    send: (sessionId, text, via) => engine.chat.send(sessionId, text, { via }),
-    emit: (event) => engine.hostEvents.emit(event),
-    homeDir: (characterRef) => characterHomeDir(opts.userData, characterRef),
-    confirmPairing: (device) => {
-      const promptId = `companion-pair-${Date.now()}`;
-      const abilities = device.abilities.length ? device.abilities.join(', ') : 'none yet';
-      const request: UiPromptRequest = {
-        promptId,
-        sessionId: '',
-        characterName: 'rpchat',
-        kind: 'confirm',
-        question: `Pair ${device.name} (${device.platform})? It will see every character's chats and can write to them. Abilities it offers: ${abilities}.`,
-      };
-      return uiPrompts.ask(promptId, () => windows.openPromptWindow({ kind: 'ui', prompt: request }) || windows.sendToMain(IPC_EVENT_CHANNELS.uiPrompt, request)).then((answer) => answer === true);
-    },
-    push: pushNotifier,
-    pushCredentials: {
-      summary: async () => summarize(await pushCredentials.load()),
-      update: (input) => pushCredentials.update(input),
-    },
-    safeStop: createSafeStop({
-      stopToys: () => toys.stopAll(),
-      closeMedia: () => media.closeAll(),
-      hush: engine.hush,
-      emit: (event) => engine.hostEvents.emit(event),
-      logger,
-    }),
-    onDeviceReady: (deviceId) => {
-      void policySync.deviceReady(deviceId);
-      void todoSync.deviceReady(deviceId);
-      const device = companion?.device(deviceId);
-      if (device?.online && device.abilities.includes(CALENDAR_ABILITY)) void calendarSync?.syncDevice(device);
-    },
-    todoAction: async (a) => {
-      try {
-        await todo.act(a.characterRef, a.id, a.action, { by: 'phone', device: a.device });
-      } catch (err) {
-        // Not applied (gone, closed, no snoozes left): put the phone's copy right again.
-        void todoSync.listChanged(a.characterRef);
-        throw err;
-      }
-    },
-    calendarAnswer: async (characterRef, eventId, answerId) => {
-      const [packId = '', ...rest] = characterRef.split('/');
-      const ev = await ownCalendars.event(packId, rest.join('/'), eventId);
-      const answer = ev && !ev.hidden ? ev.answers?.find((a) => a.id === answerId) : undefined;
-      return ev && answer ? { label: answer.label, title: ev.title } : undefined;
-    },
-    calendarEventEdit: async (edit) => {
-      const { packId, characterId } = parseCharacterRef(edit.characterRef);
-      const owner = { packId, characterId, characterName: characterOf(packId, characterId).name };
-      const c = edit.change;
-      if (c.remove) {
-        if (!edit.id) return;
-        const removed = await ownCalendars.deleteByUser(owner, edit.id);
-        return removed ? { deleted: { id: removed.id, title: removed.title } } : undefined;
-      }
-      if (edit.id) {
-        const patch: Record<string, Json> = {};
-        if (c.title !== undefined) patch['title'] = c.title;
-        if (c.from !== undefined) patch['start'] = c.from;
-        if (c.until !== undefined) patch['end'] = c.until;
-        if (c.allDay !== undefined) patch['allDay'] = c.allDay;
-        if (c.description !== undefined) patch['description'] = c.description;
-        else if (c.note !== undefined) patch['description'] = c.note;
-        await ownCalendars.update(owner, edit.id, patch);
-        return;
-      }
-      const title = c.title ?? 'Event';
-      if (!c.from) throw new RpError('INVALID_ARGUMENT', 'calendar event edit needs from (start date/time)');
-      const input: Record<string, Json> = {
-        title,
-        start: c.from,
-        ...(c.until ? { end: c.until } : {}),
-        ...(c.allDay !== undefined ? { allDay: c.allDay } : {}),
-        ...(c.description !== undefined ? { description: c.description } : c.note !== undefined ? { description: c.note } : {}),
-      };
-      await ownCalendars.create(owner, input);
-    },
-    logger,
-  });
-  // Phone toys: "toy-connected"/"toy-disconnected" from the phones, and "phone toy lost" when one drops.
-  toys.attach(companion);
-  calendarSync = new CalendarSync({
-    store: ownCalendars,
-    devices: () => companion?.onlineWith(CALENDAR_ABILITY) ?? [],
-    call: (deviceId, method, args, timeoutMs) => companion!.call(deviceId, CALENDAR_ABILITY, method, args, timeoutMs),
-    characterName: (ref) => engine.packs.characters().find((c) => c.ref === ref)?.name,
-    logger,
-  });
-  companionTunnel.setRefresh(() => refreshCompanion());
-  const todoSync = new TodoPhoneSync({ lists: () => todo.all(), list: (ref) => todo.list(ref), gateway: companion, logger });
-  // The policy's `companion` block on the phones: on every connection, and when the policy changes.
-  const policySync = new CompanionPolicySync({
-    current: async () => {
-      const state = await policy.current();
-      return { companion: state.policy?.companion ?? null, ...(state.managedBy ? { managedBy: state.managedBy } : {}) };
-    },
-    gateway: companion,
-    logger,
-  });
-  policy.onChange(() => void policySync.policyChanged());
-  todo.onChange((ref) => void todoSync.listChanged(ref));
   // The tray counts of the lists saved before this start (the packs are loaded by now).
   void todo
     .all()
@@ -1147,10 +886,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       for (const l of lists) await todoCount(l.characterRef);
     })
     .catch((err: unknown) => logger.warn('[todo] could not read the to-do lists', err));
-  senses.provider.setDeviceSource((sessionId) => companion?.presenceDevices(sessionId) ?? []);
-  // A tunnel to the callback server reaches the gateway on its `/companion` path.
-  webCallbacks.setUpgradeHandler((req, socket, head) => companion?.handleUpgrade(req, socket, head) ?? false);
-  await refreshCompanion();
+  await webCallbacks.refresh();
   // `mediaSources` is the app's own module even while no source registers it (see @rp/core's Engine).
   const builtinIds = new Set([...createStandardRegistry().list().map((m) => m.id), MEDIA_SOURCES_MODULE_ID]);
   const plugins = new PluginService({
@@ -1213,8 +949,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     ownCalendars,
     ownCalendarUrl: (token) => ownCalendarUrl(loopback.listeningPort, token),
     webCallbacks,
-    companion,
-    companionTunnel,
     toys,
     todo,
     trayMenu,
@@ -1271,8 +1005,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       permissionPrompts.rejectAll();
       uiPrompts.rejectAll();
       ui.dispose();
-      phoneAudio.dispose();
-      await companion?.dispose().catch((err: unknown) => logger.warn('[companion] dispose failed', err));
       await webCallbacks.dispose().catch((err: unknown) => logger.warn('[web-callbacks] dispose failed', err));
       await senses.dispose().catch((err: unknown) => logger.warn('[senses] dispose failed', err));
       await plugins.dispose().catch((err: unknown) => logger.warn('[plugins] dispose failed', err));
@@ -1290,14 +1022,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
 }
 
 /** `packId/characterId` → character display name (used for prompts). */
-/** The blob id pattern of the companion protocol: avatars are `avatar:<ref>`. */
-const AVATAR_BLOB_ID = /^[A-Za-z0-9_.:/-]{1,128}$/;
-
-function imageMime(file: string): string | undefined {
-  const ext = path.extname(file).toLowerCase();
-  return ({ '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.webm': 'video/webm', '.mp4': 'video/mp4' } as Record<string, string>)[ext];
-}
-
 export function characterNameOf(engine: Engine, ref: string): string {
   try {
     return engine.packs.getCharacter(ref).character.definition.name;

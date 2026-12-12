@@ -21,7 +21,7 @@
  * nothing queues unless someone asked for a limit.
  *
  * `playAudio` and `playPlaylist` with `{ device: "phone" }` (or a device id or name) play on a paired
- * phone instead (`companion/phone-audio.ts`). Such an item is listed, closed and counted in
+ * phone instead (through `deps.phone`). Such an item is listed, closed and counted in
  * `closeAll` like any other, carries `device` in its handle and its events, and is not subject to
  * the desktop's audio caps. A phone playlist is one item for the whole list: the phone moves from
  * track to track itself, and its `media-track` events carry that one `mediaId`.
@@ -64,7 +64,7 @@ import { fileDurationMs } from './audio-duration.js';
 import { Playlist, parsePlaylistOptions } from './playlist.js';
 import type { MediaControl } from './media-control.js';
 import { hasExecutable, spawnCapture } from '../commands.js';
-import type { AudioEndReason, PhonePlayListener, PhonePlayOptions, PhonePlayResult, PhoneTrack } from '../companion/phone-audio.js';
+import type { AudioEndReason } from '@rp/companion-protocol';
 
 export interface MediaHandle {
   id: string;
@@ -137,7 +137,42 @@ export interface PlaylistHandle {
   device?: string;
 }
 
-/** `companion/phone-audio.ts` as `MediaManager` uses it. */
+export interface PhoneTrack {
+  /** The file on this machine. */
+  file: string;
+}
+
+export interface PhonePlayOptions {
+  volume?: number;
+  loop?: boolean;
+  fadeInMs?: number;
+  fadeOutMs?: number;
+  durationMs?: number;
+  crossfadeMs?: number;
+  characterRef?: string;
+}
+
+export interface PhonePlayListener {
+  /** The play has an id and a phone, just before the call goes out. */
+  onStart?(info: { playId: string; device: string }): void;
+  /** A track started on the phone (0 is the first). */
+  onTrack?(index: number): void;
+  /** The play is over on the phone. Not called after `stop`. */
+  onEnded?(reason: AudioEndReason): void;
+}
+
+export interface PhonePlayResult {
+  playId: string;
+  /** The phone's name, for events. */
+  device: string;
+  deviceId: string;
+  /** The volume the phone plays at, after its cap. */
+  volume?: number;
+  /** `headphones` or `speaker`, as the phone reports. */
+  route?: string;
+}
+
+/** Audio on a paired phone, as `MediaManager` uses it. */
 export interface PhoneAudioPort {
   play(device: string, tracks: PhoneTrack[], options: PhonePlayOptions, listener: PhonePlayListener, kind: 'play' | 'playlist'): Promise<PhonePlayResult>;
   stop(playId: string): Promise<void>;
