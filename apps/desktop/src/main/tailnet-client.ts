@@ -1,8 +1,8 @@
 /**
  * App-local userspace Tailnet (`tsnet`) dialer for `@rp/desktop`.
  *
- * When the desktop connects to a tailnet endpoint (`*.ts.net` or `100.64.0.0/10`) and system
- * Tailscale is not routing it directly, spawns `rp-tsnet dial` to create a local loopback TCP
+ * The desktop reaches tailnet endpoints (`*.ts.net` or `100.64.0.0/10`) only through this, never
+ * through the machine's system Tailscale: it spawns `rp-tsnet dial` to create a local loopback TCP
  * tunnel into the app's own isolated userspace tailnet node. TLS (`wss://`) + SHA-256 certificate
  * fingerprint pinning still runs end-to-end inside the WireGuard tunnel.
  */
@@ -77,7 +77,7 @@ export async function openDesktopTailnetTunnel(opts: {
 }): Promise<TailnetTunnelHandle> {
   const bin = findDesktopTsnetBinary();
   if (!bin) {
-    throw new Error('rp-tsnet binary not found (build with `pnpm build:tsnet` or install Tailscale)');
+    throw new Error('This build has no rp-tsnet; reinstall RPChat (developers: build it with `pnpm build:tsnet`)');
   }
 
   const parsed = new URL(opts.remoteUrl);
