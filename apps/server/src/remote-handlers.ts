@@ -37,6 +37,7 @@ import type { ServerPresenceProvider } from './presence.js';
 import type { SpeechService } from './speech.js';
 import { ServerVoiceHandler, type ServerVoiceDeps } from './voice.js';
 import type { VoiceAskService } from './voice-ask.js';
+import { ServerImagesHandler, type ImageGenService } from './images.js';
 import type { ServerSecretStore } from './secrets.js';
 import type { ServerTrayMenus } from './tray-menus.js';
 
@@ -981,6 +982,8 @@ export function buildServerHostHandlers(opts: {
   speech?: { service: SpeechService; character: ServerVoiceDeps['character']; complete?: ServerVoiceDeps['complete']; logger?: ServerVoiceDeps['logger'] };
   /** `sdk.voice.ask` / `pending` / `cancel`. Absent: they fail with CAPABILITY_FAILED. */
   voiceAsk?: VoiceAskService;
+  /** `sdk.images`: pictures drawn by the ComfyUI in Settings → Images. Absent: not registered. */
+  images?: ImageGenService;
   trayMenus?: ServerTrayMenus;
   cards?: RemoteDesktopHandlerOptions['cards'];
   threadOf?: RemoteDesktopHandlerOptions['threadOf'];
@@ -1004,6 +1007,7 @@ export function buildServerHostHandlers(opts: {
     new ServerMessagingHandler(opts.gateway, opts.characterName),
     new ServerScreenHandler(opts.gateway, opts.describeImage),
     new ServerVisionHandler(opts.packRoot, opts.files, opts.look),
+    ...(opts.images ? [new ServerImagesHandler(opts.images)] : []),
   ];
 
   const speech = opts.speech?.service;

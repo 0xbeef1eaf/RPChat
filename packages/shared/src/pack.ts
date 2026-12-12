@@ -44,6 +44,32 @@ export interface ExampleDialogueTurn {
  * How a character sounds in `sdk.voice.speak()`, which the server makes with Chatterbox Turbo,
  * cloning the voice from `reference`. Without a `reference` the character cannot speak.
  */
+/**
+ * `character.json` `images`: what the server's image generator (ComfyUI) needs to draw this
+ * character. `sdk.images.generate({ kind: "selfie" })` puts `prompt` in front of what the
+ * character asks for, so every picture has the same face; `kind: "picture"` leaves it out.
+ */
+export interface CharacterImages {
+  /** The character's look, as the checkpoint understands it (tags or a sentence): hair, eyes, face, build, style. */
+  prompt: string;
+  /** Always kept out of the character's pictures (added to the server's own negative prompt). */
+  negative?: string;
+  /** A checkpoint file name as ComfyUI lists it, instead of the server's default (Settings → Images). */
+  checkpoint?: string;
+  /**
+   * A ComfyUI workflow in API format (.json, "Save (API)"), instead of the server's plain
+   * text-to-image graph. String values that are exactly "{{prompt}}", "{{negative}}", "{{seed}}",
+   * "{{width}}", "{{height}}", "{{steps}}", "{{cfg}}", "{{checkpoint}}" or "{{reference}}" are filled in
+   * (numbers as numbers); its first SaveImage output is the picture.
+   */
+  workflow?: string;
+  /** An image of the character for a workflow's "{{reference}}" (uploaded to ComfyUI), e.g. an expression. */
+  reference?: string;
+  /** Default size of a picture, 256..2048 px, multiples of 8 (default 832 × 1216, portrait). */
+  width?: number;
+  height?: number;
+}
+
 export interface CharacterVoice {
   /** @deprecated Ignored: a model of the removed desktop voice engine. Still accepted so older packs load. */
   model?: string;
@@ -140,6 +166,8 @@ export interface CharacterDefinition {
   mood?: { baseline?: number; energyBaseline?: number };
   /** How the character sounds in `sdk.voice.speak()`. Paths are relative to the character directory. */
   voice?: CharacterVoice;
+  /** How the character looks in pictures made with `sdk.images.generate()`. Paths are relative to the character directory. */
+  images?: CharacterImages;
   modelHints?: ModelHints;
 }
 
