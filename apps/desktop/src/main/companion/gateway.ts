@@ -1201,7 +1201,7 @@ export class CompanionGateway {
           return;
         }
         const via: MessageVia = { kind: COMPANION_KIND, channel: device.name, ref: frame.clientMessageId };
-        // Raised before the message is queued, like a Telegram reply (`message-received`).
+        // Raised before the message is queued (`message-received`).
         this.deps.emit({
           name: 'message-received',
           data: { characterRef: session.characterRef, channel: device.name, kind: COMPANION_KIND, text: frame.text, photos: [] },
@@ -1307,7 +1307,7 @@ export class CompanionGateway {
         }
         const label = shown.actions.find((a) => a.id === event.data.actionId)?.label ?? event.data.actionId;
         if (shown.message) {
-          // A button under a sdk.messaging.notify message: the same event as a tap in Telegram.
+          // A button under a sdk.messaging.notify message: `message-button`, not `notify-action`.
           this.deps.emit({
             name: 'message-button',
             data: { characterRef: shown.characterRef, channel: device.name, kind: 'companion', id: event.data.actionId, label, messageId: event.data.notificationId, threadId: shown.message.threadId },

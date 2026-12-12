@@ -13,23 +13,17 @@ describe('canSeeChat', () => {
 });
 
 describe('createReplyChannel', () => {
-  it('names the own channel, reads the window and presence, and sends every text', async () => {
-    const sent: string[] = [];
+  it('has nowhere to send without a phone, and reads the window and presence', async () => {
     let win: { visible: boolean; minimized: boolean } | undefined = { visible: true, minimized: false };
     const channel = createReplyChannel({
       mainWindow: () => (win ? { isVisible: () => win!.visible, isMinimized: () => win!.minimized, isDestroyed: () => false } : undefined),
       presence: async () => ({ screenLocked: false, idleMs: 0 }),
-      ownChannel: async (ref) => (ref === 'p/velvet' ? { name: 'velvet', kind: 'telegram' } : undefined),
-      sendOwn: async (_ref, text) => (sent.push(text), text !== 'refused'),
     });
-    expect(await channel.channelFor('p/velvet')).toEqual({ kind: 'telegram', channel: 'velvet' });
-    expect(await channel.channelFor('p/other')).toBeUndefined();
+    expect(await channel.channelFor('p/velvet')).toBeUndefined();
     expect(await channel.chatVisible()).toBe(true);
     win = undefined;
     expect(await channel.chatVisible()).toBe(false);
-    expect(await channel.deliver('p/velvet', ['one', 'two'])).toBe(true);
-    expect(await channel.deliver('p/velvet', ['refused', 'three'])).toBe(false);
-    expect(sent).toEqual(['one', 'two', 'refused', 'three']);
+    expect(await channel.deliver('p/velvet', ['one'])).toBe(false);
   });
 });
 
@@ -37,45 +31,25 @@ describe('createReplyChannel with the phone companion', () => {
   const base = {
     mainWindow: () => ({ isVisible: () => false, isMinimized: () => false, isDestroyed: () => false }),
     presence: async () => ({ screenLocked: false, idleMs: 0 }),
-    ownChannel: async () => ({ name: 'velvet', kind: 'telegram' }),
   };
 
-  it('prefers a reachable phone over Telegram, and falls back to Telegram without one', async () => {
-    const sent: string[] = [];
+  it('sends to a reachable phone, in a thread too, and says when it is gone', async () => {
     let phone: { name: string } | undefined = { name: 'Pixel 9' };
-    const channel = createReplyChannel({ ...base, sendOwn: async (_r, t) => (sent.push(t), true), companion: { reachableDevice: () => phone, chatVisible: () => false } });
+    const channel = createReplyChannel({ ...base, companion: { reachableDevice: () => phone, chatVisible: () => false } });
     expect(await channel.channelFor('p/velvet')).toEqual({ kind: 'companion', channel: 'Pixel 9' });
-    // Delivering to the phone sends nothing to Telegram: sync carries the transcript.
+    expect(await channel.channelFor('p/velvet', 'practice')).toEqual({ kind: 'companion', channel: 'Pixel 9' });
+    // Sync carries the transcript: delivering only says whether a phone is there.
     expect(await channel.deliver('p/velvet', ['hi'], { kind: 'companion', channel: 'Pixel 9' })).toBe(true);
-    expect(sent).toEqual([]);
+    expect(await channel.deliver('p/velvet', [], { kind: 'companion', channel: 'Pixel 9' })).toBe(false);
     phone = undefined;
     expect(await channel.deliver('p/velvet', ['hi'], { kind: 'companion', channel: 'Pixel 9' })).toBe(false);
-    expect(await channel.channelFor('p/velvet')).toEqual({ kind: 'telegram', channel: 'velvet' });
-    expect(await channel.deliver('p/velvet', ['hi'], { kind: 'telegram', channel: 'velvet' })).toBe(true);
-    expect(sent).toEqual(['hi']);
+    expect(await channel.channelFor('p/velvet')).toBeUndefined();
   });
 
   it('counts the chat as seen when a phone shows that session', async () => {
-    const channel = createReplyChannel({ ...base, sendOwn: async () => true, companion: { reachableDevice: () => ({ name: 'Pixel 9' }), chatVisible: (id) => id === 's1' } });
+    const channel = createReplyChannel({ ...base, companion: { reachableDevice: () => ({ name: 'Pixel 9' }), chatVisible: (id) => id === 's1' } });
     expect(await channel.chatVisible({ sessionId: 's1', characterRef: 'p/velvet' })).toBe(true);
     expect(await channel.chatVisible({ sessionId: 's2', characterRef: 'p/velvet' })).toBe(false);
     expect(await channel.chatVisible()).toBe(false);
-  });
-});
-
-
-describe('createReplyChannel with chat threads', () => {
-  it('sends a thread reply with its thread id, and the main conversation with null', async () => {
-    const sent: Array<[string, string | null | undefined]> = [];
-    const channel = createReplyChannel({
-      mainWindow: () => undefined,
-      presence: async () => ({ screenLocked: false, idleMs: 0 }),
-      ownChannel: async () => ({ name: 'velvet', kind: 'telegram' }),
-      sendOwn: async (_ref, text, threadId) => (sent.push([text, threadId]), true),
-    });
-    expect(await channel.channelFor('p/velvet', 'practice')).toEqual({ kind: 'telegram', channel: 'velvet' });
-    await channel.deliver('p/velvet', ['in thread'], { kind: 'telegram', channel: 'velvet' }, 'practice');
-    await channel.deliver('p/velvet', ['in main'], { kind: 'telegram', channel: 'velvet' });
-    expect(sent).toEqual([['in thread', 'practice'], ['in main', null]]);
   });
 });

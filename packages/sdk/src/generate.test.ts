@@ -186,7 +186,7 @@ const mood = await sdk.mood.nudge({ mood: 0.2 }, "nice chat");
 const routine = await sdk.routine.set([{ at: "23:00", state: "asleep" }, { at: "07:00", state: "available", days: [1, 2], wakePrompt: "morning" }]);
 await sdk.routine.override("busy", { minutes: 10 });
 const chans = await sdk.messaging.channels();
-if (chans[0]?.kind === "telegram") await sdk.messaging.send(chans[0].name, "hi");
+if (chans[0]?.kind === "companion") await sdk.messaging.send(chans[0].name, "hi");
 await sdk.input.type("hi"); await sdk.input.key("ctrl+s"); await sdk.input.click(1, 2, "right"); await sdk.input.moveMouse(3, 4);
 const clip = await sdk.system.clipboardRead();
 return { ok, shown: open.length, id: info.characterId, idle: presence.user.idleMs, np: np?.title, look: look.width, cal: cal.length, w: w.tempC, feed: feed.length, st: r2.status, av: av.expression, avs: avs?.visible, heard: heard.text, files: filesList.length, mood: mood.mood, routine: routine.state, clip: clip.length };`;
@@ -249,7 +249,6 @@ const ok: AllTrue<[
   Same<AvatarStateInfo, Omit<S.AvatarState, 'imageUrl'>>,
   Same<WidgetInfo, Pick<S.WidgetSpec, 'id' | 'title'>>,
   Same<Omit<EventSubscriptionInfo, 'event'>, Pick<S.EventSubscription, 'id' | 'label' | 'once' | 'fired'>>,
-  Same<Awaited<ReturnType<MessagingApi['channels']>>[number]['kind'], S.MessagingChannel['kind']>,
 ]> = true;
 void ok;
 export {};

@@ -243,7 +243,6 @@ function makeFakeApi(mode: FixtureMode): IpcApi {
       ? {
           providers: [{ id: 'p1', kind: 'mock' as const, label: 'Mock LLM', model: 'mock-1' }],
           defaultProviderId: 'p1',
-          messaging: { channels: [{ name: 'alerts', kind: 'discord' as const, url: 'https://discord.example/hook' }] },
         }
       : {}),
   };
@@ -505,7 +504,6 @@ function makeFakeApi(mode: FixtureMode): IpcApi {
       listModels: async () => [],
       testCommand: async () => ({ code: 0, stdout: '', stderr: '' }),
       defaultCommands: async () => ({}) as never,
-      telegramChats: async () => [],
       webCallbacks: async () => webCallbacks,
       revokeWebCallback: async () => webCallbacks,
     },

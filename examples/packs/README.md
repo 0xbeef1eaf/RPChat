@@ -272,7 +272,7 @@ same sandbox and with the same permissions as code the model writes:
 |------------------|-----------------------------------------------------------------------|-------------------------------------------------|------------------------------------------------|
 | `onInstall`      | once, right after the user installed the pack                         | `null`                                          | ignored                                        |
 | `onSessionStart` | when a new chat session starts, before the first model turn           | `null`                                          | ignored (use `sdk.llm.wake` to open)           |
-| `onUserMessage`  | after each user message, before the model turn                        | `{ text, source? }` — `source` `{ kind, channel, photos? }` only for a message from a messaging thread (a Telegram reply), absent when typed in the app | `{ skipLlm: true }` (or `suppressReply: true`) to fully script the reply; `{ turnNote }`, `{ promptLibrary }`, `{ replyTo }` to shape it (below) |
+| `onUserMessage`  | after each user message, before the model turn                        | `{ text, source? }` — `source` `{ kind, channel, photos? }` only for a message sent from the companion phone (`kind: 'companion'`), absent when typed in the app | `{ skipLlm: true }` (or `suppressReply: true`) to fully script the reply; `{ turnNote }`, `{ promptLibrary }`, `{ replyTo }` to shape it (below) |
 | `onTimer`        | when a timer scheduled with `sdk.timers.schedule` fires               | `{ timer: { id, payload, label?, late?, scheduledAt?, missed? } }` (`late` and the rest only when it fired late) | ignored                                        |
 | `onEvent`        | when a host event fires that no `sdk.events.on` subscription handled  | `{ event, data }`                               | ignored                                        |
 | `onSessionEnd`   | when the session is closed                                            | `null`                                          | ignored                                        |
@@ -291,8 +291,8 @@ returned `{ skipLlm: true }`.
 - `{ promptLibrary: ["send", "quietOrder"] }` lists only those of your `lib`
   functions in the prompt for this reply (`null` lists all of them). Use
   `sdk.llm.setPromptLibrary` to change the list for the whole session.
-- `{ replyTo: "messaging" | "auto" }` also sends the reply to the character's
-  own messaging thread, like `sdk.llm.wake`'s option of the same name.
+- `{ replyTo: "messaging" | "auto" }` also sends the reply to the user's
+  paired phone, like `sdk.llm.wake`'s option of the same name.
 
 In a batch, the notes are kept in order, the last `promptLibrary` wins, and
 `replyTo` goes to the thread if any message asked for it.
@@ -497,7 +497,7 @@ Standard modules (v1):
 | `timers` | trusted    | `schedule(delayMs, payload, opts?)`, `cancel(id)`, `list()`                                      |
 | `media`  | pack       | `showImage(asset, opts?)`, `playVideo(asset, opts?)`, `playAudio(asset, opts?)`, `overlay(asset, opts?)` (whole-screen, click-through), `close(id)`, `closeAll()`, `list()`, `playPlaylist(assets, { crossfadeMs, loop, volume })`, `stopPlaylist()`, `analyze(asset)` (length and bpm), `control({ action, value? })` (the user's own player), `openUri(uri)` (Spotify and music-service links only) |
 | `ui`     | pack       | `notify(title, body?, { urgency?, actions? })` (buttons raise `notify-action`), `confirm(question)`, `choose(question, options[])`, `tray.setMenu(items)` (your items in the tray menu; a pick raises `tray-action`) |
-| `messaging` | pack    | `notify(text, { buttons? })` (your own thread; a tap on a Telegram button raises `message-button`, no model turn), `send(channel, text, opts?)`, `channels()` |
+| `messaging` | pack    | `notify(text, { buttons?, threadId?, attach? })` (the user's phone, else a desktop notification; a tap on a phone button raises `message-button`, no model turn), `send("phone" \| "desktop", text, opts?)`, `channels()` |
 | `webcam` | pack       | `takeImage()`, `takeVideo(seconds)` — saved under `webcam/` in the character home, returned as a `source: 'home'` AssetRef that `sdk.media` can show; `motion({ durationMs })` — how much the picture moves, per second, measured on the device |
 | `vision` | pack       | `look(asset, { question?, answer?, frames? })` — what a vision model sees in an image or video (a pack asset, a webcam capture, a photo in the home folder), optionally as a typed `answer`; `meta(asset)` — EXIF time, GPS and camera, read locally |
 | `crypto` | pack       | `encrypt(path)`, `decrypt(path)` — one of the user's own files, in place, under a key the app manages |

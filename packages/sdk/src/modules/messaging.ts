@@ -2,115 +2,104 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const messagingModule: CapabilityModuleSpec = {
   id: 'messaging',
-  version: '1.4.0',
+  version: '2.0.0',
   title: 'Messaging',
-  summary: 'Send short messages to channels the user configured (Discord/Slack/Telegram webhooks or a command), including your own thread.',
+  summary: "Message the user on their paired phone (the companion app), or as a desktop notification when no phone is connected.",
   permission: 'pack',
   apiTypeName: 'MessagingApi',
   typings: `/**
- * Post text to outside channels the user set up in Settings > Messaging (webhooks or a custom
- * command). Channel names are user-defined; look them up with channels(). You cannot read channels,
- * but when the user replies in your own Telegram thread the message reaches your chat as a normal
- * user message and your answer goes back to the thread by itself (event 'message-received').
- * The user can give you a channel of your own (typically a Telegram bot with your name and picture):
- * notify() writes there, and channels() lists it first with own: true.
- * While the user's phone companion app is connected, notify() (and send() to your own channel) shows
- * the message on the phone instead, as a notification from you (kind: 'companion'). It works then
- * even without a channel of your own, and falls back to your channel if the phone cannot take it.
+ * Reach the user when they are away from the chat. While their phone companion app is connected, a
+ * message shows there as a notification from you (kind: 'companion'); otherwise it is a desktop
+ * notification (kind: 'desktop'). There are no other channels: no outside services.
+ * When the user writes to you from the phone, it arrives in your chat as a normal user message
+ * (event 'message-received') and the phone shows your reply.
  */
 interface MessageOptions {
-  /** Up to 8 buttons under the message (see notify()). */
-  buttons?: Array<{ id: string; label: string }>;
-  /** Keep the buttons after a tap (every tap raises 'message-button'). Default: they go after the first. */
-  keepButtons?: boolean;
   /**
-   * notify() only: which of your chat threads (sdk.chat.threads) this belongs to; null is the main
-   * conversation. Default: the conversation this code runs in. In a Telegram forum group each thread
-   * has its own topic; elsewhere the message starts with "[Thread title]". A muted thread sends
-   * nothing (ok: false, muted: true).
+   * Up to 8 buttons under the message. On the phone up to 3 are tappable; with more, or on a
+   * desktop notification, the labels are listed under the text instead.
+   */
+  buttons?: Array<{ id: string; label: string }>;
+  /**
+   * Which of your chat threads (sdk.chat.threads) this belongs to; null is the main conversation.
+   * Default: the conversation this code runs in. A muted thread sends nothing (ok: false, muted: true).
    */
   threadId?: string | null;
   /**
    * Up to 4 files sent with the message: pictures, sounds (a voice note from sdk.voice.render) and
-   * short videos. Pack assets, AssetRefs from your home ({ source: "home", path }), "home:<path>",
-   * or a plain path, looked for in the pack and then in your home. At most 10 MB for a picture and
-   * 50 MB for a sound or video. A missing or oversized file, another type, or more than 4 throws
-   * INVALID_ARGUMENT and nothing is sent.
+   * short videos. They show in your chat on the phone. Pack assets, AssetRefs from your home
+   * ({ source: "home", path }), "home:<path>", or a plain path, looked for in the pack and then in
+   * your home. At most 10 MB for a picture and 50 MB for a sound or video. A missing or oversized
+   * file, another type, or more than 4 throws INVALID_ARGUMENT and nothing is sent.
    */
   attach?: Array<AssetRef | string>;
 }
 
-/** What notify() and send() add for attach: how many files went, and why none could. */
-interface MessageAttachResult {
+/** What notify() and send() answer. */
+interface MessageResult {
+  /** Whether the message was shown. False with reason 'no-connected-client' when neither a phone nor a desktop is connected. */
+  ok: boolean;
+  /** Where it went: the phone's device name (kind 'companion'), or 'desktop' (kind 'desktop'). */
+  channel?: string;
+  kind?: 'companion' | 'desktop';
+  /** The phone notification's id: matches 'message-button' events. */
+  messageId?: string;
+  /** 'inline' when the buttons can be tapped, 'text' when they were listed under the text. */
+  buttons?: 'inline' | 'text';
+  /** The thread is muted: nothing was sent. */
+  muted?: true;
   /** Files delivered with the message (0 without attach). */
   attached: number;
   /**
-   * Set when the message went without its files: 'channel-cannot-attach' (a Discord, Slack,
-   * webhook or command channel), 'desktop-notification' (a desktop notification) or
-   * 'no-telegram-on-server' (the server cannot reach Telegram channels yet).
+   * Why the message went without its files, or why it did not go: 'desktop-notification' (a
+   * desktop notification cannot carry files), 'phone-needs-server' (only the server keeps files in
+   * the phone's chat), 'no-chat', or 'no-connected-client'.
    */
   reason?: string;
 }
 
 interface MessagingApi {
   /**
-   * Message the user in your own thread: the channel they set up for you alone. Prefer this over
-   * send() whenever you are reaching the user personally. Fails with NOT_FOUND when you have none.
-   * @param text Plain text (Markdown where the service supports it). Keep it short.
-   * @param opts buttons: up to 8 { id, label } shown under the message. In your own Telegram thread
-   *   they are tappable, and a tap raises 'message-button' { id, label, messageId, channel } for you
-   *   (no reply turn runs). After the first tap the buttons go away and the message notes the choice;
-   *   keepButtons: true leaves them, so every tap counts. Elsewhere the labels are listed under the
-   *   text. id: 1-48 letters, digits or _ . : -; label: up to 40 characters. On the phone up to 3
-   *   buttons are tappable (a tap raises 'message-button' with kind 'companion'); more are listed.
-   *   Fails with NOT_FOUND only when there is neither a channel of your own nor a connected phone.
-   * @returns ok: whether the service accepted the message; channel: the channel used; messageId: the
-   *   Telegram message id (to match 'message-button' events); buttons: 'inline' when they are tappable,
-   *   'text' when they were listed in the text instead. On the phone: kind 'companion', channel is
-   *   the phone's name and messageId the notification's id (matches 'message-button').
+   * Message the user: on their phone while it is connected, else as a desktop notification.
+   * @param text Plain text. Keep it short.
+   * @param opts buttons: up to 8 { id, label }; a tap on the phone raises 'message-button'
+   *   { id, label, messageId, channel, kind: 'companion' } for you (no reply turn runs).
+   *   id: 1-48 letters, digits or _ . : -; label: up to 40 characters.
    * @example await sdk.messaging.notify("The laundry is done.");
    * @example const sent = await sdk.messaging.notify("Plug check: still in?", { buttons: [{ id: "in", label: "Still in" }, { id: "stop", label: "Safe stop" }] });
    */
-  notify(text: string, opts?: MessageOptions): Promise<{ ok: boolean; channel: string; kind?: 'companion'; messageId?: string; buttons?: 'inline' | 'text'; muted?: true } & MessageAttachResult>;
+  notify(text: string, opts?: MessageOptions): Promise<MessageResult>;
   /**
-   * Send a message to a channel. Fails with NOT_FOUND for unknown channel names.
-   * @param channel Channel name from channels().
-   * @param text Plain text (Markdown where the service supports it). Keep it short.
-   * @returns ok: whether the service accepted the message.
-   * @param opts Same as notify(). Buttons are tappable only on your own Telegram channel; on any other
-   *   channel their labels are listed under the text.
-   * @example await sdk.messaging.send("phone", "Reminder from Luna: the laundry is done.");
+   * Send to one channel only: "phone" or "desktop". Fails with NOT_FOUND for any other name, or
+   * for one that is not connected right now (see channels()).
+   * @param channel "phone" or "desktop".
+   * @param text Plain text. Keep it short.
+   * @param opts Same as notify().
+   * @example await sdk.messaging.send("phone", "Reminder: the laundry is done.");
    */
-  send(channel: string, text: string, opts?: MessageOptions): Promise<{ ok: boolean; messageId?: string; buttons?: 'inline' | 'text' } & MessageAttachResult>;
-  /**
-   * Channels you may use, with their kind: your own first (own: true), then the ones every character
-   * shares. Other characters' own channels are never listed.
-   */
-  channels(): Promise<Array<{ name: string; kind: 'discord' | 'slack' | 'telegram' | 'generic-json' | 'command'; own: boolean }>>;
+  send(channel: string, text: string, opts?: MessageOptions): Promise<MessageResult>;
+  /** The channels that can take a message right now: "phone" while one is connected, and "desktop". */
+  channels(): Promise<Array<{ name: 'phone' | 'desktop'; kind: 'companion' | 'desktop' }>>;
 }`,
-  docs: `Reach the user (or their friends) outside this app: a Telegram nudge when they are away, a note to a Discord channel. Requires the \`messaging\` capability and channels configured by the user.
+  docs: `Reach the user when they are away from the chat: a notification from you on their paired phone (the rpchat companion app), or a desktop notification when no phone is connected. Requires the \`messaging\` capability. There are no outside services (no Telegram, Discord, Slack, webhooks or commands).
 
-- Messages leave the machine and cannot be unsent: send only what the user would happily see delivered, never private details from state, files or the screen.
-- To reach the user personally, use \`notify(text)\`: it goes to the thread the user set up for you alone (your own Telegram bot, with your name and picture), so your messages never interleave with another character's. Fall back to a shared channel from \`channels()\` only when \`notify\` throws NOT_FOUND.
-- When the user writes to you from that thread (their phone), it arrives in your chat like anything they type, and your reply is sent back to the thread automatically — answer normally, never \`notify()\` the same words. The \`message-received\` event fires for it too.
-- Photos they send that way are saved in your home folder and appear in their message as \`[photo: telegram/<file>]\`: pass that path to \`sdk.vision.look()\` to see it, or \`sdk.vision.meta()\` for when and where it was taken. Telegram strips EXIF from ordinary photos (\`meta()\` then says \`stripped\`); a photo sent as a file keeps it.
-- \`notify(text, { threadId })\` sends for one of your threads (\`sdk.chat.threads\`). In a Telegram forum group each thread has its own topic; elsewhere the message starts with "[Thread title]". What the user writes in that topic, or in reply to such a message, arrives in that thread. A thread the user muted sends nothing.
-- A location they share shows up as \`[location shared]\`; its coordinates go only to your \`message-received\` handler (\`data.location\`), never into the chat.
-- Buttons: \`notify(text, { buttons: [{ id, label }] })\` puts tappable buttons under the message in your own Telegram thread. A tap raises \`message-button\` \`{ id, label, messageId, channel }\` for you only, and no reply turn runs: handle it in \`onEvent\` or with \`sdk.events.on("message-button", …)\`. The buttons go away after the first tap and the message notes the choice; pass \`keepButtons: true\` to keep them. Where buttons cannot be tapped (any other channel, or a thread whose replies the app does not read) the labels are listed under the text, and the result says \`buttons: 'text'\`. Telegram's \`messageId\` comes back from the call, so you can match a tap to the message.
-- \`attach: [file]\` sends up to 4 pictures, sounds or short videos with the text: in Telegram a photo, album, video or voice note with the text as its caption; on the phone they show in the chat. \`sdk.voice.render(text)\` makes a voice note. \`attached\` says how many went; a channel that cannot carry files sends the text alone with \`attached: 0\` and a \`reason\`.
-- Typical use is from a timer or event ("user idle 30 min → ping their phone"). Check \`channels()\` once and remember the name. One message per occasion; do not chatter into channels.
-- \`send()\` throws NOT_FOUND for an unknown channel (the message lists the configured ones) and CAPABILITY_FAILED when the channel is misconfigured or delivery fails (Settings → Integrations → Messaging channels); \`{ ok: false }\` means the service rejected the message. Tell the user.
+- Use \`notify(text)\`: the phone while it is connected, else the desktop. \`send("phone" | "desktop", text)\` picks one and throws NOT_FOUND when it is not connected; \`channels()\` lists what is.
+- When the user writes to you from the phone, it arrives in your chat like anything they type and the phone shows your reply — answer normally, never \`notify()\` the same words. The \`message-received\` event fires for it too. Photos and voice messages they send are saved under \`companion/\` in your home folder.
+- \`notify(text, { threadId })\` sends for one of your threads (\`sdk.chat.threads\`). A thread the user muted sends nothing.
+- Buttons: \`notify(text, { buttons: [{ id, label }] })\`. On the phone up to 3 are tappable; a tap raises \`message-button\` \`{ id, label, messageId, channel, kind: 'companion' }\` for you only, and no reply turn runs: handle it in \`onEvent\` or with \`sdk.events.on("message-button", …)\`. With more than 3, or on a desktop notification, the labels are listed under the text and the result says \`buttons: 'text'\`. \`messageId\` comes back from the call, so you can match a tap to the message.
+- \`attach: [file]\` sends up to 4 pictures, sounds or short videos with the text; on the phone they show in your chat. \`sdk.voice.render(text)\` makes a voice note. \`attached\` says how many went; a desktop notification sends the text alone with \`attached: 0\` and a \`reason\`.
+- Typical use is from a timer or event ("user idle 30 min → ping their phone"). One message per occasion.
+- \`{ ok: false, reason: 'no-connected-client' }\` means nothing could show it.
 
 \`\`\`ts
-const mine = (await sdk.messaging.channels()).some(c => c.own);
 // One tap instead of a typed reply; the pack's onEvent gets { event: "message-button", data: { id, messageId, … } }.
-const sent = mine ? await sdk.messaging.notify("Done with the task?", { buttons: [{ id: "done", label: "Done" }, { id: "later", label: "Can't now" }] }) : null;
-await sdk.state.set("taskMessage", sent?.messageId ?? null);
-return { sent: mine };
+const sent = await sdk.messaging.notify("Done with the task?", { buttons: [{ id: "done", label: "Done" }, { id: "later", label: "Can't now" }] });
+await sdk.state.set("taskMessage", sent.messageId ?? null);
+return { sent: sent.ok };
 \`\`\``,
   methods: {
-    send: { description: 'Send a message to a configured channel, optionally with buttons.', dangerous: true },
-    notify: { description: "Send a message to the character's own channel, optionally with tappable buttons.", dangerous: true },
-    channels: { description: 'List configured messaging channels.' },
+    send: { description: 'Send a message to the phone or as a desktop notification, optionally with buttons.', dangerous: true },
+    notify: { description: 'Message the user on their phone, or as a desktop notification without one, optionally with buttons.', dangerous: true },
+    channels: { description: 'List the messaging channels connected right now (phone, desktop).' },
   },
 };

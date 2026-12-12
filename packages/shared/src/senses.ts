@@ -229,9 +229,9 @@ export type HostEventName =
   | 'media-playlist-ended' // data: { playlistId, reason }                  an sdk.media playlist is over (reason: ended | stopped | error)
   | 'media-closed'       // data: { mediaId, asset, packId, kind, reason }  a media item went away (reason: MediaCloseReason)
   | 'guard-attempt'      // data: GuardAttempt { kind, target, command, pid, blocked, … }  the session guard logged/blocked an attempt (Linux, rpchatd)
-  | 'message-received'   // data: { characterRef, channel, kind, text, photos: Array<{ path, mime, bytes, asFile, caption?, capture?: { takenAt, location?, device, verified } }>, location?: { lat, lon, accuracyM?, live }, voice?: { path, mime, bytes, durationMs?, transcript? } }  (path relative to the character's home; capture and voice come from the companion phone (kind 'companion'); the coordinates are never in the chat text, which says "[location shared]")  the user wrote in this character's own messaging thread (a Telegram reply); it also arrives in the chat as a user message and the reply goes back to the thread
+  | 'message-received'   // data: { characterRef, channel, kind, text, photos: Array<{ path, mime, bytes, asFile, caption?, capture?: { takenAt, location?, device, verified } }>, location?: { lat, lon, accuracyM?, live }, voice?: { path, mime, bytes, durationMs?, transcript? } }  (path relative to the character's home; kind 'companion': the user's paired phone; the coordinates are never in the chat text, which says "[location shared]")  the user wrote to this character from the companion phone; it also arrives in the chat as a user message
   | 'app-started'        // data: { downSince: string | null, downMs: number | null }  the app (re)started; downSince is when it was last seen running (null the first time)
-  | 'message-button'     // data: { characterRef, channel, kind, id, label, messageId, threadId? }  the user tapped a button under one of this character's messages: sdk.messaging buttons in its own Telegram thread (kind 'telegram'), or sdk.chat.say buttons in the app (kind 'chat') or on the companion phone (kind 'companion'); threadId is the chat thread (null: main) for chat messages; no model turn
+  | 'message-button'     // data: { characterRef, channel, kind, id, label, messageId, threadId? }  the user tapped a button under one of this character's messages: sdk.messaging notify()/send() buttons on the phone (kind 'companion'), or sdk.chat.say buttons in the app (kind 'chat') or on the phone (kind 'companion'); threadId is the chat thread (null: main) for chat messages; no model turn
   | 'notify-action'      // data: { characterRef, id, label, notificationId, by?: 'phone', device? }  the user clicked an action button on a notification this character showed (sdk.ui.notify actions); by: 'phone' when it was shown on the companion phone
   | 'tray-action'        // data: { characterRef, id, label }  the user picked one of this character's items in the tray menu (sdk.ui.tray.setMenu)
   | 'vt-changed'         // data: { vt, previous, ourVt, ours }  the user switched virtual terminal (ctrl+alt+F<n>); `ours` is whether rpchat's VT is the one in front now (Linux)
@@ -319,43 +319,3 @@ export interface RoutineStatus {
   next?: RoutineEntry;
 }
 
-export interface MessagingChannel {
-  name: string;
-  kind: 'discord' | 'slack' | 'telegram' | 'generic-json' | 'command';
-  /**
-   * Webhook URL for webhook kinds. For telegram this is the older form — the whole endpoint
-   * `https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>`; `token`/`chatId` are read
-   * first when they are set, and channels saved before them keep working.
-   */
-  url?: string;
-  /** For telegram: the bot token from @BotFather, `<bot id>:<secret>`. */
-  token?: string;
-  /** For telegram: who to send to — a numeric chat id (negative for groups) or `@channelname`. */
-  chatId?: string;
-  /** For `command`: template with `{text}` and `{channel}` placeholders. */
-  command?: { command: string; shell?: boolean; timeoutMs?: number };
-  /**
-   * The one character this channel belongs to, as a `CharacterRef` (`<packId>/<characterId>`).
-   * Set, the channel is that character's own thread: only it sees the channel in `channels()` and
-   * may send to it, so with one Telegram bot per character every character keeps its own chat,
-   * name and profile picture and nobody's messages land in someone else's. Unset, the channel is
-   * shared by every character.
-   */
-  character?: string;
-  /**
-   * For a telegram channel tied to a character: `false` stops the app reading the bot, so the
-   * user's replies in the thread go nowhere. Unset (the default) means replies reach the
-   * character's chat and its answer is sent back to the thread.
-   */
-  receive?: boolean;
-}
-
-/** One chat a Telegram bot has heard from, for picking a `chatId` in Settings. */
-export interface TelegramChat {
-  /** `chat.id` as a string: what goes in `MessagingChannel.chatId`. */
-  id: string;
-  /** Group title, or the person's name — whatever Telegram gave us. */
-  title: string;
-  /** `private`, `group`, `supergroup` or `channel`. */
-  type: string;
-}

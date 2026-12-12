@@ -85,7 +85,6 @@ export const DEFAULT_MEDIA_SETTINGS: MediaConcurrencySettings = {
   maxConcurrent: { image: 0, video: 0, audio: 0 },
   maxQueued: { image: 8, video: 8, audio: 8 },
 };
-import type { MessagingChannel } from './senses.js';
 
 /**
  * A user-editable external command. `command` is tokenised like a shell command line
@@ -510,9 +509,6 @@ export interface AppSettings {
      */
     fetchOrigins?: BrowserFetchOrigin[];
   };
-  messaging: {
-    channels: MessagingChannel[];
-  };
   /**
    * Global permission policy: which SDK functions every installed character may call. Keys are a
    * module id (`avatar`) or one function of it (`avatar.show`); a function entry wins over its
@@ -624,7 +620,6 @@ export const DEFAULT_SETTINGS: Omit<AppSettings, 'runLimits'> & { runLimits?: Ru
   web: { allowlist: [], maxBytes: 512 * 1024, callbackBaseUrl: '', callbackPort: 47831 },
   desktop: { launchAllowlist: [] },
   browser: { bridgePort: 47821, trustedExtensionIds: [], allowBlocking: true, allowEval: true, allowHistory: true, autoLaunch: true, homePage: '', extraPolicyDirs: [], fetchOrigins: [] },
-  messaging: { channels: [] },
   permissions: { functionAllow: {} },
   maxInputLockMs: 5 * 60_000,
   wallpaperRestoreFile: '',
