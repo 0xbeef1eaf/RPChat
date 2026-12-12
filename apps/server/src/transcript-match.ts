@@ -1,6 +1,7 @@
 /**
  * A forgiving comparison between what speech-to-text heard and what was expected, for
- * `sdk.webcam.takeVideo({ expect })` (transcribed on the server). Pure.
+ * `sdk.webcam.takeVideo({ expect })` and the phrases of `sdk.voice.listenFor` (both transcribed on
+ * the server). Pure.
  */
 
 /** Two words count as the same spoken word at or above this similarity (so "agre" passes for "agree"). */
@@ -65,4 +66,73 @@ export function matchTranscript(transcript: string, expected: string, threshold 
   }
   const score = found / want.length;
   return { matched: score >= threshold, score: Math.round(score * 100) / 100 };
+}
+
+/**
+ * How many times `phrase` occurs in the transcript words `got`: every phrase word must be found in
+ * order, each within one filler word of the previous one ("yes, um, Velvet" still counts for
+ * "yes velvet"). Occurrences do not overlap.
+ */
+export function countPhrase(got: string[], phrase: string[]): number {
+  if (phrase.length === 0) return 0;
+  let count = 0;
+  let start = 0;
+  while (start < got.length) {
+    let found = -1;
+    for (let i = start; i < got.length && found < 0; i++) {
+      if (wordSimilarity(phrase[0]!, got[i]!) < WORD_MATCH_SIMILARITY) continue;
+      let at = i;
+      let ok = true;
+      for (let k = 1; k < phrase.length && ok; k++) {
+        ok = false;
+        for (let j = at + 1; j <= at + 2 && j < got.length; j++) {
+          if (wordSimilarity(phrase[k]!, got[j]!) >= WORD_MATCH_SIMILARITY) {
+            at = j;
+            ok = true;
+            break;
+          }
+        }
+      }
+      if (ok) found = at;
+    }
+    if (found < 0) break;
+    count++;
+    start = found + 1;
+  }
+  return count;
+}
+
+export interface PhraseHit {
+  /** The phrase as the caller wrote it. */
+  phrase: string;
+  count: number;
+}
+
+/**
+ * Pure: which of `phrases` the transcript contains, in the caller's order, with how often. A phrase
+ * with no words after normalising (only punctuation) never matches.
+ */
+export function findPhrases(transcript: string, phrases: readonly string[]): PhraseHit[] {
+  const got = normaliseWords(transcript);
+  const hits: PhraseHit[] = [];
+  for (const phrase of phrases) {
+    const count = countPhrase(got, normaliseWords(phrase));
+    if (count > 0) hits.push({ phrase, count });
+  }
+  return hits;
+}
+
+/**
+ * The hits a new chunk of speech adds, given the chunk before it: matching the two chunks joined
+ * catches a phrase cut in half by the chunk boundary, and subtracting what the previous chunk had
+ * on its own keeps a phrase from being counted twice.
+ */
+export function newPhraseHits(previous: string, current: string, phrases: readonly string[]): PhraseHit[] {
+  const before = new Map(findPhrases(previous, phrases).map((h) => [h.phrase, h.count]));
+  const hits: PhraseHit[] = [];
+  for (const hit of findPhrases(`${previous} ${current}`, phrases)) {
+    const count = hit.count - (before.get(hit.phrase) ?? 0);
+    if (count > 0) hits.push({ phrase: hit.phrase, count });
+  }
+  return hits;
 }

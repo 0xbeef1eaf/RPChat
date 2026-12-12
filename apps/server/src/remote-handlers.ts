@@ -37,6 +37,7 @@ import type { ServerPresenceProvider } from './presence.js';
 import type { SpeechService } from './speech.js';
 import { ServerVoiceHandler, type ServerVoiceDeps } from './voice.js';
 import type { VoiceAskService } from './voice-ask.js';
+import type { VoiceListenService } from './voice-listen.js';
 import type { ServerSecretStore } from './secrets.js';
 import type { ServerTrayMenus } from './tray-menus.js';
 
@@ -981,6 +982,8 @@ export function buildServerHostHandlers(opts: {
   speech?: { service: SpeechService; character: ServerVoiceDeps['character']; complete?: ServerVoiceDeps['complete']; logger?: ServerVoiceDeps['logger'] };
   /** `sdk.voice.ask` / `pending` / `cancel`. Absent: they fail with CAPABILITY_FAILED. */
   voiceAsk?: VoiceAskService;
+  /** `sdk.voice.listenFor` on a desktop microphone. */
+  voiceListen?: VoiceListenService;
   trayMenus?: ServerTrayMenus;
   cards?: RemoteDesktopHandlerOptions['cards'];
   threadOf?: RemoteDesktopHandlerOptions['threadOf'];
@@ -1033,6 +1036,7 @@ export function buildServerHostHandlers(opts: {
       files: { packRoot: opts.packRoot, homeDir: (ref) => opts.files.homeDir(ref) },
       media: proxies.get('media')!,
       ...(opts.voiceAsk ? { asks: opts.voiceAsk } : {}),
+      ...(opts.voiceListen ? { listen: opts.voiceListen } : {}),
       ...(opts.speech?.complete ? { complete: opts.speech.complete } : {}),
       ...(opts.speech?.logger ? { logger: opts.speech.logger } : {}),
     }),
