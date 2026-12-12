@@ -58,6 +58,8 @@ import { WallpaperHandler } from './capabilities/wallpaper.js';
 import { WebcamHandler } from './capabilities/webcam.js';
 import { RecorderHandler } from './capabilities/recorder.js';
 import { askMicrophoneAccess, recorderWindowOpener } from './capabilities/recorder-window.js';
+import { CallHandler } from './capabilities/call.js';
+import { callWindowScreen } from './capabilities/call-window.js';
 import { WidgetsHandler } from './capabilities/widgets.js';
 import type { WidgetRecord } from './capabilities/widgets.js';
 import { electronCapturer } from './capture.js';
@@ -501,6 +503,8 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
       await server.rpc('files:saveHome', charRef, relPath, Buffer.from(bytes).toString('base64'));
     },
   });
+  // `sdk.voice.call`: a visible call window; the microphone opens only once the user answers.
+  const callHandler = new CallHandler({ screen: callWindowScreen({ windows, logger }), micAccess: askMicrophoneAccess });
   const systemHandler = new SystemHandler({ home: os.homedir(), logger, ...(process.platform === 'linux' ? { daemon } : {}) });
 
   // Register every local desktop capability on `DesktopServerClient` so server character scripts can invoke them!
@@ -518,6 +522,7 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
     filesHandler,
     webcamHandler,
     recorderHandler,
+    callHandler,
     cryptoHandler,
     systemHandler,
   ];
