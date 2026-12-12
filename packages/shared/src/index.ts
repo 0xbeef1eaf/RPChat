@@ -29,3 +29,4 @@ export * from './web-callbacks.js';
 export * from './restrictions.js';
 export * from './policy.js';
 export * from './server.js';
+export * from './tailnet-path.js';

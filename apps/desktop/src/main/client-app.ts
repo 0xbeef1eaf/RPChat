@@ -13,7 +13,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { app, dialog, screen, shell } from 'electron';
+import { app, dialog, powerMonitor, screen, shell } from 'electron';
 import { CryptoLog, CryptoManager, DaemonKeyStore, LocalKeyStore } from '@rp/core';
 import type { Logger } from '@rp/core';
 import { packDirectory } from '@rp/pack';
@@ -33,6 +33,7 @@ import type {
 } from '@rp/shared';
 import { IPC_EVENT_CHANNELS, RpError, SYSTEM_INSTALL_DIR, assetUrl, clampVisionMaxImagePx } from '@rp/shared';
 import { BrowserBridge } from './browser/bridge.js';
+import { watchNetworkChanges } from './network-watch.js';
 import { EXTENSION_KEY_FILENAME, EXTENSION_ROUTE_PREFIX, ExtensionService } from './browser/extension.js';
 import { startUrlFor } from './browser/policy.js';
 import { AvatarHandler } from './capabilities/avatar.js';
@@ -159,6 +160,16 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
     appVersion: opts.appVersion,
     logger,
   });
+
+  // A VPN coming up or going down, a Wi-Fi switch or a wake from sleep can strand the connection
+  // (and the app's tailnet path) without closing it: re-path and probe it straight away.
+  const stopNetworkWatch = watchNetworkChanges((change) => server.onNetworkChange(change));
+  const onResume = (): void => server.onNetworkChange('resumed from sleep');
+  try {
+    powerMonitor.on('resume', onResume);
+  } catch (err) {
+    logger.debug('[server-client] powerMonitor resume events unavailable', err);
+  }
 
   const settingsOf = async (): Promise<AppSettings> => server.settings();
 
@@ -836,6 +847,12 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
       offConfig();
       offStatus();
       offUpdateDirectives();
+      stopNetworkWatch();
+      try {
+        powerMonitor.off('resume', onResume);
+      } catch {
+        /* ignore */
+      }
       await server.stop();
       await media.closeAll().catch(() => undefined);
       await senses.dispose().catch(() => undefined);

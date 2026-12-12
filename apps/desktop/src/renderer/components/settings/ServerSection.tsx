@@ -5,6 +5,7 @@ import { openSettings, reportError, toast } from '../../store/actions';
 import { useAppState } from '../../store/store';
 import { ConfirmDialog, Modal } from '../common/Modal';
 import { QrCode } from '../common/QrCode';
+import { TailnetPath } from './TailnetPath';
 
 export function ServerSection() {
   const status = useAppState((s) => s.serverStatus);
@@ -253,6 +254,7 @@ export function ServerSection() {
             Pinned TLS SHA-256: <code>{status.tlsFingerprint.slice(0, 24)}…</code>
           </div>
         ) : null}
+        <TailnetPath path={status?.tailnetPath} />
         {status?.lastError ? (
           <div className="small" style={{ marginTop: 4, color: 'var(--danger, #e5534b)' }}>
             {status.lastError}
