@@ -79,6 +79,8 @@ export const CALL_TIMEOUT_MS = 30_000;
 export const MAX_BUSY_CALL_MS = 30 * 60_000;
 /** Raw bytes per `blob.chunk` when streaming a file to a desktop (larger than phones' chunks). */
 const FILE_BLOB_CHUNK_BYTES = 256 * 1024;
+/** A `message-button` for the same button of the same message within this long is one tap. */
+const BUTTON_REPEAT_MS = 2000;
 /** Socket backlog above which file streaming waits. */
 const FILE_BLOB_MAX_BUFFERED = 4 * 1024 * 1024;
 /** The largest file streamed to a desktop. */
@@ -342,6 +344,8 @@ export class ClientGateway {
   private readonly presence = new Map<string, ClientPresence>();
   private readonly pendingCalls = new Map<string, PendingCall>();
   private readonly sharedBlobs = new Map<string, SharedBlob>();
+  /** When each `character + message + button` last raised `message-button` ([emitButton]). */
+  private readonly recentButtons = new Map<string, number>();
   private offChat: (() => void) | undefined;
   private stopped = false;
 
@@ -1422,7 +1426,7 @@ export class ClientGateway {
       const action = shown?.actions.find((a) => a.id === actionId);
       if (shown?.message) {
         // A button under a sdk.messaging notify message: `message-button`, not `notify-action`.
-        this.deps.emit({
+        this.emitButton({
           name: 'message-button',
           data: { characterRef: shown.characterRef, channel: client.name, kind: 'companion', id: actionId, label: action?.label ?? actionId, messageId: notifId, threadId: shown.message.threadId },
           at,
@@ -1468,7 +1472,8 @@ export class ClientGateway {
       const message = (await this.deps.sessions.messages(session.id)).find((m) => m.id === messageId);
       if (!message) continue;
       const tap = chatButtonEvent(session, message, buttonId, { kind: 'companion', channel: client.name }, at);
-      if (tap) this.deps.emit(tap);
+      if (tap?.name === 'message-button') this.emitButton(tap);
+      else if (tap) this.deps.emit(tap);
       else this.deps.logger.info(`[gateway] a tap from ${client.name} on a button the message does not have (or a card already answered)`);
       return;
     }
@@ -1569,6 +1574,25 @@ export class ClientGateway {
         this.deps.emit({ name, data: out, at });
       }
     }
+  }
+
+  /**
+   * `message-button`, once per tap: the same button of the same message for the same character
+   * again within [BUTTON_REPEAT_MS] is one tap delivered twice (a launcher firing a widget's click
+   * more than once, a retried send), so it is dropped. A later tap counts again.
+   */
+  private emitButton(event: HostEvent): void {
+    const d = event.data as Record<string, unknown>;
+    const key = `${String(d['characterRef'])}\u0000${String(d['messageId'])}\u0000${String(d['id'])}`;
+    const now = this.now();
+    for (const [k, t] of this.recentButtons) if (now - t >= BUTTON_REPEAT_MS) this.recentButtons.delete(k);
+    const last = this.recentButtons.get(key);
+    if (last !== undefined && now - last < BUTTON_REPEAT_MS) {
+      this.deps.logger.info(`[gateway] dropped a repeat of button ${String(d['id'])} on ${String(d['messageId'])} (${now - last} ms after the first)`);
+      return;
+    }
+    this.recentButtons.set(key, now);
+    this.deps.emit(event);
   }
 
   private async handleBlobRequest(conn: ClientConnection, client: PairedClient, blobId: string, offset: number): Promise<void> {
