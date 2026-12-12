@@ -37,6 +37,7 @@ import { locationModule } from './location.js';
 import { phoneModule } from './phone.js';
 import { lockModule } from './lock.js';
 import { cameraModule } from './camera.js';
+import { imagesModule } from './images.js';
 
 export {
   chatModule, helpModule, stateModule, packModule, timersModule, llmModule, memoryModule, displayModule,
@@ -44,7 +45,7 @@ export {
   presenceModule, screenModule, calendarModule, webModule, eventsModule, avatarModule, widgetsModule,
   voiceModule, desktopModule, filesModule, moodModule, routineModule, messagingModule, webcamModule,
   cryptoModule, secretsModule, oauthModule, visionModule, toysModule, todoModule, locationModule,
-  phoneModule, lockModule, cameraModule,
+  phoneModule, lockModule, cameraModule, imagesModule,
   systemModule,
 };
 
@@ -87,5 +88,6 @@ export const standardModules: readonly CapabilityModuleSpec[] = [
   phoneModule,
   lockModule,
   cameraModule,
+  imagesModule,
   systemModule,
 ];

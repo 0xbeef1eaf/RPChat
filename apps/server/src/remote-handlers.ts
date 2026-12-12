@@ -38,6 +38,7 @@ import type { SpeechService } from './speech.js';
 import { ServerVoiceHandler, type ServerVoiceDeps } from './voice.js';
 import type { VoiceAskService } from './voice-ask.js';
 import type { VoiceListenService } from './voice-listen.js';
+import { ServerImagesHandler, type ImageGenService } from './images.js';
 import type { ServerSecretStore } from './secrets.js';
 import type { ServerTrayMenus } from './tray-menus.js';
 
@@ -984,6 +985,8 @@ export function buildServerHostHandlers(opts: {
   voiceAsk?: VoiceAskService;
   /** `sdk.voice.listenFor` on a desktop microphone. */
   voiceListen?: VoiceListenService;
+  /** `sdk.images`: pictures drawn by the ComfyUI in Settings → Images. Absent: not registered. */
+  images?: ImageGenService;
   trayMenus?: ServerTrayMenus;
   cards?: RemoteDesktopHandlerOptions['cards'];
   threadOf?: RemoteDesktopHandlerOptions['threadOf'];
@@ -1007,6 +1010,7 @@ export function buildServerHostHandlers(opts: {
     new ServerMessagingHandler(opts.gateway, opts.characterName),
     new ServerScreenHandler(opts.gateway, opts.describeImage),
     new ServerVisionHandler(opts.packRoot, opts.files, opts.look),
+    ...(opts.images ? [new ServerImagesHandler(opts.images)] : []),
   ];
 
   const speech = opts.speech?.service;

@@ -176,6 +176,13 @@ async function loadCharacter(
     }
   }
 
+  // image generation files (optional; each must exist)
+  for (const [what, rel] of [['workflow', definition.images?.workflow], ['reference', definition.images?.reference]] as const) {
+    if (rel === undefined) continue;
+    const abs = safeResolve(rootAbs, joinRelative(dir, rel), problems, defRel);
+    if (abs && (await kindOf(abs)) !== 'file') problems.push(`${defRel}: images ${what} "${rel}" not found`);
+  }
+
   // behaviour scripts (optional; each must exist)
   const behaviourSources: Partial<Record<BehaviourHook, string>> = {};
   for (const hook of BEHAVIOUR_HOOKS) {

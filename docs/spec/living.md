@@ -30,7 +30,7 @@ all mirroring `@rp/shared` (add them to the structural-identity test where they 
 | `events` | trusted | `on(event: HostEventName, handler: Handler, opts?: { filter?: Record<string, Json>; input?: Json; once?: boolean; label?: string }): EventSubscriptionInfo`; `off(id): boolean`; `list(): EventSubscriptionInfo[]`; `emit(name: string, data?: Json): void` (custom `custom:<name>` events a character can raise for its own subscriptions) |
 | `avatar` | pack | `show(opts?: { expression?; size?; monitor?; position?; x?; y?; layer?; opacity?; clickThrough?; lookAtCursor? }): AvatarStateInfo`; `set(patch: { expression?; size?; lookAtCursor?; opacity?; clickThrough? }): AvatarStateInfo`; `say(text, opts?: { durationMs? }): void` (speech bubble); `animate(name: AvatarAnimation): void`; `moveTo(target: { monitor?; position?; x?; y? }, opts?: { durationMs? }): void`; `hide(): void`; `state(): AvatarStateInfo \| null`; `expressions(): string[]` |
 | `widgets` | pack | `show(spec: { id?; title?; html; width?; height? } & OverlayOptions): WidgetInfo`; `update(id, patch: { html?; title?; postMessage?: Json }): void`; (1.4) `navigate(id, { html; transition?: 'fade' \| 'slide' \| 'none'; title? }): void` (docs/spec/overlay.md §7); `close(id): void`; `closeAll(): void`; `list(): WidgetInfo[]` — `html` may embed pack images as `{{asset:<path>}}` placeholders, substituted by the host (docs/spec/overlay.md §5; a bad path → INVALID_ARGUMENT) |
-| `voice` | pack | Server only (§4a; the desktop has no voice capability): `speak(text, opts?: { emotion?: string; wait?: boolean; device? }): { device?; file: AssetRef; durationMs; emotions: string[]; unknownEmotions? }`; `stop(): void`; `emotions(): string[]`; `transcribe(file: AssetRef \| string, opts?: { language? }): { text; language: string \| null; durationMs }`; `ask({ id, reason, maxSeconds?, device?, expiresInMs? }): { requestId, device, online }` (D; returns at once, answered by `voice-recorded` / `voice-declined` / `voice-expired`); `pending(): VoiceRequest[]`; `cancel(id): boolean`. Nothing listens without the user: a recording is only ever asked for. Without the server's speech engine `speak`/`transcribe` fail with CAPABILITY_FAILED naming what is missing, and `voice-recorded` carries `text: ''` and `transcribeError` |
+| `voice` | pack | Server only (§4a; the desktop has no voice capability): `speak(text, opts?: { emotion?: string; wait?: boolean; device? }): { device?; file: AssetRef; durationMs; emotions: string[]; unknownEmotions? }`; `stop(): void`; `emotions(): string[]`; `transcribe(file: AssetRef \| string, opts?: { language? }): { text; language: string \| null; durationMs }`; `ask({ id, reason, maxSeconds?, device?, expiresInMs? }): { requestId, device, online }` (D; returns at once, answered by `voice-recorded` / `voice-declined` / `voice-expired`); `pending(): VoiceRequest[]`; `cancel(id): boolean`; `listenFor(phrases, { timeoutMs?, chunkSeconds?, background?, once?, device? }): { heard, text, hits, elapsedMs, device } | { id, timeoutMs, device }` (D; §4a, a desktop's microphone, transcribed on the server; background hits raise `voice-heard`); `stopListening(id?): boolean`. Without the server's speech engine `speak`/`transcribe` fail with CAPABILITY_FAILED naming what is missing, and `voice-recorded` carries `text: ''` and `transcribeError` |
 | `desktop` | pack | `launch(app: string, args?: string[]): { pid?: number }` (D; restricted to launchAllowlist when one is set); `listWindows(): Array<{ id; title; app; monitor?; workspace?; focused }>`; `focusWindow(match: { id?; title?; app? }): boolean`; `moveWindow(match, to: { monitor?; x?; y?; width?; height?; workspace? }): boolean`; `closeWindow(match): boolean` (D; a close *request*, as the close button sends — the app may prompt to save or refuse; rpchat's own windows throw PERMISSION_DENIED); `workspace(target: string \| number): void`; `currentWorkspace(): { id; name }`; `setVolume(level: number): void`; `getVolume(): number \| null`; `setBrightness(level): void` |
 | `input` (v1.1) | pack | existing lock/unlock/status + `type(text)`, `key(combo)`, `click(x, y, button?)`, `moveMouse(x, y)` (all D; no per-call prompt) |
 | `files` | pack | character home dir: `write(path, text): void`; `append(path, text): void`; `read(path, maxBytes?): string`; `list(prefix?): Array<{ path; bytes; modifiedAt }>`; `delete(path): boolean`; `open(path): void` (open with the default app, D); `homePath(): string` |
@@ -46,6 +46,7 @@ all mirroring `@rp/shared` (add them to the structural-identity test where they 
 | `phone` | pack | `vibrate(steps: Array<{ strength, durationMs }>, { repeat?, device? }): { durationMs, clamped, amplitude, device }` (D); `stopVibrate({ device? }): { stopped }`; `alarm({ at, label?, device? }): { id, at, device }` (D); `cancelAlarm(id, { device? }): { cancelled }`; `focus({ on, untilMs?, device? }): { on, until? }` (D); `flash({ asset? \| text?, durationMs?, opacity? }, { device? }): { durationMs, clamped, opacity }` (D) — the paired phone (companion app); `device` defaults to `"phone"`; see "Phone companion" below |
 | `phone` (capture) | pack | `capture({ kind?: 'photo' \| 'video', seconds?, facing?: 'front' \| 'back', overlay?, timeoutMs?, device? }): { asset: AssetRef; kind; takenAt; location?: { lat, lon, accuracyM? }; device; verified: true; durationMs? }` (D) — a trusted capture from the companion phone's own camera screen (no gallery), signed by the phone with Ed25519 and checked before it is saved under `companion/` in the character home; waits up to 5 min (`timeoutMs` 10 s..5 min); a cancel is `CAPABILITY_FAILED` `reason: 'cancelled'`, a bad proof `reason: 'unverified'`, an offline phone `reason: 'device-offline'`; see "Phone companion" |
 | `lock` | pack | `status({ device? }): { ready, lock?: { name, digits }, session, proposal? }`; `propose({ durationMs? \| minMs + maxMs, hidden?, requireKeyholder?, message?, device? }): { proposalId, state }` (D); `addTime(ms)` / `removeTime(ms)` (D); `freeze()` / `unfreeze()` (D); `setHidden(hidden)` (D); `release()` (D); `allowHygiene({ durationMs, withinMs? })` (D); `task({ title, notes?, due?, proof?, penaltyMs?, rewardMs? }): { todoId, session }` (D; an `sdk.todo` item linked as `linkTask`); `verify({ facing?, timeoutMs? }): { code, capture }` (D; a trusted phone photo with the code in the viewfinder) — keyholding of a timed session on a combination lock set up in the companion app; the phone keeps the session, the combination and the wearer's hard limit, and its emergency release always works; events `lock-changed`, `lock-request`, `lock-proposal` reach only the keyholder; see docs/spec/companion.md "Lock sessions" |
+| `images` | pack | Server only (§4c): `generate({ prompt, kind?: "selfie" \| "picture", outfit?, negative?, width?, height?, seed?, wait?, id? }): GeneratedImage \| { id, requestId, queued }` (a ComfyUI picture saved under `images/` in the character home; `wait: false` answers with `image-ready` / `image-failed`); `status(): { available, reason?, queued }` |
 | `system` (v1.1) | pack | + `clipboardRead(): string` (D) |
 | `system` (v1.2) | pack | + the virtual terminals (Linux, daemon-only except the first): `vtStatus(): { available; vt?; ourVt?; ours; locked; until? }`; `vtSwitchBack(): { vt; switched }` (D); `vtPreventSwitching(durationMs?, opts?: { reason? }): { indefinite; until?; durationMs? }` (D; no duration holds the console until `vtAllowSwitching`); `vtAllowSwitching(): void` (D) |
 
@@ -342,6 +343,27 @@ transitions + wake, mood decay/nudge/prompt words, senses line rendering.
 - Tests: presence edge detection with a fake sampler, ICS parser, RSS parser, allowlist matcher,
   files path guard, messaging payload builders, desktop Hyprland command builders, avatar placement.
 
+### 4c. Images (`sdk.images`)
+
+`sdk.images` is the server's (`apps/server/src/images.ts` `ImageGenService`): it draws on a ComfyUI
+the server reaches over HTTP, set under Settings → Images (`settings.images`: `comfyUrl`, default
+`checkpoint`, `steps`, `cfg`, `sampler`, `scheduler`, `timeoutMs`; empty URL = off).
+
+- `generate({ prompt, kind?, outfit?, negative?, width?, height?, seed?, wait?, id? })`: `kind:
+  "selfie"` (default) puts the character's `images.prompt` (character.json: its look) first, then
+  `wearing <outfit>`, then the prompt, so every selfie has its face; `"picture"` is only the prompt.
+  The negative prompt always starts with a no-children list (`BASE_NEGATIVE`), and a prompt or outfit
+  that reads as a minor is refused (INVALID_ARGUMENT). The graph is the server's plain text-to-image
+  one unless the character ships `images.workflow` (API-format JSON with `{{prompt}}`, `{{negative}}`,
+  `{{seed}}`, `{{width}}`, `{{height}}`, `{{steps}}`, `{{cfg}}`, `{{checkpoint}}`, `{{reference}}`; the
+  reference image is uploaded to ComfyUI first). Queued with `POST /prompt`, polled on `/history`,
+  fetched from `/view` and saved as `images/<stamp>-<id>.png` in the character home (300 kept). One
+  picture at a time, up to 4 waiting (`busy` past that). `wait: false` returns `{ id, requestId,
+  queued }` and raises `image-ready { characterRef, id, requestId, image }` or `image-failed { …, error }`.
+- `status(): { available, reason?, queued }` asks ComfyUI's `/system_stats`.
+- CAPABILITY_FAILED reasons: `not-configured` (no URL, no checkpoint, no `images.prompt` for a selfie),
+  `unreachable`, `failed`, `busy`.
+
 ### 4b. Toys (`sdk.toys`)
 
 `capabilities/toys.ts` (`ToysHandler`) is the registered `toys` module. Desktop Intiface / Buttplug connections have been removed; toys are paired over Bluetooth with the phone companion app (`phone:<id>`, `transport: 'phone'`) and driven through `CompanionGateway.call`.
@@ -354,9 +376,9 @@ transitions + wake, mood decay/nudge/prompt words, senses line rendering.
 ### 4a. Voice
 
 `sdk.voice` is the server's alone (`apps/server/src/voice.ts`, `native/speech` → `rp-speech`, built
-with `pnpm build:speech`). The desktop has no voice capability: no text to speech, no microphone
-listening, no speech-to-text command templates. It and the phone only record when the user is asked
-and agrees (`sdk.voice.ask`, below), and play.
+with `pnpm build:speech`). The desktop has no text to speech and no speech-to-text command templates.
+It and the phone record when the user is asked and agrees (`sdk.voice.ask`, below), the desktop lends
+its microphone to `sdk.voice.listenFor` (below), and both play.
 
 - **Speaking**: `sdk.voice.speak` is made on the server with Chatterbox Turbo, cloned from the
   character's `voice.reference` (a 5-10 s wav inside the character directory, so a published pack
@@ -379,6 +401,21 @@ and agrees (`sdk.voice.ask`, below), and play.
   character's moods; sounds the line spells out (`haha`, `ugh`, `*sighs*`) become tags in their place; tags the engine or the voice lacks are dropped. A line that already has
   bracketed tags, or `speak(text, { direct: false })`, is spoken as written, and so is one whose words
   the director changed or that it failed on. The result's `text` is the line as performed.
+- **Listening for a word** (`sdk.voice.listenFor`, `apps/server/src/voice-listen.ts` `VoiceListenService`;
+  desktop `capabilities/listen.ts`, `listen-window.ts`, `renderer/listener.ts`): the server picks a
+  desktop with the `listen` ability (registered `listen` module; blocked while another app has the
+  microphone for a call), asks it for `listen.chunk { seconds, from? }` one after another, transcribes
+  each WAV with `rp-speech` (deleted at once) and matches the phrases with `findPhrases` /
+  `newPhraseHits` (`transcript-match.ts`: forgiving, one filler word allowed, a phrase split between
+  two chunks still counts). The desktop holds the microphone open in a hidden page (its own `listener`
+  session partition, audio only) while chunks keep coming, buffering the last 30 s, and answers each
+  chunk with a 16-bit mono WAV and a cursor `{ epoch, end }`; the next request starts at that cursor,
+  so chunks are back to back. It closes on `listen.stop` (sent when a listen ends) or 15 s idle.
+  Foreground: resolves at the first hit or the timeout (1 s..5 min). Background: `{ id }` at once,
+  `voice-heard { characterRef, id, heard, hits, text, device }` per chunk with a hit (only that
+  character), up to 30 min, one per character; `stopListening`, the phone's Stop (`safe-stop`) and
+  shutdown end listens. Fails with CAPABILITY_FAILED `no-speech`, `no-device` (ability `listen`) or
+  `microphone`. A phone cannot listen.
 - **Transcribing**: `sdk.voice.transcribe`, phone voice messages and `sdk.webcam.takeVideo({ transcribe,
   expect })` all use the server's speech to text (Parakeet through `rp-speech`).
 - **Asking for a recording** (`sdk.voice.ask`, `apps/server/src/voice-ask.ts` `VoiceAskService`): the

@@ -475,6 +475,9 @@ interface CalendarEvent {
  * sdk.camera.ask asked for; capture is the phone's signed facts { takenAt, location?, device, verified }),
  * 'camera-declined' { characterRef, id, requestId, device } (they said not now) and 'camera-expired' { characterRef,
  * id, requestId } (not answered in time); only the asking character gets them, filter { id? };
+ * 'image-ready' { characterRef, id, requestId, image: { file, prompt, seed, width, height, durationMs } } (a picture
+ * sdk.images.generate({ wait: false }) asked for is drawn; file is in your home) and 'image-failed' { characterRef, id,
+ * requestId, error }; only the asking character gets them, filter { id? };
  * 'voice-heard' { characterRef, id, heard, hits: Array<{ phrase, count }>, text, device } (a background
  * sdk.voice.listenFor({ background: true }) heard one of its phrases; one event per chunk of speech with a hit, count says
  * how often; only the listening character gets it; filter { id?, heard? }),
@@ -548,6 +551,8 @@ type HostEventName =
   | 'camera-expired'
   | 'voice-recorded'
   | 'voice-heard'
+  | 'image-ready'
+  | 'image-failed'
   | 'voice-declined'
   | 'voice-expired'
   | 'todo-proof'

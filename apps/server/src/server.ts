@@ -36,6 +36,7 @@ import { renderTerminalQr } from './qr.js';
 import { CameraService } from './camera.js';
 import { VoiceAskService } from './voice-ask.js';
 import { VoiceListenService } from './voice-listen.js';
+import { ImageGenService } from './images.js';
 import { handleSendMedia } from './phone-media.js';
 import { SpeechService, type SpeechServiceOptions } from './speech.js';
 import { ServerFilesStore, ServerPresenceProvider, buildServerHostHandlers, serverCalendarHandler } from './remote-handlers.js';
@@ -310,6 +311,21 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     emit: (event) => engine.hostEvents.emit(event),
     logger,
   });
+  // `sdk.images`: pictures drawn by the ComfyUI in Settings → Images, saved in the character home.
+  const images = new ImageGenService({
+    settings: async () => (await engine.settings.get()).images,
+    character: (ref) => {
+      try {
+        const { pack, character } = engine.packs.getCharacter(ref);
+        return { ...(character.definition.images ? { images: character.definition.images } : {}), dir: path.join(pack.root, character.dir) };
+      } catch {
+        return undefined;
+      }
+    },
+    homeDir: (ref) => files.homeDir(ref),
+    emit: (event) => engine.hostEvents.emit(event),
+    logger,
+  });
   const characterVoice = (ref: string): { voice?: CharacterVoice; dir: string } | undefined => {
     try {
       const { pack, character } = engine.packs.getCharacter(ref);
@@ -355,6 +371,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     camera,
     voiceAsk,
     voiceListen,
+    images,
     // The voice director marks a line up for the speech engine with the session's own model.
     ...(speech ? { speech: { service: speech, character: characterVoice, complete: (sessionId, request) => engine.llm.complete(sessionId, request), logger } } : {}),
     look: (sessionId, images, request, subject) =>
