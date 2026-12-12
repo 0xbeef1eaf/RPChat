@@ -91,6 +91,34 @@ class PhoneActionsSettings extends StatelessWidget {
         onChanged: unlessPinned(core, 'phoneOverlay', (on) => core.setPhoneAbilities(overlay: on)),
       ),
       if (s.phoneOverlay && !caps.canDrawOverlays) needs('Allow "Display over other apps" for Companion.', () => core.phone.openOverlaySettings()),
+      if (core.mediaRemote != null)
+        SwitchListTile(
+          key: const Key('setting-media-control'),
+          secondary: const Icon(Icons.queue_music),
+          title: const Text('Control music players'),
+          subtitle: const Text('Play, pause, skip and set the volume of the music playing here, and open music links. Never during a call. Needs notification access.'),
+          value: s.phoneMediaControl,
+          onChanged: unlessPinned(core, 'phoneMediaControl', (on) => core.setPhoneAbilities(mediaControl: on)),
+        ),
+      if (core.homeWidget != null) ...[
+        SwitchListTile(
+          key: const Key('setting-widget'),
+          secondary: const Icon(Icons.widgets_outlined),
+          title: const Text('Home screen widget'),
+          subtitle: const Text('Characters may put a picture and a line on the Companion widget, once you place it from your launcher.'),
+          value: s.phoneWidget,
+          onChanged: unlessPinned(core, 'phoneWidget', (on) => core.setPhoneAbilities(widget: on)),
+        ),
+        if (s.phoneWidget)
+          SwitchListTile(
+            key: const Key('setting-neutral-widget'),
+            contentPadding: const EdgeInsets.only(left: 72, right: 16),
+            title: const Text('Neutral widget'),
+            subtitle: const Text('Anyone can see your home screen: show a neutral card instead of pictures and words.'),
+            value: s.neutralWidget,
+            onChanged: unlessPinned(core, 'neutralWidget', (on) => core.setPhoneAbilities(neutralWidget: on)),
+          ),
+      ],
     ]);
   }
 }

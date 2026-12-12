@@ -58,6 +58,15 @@ class Settings extends ChangeNotifier {
   bool phoneWallpaper = false;
   bool wallpaperLockScreen = false;
 
+  /// Play, pause, skip and set the volume of the music player, and open music links (`media-control`).
+  bool phoneMediaControl = false;
+
+  /// The home-screen widget (`widget`): on, since nothing shows until the user places one.
+  bool phoneWidget = true;
+
+  /// The widget shows a neutral card instead of the character's picture and words.
+  bool neutralWidget = false;
+
   /// Let the desktop play audio on this phone (the `audio` ability).
   bool phoneAudio = true;
 
@@ -134,6 +143,8 @@ class Settings extends ChangeNotifier {
     'alarm': 'phoneAlarms',
     'focus': 'phoneFocus',
     'wallpaper': 'phoneWallpaper',
+    'media-control': 'phoneMediaControl',
+    'widget': 'phoneWidget',
     'overlay': 'phoneOverlay',
     'toys': 'phoneToys',
     'lock': 'phoneLock',
@@ -163,6 +174,9 @@ class Settings extends ChangeNotifier {
     'vibrateMaxMs': (get: () => vibrateMaxMs, set: (v) => vibrateMaxMs = (v as num).round().clamp(1000, 3600000)),
     'phoneWallpaper': (get: () => phoneWallpaper, set: (v) => phoneWallpaper = v as bool),
     'wallpaperLockScreen': (get: () => wallpaperLockScreen, set: (v) => wallpaperLockScreen = v as bool),
+    'phoneMediaControl': (get: () => phoneMediaControl, set: (v) => phoneMediaControl = v as bool),
+    'phoneWidget': (get: () => phoneWidget, set: (v) => phoneWidget = v as bool),
+    'neutralWidget': (get: () => neutralWidget, set: (v) => neutralWidget = v as bool),
     'phoneToys': (get: () => phoneToys, set: (v) => phoneToys = v as bool),
     'toysMaxStrength': (get: () => toysMaxStrength, set: (v) => toysMaxStrength = (v as num).toDouble().clamp(0.05, 1.0)),
     'toysMaxMs': (get: () => toysMaxMs, set: (v) => toysMaxMs = (v as num).round().clamp(1000, 3600000)),
@@ -225,6 +239,8 @@ class Settings extends ChangeNotifier {
         'alarm' => phoneAlarms,
         'focus' => phoneFocus,
         'wallpaper' => phoneWallpaper,
+        'media-control' => phoneMediaControl,
+        'widget' => phoneWidget,
         'overlay' => phoneOverlay,
         'toys' => phoneToys,
         'lock' => phoneLock,
@@ -304,6 +320,9 @@ class Settings extends ChangeNotifier {
       vibrateMaxMs = j['vibrateMaxMs'] as int? ?? 60000;
       phoneWallpaper = j['phoneWallpaper'] as bool? ?? false;
       wallpaperLockScreen = j['wallpaperLockScreen'] as bool? ?? false;
+      phoneMediaControl = j['phoneMediaControl'] as bool? ?? false;
+      phoneWidget = j['phoneWidget'] as bool? ?? true;
+      neutralWidget = j['neutralWidget'] as bool? ?? false;
       phoneAudio = j['phoneAudio'] as bool? ?? true;
       audioSpeaker = j['audioSpeaker'] as bool? ?? false;
       audioVolumeCap = ((j['audioVolumeCap'] as num?)?.toDouble() ?? 0.8).clamp(0.1, 1.0);
@@ -359,6 +378,9 @@ class Settings extends ChangeNotifier {
     int? vibrateMaxMs,
     bool? phoneWallpaper,
     bool? wallpaperLockScreen,
+    bool? phoneMediaControl,
+    bool? phoneWidget,
+    bool? neutralWidget,
     bool? phoneAudio,
     bool? audioSpeaker,
     double? audioVolumeCap,
@@ -389,6 +411,9 @@ class Settings extends ChangeNotifier {
     this.vibrateMaxMs = vibrateMaxMs ?? this.vibrateMaxMs;
     this.phoneWallpaper = phoneWallpaper ?? this.phoneWallpaper;
     this.wallpaperLockScreen = wallpaperLockScreen ?? this.wallpaperLockScreen;
+    this.phoneMediaControl = phoneMediaControl ?? this.phoneMediaControl;
+    this.phoneWidget = phoneWidget ?? this.phoneWidget;
+    this.neutralWidget = neutralWidget ?? this.neutralWidget;
     this.phoneAudio = phoneAudio ?? this.phoneAudio;
     this.audioSpeaker = audioSpeaker ?? this.audioSpeaker;
     this.audioVolumeCap = (audioVolumeCap ?? this.audioVolumeCap).clamp(0.1, 1.0);
@@ -421,6 +446,9 @@ class Settings extends ChangeNotifier {
       'vibrateMaxMs': this.vibrateMaxMs,
       'phoneWallpaper': this.phoneWallpaper,
       'wallpaperLockScreen': this.wallpaperLockScreen,
+      'phoneMediaControl': this.phoneMediaControl,
+      'phoneWidget': this.phoneWidget,
+      'neutralWidget': this.neutralWidget,
       'phoneAudio': this.phoneAudio,
       'audioSpeaker': this.audioSpeaker,
       'audioVolumeCap': this.audioVolumeCap,

@@ -166,6 +166,20 @@ class CharacterSettingsScreen extends StatelessWidget {
                 title: 'Wallpaper',
                 subtitle: 'Change the phone wallpaper.',
               ),
+              if (core.mediaRemote != null)
+                _PermTile(
+                  characterRef: characterRef,
+                  ability: 'media-control',
+                  title: 'Music players',
+                  subtitle: 'Control the music playing on this phone.',
+                ),
+              if (core.homeWidget != null)
+                _PermTile(
+                  characterRef: characterRef,
+                  ability: 'widget',
+                  title: 'Home screen widget',
+                  subtitle: 'Show a picture and a line on the Companion widget.',
+                ),
               _PermTile(
                 characterRef: characterRef,
                 ability: 'overlay',
