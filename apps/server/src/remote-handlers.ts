@@ -879,6 +879,23 @@ export class ServerOAuthHandler implements CapabilityHandler {
 
 // ---- Server Web Handler -----------------------------------------------------
 
+/**
+ * Whether a host is on the user's web allowlist. `*` is any host and `*.example.com` any subdomain, as on the
+ * desktop; a bare `example.com` also covers its subdomains here, as it always has.
+ */
+export function webHostAllowed(hostname: string, allowlist: readonly string[]): boolean {
+  const host = hostname.trim().toLowerCase().replace(/\.$/, '');
+  if (!host) return false;
+  return allowlist.some((entry) => {
+    const pat = entry.trim().toLowerCase().replace(/\.$/, '');
+    if (!pat) return false;
+    if (pat === '*') return true;
+    const base = pat.startsWith('*.') ? pat.slice(2) : pat;
+    if (host.endsWith(`.${base}`)) return true;
+    return !pat.startsWith('*.') && host === base;
+  });
+}
+
 export class ServerWebHandler implements CapabilityHandler {
   readonly moduleId = 'web';
 
@@ -894,7 +911,7 @@ export class ServerWebHandler implements CapabilityHandler {
       }
       const cfg = (await this.settings()).web;
       const host = parsed.hostname.toLowerCase();
-      if (cfg.allowlist.length > 0 && !cfg.allowlist.some((d) => host === d.toLowerCase() || host.endsWith(`.${d.toLowerCase()}`))) {
+      if (cfg.allowlist.length > 0 && !webHostAllowed(host, cfg.allowlist)) {
         throw new RpError('PERMISSION_DENIED', `Host "${host}" is not in settings.web.allowlist`);
       }
       const initObj = (typeof args[0] === 'object' && args[0] !== null ? args[0] : args[1]) as Record<string, unknown> | undefined;
