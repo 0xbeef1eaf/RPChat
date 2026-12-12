@@ -185,7 +185,7 @@ class FakeReplies implements ReplyChannel {
   readonly sent: Array<{ texts: string[]; threadId: string | null | undefined }> = [];
   async channelFor(_ref: string, threadId?: string | null): Promise<MessageVia | undefined> {
     this.asked.push(threadId);
-    return { kind: 'telegram', channel: 'velvet' };
+    return { kind: 'companion', channel: 'velvet' };
   }
   chatVisible(): boolean {
     return false;

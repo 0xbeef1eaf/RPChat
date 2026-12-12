@@ -33,6 +33,14 @@ describe('mergeSettings commandTemplates', () => {
     expect(merged).not.toHaveProperty('voice');
   });
 
+  it('drops the messaging channels of older builds (Telegram, Discord, Slack, webhooks, commands)', () => {
+    const merged = mergeSettings({
+      messaging: { channels: [{ name: 'luna-bot', kind: 'telegram', token: '111:x', chatId: '42', character: 'p/luna', receive: false }, { name: 'd', kind: 'discord', url: 'https://discord.example/hook' }] },
+    } as unknown as Partial<AppSettings>);
+    expect(merged).not.toHaveProperty('messaging');
+    expect(merged.web).toEqual(mergeSettings({}).web);
+  });
+
   it('ignores non-object entries and leaves the defaults intact', () => {
     const stored = { commandTemplates: { browser: 'firefox', screenshot: null } } as unknown as Partial<AppSettings>;
     const merged = mergeSettings(stored);

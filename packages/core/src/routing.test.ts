@@ -23,7 +23,7 @@ const invoke = (context: ActionContext, module: string, method: string, ...args:
 class FakeReplies implements ReplyChannel {
   readonly sent: Array<{ ref: string; texts: string[] }> = [];
   visible: boolean | null = false;
-  channel: MessageVia | undefined = { kind: 'telegram', channel: 'velvet' };
+  channel: MessageVia | undefined = { kind: 'companion', channel: 'velvet' };
   accept = true;
   async channelFor(): Promise<MessageVia | undefined> {
     return this.channel;
@@ -47,10 +47,10 @@ describe('wake replyTo', () => {
     await t.engine.chat.idle();
     expect(replies.sent).toEqual([{ ref: ECHO_REF, texts: ['Your parcel is here.'] }]);
     const reply = (await t.engine.sessions.messages(session.id)).at(-1)!;
-    expect(reply).toMatchObject({ role: 'assistant', content: 'Your parcel is here.', sentVia: { kind: 'telegram', channel: 'velvet' } });
+    expect(reply).toMatchObject({ role: 'assistant', content: 'Your parcel is here.', sentVia: { kind: 'companion', channel: 'velvet' } });
     // marked from the start, so the desktop never announces it a second time
     const firstUpdate = t.events.find((e) => e.type === 'message-added' && e.message.role === 'assistant');
-    expect(firstUpdate && firstUpdate.type === 'message-added' && firstUpdate.message.sentVia).toEqual({ kind: 'telegram', channel: 'velvet' });
+    expect(firstUpdate && firstUpdate.type === 'message-added' && firstUpdate.message.sentVia).toEqual({ kind: 'companion', channel: 'velvet' });
   });
 
   it('"auto" stays in the chat while the user can see it, and goes to the thread when not', async () => {

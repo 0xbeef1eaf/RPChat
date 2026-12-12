@@ -24,8 +24,7 @@ export interface CommandRunnerDeps {
 
 /**
  * When the executable of a template is missing, say so together with where the template lives.
- * `label` is the template name for template runs; other labels (messaging channels, settings
- * "Test") keep the plain message from `runTemplate`.
+ * `label` is the template name for template runs; other labels (settings "Test") keep the plain message from `runTemplate`.
  */
 export function describeSpawnFailure(err: unknown, label: string): unknown {
   if (!(err instanceof RpError) || err.code !== 'CAPABILITY_FAILED' || !Object.prototype.hasOwnProperty.call(COMMAND_TEMPLATE_INFO, label)) return err;

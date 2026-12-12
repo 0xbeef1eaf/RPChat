@@ -183,13 +183,13 @@ describe('messages from a messaging channel (via)', () => {
     await t.engine.packs.install(MINIMAL_DIR);
     const session = await t.engine.sessions.create({ characterRef: ECHO_REF });
     await t.engine.chat.send(session.id, 'typed here');
-    await t.engine.chat.send(session.id, 'from my phone', { via: { kind: 'telegram', channel: 'luna' } });
-    await t.engine.chat.send(session.id, '[photo: telegram/a.jpg]', { via: { kind: 'telegram', channel: 'luna', photos: ['telegram/a.jpg'] } });
+    await t.engine.chat.send(session.id, 'from my phone', { via: { kind: 'companion', channel: 'luna' } });
+    await t.engine.chat.send(session.id, '[photo: companion/a.jpg]', { via: { kind: 'companion', channel: 'luna', photos: ['companion/a.jpg'] } });
     const users = (await t.engine.sessions.messages(session.id)).filter((m) => m.role === 'user');
     expect(users.map((m) => [m.content, m.via])).toEqual([
       ['typed here', undefined],
-      ['from my phone', { kind: 'telegram', channel: 'luna' }],
-      ['[photo: telegram/a.jpg]', { kind: 'telegram', channel: 'luna', photos: ['telegram/a.jpg'] }],
+      ['from my phone', { kind: 'companion', channel: 'luna' }],
+      ['[photo: companion/a.jpg]', { kind: 'companion', channel: 'luna', photos: ['companion/a.jpg'] }],
     ]);
     const replies = (await t.engine.sessions.messages(session.id)).filter((m) => m.role === 'assistant' && m.turnId);
     expect(replies.at(-1)?.content).toBe('Nice photo.');
@@ -208,9 +208,9 @@ describe('onUserMessage source', () => {
     });
     const session = await t.engine.sessions.create({ characterRef: ECHO_REF });
     await t.engine.chat.send(session.id, 'typed');
-    await t.engine.chat.send(session.id, 'phone', { via: { kind: 'telegram', channel: 'luna', photos: ['telegram/a.jpg'] } });
+    await t.engine.chat.send(session.id, 'phone', { via: { kind: 'companion', channel: 'luna', photos: ['companion/a.jpg'] } });
     const hooks = inputs.filter((c) => c.includes('"text":"typed"') || c.includes('"text":"phone"'));
     expect(hooks[0]).toContain('{"text":"typed","threadId":null}');
-    expect(hooks[1]).toContain('{"text":"phone","threadId":null,"source":{"kind":"telegram","channel":"luna","photos":["telegram/a.jpg"]}}');
+    expect(hooks[1]).toContain('{"text":"phone","threadId":null,"source":{"kind":"companion","channel":"luna","photos":["companion/a.jpg"]}}');
   });
 });

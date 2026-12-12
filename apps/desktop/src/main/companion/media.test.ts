@@ -383,7 +383,7 @@ describe('voice messages and photos', () => {
     expect(r.sent[0]!.text).toMatch(new RegExp(`^\\[voice: companion/.+\\.m4a\\]\\n\\${NOT_TRANSCRIBED.slice(0, -1)}\\)$`));
   });
 
-  it('sends a verified photo like a Telegram one, and drops one with a bad proof', async () => {
+  it('sends a verified photo as a user message, and drops one with a bad proof', async () => {
     const r = await rig();
     const phone = new FakePhone();
     await phone.ready(r);

@@ -1,7 +1,8 @@
 /**
  * `sdk.messaging` on the server. A character's message goes to the user's phone as a notification
- * from it, or, without a phone, to a connected desktop as a notification. The server has no
- * Telegram or webhook channels of its own (`channels()` is empty).
+ * from it, or, without a phone, to a connected desktop as a notification. Those are the only two
+ * channels (`phone`, `desktop`); `channels()` lists the ones connected right now, and
+ * `send(channel, …)` to any other name fails with NOT_FOUND.
  *
  * `attach`: up to four pictures, sounds or short videos (`@rp/core` message-attachments.ts),
  * checked before anything is sent. On the phone the message is also kept in the character's chat
@@ -34,6 +35,16 @@ export interface ServerMessagingDeps {
   record?: (sessionId: string, threadId: unknown, message: RecordedMessage) => Promise<void>;
 }
 
+const PHONE_CHANNEL = 'phone';
+const DESKTOP_CHANNEL = 'desktop';
+/** Buttons a phone notification can carry (Android's limit). */
+const PHONE_BUTTONS_MAX = 3;
+
+/** The text with the button labels listed under it, where they cannot be tapped. */
+function withButtons(text: string, buttons: Array<{ label: string }>): string {
+  return `${text}\n\n${buttons.map((b) => `[${b.label}]`).join('  ')}`;
+}
+
 function originOf(context: ActionContext): RecordedMessage['origin'] {
   const kind = context.trigger.kind;
   return kind === 'llm' ? 'llm' : kind === 'timer' ? 'timer' : kind === 'event' ? 'event' : 'behaviour';
@@ -45,49 +56,73 @@ export class ServerMessagingHandler implements CapabilityHandler {
   constructor(private readonly deps: ServerMessagingDeps) {}
 
   async invoke(method: string, args: Json[], context: ActionContext): Promise<Json> {
-    const ref = `${context.packId}/${context.characterId}`;
-    if (method === 'notify' || method === 'send') {
-      // notify(text, opts) / send(channel, text, opts); an object first argument is the older { text, title, buttons } form.
-      const textArg = method === 'send' && typeof args[1] === 'string' ? args[1] : args[0];
-      const optsArg = method === 'send' && typeof args[1] === 'string' ? args[2] : args[1];
-      const payload = (textArg && typeof textArg === 'object' ? textArg : { text: String(textArg ?? '') }) as {
-        text?: string;
-        body?: string;
-        title?: string;
-        buttons?: Array<{ id: string; label: string }>;
-      };
-      const opts = (optsArg && typeof optsArg === 'object' && !Array.isArray(optsArg) ? optsArg : {}) as Record<string, unknown>;
-      const buttons = payload.buttons ?? (Array.isArray(opts.buttons) ? (opts.buttons as Array<{ id: string; label: string }>) : undefined);
-      const text = payload.text ?? payload.body ?? '';
-      // Every file is found and checked before anything is sent.
-      const files = await resolveAttachments(opts.attach, (asset) => this.locate(asset, context));
-
-      const gw = this.deps.gateway();
-      if (gw?.hasPhoneClient('notifications')) {
-        const phone = gw.phoneDevice('phone')?.name ?? 'phone';
-        // Into the chat first, so a thread that does not exist fails before the phone buzzes.
-        const kept = files.length > 0 ? await this.recordOnPhone(context, opts.threadId, text, files, phone) : { attached: 0 };
-        const res = await gw.notifyPhone(undefined, {
-          characterRef: ref,
-          title: payload.title ?? this.deps.characterName(ref),
-          body: text,
-          ...(buttons && buttons.length > 0 ? { actions: buttons } : {}),
-          // A tap on one of its buttons is a `message-button`, like a tap in Telegram.
-          message: { threadId: null },
-        });
-        return { ok: true, id: res.id, via: 'phone', kind: 'companion', channel: phone, messageId: res.id, ...kept };
+    if (method === 'channels') return this.channels().map((name) => ({ name, kind: name === PHONE_CHANNEL ? 'companion' : 'desktop' }));
+    if (method === 'notify') return this.deliver(undefined, args[0], args[1], context);
+    if (method === 'send') {
+      const name = args[0];
+      if (typeof name !== 'string' || name.length === 0) throw new RpError('INVALID_ARGUMENT', 'channel must be a non-empty string');
+      const names = this.channels();
+      if (!names.includes(name)) {
+        throw new RpError(
+          'NOT_FOUND',
+          names.length === 0 ? `No messaging channel named "${name}": nothing can take a message right now` : `No messaging channel named "${name}" (available: ${names.join(', ')})`,
+          { channel: name, configured: names },
+        );
       }
-      if (gw?.hasDesktopClient('ui')) {
-        await gw.callDesktop('ui', 'notify', {
-          args: [{ title: payload.title ?? this.deps.characterName(ref), body: text }],
-          context: { packId: context.packId, characterId: context.characterId, sessionId: context.sessionId, trigger: context.trigger },
-        });
-        return { ok: true, via: 'desktop', attached: 0, ...(files.length > 0 ? { reason: 'desktop-notification' } : {}) };
-      }
-      return { ok: false, reason: 'no-connected-client', attached: 0 };
+      return this.deliver(name, args[1], args[2], context);
     }
-    if (method === 'channels') return [];
     throw new RpError('CAPABILITY_UNKNOWN', `Unknown messaging method "${method}"`);
+  }
+
+  /** The channels that can take a message right now. */
+  private channels(): string[] {
+    const gw = this.deps.gateway();
+    return [...(gw?.hasPhoneClient('notifications') ? [PHONE_CHANNEL] : []), ...(gw?.hasDesktopClient('ui') ? [DESKTOP_CHANNEL] : [])];
+  }
+
+  /** One message: to `only` (the channel `send` named), or to the phone and else the desktop (`notify`). */
+  private async deliver(only: string | undefined, textArg: unknown, optsArg: unknown, context: ActionContext): Promise<Json> {
+    const ref = `${context.packId}/${context.characterId}`;
+    // An object first argument is the older { text, title, buttons } form.
+    const payload = (textArg && typeof textArg === 'object' ? textArg : { text: String(textArg ?? '') }) as {
+      text?: string;
+      body?: string;
+      title?: string;
+      buttons?: Array<{ id: string; label: string }>;
+    };
+    const opts = (optsArg && typeof optsArg === 'object' && !Array.isArray(optsArg) ? optsArg : {}) as Record<string, unknown>;
+    const raw = payload.buttons ?? (Array.isArray(opts.buttons) ? (opts.buttons as Array<{ id: string; label: string }>) : undefined);
+    const buttons = raw && raw.length > 0 ? raw : undefined;
+    const text = payload.text ?? payload.body ?? '';
+    const title = payload.title ?? this.deps.characterName(ref);
+    // Every file is found and checked before anything is sent.
+    const files = await resolveAttachments(opts.attach, (asset) => this.locate(asset, context));
+
+    const gw = this.deps.gateway();
+    if (only !== DESKTOP_CHANNEL && gw?.hasPhoneClient('notifications')) {
+      const phone = gw.phoneDevice('phone')?.name ?? 'phone';
+      // Into the chat first, so a thread that does not exist fails before the phone buzzes.
+      const kept = files.length > 0 ? await this.recordOnPhone(context, opts.threadId, text, files, phone) : { attached: 0 };
+      // Android shows at most three buttons on a notification; more are listed under the text.
+      const tappable = buttons !== undefined && buttons.length <= PHONE_BUTTONS_MAX;
+      const res = await gw.notifyPhone(undefined, {
+        characterRef: ref,
+        title,
+        body: buttons && !tappable ? withButtons(text, buttons) : text,
+        ...(tappable ? { actions: buttons } : {}),
+        // A tap on one of its buttons is a `message-button`, not a `notify-action`.
+        message: { threadId: null },
+      });
+      return { ok: true, channel: phone, kind: 'companion', messageId: res.id, ...(buttons ? { buttons: tappable ? 'inline' : 'text' } : {}), ...kept };
+    }
+    if (gw?.hasDesktopClient('ui')) {
+      await gw.callDesktop('ui', 'notify', {
+        args: [{ title, body: buttons ? withButtons(text, buttons) : text }],
+        context: { packId: context.packId, characterId: context.characterId, sessionId: context.sessionId, trigger: context.trigger },
+      });
+      return { ok: true, channel: DESKTOP_CHANNEL, kind: 'desktop', ...(buttons ? { buttons: 'text' } : {}), attached: 0, ...(files.length > 0 ? { reason: 'desktop-notification' } : {}) };
+    }
+    return { ok: false, reason: 'no-connected-client', attached: 0 };
   }
 
   /** The file of an attach item the dispatcher normalised: a pack path or `home:<path>`. */

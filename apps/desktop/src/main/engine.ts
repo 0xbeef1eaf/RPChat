@@ -9,7 +9,7 @@ import { MEDIA_SOURCES_MODULE_ID, createStandardRegistry } from '@rp/sdk';
 import { QuickJsRunner } from '@rp/sandbox';
 import { createProvider } from '@rp/llm';
 import { resolveAssetPath } from '@rp/pack';
-import type { AppSettings, DevRules, Json, LoadedPack, PermissionDecision, PermissionRequest, Session, Storage, TelegramChat, UiPromptAnswer, UiPromptRequest } from '@rp/shared';
+import type { AppSettings, DevRules, Json, LoadedPack, PermissionDecision, PermissionRequest, Session, Storage, UiPromptAnswer, UiPromptRequest } from '@rp/shared';
 import { HOME_ASSET_PREFIX, SYSTEM_INSTALL_DIR, characterRef, clampVisionMaxImagePx } from '@rp/shared';
 import { IPC_EVENT_CHANNELS, RpError, assetUrl, formatQuestionContent, parseCharacterRef } from '@rp/shared';
 import { defaultSettings, mergeSettings } from '@rp/core';
@@ -25,10 +25,8 @@ import { CryptoHandler, CryptoService } from './capabilities/crypto.js';
 import { WebcamHandler } from './capabilities/webcam.js';
 import { ToysHandler } from './capabilities/toys.js';
 import { CompanionPolicySync } from './companion/policy-sync.js';
-import { MessagingHandler, fetchTelegramChats } from './capabilities/messaging.js';
-import { TelegramTopics, threadFromLabel, threadFromTopic } from './capabilities/telegram-topics.js';
-import type { MessagingThread } from './capabilities/telegram-topics.js';
-import { TelegramInbox, splitForTelegram, telegramChatsWithInbox } from './capabilities/telegram-inbox.js';
+import { MessagingHandler } from './capabilities/messaging.js';
+import type { MessagingThread } from './capabilities/messaging.js';
 import { createReplyChannel } from './reply-route.js';
 import { CompanionGateway } from './companion/gateway.js';
 import { loadStaticKey, tailscaleIp } from './companion/host.js';
@@ -83,7 +81,7 @@ import { MediaHandler, MediaManager } from './capabilities/media.js';
 import type { MediaRecord } from './capabilities/media.js';
 import { SystemHandler } from './capabilities/system.js';
 import { UiHandler, titleWithThread } from './capabilities/ui.js';
-import { NotificationCards, ffmpegVoiceNote } from '@rp/core';
+import { NotificationCards } from '@rp/core';
 import { TrayMenuStore } from './capabilities/tray-menu.js';
 import { VIDEO_CACHE_DIRNAME, VIDEO_CACHE_PACK_ID, VideoCompat } from './capabilities/video-compat.js';
 import { REMOTE_MEDIA_DIRNAME, REMOTE_MEDIA_PACK_ID, RemoteMediaCache } from './capabilities/remote-media.js';
@@ -131,8 +129,6 @@ export interface AppServices {
   ownCalendarUrl(token: string): string;
   /** `sdk.toys` (the phone companion's Bluetooth toys): `stopAll()` is the global stop (tray, Settings, quit, resets, uninstall, the phone's Stop). */
   toys: ToysHandler;
-  /** Replies from the user's phone in each character's own Telegram thread (telegram-inbox.ts). */
-  telegram: TelegramInbox;
   /** `sdk.todo`: each character's to-do list (userData/todo); cleared on reset and uninstall like `secrets`. */
   todo: TodoStore;
   /** The characters' own tray menu items (`sdk.ui.tray.setMenu`); cleared like `secrets`. */
@@ -143,8 +139,6 @@ export interface AppServices {
   companion: CompanionGateway;
   /** The companion's connection: cloudflared tunnels, the token, setup and installing cloudflared. */
   companionTunnel: CompanionTunnel;
-  /** Settings picker: the chats a bot has heard from, including the ones the inbox already read. */
-  telegramChats(token: string): Promise<TelegramChat[]>;
   backend(): DisplayBackend;
   /**
    * Prepare the compositor for a window about to open with this title: under Hyprland the prompt
@@ -595,35 +589,21 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     captures: { forFile: (file) => companion?.captureInfo(file) ?? Promise.resolve(null) },
     logger,
   });
-  // Chat threads (`sdk.chat.threads`) on the messaging side: Telegram forum topics, else "[Title]" labels.
+  // Chat threads (`sdk.chat.threads`) on the messaging side: the phone names them in the title.
   const messagingThreadOf = (s: Session | undefined): MessagingThread | null =>
-    s?.thread ? { sessionId: s.id, id: s.thread.id, title: s.thread.title, ...(s.thread.muted ? { muted: true } : {}), ...(s.thread.topics ? { topics: s.thread.topics } : {}) } : null;
-  /** A thread of a character by its id; null for the main conversation or a thread that is gone. */
-  const threadByRef = async (ref: string, threadId: string | null | undefined): Promise<MessagingThread | null> => {
-    if (!threadId) return null;
-    const main = await engine.sessions.forCharacter(ref);
-    return main ? messagingThreadOf((await engine.sessions.threadsOf(main.id)).find((s) => s.thread?.id === threadId)) : null;
-  };
-  const telegramTopics = new TelegramTopics({
-    saveTopic: async (sessionId, channelName, topic) => {
-      const session = await engine.sessions.get(sessionId);
-      if (session?.thread) await engine.sessions.updateThread(sessionId, { topics: { ...(session.thread.topics ?? {}), [channelName]: topic } });
-    },
-    logger,
-  });
+    s?.thread ? { sessionId: s.id, id: s.thread.id, title: s.thread.title, ...(s.thread.muted ? { muted: true } : {}) } : null;
   const messaging = new MessagingHandler({
-    channels: async () => (await settingsOf()).messaging.channels,
-    runCommand: (tpl, vars, label) => commands.runTemplate(tpl, vars, label),
     threadOf: async (sessionId, threadId) => messagingThreadOf(await engine.threads.resolve(sessionId, threadId)),
-    topics: telegramTopics,
+    // Without a phone: a desktop notification from the character, through sdk.ui's notify.
+    desktop: async (m, context) => {
+      await ui.invoke('notify', [characterNameOf(engine, m.characterRef), m.text, { threadId: m.thread?.id ?? null }], context);
+    },
     // `attach` files: pack assets and files in the character home, as the dispatcher normalised them.
     locate: (asset, context) =>
       asset.startsWith(HOME_ASSET_PREFIX)
         ? resolveHomePath(characterHomeDir(opts.userData, characterRef(context.packId, context.characterId)), asset.slice(HOME_ASSET_PREFIX.length)).absolute
         : resolveAssetPath(packs.getLoaded(context.packId).root, asset),
-    // A wav (sdk.voice.render) becomes a Telegram voice note with ffmpeg when it is installed.
-    toVoice: ffmpegVoiceNote(),
-    // A connected phone takes a character's personal messages instead of its Telegram thread.
+    // A connected phone takes a character's messages.
     phone: {
       device: () => {
         const id = companion?.liveDevices('notifications')[0];
@@ -835,17 +815,10 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     localEmbedder: localEmbedderFor,
     // `senses` is the phase-2 `EngineOptions.senses` (SensesProvider); spread so older core builds ignore it.
     ...({ senses: senses.provider } as object),
-    // `sdk.llm.wake(prompt, { replyTo })`: the woken turn's reply also goes to the character's own thread.
+    // `sdk.llm.wake(prompt, { replyTo })`: the woken turn's reply also goes to the paired phone.
     replies: createReplyChannel({
       mainWindow: () => windows.getMainWindow(),
       presence: () => senses.provider.snapshot(),
-      ownChannel: (ref) => messaging.ownChannel(ref),
-      sendOwn: async (ref, text, threadId) => {
-        const thread = await threadByRef(ref, threadId);
-        let ok = true;
-        for (const chunk of splitForTelegram(text)) ok = (await messaging.sendOwn(ref, chunk, thread)) && ok;
-        return ok;
-      },
       // A paired phone comes first: it is where the user reads when not at the desk.
       companion: {
         reachableDevice: () => companion?.reachableDevice(),
@@ -873,8 +846,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     if (patch && 'toys' in patch) await toys.applySettings().catch((err: unknown) => logger.warn('[toys] applying settings failed', err));
     // On, off, another port or tunnel: the gateway follows at once.
     if (patch && ('companion' in patch || 'web' in patch)) await refreshCompanion();
-    // Another chat or bot: whether it is a forum is asked again.
-    if (patch && 'messaging' in patch) telegramTopics.reset();
     return engine.settings.get();
   };
   // System install (docs/system-integration.md): the executable runs from /opt/rpchat/current
@@ -1012,33 +983,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   });
 
   await engine.start();
-  const telegram = new TelegramInbox({
-    channels: async () => (await settingsOf()).messaging.channels,
-    stateFile: path.join(dataDir, 'telegram-inbox.json'),
-    logger,
-    target: {
-      sessionFor: async (characterRef) => (await engine.sessions.forCharacter(characterRef))?.id,
-      characterName: (characterRef) => characterNameOf(engine, characterRef),
-      send: (sessionId, text, via) => engine.chat.send(sessionId, text, { via }),
-      onMessage: (sessionId, listener) =>
-        engine.events.on('chat', (event) => {
-          if (event.type === 'message-added' && event.sessionId === sessionId) listener(event.message);
-        }),
-      emit: (event) => engine.hostEvents.emit(event),
-      homeDir: (characterRef) => characterHomeDir(opts.userData, characterRef),
-      // A message in a thread's forum topic, or a reply to a "[Title]" message, goes into that thread.
-      threadFor: async (characterRef, channel, hint) => {
-        const main = await engine.sessions.forCharacter(characterRef);
-        if (!main) return undefined;
-        const threads = (await engine.sessions.threadsOf(main.id)).map(messagingThreadOf).filter((t): t is MessagingThread => t !== null);
-        const found = hint.topicId !== undefined ? threadFromTopic(channel, hint.topicId, threads) : threadFromLabel(hint.replyToText, threads);
-        if (!found) return undefined;
-        const topic = found.topics?.[channel.name];
-        return { sessionId: found.sessionId, threadId: found.id, title: found.title, ...(topic && topic.chatId === channel.chatId?.trim() ? { topicId: topic.topicId } : {}) };
-      },
-    },
-  });
-  await telegram.refresh().catch((err: unknown) => logger.warn('[telegram] starting the inbox failed', err));
   /**
    * Start, stop or rebind the gateway and callback server/tunnel to match the settings. Without a
    * companion tunnel URL of its own, the callback server's tunnel carries it; with a Cloudflare
@@ -1273,9 +1217,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     companionTunnel,
     toys,
     todo,
-    telegram,
     trayMenu,
-    telegramChats: (token) => telegramChatsWithInbox(token, telegram, fetchTelegramChats),
     loopback,
     browser,
     extension,
@@ -1328,7 +1270,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
       policy.stop();
       permissionPrompts.rejectAll();
       uiPrompts.rejectAll();
-      telegram.stop();
       ui.dispose();
       phoneAudio.dispose();
       await companion?.dispose().catch((err: unknown) => logger.warn('[companion] dispose failed', err));
