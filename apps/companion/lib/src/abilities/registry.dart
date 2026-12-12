@@ -94,7 +94,7 @@ class AbilityContext {
   final AudioCache audioCache;
 
   /// Queues a reliable event for the desktop (delivered late when offline).
-  final Future<void> Function(EventData data) sendEvent;
+  final Future<void> Function(EventData data, {String? id}) sendEvent;
 
   /// Headphones connected, from the phone's sensors; null when unknown.
   final bool? Function()? headphones;

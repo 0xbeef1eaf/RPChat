@@ -411,6 +411,11 @@ describe('server host services (todo, calendar, location)', () => {
     phone.event('notify-action', { notificationId: set.widgetId, actionId: 'drank' });
     await vi.waitFor(() => expect(events.some((e) => e.name === 'message-button')).toBe(true));
     expect(events.find((e) => e.name === 'message-button')?.data).toMatchObject({ characterRef: REF, kind: 'companion', channel: 'Pixel', id: 'drank', label: 'Done', messageId: set.widgetId });
+    // The same tap delivered again as new events (a launcher firing the click three times) counts once.
+    phone.event('notify-action', { notificationId: set.widgetId, actionId: 'drank' });
+    phone.event('notify-action', { notificationId: set.widgetId, actionId: 'drank' });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(events.filter((e) => e.name === 'message-button')).toHaveLength(1);
     expect((await run(`return await sdk.phone.widget.clear();`)).returnValue).toMatchObject({ cleared: true });
     const bad = await run(`try { await sdk.phone.widget.set({ tapAction: { buttonId: 'x' } }); } catch (e) { return e.code; }`);
     expect(bad.returnValue).toBe('INVALID_ARGUMENT');

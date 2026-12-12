@@ -23,6 +23,10 @@ object WidgetChannel {
 
     private val main = Handler(Looper.getMainLooper())
 
+    /** A click on the same widget this soon after the last is the same tap delivered again (launchers do). */
+    private const val REPEAT_MS = 1000L
+    private var lastTap: Pair<String, Long>? = null
+
     @Volatile
     private var channel: MethodChannel? = null
 
@@ -103,36 +107,47 @@ object WidgetChannel {
         }
     }
 
-    /** A tap on a widget with a tap action: to Dart now, or kept until Dart drains it. */
+    /**
+     * A tap on a widget with a tap action: to Dart now, or kept until Dart drains it. Each tap has
+     * its own id, which becomes the event's id, so a tap sent twice is counted once.
+     */
     fun tap(context: Context, widgetId: String, buttonId: String) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        synchronized(this) {
+            val last = lastTap
+            lastTap = widgetId to now
+            // Measured from the last click, so a burst of repeats stays one tap however long it runs.
+            if (last != null && last.first == widgetId && now - last.second < REPEAT_MS) return
+        }
+        val tapId = java.util.UUID.randomUUID().toString()
         val ch = channel
         if (ch == null) {
-            queue(context, widgetId, buttonId)
+            queue(context, widgetId, buttonId, tapId)
             CompanionEngine.ensure(context)
             return
         }
         main.post {
             ch.invokeMethod(
                 "tap",
-                mapOf("widgetId" to widgetId, "buttonId" to buttonId),
+                mapOf("widgetId" to widgetId, "buttonId" to buttonId, "tapId" to tapId),
                 object : MethodChannel.Result {
                     override fun success(result: Any?) {}
-                    override fun error(code: String, message: String?, details: Any?) = queue(context, widgetId, buttonId)
-                    override fun notImplemented() = queue(context, widgetId, buttonId)
+                    override fun error(code: String, message: String?, details: Any?) = queue(context, widgetId, buttonId, tapId)
+                    override fun notImplemented() = queue(context, widgetId, buttonId, tapId)
                 },
             )
         }
     }
 
     @Synchronized
-    private fun queue(context: Context, widgetId: String, buttonId: String) {
+    private fun queue(context: Context, widgetId: String, buttonId: String, tapId: String) {
         val p = prefs(context)
         val arr = try {
             JSONArray(p.getString(KEY_TAPS, "[]"))
         } catch (_: Exception) {
             JSONArray()
         }
-        arr.put(JSONObject().put("widgetId", widgetId).put("buttonId", buttonId))
+        arr.put(JSONObject().put("widgetId", widgetId).put("buttonId", buttonId).put("tapId", tapId))
         while (arr.length() > 50) arr.remove(0)
         p.edit().putString(KEY_TAPS, arr.toString()).commit()
     }
@@ -149,7 +164,7 @@ object WidgetChannel {
         val out = mutableListOf<Map<String, String>>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            out.add(mapOf("widgetId" to o.optString("widgetId"), "buttonId" to o.optString("buttonId")))
+            out.add(mapOf("widgetId" to o.optString("widgetId"), "buttonId" to o.optString("buttonId"), "tapId" to o.optString("tapId")))
         }
         return out
     }
