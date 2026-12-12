@@ -118,6 +118,34 @@ export interface TailnetAdminStatus {
 
 export type ServerConnectionState = 'unpaired' | 'disconnected' | 'connecting' | 'pairing' | 'connected' | 'error';
 
+/**
+ * How the desktop's own tailnet node (`rp-tsnet dial`) reaches the server, from its `path` events.
+ * - `direct`: UDP straight to the server (`endpoint`), usually over the LAN.
+ * - `derp`: relayed through a Tailscale DERP server (`derpRegion`): works through VPNs and
+ *   firewalls that block the direct path, but slower.
+ * - `peer-relay`: relayed through another tailnet node.
+ * - `connecting`: no WireGuard handshake with the server yet.
+ * - `peer-missing`: the server's node is not in this node's netmap (offline, or not shared).
+ * - `down`: the node itself is not running (logged out, cannot reach the control plane).
+ */
+export type TailnetPathKind = 'direct' | 'derp' | 'peer-relay' | 'connecting' | 'peer-missing' | 'down';
+
+export interface TailnetPathStatus {
+  kind: TailnetPathKind;
+  endpoint?: string;
+  derpRegion?: string;
+  derpRegionName?: string;
+  /** This node's home DERP region. */
+  homeDerp?: string;
+  peerOnline?: boolean;
+  /** Seconds since the last WireGuard handshake with the server. */
+  handshakeAgoSec?: number;
+  /** tsnet health warnings (no DERP connection, no UDP, …). */
+  health?: string[];
+  /** ISO time this path was reported. */
+  at: string;
+}
+
 /** Status of the desktop thin client's connection to the rpchat server. */
 export interface ServerConnectionStatus {
   state: ServerConnectionState;
@@ -130,6 +158,8 @@ export interface ServerConnectionStatus {
   lastError?: string;
   /** Tailscale interactive login URL emitted when the app-local desktop tsnet node needs first-time authorization. */
   tailnetAuthUrl?: string;
+  /** How the app's tailnet node last reported reaching the server (tailnet endpoints only). */
+  tailnetPath?: TailnetPathStatus;
   policyRevision?: number;
   managedBy?: string;
   tlsFingerprint?: string;

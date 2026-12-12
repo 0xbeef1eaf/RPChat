@@ -29,8 +29,15 @@ import type {
   ServerConnectionConfig,
   ServerConnectionState,
   ServerConnectionStatus,
+  TailnetPathStatus,
 } from '@rp/shared';
-import { DEFAULT_APP_RESTRICTIONS, RpError, parseServerPairPayload } from '@rp/shared';
+import {
+  DEFAULT_APP_RESTRICTIONS,
+  RpError,
+  describeTailnetPath,
+  formatTailnetPathForLog,
+  parseServerPairPayload,
+} from '@rp/shared';
 import { findDesktopTsnetBinary, isTailnetHost, openDesktopTailnetTunnel, type TailnetTunnelHandle } from './tailnet-client.js';
 
 const DEFAULT_APP_POLICY: AppPolicy = { allowQuit: true, users: [] };
@@ -41,13 +48,19 @@ const BLOB_TIMEOUT_MS = 30_000;
 const BLOB_IDLE_TIMEOUT_MS = 30_000;
 /** While a server call is still being worked on (an asset downloading), tell the server this often. */
 const CALL_BUSY_INTERVAL_MS = 10_000;
-const RECONNECT_MIN_MS = 1_500;
-const RECONNECT_MAX_MS = 30_000;
+const RECONNECT_MIN_MS = 1_000;
+const RECONNECT_MAX_MS = 10_000;
 /**
- * The server pings every 30s. A socket that has heard nothing for this long is dead even if it still
- * looks open (the laptop slept, the network changed, the tailnet tunnel stalled): drop it and reconnect.
+ * A socket that has heard nothing for this long is dead even if it still looks open (the laptop
+ * slept, a VPN came up, the tailnet tunnel stalled): drop it and reconnect. The server pings only
+ * every 30s, so the client pings whenever it has been quiet for a third of this; the server's
+ * `pong` keeps a healthy socket alive.
  */
-const SILENCE_TIMEOUT_MS = 75_000;
+const SILENCE_TIMEOUT_MS = 20_000;
+/** After a network change, a connected socket must answer a ping within this, or it is dropped. */
+const NETWORK_PROBE_TIMEOUT_MS = 5_000;
+/** Opening a socket through a tailnet helper that is already running: fail fast, then start a fresh one. */
+const REUSED_TUNNEL_OPEN_TIMEOUT_MS = 8_000;
 
 interface PersistedConnectionFile {
   version: 2;
@@ -71,8 +84,10 @@ export interface DesktopServerClientOptions {
   autoReconnect?: boolean;
   /** How often a call still being handled is reported busy to the server (default 10s; for tests). */
   callBusyIntervalMs?: number;
-  /** How long a connected socket may hear nothing before it is dropped as dead (default 75s; for tests). */
+  /** How long a connected socket may hear nothing before it is dropped as dead (default 20s; for tests). */
   silenceTimeoutMs?: number;
+  /** How long a socket has to answer the ping sent after a network change (default 5s; for tests). */
+  networkProbeTimeoutMs?: number;
   /** Overrides for the app's own userspace tailnet node (`rp-tsnet`); for tests. */
   tailnet?: {
     findBinary?: () => string | undefined;
@@ -170,6 +185,7 @@ export class DesktopServerClient {
   private readonly autoReconnect: boolean;
   private readonly callBusyIntervalMs: number;
   private readonly silenceTimeoutMs: number;
+  private readonly networkProbeTimeoutMs: number;
   private readonly appVersion: string;
   private readonly defaultDeviceName: string;
 
@@ -181,6 +197,11 @@ export class DesktopServerClient {
   private lastError: string | undefined;
   private tailnetAuthUrl: string | undefined;
   private tailnetTunnel: TailnetTunnelHandle | undefined;
+  /** The tailnet endpoint the running helper forwards to. */
+  private tailnetTunnelRemote: string | undefined;
+  private tailnetPath: TailnetPathStatus | undefined;
+  private lastPingAt = 0;
+  private probeTimer: NodeJS.Timeout | undefined;
 
   private ws: WebSocket | undefined;
   private seq = 1;
@@ -223,6 +244,7 @@ export class DesktopServerClient {
     this.autoReconnect = opts.autoReconnect ?? true;
     this.callBusyIntervalMs = opts.callBusyIntervalMs ?? CALL_BUSY_INTERVAL_MS;
     this.silenceTimeoutMs = opts.silenceTimeoutMs ?? SILENCE_TIMEOUT_MS;
+    this.networkProbeTimeoutMs = opts.networkProbeTimeoutMs ?? NETWORK_PROBE_TIMEOUT_MS;
     this.findTsnetBinary = opts.tailnet?.findBinary ?? findDesktopTsnetBinary;
     this.openTailnetTunnel = opts.tailnet?.openTunnel ?? openDesktopTailnetTunnel;
     this.logger = opts.logger ?? { info: () => undefined, warn: () => undefined, debug: () => undefined };
@@ -273,6 +295,7 @@ export class DesktopServerClient {
       ...(this.connectedAt ? { connectedAt: this.connectedAt } : {}),
       ...(this.lastError ? { lastError: this.lastError } : {}),
       ...(this.tailnetAuthUrl ? { tailnetAuthUrl: this.tailnetAuthUrl } : {}),
+      ...(this.tailnetPath ? { tailnetPath: this.tailnetPath } : {}),
       ...(this.cachedConfig.revision > 0 ? { policyRevision: this.cachedConfig.revision } : {}),
       ...(this.cachedConfig.managedBy ? { managedBy: this.cachedConfig.managedBy } : {}),
       ...(this.connConfig?.tlsFingerprint ? { tlsFingerprint: this.connConfig.tlsFingerprint } : {}),
@@ -352,7 +375,8 @@ export class DesktopServerClient {
     const attempt = ++this.attempt;
     this.manualDisconnect = false;
     this.clearReconnect();
-    this.closeSocket();
+    // Keep a running tailnet helper: `openSession` reuses it if it still reaches the server.
+    this.closeSocket({ keepTunnel: true });
     this.setState('connecting');
     const run = (async (): Promise<ServerConnectionStatus> => {
       try {
@@ -399,6 +423,7 @@ export class DesktopServerClient {
     this.connectedAt = undefined;
     this.lastError = undefined;
     this.tailnetAuthUrl = undefined;
+    this.tailnetPath = undefined;
     this.revoked = false;
     this.cachedConfig = defaultConfigPush();
     try {
@@ -656,11 +681,29 @@ export class DesktopServerClient {
           this.logger.warn(`[server-client] ${endpoint}: rp-tsnet not found in this build; not dialing the tailnet address directly`);
           continue;
         }
+        // A helper that is still running (and serves this endpoint) keeps its tailnet node warm:
+        // its path to the server survives a socket drop. Try it first, briefly; only if that
+        // fails start a fresh node.
+        const running = this.tailnetTunnel;
+        if (running && this.tailnetTunnelRemote === endpoint && (running.isAlive?.() ?? true)) {
+          try {
+            this.logger.info(`[server-client] reconnecting through the running tailnet helper (${this.pathForLog()})`);
+            return await this.connectEndpoint(running.localUrl, config, pairCode, endpoint, attempt, REUSED_TUNNEL_OPEN_TIMEOUT_MS);
+          } catch (err) {
+            if (attempt !== this.attempt) throw err;
+            this.logger.warn(
+              `[server-client] running tailnet helper could not reach ${endpoint} (${(err as Error).message}; ${this.pathForLog()}); starting a fresh one`,
+            );
+          }
+        }
         try {
           await this.closeTailnetTunnel();
           const controlUrl = config.tailnetControlUrl ?? process.env.TS_CONTROL_URL;
           const authKey = tailnetAuthKey ?? process.env.TS_AUTHKEY;
-          const tunnel = await this.openTailnetTunnel({
+          const started = Date.now();
+          let tunnel: TailnetTunnelHandle | undefined;
+          this.tailnetPath = undefined;
+          tunnel = await this.openTailnetTunnel({
             remoteUrl: endpoint,
             stateDir: path.join(this.userData, 'tsnet'),
             hostname: config.deviceName.toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 48) || 'rpchat-desktop',
@@ -671,15 +714,27 @@ export class DesktopServerClient {
               this.emitStatus();
               this.logger.info(`[server-client] authorize desktop tailnet node: ${url}`);
             },
+            onPath: (p) => this.onTailnetPath(p),
+            onDialError: (message, p) => {
+              if (p) this.onTailnetPath(p);
+              this.logger.warn(`[server-client] tailnet helper could not reach the server: ${message} (${this.pathForLog()})`);
+            },
+            onLog: (line) => this.logger.info(`[rp-tsnet] ${line}`),
+            onExit: (code, signal) => {
+              this.logger.warn(`[server-client] tailnet helper exited (code=${String(code)}, signal=${String(signal)})`);
+              if (tunnel && this.tailnetTunnel === tunnel) this.onTunnelLost('The app’s tailnet helper stopped');
+            },
           });
+          this.logger.info(`[server-client] tailnet helper for ${endpoint} ready in ${Date.now() - started}ms`);
           this.tailnetAuthUrl = undefined;
           this.tailnetTunnel = tunnel;
+          this.tailnetTunnelRemote = endpoint;
           return await this.connectEndpoint(tunnel.localUrl, config, pairCode, endpoint, attempt);
         } catch (err) {
           await this.closeTailnetTunnel();
           lastErr = err instanceof Error ? err : new Error(String(err));
-          errors.push(`${endpoint} (app tailnet): ${lastErr.message}`);
-          this.logger.warn(`[server-client] app tailnet connect to ${endpoint} failed: ${lastErr.message}`);
+          errors.push(`${endpoint} (app tailnet): ${lastErr.message}${this.tailnetPathHint()}`);
+          this.logger.warn(`[server-client] app tailnet connect to ${endpoint} failed: ${lastErr.message} (${this.pathForLog()})`);
         }
         continue;
       }
@@ -702,7 +757,88 @@ export class DesktopServerClient {
   private async closeTailnetTunnel(): Promise<void> {
     const t = this.tailnetTunnel;
     this.tailnetTunnel = undefined;
+    this.tailnetTunnelRemote = undefined;
     if (t) await t.close().catch(() => undefined);
+  }
+
+  /** The tailnet helper reported its route to the server: keep it for the UI and log changes. */
+  private onTailnetPath(p: TailnetPathStatus): void {
+    const prev = this.tailnetPath;
+    this.tailnetPath = p;
+    const changed =
+      !prev ||
+      prev.kind !== p.kind ||
+      prev.endpoint !== p.endpoint ||
+      prev.derpRegion !== p.derpRegion ||
+      (prev.health ?? []).join('\n') !== (p.health ?? []).join('\n');
+    if (changed) {
+      const line = `[server-client] tailnet path: ${formatTailnetPathForLog(p)}`;
+      if (describeTailnetPath(p).ok) this.logger.info(line);
+      else this.logger.warn(line);
+    }
+    this.emitStatus();
+  }
+
+  private pathForLog(): string {
+    return this.tailnetPath ? `tailnet path: ${formatTailnetPathForLog(this.tailnetPath)}` : 'tailnet path: unknown';
+  }
+
+  /** Appended to a tailnet connect error when the helper's own path explains it. */
+  private tailnetPathHint(): string {
+    if (!this.tailnetPath) return '';
+    const d = describeTailnetPath(this.tailnetPath);
+    if (d.ok) return '';
+    return ` (tailnet: ${d.label}${d.hint ? `. ${d.hint}` : ''})`;
+  }
+
+  /** The helper behind the current socket died: drop the socket now rather than wait for silence. */
+  private onTunnelLost(reason: string): void {
+    this.tailnetTunnel = undefined;
+    this.tailnetTunnelRemote = undefined;
+    const ws = this.ws;
+    if (ws && this.state === 'connected') {
+      this.discardSocket(ws);
+      this.onSocketClosed(ws, CLOSE_CODES.normal, reason);
+    }
+  }
+
+  /**
+   * The machine's network changed (a VPN came up or down, Wi-Fi switched) or it woke from sleep.
+   * Ask the tailnet helper to re-bind and re-probe its path, then check the socket with a ping: if
+   * the server does not answer within a few seconds, drop it and reconnect now. If not connected,
+   * retry now instead of waiting out the backoff.
+   */
+  onNetworkChange(description: string): void {
+    if (!this.connConfig || this.stopped || this.manualDisconnect) return;
+    this.logger.info(`[server-client] network changed (${description}); ${this.pathForLog()}`);
+    this.tailnetTunnel?.command?.('rebind');
+    this.reconnectDelayMs = RECONNECT_MIN_MS;
+    const ws = this.ws;
+    if (ws && this.isConnected()) {
+      if (this.probeTimer) clearTimeout(this.probeTimer);
+      const sentAt = Date.now();
+      try {
+        this.send({ t: 'ping', time: sentAt });
+        this.lastPingAt = sentAt;
+      } catch {
+        /* the close path takes over */
+      }
+      this.probeTimer = setTimeout(() => {
+        this.probeTimer = undefined;
+        if (this.ws !== ws || this.lastFrameAt >= sentAt) return;
+        this.logger.warn(
+          `[server-client] no answer from the server ${Math.round(this.networkProbeTimeoutMs / 1000)}s after the network changed (${this.pathForLog()}); reconnecting`,
+        );
+        this.discardSocket(ws);
+        this.onSocketClosed(ws, CLOSE_CODES.normal, 'The network changed and the server stopped answering');
+      }, this.networkProbeTimeoutMs);
+      this.probeTimer.unref?.();
+      return;
+    }
+    if (this.reconnectTimer && this.autoReconnect) {
+      this.clearReconnect();
+      void this.connect().catch(() => undefined);
+    }
   }
 
   private async connectEndpoint(
@@ -711,6 +847,7 @@ export class DesktopServerClient {
     pairCode?: string,
     displayEndpoint?: string,
     attempt = this.attempt,
+    openTimeoutMs = 10_000,
   ): Promise<string | undefined> {
     const pinnedFp = config.tlsFingerprint?.toLowerCase();
     const isTls = endpoint.startsWith('wss://');
@@ -730,7 +867,7 @@ export class DesktopServerClient {
       const timer = setTimeout(() => {
         ws.terminate();
         reject(new Error(`Connection timed out (${endpoint})`));
-      }, 10_000);
+      }, openTimeoutMs);
       ws.once('open', () => {
         clearTimeout(timer);
         if (isTls && pinnedFp) {
@@ -873,7 +1010,9 @@ export class DesktopServerClient {
     this.reconnectDelayMs = RECONNECT_MIN_MS;
     this.watchSilence(ws);
     this.setState('connected');
-    this.logger.info(`[server-client] connected to "${config.serverName}" at ${endpoint}`);
+    this.logger.info(
+      `[server-client] connected to "${config.serverName}" at ${displayEndpoint ? `${displayEndpoint} via ${endpoint}; ${this.pathForLog()}` : endpoint}`,
+    );
     return typeof welcome.token === 'string' ? welcome.token : undefined;
   }
 
@@ -1113,6 +1252,12 @@ export class DesktopServerClient {
     if (this.ws !== ws) return;
     this.ws = undefined;
     this.clearSilenceWatch();
+    if (!this.manualDisconnect) {
+      const via = this.tailnetTunnel ? `; ${this.pathForLog()}` : '';
+      this.logger.warn(`[server-client] connection to the server closed (code ${code}${reason ? `: ${reason}` : ''})${via}`);
+      // Get a fresh path report into the log while the reconnect runs.
+      this.tailnetTunnel?.command?.('status');
+    }
     for (const [id, p] of this.pendingRpcs) {
       clearTimeout(p.timer);
       p.reject(new RpError('CAPABILITY_FAILED', 'Disconnected from rpchat server'));
@@ -1149,7 +1294,7 @@ export class DesktopServerClient {
   private scheduleReconnect(): void {
     if (this.reconnectTimer || this.stopped || this.manualDisconnect || !this.connConfig) return;
     const delay = this.reconnectDelayMs;
-    this.reconnectDelayMs = Math.min(RECONNECT_MAX_MS, Math.round(this.reconnectDelayMs * 1.7));
+    this.reconnectDelayMs = Math.min(RECONNECT_MAX_MS, Math.round(this.reconnectDelayMs * 1.6));
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined;
       if (this.stopped || this.manualDisconnect || !this.connConfig) return;
@@ -1167,7 +1312,7 @@ export class DesktopServerClient {
     }
   }
 
-  private closeSocket(): void {
+  private closeSocket(opts: { keepTunnel?: boolean } = {}): void {
     const ws = this.ws;
     this.ws = undefined;
     this.clearSilenceWatch();
@@ -1180,7 +1325,7 @@ export class DesktopServerClient {
         /* ignore */
       }
     }
-    void this.closeTailnetTunnel();
+    if (!opts.keepTunnel) void this.closeTailnetTunnel();
   }
 
   /** Stop listening to `ws` and drop it now, without touching the tunnel or the current socket. */
@@ -1194,17 +1339,32 @@ export class DesktopServerClient {
     }
   }
 
-  /** Drop a socket that has gone silent; the close path then reconnects. */
+  /**
+   * Keep the socket provably alive: ping the server whenever it has been quiet for a quarter of the
+   * silence timeout (its `pong` counts as hearing from it), and drop the socket once it has heard
+   * nothing for the whole timeout; the close path then reconnects.
+   */
   private watchSilence(ws: WebSocket): void {
     this.clearSilenceWatch();
-    const every = Math.min(15_000, Math.max(50, Math.round(this.silenceTimeoutMs / 3)));
+    const every = Math.min(5_000, Math.max(50, Math.round(this.silenceTimeoutMs / 4)));
     const check = (): void => {
       if (this.ws !== ws) return;
-      if (Date.now() - this.lastFrameAt > this.silenceTimeoutMs) {
-        this.logger.warn(`[server-client] nothing from the server for ${Math.round(this.silenceTimeoutMs / 1000)}s; reconnecting`);
+      const now = Date.now();
+      if (now - this.lastFrameAt > this.silenceTimeoutMs) {
+        this.logger.warn(
+          `[server-client] nothing from the server for ${Math.round(this.silenceTimeoutMs / 1000)}s; reconnecting (${this.pathForLog()})`,
+        );
         this.discardSocket(ws);
         this.onSocketClosed(ws, CLOSE_CODES.normal, 'The server stopped responding');
         return;
+      }
+      if (now - this.lastFrameAt >= every && now - this.lastPingAt >= every) {
+        try {
+          this.send({ t: 'ping', time: now });
+          this.lastPingAt = now;
+        } catch {
+          /* closing: the close path takes over */
+        }
       }
       this.silenceTimer = setTimeout(check, every);
     };
@@ -1215,6 +1375,10 @@ export class DesktopServerClient {
     if (this.silenceTimer) {
       clearTimeout(this.silenceTimer);
       this.silenceTimer = undefined;
+    }
+    if (this.probeTimer) {
+      clearTimeout(this.probeTimer);
+      this.probeTimer = undefined;
     }
   }
 
