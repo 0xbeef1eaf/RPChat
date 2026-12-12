@@ -481,11 +481,7 @@ interface CalendarEvent {
  * 'voice-recorded' { characterRef, id, requestId, asset, durationMs, device, text, language?, transcribeError?, capture?,
  * recordedAt } (they recorded what your sdk.voice.ask asked for; text is the server's transcript, '' with
  * transcribeError when it could not be made; capture is a phone's signed facts), 'voice-declined' { characterRef, id,
- * requestId, device } and 'voice-expired' { characterRef, id, requestId }; only the asking character gets them, filter { id? };
- * 'voice-call-answered' { characterRef, callId, device } (the user picked up your sdk.voice.call), 'voice-call-declined'
- * { characterRef, callId, device, reason: 'declined' | 'unanswered' | 'unreachable' | 'stopped' } and 'voice-call-ended'
- * { characterRef, callId, device, seconds, transcript: Array<{ who: 'user' | 'character', text, at }>, reason: 'hung-up' |
- * 'ended' | 'time-limit' | 'stopped' | 'lost' | 'shutdown' }; only the calling character gets them, filter { callId? }; 'todo-snoozed' { characterRef, id, by, device?,
+ * requestId, device } and 'voice-expired' { characterRef, id, requestId }; only the asking character gets them, filter { id? }; 'voice-call-answered' / -declined { reason } / -ended { seconds, transcript, reason } (your sdk.voice.call; filter { callId? }); 'todo-snoozed' { characterRef, id, by, device?,
  * until, times } (they pushed it back, within your snooze rule); 'todo-declined' { characterRef, id, by, device? } (they
  * said they can't do it); 'todo-opened' { characterRef, id, by, device? } (they opened it). Only you get them; no model turn;
  * 'toy-connected' { server, devices: Array<{ id, name, features, transport }>, transport: 'phone', device } (a toy
