@@ -20,6 +20,9 @@
  * `ask` / `pending` / `cancel` ask the user for a recording on their phone or desktop
  * (`VoiceAskService`, voice-ask.ts); the answer comes later as `voice-recorded` with its transcript.
  *
+ * `call` / `endCall` place a live voice call the user answers on a device (`VoiceCallService`,
+ * voice-call.ts), which reports back with `voice-call-answered`, `-declined` and `-ended`.
+ *
  * Voice is the server's alone: the desktop has none. Without the server's speech engine, or for a
  * character whose voice the server cannot make (no wav reference clip, or `speak(text, { voice })`
  * naming another model), `speak` fails with CAPABILITY_FAILED saying what is missing; so does
@@ -34,6 +37,7 @@ import { RpError } from '@rp/shared';
 import { assetFile, deviceOption, type AssetFiles } from './routing.js';
 import type { SpeechService } from './speech.js';
 import { invokeVoiceAsk, type VoiceAskService } from './voice-ask.js';
+import { parseCallOptions, type VoiceCallService } from './voice-call.js';
 
 /** The folder in a character's home that spoken lines are saved in. */
 export const VOICE_DIR = 'voice';
@@ -57,6 +61,8 @@ export interface ServerVoiceDeps {
   sleep?: (ms: number) => Promise<void>;
   /** Recordings asked of the user (`ask`, `pending`, `cancel`). Absent: those fail. */
   asks?: VoiceAskService;
+  /** Live voice calls (`call`, `endCall`). Absent: `call` fails. */
+  calls?: Pick<VoiceCallService, 'start' | 'end'>;
   /** A side completion with the session's model, for the voice director. Absent: lines are spoken as written. */
   complete?: (sessionId: string, request: DirectorRequest) => Promise<string>;
   /** Warnings (a director call that failed). */
@@ -112,6 +118,14 @@ export class ServerVoiceHandler implements CapabilityHandler {
       case 'cancel':
         if (!this.deps.asks) throw new RpError('CAPABILITY_FAILED', `sdk.voice.${method}: this server cannot ask for recordings`);
         return invokeVoiceAsk(this.deps.asks, method, args, context);
+      case 'call':
+        if (!this.deps.calls) throw new RpError('CAPABILITY_FAILED', 'sdk.voice.call: this server cannot place calls');
+        return this.deps.calls.start(parseCallOptions(args[0]), refOf(context), context.sessionId);
+      case 'endCall': {
+        const id = args[0];
+        if (typeof id !== 'string' || !id.trim()) throw new RpError('INVALID_ARGUMENT', 'endCall expects the callId that call returned');
+        return this.deps.calls?.end(refOf(context), id.trim()) ?? false;
+      }
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.voice.${method}`);
     }

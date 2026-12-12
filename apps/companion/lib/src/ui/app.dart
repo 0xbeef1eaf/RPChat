@@ -4,6 +4,7 @@ import 'package:local_auth/local_auth.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/companion.dart';
+import 'call_screen.dart';
 import 'camera_screen.dart';
 import 'record_screen.dart';
 import 'common.dart';
@@ -45,6 +46,8 @@ class _CompanionAppState extends State<CompanionApp> with WidgetsBindingObserver
     if (core.voiceRecorder case final mic?) {
       core.recordUi ??= NavigatorRecordUi(_nav, recorder: mic, newPath: core.newMediaPath, characterName: (ref) => ref == null ? null : core.chat.character(ref)?.name);
     }
+    // Voice calls (`sdk.voice.call`) ring on the call screen, on the same navigator.
+    core.callUi ??= NavigatorCallUi(_nav);
     core.setForeground(WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed);
   }
 

@@ -37,6 +37,7 @@ import type { ServerPresenceProvider } from './presence.js';
 import type { SpeechService } from './speech.js';
 import { ServerVoiceHandler, type ServerVoiceDeps } from './voice.js';
 import type { VoiceAskService } from './voice-ask.js';
+import type { VoiceCallService } from './voice-call.js';
 import { ServerImagesHandler, type ImageGenService } from './images.js';
 import { ServerMessagingHandler, type ServerMessagingDeps } from './messaging.js';
 import type { ServerSecretStore } from './secrets.js';
@@ -971,6 +972,8 @@ export function buildServerHostHandlers(opts: {
   speech?: { service: SpeechService; character: ServerVoiceDeps['character']; complete?: ServerVoiceDeps['complete']; logger?: ServerVoiceDeps['logger'] };
   /** `sdk.voice.ask` / `pending` / `cancel`. Absent: they fail with CAPABILITY_FAILED. */
   voiceAsk?: VoiceAskService;
+  /** `sdk.voice.call` / `endCall`. Absent: `call` fails with CAPABILITY_FAILED. */
+  voiceCall?: VoiceCallService;
   /** `sdk.images`: pictures drawn by the ComfyUI in Settings → Images. Absent: not registered. */
   images?: ImageGenService;
   /** Keeps a message sent to the phone with files in the character's chat (`sdk.messaging` attach). */
@@ -1033,6 +1036,7 @@ export function buildServerHostHandlers(opts: {
       files: { packRoot: opts.packRoot, homeDir: (ref) => opts.files.homeDir(ref) },
       media: proxies.get('media')!,
       ...(opts.voiceAsk ? { asks: opts.voiceAsk } : {}),
+      ...(opts.voiceCall ? { calls: opts.voiceCall } : {}),
       ...(opts.speech?.complete ? { complete: opts.speech.complete } : {}),
       ...(opts.speech?.logger ? { logger: opts.speech.logger } : {}),
     }),
