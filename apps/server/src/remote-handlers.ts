@@ -978,7 +978,7 @@ export function buildServerHostHandlers(opts: {
   /** `sdk.camera` and the phone path of `sdk.phone.capture`. Absent: neither is registered. */
   camera?: CameraService;
   /** The server's speech engine and how to find a character's voice. Absent (tests, RP_SPEECH=0): `sdk.voice` and webcam transcription fail, saying so. */
-  speech?: { service: SpeechService; character: ServerVoiceDeps['character'] };
+  speech?: { service: SpeechService; character: ServerVoiceDeps['character']; complete?: ServerVoiceDeps['complete']; logger?: ServerVoiceDeps['logger'] };
   /** `sdk.voice.ask` / `pending` / `cancel`. Absent: they fail with CAPABILITY_FAILED. */
   voiceAsk?: VoiceAskService;
   trayMenus?: ServerTrayMenus;
@@ -1033,6 +1033,8 @@ export function buildServerHostHandlers(opts: {
       files: { packRoot: opts.packRoot, homeDir: (ref) => opts.files.homeDir(ref) },
       media: proxies.get('media')!,
       ...(opts.voiceAsk ? { asks: opts.voiceAsk } : {}),
+      ...(opts.speech?.complete ? { complete: opts.speech.complete } : {}),
+      ...(opts.speech?.logger ? { logger: opts.speech.logger } : {}),
     }),
   );
   for (const [, proxy] of proxies) handlers.push(proxy);

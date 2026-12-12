@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import type { ActionContext, CapabilityHandler, CharacterVoice, Json } from '@rp/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { SpeechService } from './speech.js';
-import { ServerVoiceHandler, splitEmotions, wavDurationMs } from './voice.js';
+import { cleanDirection, sameWords, ServerVoiceHandler, splitEmotions, wavDurationMs, type DirectorRequest } from './voice.js';
 
 const ctx = { packId: 'pk', characterId: 'luna', sessionId: 's1', trigger: { kind: 'llm' } } as unknown as ActionContext;
 
@@ -37,7 +37,7 @@ let media: Array<{ method: string; args: Json[] }>;
 let slept: number[];
 let available: boolean;
 
-function handler(): ServerVoiceHandler {
+function handler(complete?: (sessionId: string, request: DirectorRequest) => Promise<string>): ServerVoiceHandler {
   const speech = {
     get available() {
       return available;
@@ -67,6 +67,7 @@ function handler(): ServerVoiceHandler {
     sleep: async (ms) => {
       slept.push(ms);
     },
+    ...(complete ? { complete } : {}),
   });
 }
 
@@ -95,7 +96,7 @@ describe('ServerVoiceHandler.speak', () => {
     expect(spoken[0]!.out.startsWith(path.join(home, 'voice') + path.sep)).toBe(true);
     const rel = path.relative(home, spoken[0]!.out).split(path.sep).join('/');
     expect(media).toEqual([{ method: 'playAudio', args: [{ path: rel, source: 'home' }, {}] }]);
-    expect(r).toEqual({ device: 'ph1', file: { path: rel, source: 'home' }, durationMs: 1500, emotions: ['default'] });
+    expect(r).toEqual({ device: 'ph1', file: { path: rel, source: 'home' }, durationMs: 1500, text: 'Oh, that is hilarious! [chuckle]', emotions: ['default'] });
   });
 
   it('says the same line again from the saved clip, and honours device and wait', async () => {
@@ -238,6 +239,52 @@ describe('voice emotions', () => {
     expect(await handler().invoke('emotions', [], ctx)).toEqual(['happy', 'sad']);
     voice = { reference: 'voice/luna.wav' };
     expect(await handler().invoke('emotions', [], ctx)).toEqual([]);
+  });
+});
+
+describe('the voice director', () => {
+  it('marks a plain line up with the session model before it is spoken', async () => {
+    for (const m of ['happy', 'sad']) fs.writeFileSync(path.join(charDir, 'voice', `${m}.wav`), wav(4000));
+    voice = { reference: 'voice/luna.wav', emotions: { happy: 'voice/happy.wav', sad: 'voice/sad.wav' } };
+    const asked: Array<{ sessionId: string; request: DirectorRequest }> = [];
+    const h = handler(async (sessionId, request) => {
+      asked.push({ sessionId, request });
+      return '"[emotion: sad] I missed you. [emotion: happy] But you\'re here now! [laugh]"';
+    });
+    const r = (await h.invoke('speak', ["I missed you. But you're here now!", { emotion: 'sad' }], ctx)) as Record<string, unknown>;
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.sessionId).toBe('s1');
+    expect(asked[0]!.request.text).toBe("I missed you. But you're here now!");
+    expect(asked[0]!.request.system).toContain('happy, sad');
+    expect(asked[0]!.request.system).toContain('starts in "sad"');
+    expect(spoken[0]!.parts.map((p) => p.text)).toEqual(['I missed you.', "But you're here now! [laugh]"]);
+    expect(r.text).toBe("[emotion: sad] I missed you. [emotion: happy] But you're here now! [laugh]");
+    expect(r.emotions).toEqual(['sad', 'happy']);
+  });
+
+  it('speaks the line as written when it already has tags, when asked not to direct, or when the director fails or rewrites it', async () => {
+    let calls = 0;
+    const tagged = handler(async () => {
+      calls++;
+      return 'x';
+    });
+    await tagged.invoke('speak', ['[sigh] Fine.'], ctx);
+    await tagged.invoke('speak', ['Fine.', { direct: false }], ctx);
+    expect(calls).toBe(0);
+    await handler(async () => {
+      throw new Error('offline');
+    }).invoke('speak', ['Hello there.'], ctx);
+    await handler(async () => 'Hi there [laugh]').invoke('speak', ['Hello again.'], ctx);
+    expect(spoken.map((s) => s.text)).toEqual(['[sigh] Fine.', 'Fine.', 'Hello there.', 'Hello again.']);
+  });
+
+  it('drops tags the engine or the voice does not have', () => {
+    expect(cleanDirection('[giggle] Hi [emotion: sad] there [whispering] you [emotion: smug] [Clear Throat] ok', ['sad'])).toBe(
+      'Hi [emotion: sad] there [whispering] you [Clear Throat] ok',
+    );
+    expect(cleanDirection('```\n  \n```', [])).toBeUndefined();
+    expect(sameWords('[laugh] Oh, you did NOT! Show me.', 'Oh you did not show me')).toBe(true);
+    expect(sameWords('Oh you did not, show us', 'Oh you did not show me')).toBe(false);
   });
 });
 

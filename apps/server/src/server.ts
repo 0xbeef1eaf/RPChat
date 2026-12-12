@@ -344,7 +344,8 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     describeImage: (sessionId, pngBase64, question) => engine.llm.describeImage(sessionId, pngBase64, question),
     camera,
     voiceAsk,
-    ...(speech ? { speech: { service: speech, character: characterVoice } } : {}),
+    // The voice director marks a line up for the speech engine with the session's own model.
+    ...(speech ? { speech: { service: speech, character: characterVoice, complete: (sessionId, request) => engine.llm.complete(sessionId, request), logger } } : {}),
     look: (sessionId, images, request, subject) =>
       engine.llm.look(
         sessionId,

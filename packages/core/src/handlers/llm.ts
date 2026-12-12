@@ -1,4 +1,4 @@
-import type { ActionContext, CapabilityHandler, ContentPart, Json, LlmChatRequest, LlmChatResponse, LlmProvider, ProviderConfig } from '@rp/shared';
+import type { ActionContext, CapabilityHandler, ContentPart, Json, LlmChatRequest, LlmChatResponse, LlmProvider, LlmReasoningEffort, ProviderConfig } from '@rp/shared';
 import { RpError } from '@rp/shared';
 import { isLocalProvider, resolveSupportsVision } from '@rp/llm';
 import { buildVisionPrompt, parseVisionResponse, refusedError } from '../vision.js';
@@ -23,6 +23,16 @@ export const VISION_TIMEOUT_MS = 180_000;
 export const VISION_MAX_TOKENS = 3_000;
 /** Longest list `setPromptLibrary` takes. */
 export const PROMPT_LIBRARY_MAX = 200;
+
+/** A host's own side call (`complete`): a system prompt and one user message, answered as text. */
+export interface SideCompletion {
+  system: string;
+  text: string;
+  maxTokens?: number;
+  temperature?: number;
+  reasoningEffort?: LlmReasoningEffort;
+  timeoutMs?: number;
+}
 
 /** One picture for `look`: base64 without a `data:` prefix. */
 export type VisionImage = Pick<Extract<ContentPart, { type: 'image' }>, 'mime' | 'data'>;
@@ -98,6 +108,34 @@ export class LlmHandler implements CapabilityHandler {
     } catch (err) {
       const rp = RpError.from(err, 'LLM_PROVIDER');
       throw new RpError('CAPABILITY_FAILED', `describeImage failed: ${rp.message}`, { code: rp.code }, { cause: err });
+    }
+  }
+
+  /**
+   * A host's own tool-less call with the session's provider and model, off the transcript (the
+   * server's voice director uses it to mark up a line before it is spoken). Throws what the
+   * provider throws; recorded as `llm.ask` while the debug setting is on.
+   */
+  async complete(sessionId: string, req: SideCompletion): Promise<string> {
+    const session = await this.o.sessions.get(sessionId);
+    const config = await this.o.settings.resolveProvider(session?.providerId);
+    const provider = this.o.providerFactory(config);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), req.timeoutMs ?? ASK_TIMEOUT_MS);
+    timeout.unref?.();
+    try {
+      const request: LlmChatRequest = {
+        model: session?.model ?? config.model,
+        system: req.system,
+        messages: [{ role: 'user', content: [{ type: 'text', text: req.text }] }],
+        maxTokens: req.maxTokens ?? ASK_DEFAULT_MAX_TOKENS,
+        signal: controller.signal,
+      };
+      if (req.temperature !== undefined) request.temperature = req.temperature;
+      if (req.reasoningEffort !== undefined) request.reasoningEffort = req.reasoningEffort;
+      return textOf(await this.chat(sessionId, provider, providerLabel(config), request));
+    } finally {
+      clearTimeout(timeout);
     }
   }
 
