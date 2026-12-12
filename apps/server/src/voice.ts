@@ -8,6 +8,12 @@
  * the delivery of its clip as well as the voice). `speak(text, { emotion })` sets the starting mood
  * and `[emotion: name]` markers switch it; each stretch is said with its clip, into one file.
  *
+ * Direction: the character writes plain speech, and tags never reach its chat. Just before a line is
+ * spoken, a side call to the session's model (`direct`) marks it up with delivery tags
+ * (`[laugh]`, `[whispering]`…) and mood switches from the character's own moods. A line that
+ * already carries tags is spoken as written; if the call fails or changes the words, the line is
+ * spoken plain.
+ *
  * `ask` / `pending` / `cancel` ask the user for a recording on their phone or desktop
  * (`VoiceAskService`, voice-ask.ts); the answer comes later as `voice-recorded` with its transcript.
  *
@@ -48,6 +54,20 @@ export interface ServerVoiceDeps {
   sleep?: (ms: number) => Promise<void>;
   /** Recordings asked of the user (`ask`, `pending`, `cancel`). Absent: those fail. */
   asks?: VoiceAskService;
+  /** A side completion with the session's model, for the voice director. Absent: lines are spoken as written. */
+  complete?: (sessionId: string, request: DirectorRequest) => Promise<string>;
+  /** Warnings (a director call that failed). */
+  logger?: { warn(message: string, ...rest: unknown[]): void };
+}
+
+/** What the voice director asks of the model. */
+export interface DirectorRequest {
+  system: string;
+  text: string;
+  maxTokens: number;
+  temperature: number;
+  reasoningEffort: 'none';
+  timeoutMs: number;
 }
 
 function refOf(context: ActionContext): string {
@@ -130,9 +150,10 @@ export class ServerVoiceHandler implements CapabilityHandler {
 
     // Each stretch with the clip of its mood; a mood the character lacks is said in its own voice.
     const start = typeof opts.emotion === 'string' ? opts.emotion : undefined;
+    const line = await this.direct(text, Object.keys(voice.emotions ?? {}).sort(), start, opts, context);
     const unknown = new Set<string>();
     const parts: Array<{ text: string; reference: string; emotion?: string }> = [];
-    for (const stretch of splitEmotions(text, start)) {
+    for (const stretch of splitEmotions(line, start)) {
       const clip = stretch.emotion ? emotionClip(character, stretch.emotion) : undefined;
       if (stretch.emotion && !clip) unknown.add(stretch.emotion);
       const reference_ = clip ?? reference;
@@ -179,9 +200,35 @@ export class ServerVoiceHandler implements CapabilityHandler {
       ...(typeof on === 'string' ? { device: on } : {}),
       file: { path: rel, source: 'home' },
       durationMs,
+      text: line,
       emotions,
       ...(unknown.size > 0 ? { unknownEmotions: [...unknown] } : {}),
     };
+  }
+
+  /** The line marked up by the voice director, or as written (see the file comment). */
+  private async direct(text: string, moods: string[], start: string | undefined, opts: Record<string, unknown>, context: ActionContext): Promise<string> {
+    const complete = this.deps.complete;
+    if (!complete || opts.direct === false || ANY_TAG.test(text)) return text;
+    try {
+      const answer = await complete(context.sessionId, {
+        system: directorPrompt(moods, start),
+        text,
+        maxTokens: DIRECTOR_MAX_TOKENS,
+        temperature: 0.4,
+        reasoningEffort: 'none',
+        timeoutMs: DIRECTOR_TIMEOUT_MS,
+      });
+      const marked = cleanDirection(answer, moods);
+      if (marked === undefined || !sameWords(marked, text)) {
+        this.deps.logger?.warn('[voice] the director changed the words; speaking the line as written');
+        return text;
+      }
+      return marked;
+    } catch (err) {
+      this.deps.logger?.warn('[voice] the director failed; speaking the line as written', err);
+      return text;
+    }
   }
 
   private async transcribe(args: Json[], context: ActionContext): Promise<Json> {
@@ -194,6 +241,55 @@ export class ServerVoiceHandler implements CapabilityHandler {
     const r = await speech.transcribe(file, typeof language === 'string' && language ? { language } : {});
     return { text: r.text, language: r.language, durationMs: r.durationMs };
   }
+}
+
+/** Any bracketed tag: a line that has one was marked up by its writer and is not directed again. */
+const ANY_TAG = /\[[^\]\n]{1,40}\]/;
+const DIRECTOR_MAX_TOKENS = 1024;
+const DIRECTOR_TIMEOUT_MS = 20_000;
+/** The tags the speech engine performs (Chatterbox Turbo): sounds, and tones for what follows. */
+export const DELIVERY_TAGS = ['laugh', 'chuckle', 'sigh', 'gasp', 'cough', 'clear throat', 'sniff', 'groan', 'shush'] as const;
+export const TONE_TAGS = ['whispering', 'happy', 'sarcastic', 'angry', 'fear', 'surprised', 'crying', 'dramatic'] as const;
+
+/** The voice director's instructions for one line. */
+export function directorPrompt(moods: string[], start?: string): string {
+  return [
+    'You are the voice director for a character whose lines are spoken by a text-to-speech engine. You get one line, exactly as the character will say it. Return the same line, marked up for delivery, and nothing else.',
+    `Sound tags, placed where the sound happens: ${DELIVERY_TAGS.map((t) => `[${t}]`).join(' ')}.`,
+    `Tone tags, for what follows them: ${TONE_TAGS.map((t) => `[${t}]`).join(' ')}.`,
+    moods.length > 0
+      ? `The character's voice has these moods: ${moods.join(', ')}. ${start ? `The line starts in "${start}". ` : ''}Switch mood with [emotion: name] only where the feeling of the line clearly turns, and only to one of those names; [emotion: default] is the plain voice.`
+      : 'Do not use [emotion: …] tags: this voice has a single mood.',
+    'Use few tags: none is fine for a plain line, one or two for most, never one on every sentence. A tag is performed, not read out.',
+    'Never add, remove, reorder or change a word, and never add quotes, notes or explanations. Write no other brackets.',
+  ].join('\n');
+}
+
+/** The director's answer, trimmed of quotes and fences and of tags the engine (or this voice) does not have; undefined when empty. */
+export function cleanDirection(answer: string, moods: string[]): string | undefined {
+  let s = answer.trim().replace(/^```[a-z]*\s*|\s*```$/g, '').trim();
+  if (s.length >= 2 && /^["“]/.test(s) && /["”]$/.test(s)) s = s.slice(1, -1).trim();
+  const known = new Set<string>([...DELIVERY_TAGS, ...TONE_TAGS]);
+  const mood = new Set(['default', ...moods]);
+  s = s.replace(/\[([^\]\n]*)\]/g, (tag, inner: string) => {
+    const t = inner.trim().toLowerCase();
+    const em = /^emotion\s*:\s*(.*)$/.exec(t);
+    if (em) return mood.has(em[1]!.trim()) ? tag : ' ';
+    return known.has(t) ? tag : ' ';
+  });
+  s = s.replace(/[ \t]{2,}/g, ' ').trim();
+  return s ? s : undefined;
+}
+
+/** Whether two lines say the same words, ignoring tags, case, punctuation and spacing. */
+export function sameWords(a: string, b: string): boolean {
+  const words = (s: string) =>
+    s
+      .replace(/\[[^\]\n]*\]/g, ' ')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim();
+  return words(a) === words(b);
 }
 
 /** `[emotion: sad]`: switches the mood for what follows. */
