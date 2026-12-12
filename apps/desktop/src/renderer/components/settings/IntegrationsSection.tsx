@@ -97,7 +97,7 @@ function CallbacksEditor({ settings, onPatch, NumberField }: IntegrationsSection
     status?.source === 'settings'
       ? 'your base URL'
       : status?.source === 'cloudflare'
-        ? 'your Cloudflare tunnel (Settings → Companion)'
+        ? 'your Cloudflare tunnel'
         : status?.source === 'cloudflared'
           ? 'a Cloudflare quick tunnel (a new address each time the app starts)'
           : status?.cloudflaredAvailable
@@ -110,9 +110,9 @@ function CallbacksEditor({ settings, onPatch, NumberField }: IntegrationsSection
       <p className="field-hint">
         A character can ask for a public address with <code>sdk.web.callbackUrl</code>, so a service can call it back (a webhook, a QR
         pairing). You are asked the first time. Requests go to a small server on <code>127.0.0.1:{port}</code> that serves nothing else.
-        To use your own tunnel, forward it to that port and paste its https address below (Tailscale: <code>tailscale funnel {port}</code>;
-        ngrok: <code>ngrok http {port}</code>). Leave it empty to use your Cloudflare tunnel from Settings → Companion when set up, or a
-        Cloudflare quick tunnel when <code>cloudflared</code> is installed (a quick tunnel&apos;s address changes every time the app starts).
+        To use your own tunnel, forward it to that port and paste its https address below (for example ngrok:{' '}
+        <code>ngrok http {port}</code>). Leave it empty to use a Cloudflare quick tunnel when <code>cloudflared</code> is installed (a
+        quick tunnel&apos;s address changes every time the app starts).
       </p>
       <div className="field-grid">
         <div className="field">
@@ -122,7 +122,7 @@ function CallbacksEditor({ settings, onPatch, NumberField }: IntegrationsSection
             type="url"
             className="mono"
             value={base}
-            placeholder="https://my-machine.tail1234.ts.net"
+            placeholder="https://example.com"
             onChange={(e) => setBase(e.target.value)}
             onBlur={() => {
               if (base.trim() !== web.callbackBaseUrl) void onPatch({ web: { ...web, callbackBaseUrl: base.trim() } });
