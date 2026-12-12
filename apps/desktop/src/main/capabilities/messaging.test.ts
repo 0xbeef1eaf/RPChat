@@ -59,7 +59,7 @@ describe('notify', () => {
   it('goes to the phone with tappable buttons and the thread', async () => {
     const { h, shown, desktop } = setup();
     const result = await h.invoke('notify', ['Still in?', { buttons: [{ id: 'in', label: 'Still in' }], threadId: 't1' }], ctx);
-    expect(result).toEqual({ ok: true, channel: 'Pixel 9', kind: 'companion', messageId: 'n1', buttons: 'inline', attached: 0 });
+    expect(result).toEqual({ ok: true, channel: 'Pixel 9', kind: 'companion', messageId: 'n1', buttons: 'inline', tappable: 1, attached: 0 });
     expect(shown).toEqual([{ device: 'dev1', m: { characterRef: LUNA, text: 'Still in?', buttons: [{ id: 'in', label: 'Still in' }], thread: { sessionId: 's1', id: 't1', title: 'Gym' } } }]);
     expect(desktop).toEqual([]);
   });
@@ -67,7 +67,7 @@ describe('notify', () => {
   it('lists more than three buttons under the text, as Android shows only three', async () => {
     const { h, shown } = setup();
     const buttons = [1, 2, 3, 4].map((i) => ({ id: `b${i}`, label: `B${i}` }));
-    expect(await h.invoke('notify', ['Pick', { buttons }], ctx)).toMatchObject({ ok: true, buttons: 'text' });
+    expect(await h.invoke('notify', ['Pick', { buttons }], ctx)).toMatchObject({ ok: true, buttons: 'text', tappable: 0 });
     expect(shown[0]!.m).toEqual({ characterRef: LUNA, text: 'Pick\n\n[B1]  [B2]  [B3]  [B4]', thread: null });
   });
 
@@ -79,7 +79,7 @@ describe('notify', () => {
 
   it('shows a desktop notification without a phone, or when the phone cannot take it', async () => {
     const none = setup({ phone: 'none' });
-    expect(await none.h.invoke('notify', ['Hi', { buttons: [{ id: 'a', label: 'A' }] }], ctx)).toEqual({ ok: true, channel: 'desktop', kind: 'desktop', buttons: 'text', attached: 0 });
+    expect(await none.h.invoke('notify', ['Hi', { buttons: [{ id: 'a', label: 'A' }] }], ctx)).toEqual({ ok: true, channel: 'desktop', kind: 'desktop', buttons: 'text', tappable: 0, attached: 0 });
     expect(none.desktop).toEqual([{ characterRef: LUNA, text: 'Hi\n\n[A]', thread: null }]);
     const fails = setup({ phone: 'fails' });
     expect(await fails.h.invoke('notify', ['Hi'], ctx)).toMatchObject({ ok: true, kind: 'desktop' });

@@ -4,10 +4,16 @@
  * channels (`phone`, `desktop`); `channels()` lists the ones connected right now, and
  * `send(channel, …)` to any other name fails with NOT_FOUND.
  *
+ * On the phone the message is kept in the character's chat (the session, or its thread), which
+ * the phone syncs at once and notifies for like any message from the character. Every button
+ * (up to 8) is tappable under the message in the chat, and the notification carries the first
+ * three; a tap on either raises `message-button` with the chat message's id. Without a chat to
+ * keep it in, the phone gets a plain notification: up to three buttons tappable, more listed.
+ *
  * `attach`: up to four pictures, sounds or short videos (`@rp/core` message-attachments.ts),
- * checked before anything is sent. On the phone the message is also kept in the character's chat
- * with its files (`ChatMessage.attachments`), so the phone's chat shows the pictures and plays the
- * sounds; a desktop notification cannot carry them (`attached: 0, reason: 'desktop-notification'`).
+ * checked before anything is sent, kept with the message (`ChatMessage.attachments`), so the
+ * phone's chat shows the pictures and plays the sounds; a desktop notification cannot carry them
+ * (`attached: 0, reason: 'desktop-notification'`).
  */
 import { chatAttachment, resolveAttachments, type MessageAttachment } from '@rp/core';
 import type { ActionContext, CapabilityHandler, ChatAttachment, ChatMessage, Json } from '@rp/shared';
@@ -18,7 +24,8 @@ import { assetFile, type AssetFiles } from './routing.js';
 /** A message sent to the phone with files, as the character's chat keeps it. */
 export interface RecordedMessage {
   content: string;
-  attachments: ChatAttachment[];
+  attachments?: ChatAttachment[];
+  buttons?: Array<{ id: string; label: string }>;
   sentVia: { kind: string; channel: string };
   origin: NonNullable<ChatMessage['origin']>;
   turnId?: string;
@@ -30,14 +37,15 @@ export interface ServerMessagingDeps {
   files: AssetFiles;
   /**
    * Keep a message in the chat of `sessionId` (or its thread `threadId`, as `sdk.chat` resolves
-   * one). Absent: files cannot reach the phone's chat, and go nowhere (`reason: 'no-chat'`).
+   * one) and answer its id. Absent: the phone gets a plain notification, and files go nowhere
+   * (`reason: 'no-chat'`).
    */
-  record?: (sessionId: string, threadId: unknown, message: RecordedMessage) => Promise<void>;
+  record?: (sessionId: string, threadId: unknown, message: RecordedMessage) => Promise<string>;
 }
 
 const PHONE_CHANNEL = 'phone';
 const DESKTOP_CHANNEL = 'desktop';
-/** Buttons a phone notification can carry (Android's limit). */
+/** Buttons a phone notification can carry (Android's limit); the chat takes them all. */
 const PHONE_BUTTONS_MAX = 3;
 
 /** The text with the button labels listed under it, where they cannot be tapped. */
@@ -101,8 +109,18 @@ export class ServerMessagingHandler implements CapabilityHandler {
     const gw = this.deps.gateway();
     if (only !== DESKTOP_CHANNEL && gw?.hasPhoneClient('notifications')) {
       const phone = gw.phoneDevice('phone')?.name ?? 'phone';
-      // Into the chat first, so a thread that does not exist fails before the phone buzzes.
-      const kept = files.length > 0 ? await this.recordOnPhone(context, opts.threadId, text, files, phone) : { attached: 0 };
+      if (this.deps.record) {
+        // Into the character's chat: the phone syncs it, notifies, and shows every button.
+        const id = await this.recordOnPhone(context, opts.threadId, text, files, buttons, phone);
+        return {
+          ok: true,
+          channel: phone,
+          kind: 'companion',
+          messageId: id,
+          ...(buttons ? { buttons: 'inline', tappable: buttons.length } : {}),
+          attached: files.length,
+        };
+      }
       // Android shows at most three buttons on a notification; more are listed under the text.
       const tappable = buttons !== undefined && buttons.length <= PHONE_BUTTONS_MAX;
       const res = await gw.notifyPhone(undefined, {
@@ -113,14 +131,14 @@ export class ServerMessagingHandler implements CapabilityHandler {
         // A tap on one of its buttons is a `message-button`, not a `notify-action`.
         message: { threadId: null },
       });
-      return { ok: true, channel: phone, kind: 'companion', messageId: res.id, ...(buttons ? { buttons: tappable ? 'inline' : 'text' } : {}), ...kept };
+      return { ok: true, channel: phone, kind: 'companion', messageId: res.id, ...(buttons ? { buttons: tappable ? 'inline' : 'text', tappable: tappable ? buttons.length : 0 } : {}), attached: 0, ...(files.length > 0 ? { reason: 'no-chat' } : {}) };
     }
     if (gw?.hasDesktopClient('ui')) {
       await gw.callDesktop('ui', 'notify', {
         args: [{ title, body: buttons ? withButtons(text, buttons) : text }],
         context: { packId: context.packId, characterId: context.characterId, sessionId: context.sessionId, trigger: context.trigger },
       });
-      return { ok: true, channel: DESKTOP_CHANNEL, kind: 'desktop', ...(buttons ? { buttons: 'text' } : {}), attached: 0, ...(files.length > 0 ? { reason: 'desktop-notification' } : {}) };
+      return { ok: true, channel: DESKTOP_CHANNEL, kind: 'desktop', ...(buttons ? { buttons: 'text', tappable: 0 } : {}), attached: 0, ...(files.length > 0 ? { reason: 'desktop-notification' } : {}) };
     }
     return { ok: false, reason: 'no-connected-client', attached: 0 };
   }
@@ -131,17 +149,24 @@ export class ServerMessagingHandler implements CapabilityHandler {
     return assetFile(home ? { source: 'home', path: asset.slice(HOME_ASSET_PREFIX.length) } : asset, context, this.deps.files).file;
   }
 
-  /** The message with its files in the character's chat, which the phone syncs and shows. */
-  private async recordOnPhone(context: ActionContext, threadId: unknown, text: string, files: MessageAttachment[], phone: string): Promise<{ attached: number; reason?: string }> {
-    if (!this.deps.record) return { attached: 0, reason: 'no-chat' };
+  /** The message, its buttons and its files in the character's chat; answers its id. */
+  private async recordOnPhone(
+    context: ActionContext,
+    threadId: unknown,
+    text: string,
+    files: MessageAttachment[],
+    buttons: Array<{ id: string; label: string }> | undefined,
+    phone: string,
+  ): Promise<string> {
+    const record = this.deps.record!;
     const ref = `${context.packId}/${context.characterId}`;
-    await this.deps.record(context.sessionId, threadId, {
+    return record(context.sessionId, threadId, {
       content: text,
-      attachments: files.map((f) => chatAttachment(f, context.packId, ref)),
+      ...(files.length > 0 ? { attachments: files.map((f) => chatAttachment(f, context.packId, ref)) } : {}),
+      ...(buttons ? { buttons: buttons.map((b) => ({ id: b.id, label: b.label })) } : {}),
       sentVia: { kind: 'companion', channel: phone },
       origin: originOf(context),
       ...(context.trigger.kind === 'llm' && context.trigger.turnId !== undefined ? { turnId: context.trigger.turnId } : {}),
     });
-    return { attached: files.length };
   }
 }
