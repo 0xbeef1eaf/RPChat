@@ -14,8 +14,14 @@
  * already carries tags is spoken as written; if the call fails or changes the words, the line is
  * spoken plain.
  *
+ * `render` makes the same speech (directed, by mood) and saves it the same way, but plays nothing: the
+ * pack gets the file to send on (`sdk.messaging.notify(text, { attach })`) or play later.
+ *
  * `ask` / `pending` / `cancel` ask the user for a recording on their phone or desktop
  * (`VoiceAskService`, voice-ask.ts); the answer comes later as `voice-recorded` with its transcript.
+ *
+ * `call` / `endCall` place a live voice call the user answers on a device (`VoiceCallService`,
+ * voice-call.ts), which reports back with `voice-call-answered`, `-declined` and `-ended`.
  *
  * Voice is the server's alone: the desktop has none. Without the server's speech engine, or for a
  * character whose voice the server cannot make (no wav reference clip, or `speak(text, { voice })`
@@ -31,6 +37,7 @@ import { RpError } from '@rp/shared';
 import { assetFile, deviceOption, type AssetFiles } from './routing.js';
 import type { SpeechService } from './speech.js';
 import { invokeVoiceAsk, type VoiceAskService } from './voice-ask.js';
+import { parseCallOptions, type VoiceCallService } from './voice-call.js';
 
 /** The folder in a character's home that spoken lines are saved in. */
 export const VOICE_DIR = 'voice';
@@ -54,6 +61,8 @@ export interface ServerVoiceDeps {
   sleep?: (ms: number) => Promise<void>;
   /** Recordings asked of the user (`ask`, `pending`, `cancel`). Absent: those fail. */
   asks?: VoiceAskService;
+  /** Live voice calls (`call`, `endCall`). Absent: `call` fails. */
+  calls?: Pick<VoiceCallService, 'start' | 'end'>;
   /** A side completion with the session's model, for the voice director. Absent: lines are spoken as written. */
   complete?: (sessionId: string, request: DirectorRequest) => Promise<string>;
   /** Warnings (a director call that failed). */
@@ -89,7 +98,11 @@ export class ServerVoiceHandler implements CapabilityHandler {
   async invoke(method: string, args: Json[] = [], context: ActionContext): Promise<Json | void> {
     switch (method) {
       case 'speak':
-        return this.speak(args, context, this.reference(args, context));
+        return this.speak(args, context, this.reference(args, context, 'speak'));
+      case 'render': {
+        const made = await this.synthesize(args, context, this.reference(args, context, 'render'), 'render');
+        return { file: made.file, durationMs: made.durationMs, text: made.text, emotions: made.emotions, ...(made.unknownEmotions ? { unknownEmotions: made.unknownEmotions } : {}) };
+      }
       case 'emotions':
         return Object.keys(this.deps.character(refOf(context))?.voice?.emotions ?? {}).sort();
       case 'stop': {
@@ -105,14 +118,22 @@ export class ServerVoiceHandler implements CapabilityHandler {
       case 'cancel':
         if (!this.deps.asks) throw new RpError('CAPABILITY_FAILED', `sdk.voice.${method}: this server cannot ask for recordings`);
         return invokeVoiceAsk(this.deps.asks, method, args, context);
+      case 'call':
+        if (!this.deps.calls) throw new RpError('CAPABILITY_FAILED', 'sdk.voice.call: this server cannot place calls');
+        return this.deps.calls.start(parseCallOptions(args[0]), refOf(context), context.sessionId);
+      case 'endCall': {
+        const id = args[0];
+        if (typeof id !== 'string' || !id.trim()) throw new RpError('INVALID_ARGUMENT', 'endCall expects the callId that call returned');
+        return this.deps.calls?.end(refOf(context), id.trim()) ?? false;
+      }
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.voice.${method}`);
     }
   }
 
   /** The character's reference clip; fails, naming what is missing, when the server cannot speak for it. */
-  private reference(args: Json[], context: ActionContext): string {
-    const cannot = (why: string): RpError => new RpError('CAPABILITY_FAILED', `sdk.voice.speak: ${why}`);
+  private reference(args: Json[], context: ActionContext, method: 'speak' | 'render'): string {
+    const cannot = (why: string): RpError => new RpError('CAPABILITY_FAILED', `sdk.voice.${method}: ${why}`);
     if (!this.deps.speech?.available) throw cannot('the server has no speech engine: build it with `pnpm build:speech` or set RP_SPEECH_BIN');
     const named = optionsAt(args, 1).voice;
     if (typeof named === 'string') throw cannot(`there is no voice "${named}": the server speaks only in the character's own voice (voice.reference), so leave \`voice\` unset`);
@@ -137,9 +158,41 @@ export class ServerVoiceHandler implements CapabilityHandler {
   }
 
   private async speak(args: Json[], context: ActionContext, reference: string): Promise<Json> {
+    const made = await this.synthesize(args, context, reference, 'speak');
+    const opts = optionsAt(args, 1);
+    const ref = refOf(context);
+    const play: Record<string, Json> = {};
+    const device = deviceOption(args);
+    if (device) play.device = device;
+    const handle = (await this.deps.media.invoke('playAudio', [made.file, play], context)) as Json;
+    this.playing.set(ref, handle);
+    const durationMs = made.durationMs;
+    if (opts.wait === true && durationMs > 0) await (this.deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))))(durationMs + 250);
+    const on = handle && typeof handle === 'object' && !Array.isArray(handle) ? (handle as Record<string, unknown>).device : undefined;
+    return {
+      ...(typeof on === 'string' ? { device: on } : {}),
+      file: made.file,
+      durationMs,
+      text: made.text,
+      emotions: made.emotions,
+      ...(made.unknownEmotions ? { unknownEmotions: made.unknownEmotions } : {}),
+    };
+  }
+
+  /**
+   * A line made into speech and saved in the character's home (`voice/<hash>.wav`, the newest
+   * `KEEP_LINES` kept), directed and split by mood as the file comment says. Not played: `speak`
+   * plays it, `render` hands the file back.
+   */
+  private async synthesize(
+    args: Json[],
+    context: ActionContext,
+    reference: string,
+    method: 'speak' | 'render',
+  ): Promise<{ file: { path: string; source: 'home' }; durationMs: number; text: string; emotions: string[]; unknownEmotions?: string[] }> {
     const text = typeof args[0] === 'string' ? args[0].trim() : '';
-    if (!text.replace(EMOTION_MARKER, '').trim()) throw new RpError('INVALID_ARGUMENT', 'sdk.voice.speak expects the text to say');
-    if (text.length > MAX_SPEAK_CHARS) throw new RpError('INVALID_ARGUMENT', `sdk.voice.speak takes at most ${MAX_SPEAK_CHARS} characters`);
+    if (!text.replace(EMOTION_MARKER, '').trim()) throw new RpError('INVALID_ARGUMENT', `sdk.voice.${method} expects the text to say`);
+    if (text.length > MAX_SPEAK_CHARS) throw new RpError('INVALID_ARGUMENT', `sdk.voice.${method} takes at most ${MAX_SPEAK_CHARS} characters`);
     const opts = optionsAt(args, 1);
     const ref = refOf(context);
     const character = this.deps.character(ref);
@@ -187,21 +240,11 @@ export class ServerVoiceHandler implements CapabilityHandler {
       await fs.promises.utimes(file, now, now).catch(() => undefined);
     }
 
-    const play: Record<string, Json> = {};
-    const device = deviceOption(args);
-    if (device) play.device = device;
-    const handle = (await this.deps.media.invoke('playAudio', [{ path: rel, source: 'home' }, play], context)) as Json;
-    this.playing.set(ref, handle);
-    const durationMs = await wavDurationMs(file);
-    if (opts.wait === true && durationMs > 0) await (this.deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))))(durationMs + 250);
-    const on = handle && typeof handle === 'object' && !Array.isArray(handle) ? (handle as Record<string, unknown>).device : undefined;
-    const emotions = [...new Set(parts.map((p) => p.emotion ?? 'default'))];
     return {
-      ...(typeof on === 'string' ? { device: on } : {}),
       file: { path: rel, source: 'home' },
-      durationMs,
+      durationMs: await wavDurationMs(file),
       text: line,
-      emotions,
+      emotions: [...new Set(parts.map((p) => p.emotion ?? 'default'))],
       ...(unknown.size > 0 ? { unknownEmotions: [...unknown] } : {}),
     };
   }

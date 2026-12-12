@@ -207,6 +207,31 @@ describe('CapabilityDispatcher', () => {
     expect(calls).toHaveLength(4);
   });
 
+  it('normalises sdk.messaging attach items like media assets, and refuses bad ones before the handler runs', async () => {
+    const luna = await loadPack(LUNA_DIR);
+    const packs = { tryGetLoaded: (id: string) => (id === LUNA_ID ? luna : undefined) };
+    const calls: Json[][] = [];
+    const { dispatcher } = setup('allow', { moduleId: 'messaging', invoke: async (_m, args) => { calls.push(args); return null; } }, packs);
+    const ctx = { ...context, packId: LUNA_ID, packRoot: luna.root };
+    const note = { source: 'home', path: 'voice/abc.wav' };
+    const attach = ['images/luna-wave.png', note, 'telegram/photo.jpg'] as unknown as Json;
+    expect(await dispatcher.invoke({ callId: '1', module: 'messaging', method: 'notify', args: ['Hi', { attach, buttons: [] }], context: ctx })).toMatchObject({ ok: true });
+    expect(await dispatcher.invoke({ callId: '2', module: 'messaging', method: 'send', args: ['tg', 'Hi', { attach: ['audio/chime.wav'] }], context: ctx })).toMatchObject({ ok: true });
+    expect(await dispatcher.invoke({ callId: '3', module: 'messaging', method: 'notify', args: ['Hi'], context: ctx })).toMatchObject({ ok: true });
+    expect(calls).toEqual([
+      ['Hi', { attach: ['media/images/luna-wave.png', 'home:voice/abc.wav', 'home:telegram/photo.jpg'], buttons: [] }],
+      ['tg', 'Hi', { attach: ['media/audio/chime.wav'] }],
+      ['Hi'],
+    ]);
+    const bad = async (attachArg: unknown) =>
+      expect(await dispatcher.invoke({ callId: 'x', module: 'messaging', method: 'notify', args: ['Hi', { attach: attachArg as Json }], context: ctx })).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } });
+    await bad(['images/luna-wave.png', 'images/luna-wave.png', 'images/luna-wave.png', 'images/luna-wave.png', 'images/luna-wave.png']);
+    await bad('images/luna-wave.png');
+    await bad(['notes/readme.txt']);
+    await bad([{ source: 'pack', path: 'images/nope.png' }]);
+    expect(calls).toHaveLength(3);
+  });
+
   it('refuses a character-home ref for sdk.wallpaper.set, which takes pack assets only', async () => {
     const luna = await loadPack(LUNA_DIR);
     const packs = { tryGetLoaded: (id: string) => (id === LUNA_ID ? luna : undefined) };

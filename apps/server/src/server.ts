@@ -35,6 +35,8 @@ import { ServerPolicyService } from './policy.js';
 import { renderTerminalQr } from './qr.js';
 import { CameraService } from './camera.js';
 import { VoiceAskService } from './voice-ask.js';
+import { VoiceCallService } from './voice-call.js';
+import { callHostDeps } from './voice-call-host.js';
 import { ImageGenService } from './images.js';
 import { handleSendMedia } from './phone-media.js';
 import { SpeechService, type SpeechServiceOptions } from './speech.js';
@@ -325,6 +327,32 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     }
   };
 
+  // `sdk.voice.call`: a live call the user answers on a desktop or phone; heard and spoken here.
+  const voiceCall = new VoiceCallService({
+    gateway: () => gateway,
+    presence,
+    ...(speech ? { speech } : {}),
+    ...callHostDeps({
+      ...(speech ? { speech } : {}),
+      character: characterVoice,
+      characterName,
+      avatarFile: (ref) => {
+        try {
+          const { pack, character } = engine.packs.getCharacter(ref);
+          return character.avatarPath ? resolveAssetPath(pack.root, character.avatarPath) : undefined;
+        } catch {
+          return undefined;
+        }
+      },
+      files: { packRoot, homeDir: (ref) => files.homeDir(ref) },
+      complete: (sessionId, request) => engine.llm.complete(sessionId, request),
+      logger,
+      chat: { callTurn: (sessionId, text, o) => engine.chat.callTurn(sessionId, text, o), callLine: (sessionId, text) => engine.chat.callLine(sessionId, text) },
+    }),
+    tmpDir: path.join(opts.dataDir, 'tmp', 'call'),
+    emit: (event) => engine.hostEvents.emit(event),
+    logger,
+  });
   // Notifications with buttons are kept in the conversation as cards, so every client's chat shows
   // the question and its answer (the notification itself is gone in seconds).
   const notificationCards = new NotificationCards({
@@ -360,7 +388,14 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     describeImage: (sessionId, pngBase64, question) => engine.llm.describeImage(sessionId, pngBase64, question),
     camera,
     voiceAsk,
+    voiceCall,
     images,
+    // sdk.messaging attach on the phone: the message and its files are kept in the chat the phone syncs.
+    recordMessage: async (sessionId, threadId, m) => {
+      const target = await engine.threads.resolve(sessionId, threadId);
+      const { turnId, ...rest } = m;
+      await engine.sessions.addMessage({ sessionId: target.id, role: 'assistant', ...rest, ...(turnId !== undefined && target.id === sessionId ? { turnId } : {}) });
+    },
     // The voice director marks a line up for the speech engine with the session's own model.
     ...(speech ? { speech: { service: speech, character: characterVoice, complete: (sessionId, request) => engine.llm.complete(sessionId, request), logger } } : {}),
     look: (sessionId, images, request, subject) =>
@@ -727,6 +762,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     ...(opts.confirmPairing ? { confirmPairing: opts.confirmPairing } : {}),
     safeStop: async (info) => {
       engine.hush.start(info.device);
+      voiceCall.stopAll('stopped');
       if (gateway?.hasPhoneClient('toys')) {
         await gateway.callPhone(undefined, 'toys', 'stopAll', {}).catch(() => undefined);
       }
@@ -1034,6 +1070,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     setClientAdmin: (deviceId: string, isAdmin: boolean) => gateway!.setClientAdmin(deviceId, isAdmin),
     stop: async () => {
       updates.stop();
+      voiceCall.stopAll('shutdown');
       offPolicy();
       offPacks();
       offTodo();

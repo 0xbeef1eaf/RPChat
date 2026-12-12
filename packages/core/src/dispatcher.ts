@@ -58,6 +58,15 @@ const ASSET_LIST_ARG_METHODS: Record<string, { kinds: readonly AssetKind[]; home
   'media.playPlaylist': { kinds: ['audio'], home: true, remote: true, max: 200 },
 };
 
+/**
+ * Calls whose options (the argument at this index) may carry `attach`: files sent with a message.
+ * Each item is normalised like a media asset, a plain path the pack lacks looked for in the home;
+ * one that cannot be is an INVALID_ARGUMENT, so nothing is sent.
+ */
+const ATTACH_OPTION_METHODS: Record<string, number> = { 'messaging.notify': 1, 'messaging.send': 2 };
+const ATTACH_WANTED = { kinds: ['image', 'audio', 'video'] as const, home: true, remote: false, homeFallback: true };
+const ATTACH_MAX = 4;
+
 /** "an image", "an image or video" — for the message naming what a method accepts. */
 function kindPhrase(kinds: readonly AssetKind[]): string {
   const list = kinds.join(' or ');
@@ -286,6 +295,25 @@ export class CapabilityDispatcher implements CapabilityInvoker {
       if (items.length > list.max) throw new RpError('INVALID_ARGUMENT', `sdk.${key} takes at most ${list.max} assets (got ${items.length})`);
       const out = [...args];
       out[0] = items.map((item) => this.normaliseAsset(context, key, list, item));
+      return out;
+    }
+    const attachAt = ATTACH_OPTION_METHODS[key];
+    if (attachAt !== undefined) {
+      const opts = args[attachAt];
+      const attach = opts && typeof opts === 'object' && !Array.isArray(opts) ? (opts as Record<string, Json>)['attach'] : undefined;
+      if (attach === undefined || attach === null) return args;
+      if (!Array.isArray(attach)) throw new RpError('INVALID_ARGUMENT', `sdk.${key}: attach must be an array of assets (AssetRef or path)`);
+      if (attach.length > ATTACH_MAX) throw new RpError('INVALID_ARGUMENT', `sdk.${key}: attach takes at most ${ATTACH_MAX} files (got ${attach.length})`, { reason: 'too-many', max: ATTACH_MAX });
+      const items = attach.map((item) => {
+        try {
+          return this.normaliseAsset(context, `${key} attach`, ATTACH_WANTED, item);
+        } catch (err) {
+          if (err instanceof RpError && err.code === 'NOT_FOUND') throw new RpError('INVALID_ARGUMENT', `sdk.${key}: ${err.message}`, { ...(err.details && typeof err.details === 'object' ? (err.details as Record<string, unknown>) : {}), reason: 'missing' });
+          throw err;
+        }
+      });
+      const out = [...args];
+      out[attachAt] = { ...(opts as Record<string, Json>), attach: items };
       return out;
     }
     const wanted = ASSET_ARG_METHODS[key];

@@ -21,6 +21,8 @@ import '../location/location_service.dart';
 import '../lock/lock_model.dart';
 import '../lock/memory_clear.dart';
 import '../health/health_source.dart';
+import '../device/home_widget.dart';
+import '../device/media_remote.dart';
 import '../device/phone_actions.dart';
 import '../media/capture_service.dart';
 import '../media/media.dart';
@@ -46,6 +48,8 @@ import '../abilities/overlay.dart';
 import '../abilities/registry.dart';
 import '../abilities/toys.dart';
 import '../abilities/vibrate.dart';
+import '../abilities/voice_call.dart';
+import '../abilities/widget.dart';
 import '../audio/audio_cache.dart';
 import '../audio/audio_platform.dart';
 import 'calls.dart';
@@ -143,6 +147,8 @@ class Companion extends ChangeNotifier {
     this.sensors,
     this.health,
     this.phone = const PlatformPhoneActions(),
+    this.mediaRemote,
+    this.homeWidget,
     Transport? transport,
     MobileTailnet? tailnet,
     this.timings = const ConnectionTimings(),
@@ -150,6 +156,8 @@ class Companion extends ChangeNotifier {
     AudioPlatform? audio,
     this.mediaDir,
     this.voiceRecorder,
+    this.callMic,
+    this.callPlayer,
     int Function()? now,
     LocationService? location,
     BleTransport? ble,
@@ -173,6 +181,12 @@ class Companion extends ChangeNotifier {
 
   final SecretStore secrets;
   final DocStore docs;
+
+  /// The music player's media session and music links (`media-control`). Null: no such ability.
+  final MediaRemote? mediaRemote;
+
+  /// The home-screen widget (`widget`). Null: no such ability.
+  final HomeWidget? homeWidget;
 
   /// The toys paired over Bluetooth (Toys screen; the `toys` ability).
   final ToyManager toys;
@@ -267,6 +281,13 @@ class Companion extends ChangeNotifier {
   /// The microphone for voice messages; null where there is none (tests without one).
   final VoiceRecorder? voiceRecorder;
 
+  /// The microphone and speaker of voice calls (`voice-call`); null where there are none (tests).
+  final CallMic? callMic;
+  final CallPlayer? callPlayer;
+
+  /// The call screen for voice calls. The UI sets it once it has a navigator.
+  CallUi? callUi;
+
   /// The camera screen. The UI sets it once it has a navigator.
   CaptureUi? captureUi;
 
@@ -318,11 +339,17 @@ class Companion extends ChangeNotifier {
       cancelCapture: () => captureUi?.cancel(),
       record: recordings.take,
       cancelRecord: () => recordUi?.cancel(),
+      callUi: () => callUi,
+      callMic: callMic,
+      callPlayer: callPlayer,
+      callAlert: _alertCall,
       toys: toys,
       // While a toy plays, check the desktop link every few seconds: the toys stop when it drops.
       onToysPlaying: (playing) => _conn?.fastKeepAlive = playing,
       lock: lock,
       applyPolicy: applyPolicy,
+      mediaRemote: mediaRemote,
+      homeWidget: homeWidget,
       activePhoneNotifications: switch (sensors) { final s? => s.activeNotifications, null => null },
       phoneNotificationsReady: () => sensors?.notificationMode == NotificationForwardMode.active,
     )),
@@ -1182,6 +1209,16 @@ class Companion extends ChangeNotifier {
     return ui.record(request);
   }
 
+  /// A character is calling (`voice-call`) while the app is not in front: a notification from them
+  /// says so, and the call screen is waiting when the user opens the app.
+  Future<void> _alertCall(CallSession call) async {
+    if (_presence.foreground) return;
+    final avatarId = chat.character(call.characterRef)?.avatar;
+    final avatar = avatarId == null ? null : blobs.cached(avatarId)?.path;
+    // Not a chat message: opening it must not take the user away from the call screen.
+    await notifier.showDesktop(DesktopNotice(id: 'call:${call.callId}', title: call.name, body: 'is calling you. Open Companion to answer.', characterRef: call.characterRef, avatarPath: avatar));
+  }
+
   /// Waits for the app to be in front. In the background it posts a notification from the
   /// character first ([messageId], [body]) and waits up to [wait]. False: the user never came.
   Future<bool> _toFront(String? ref, String messageId, String body, Duration wait) async {
@@ -1456,6 +1493,7 @@ class Companion extends ChangeNotifier {
     if (changed.contains('phoneAudio') && !settings.anyAllowedFor('audio')) await _safe(() async => calls.find<AudioAbility>()?.onSafeStop(), null);
     if (changed.contains('cameraCaptures') && !settings.anyAllowedFor('capture')) await _safe(() async => calls.find<CaptureAbility>()?.onSafeStop(), null);
     if (changed.contains('voiceRequests') && !settings.anyAllowedFor('record')) await _safe(() async => calls.find<RecordAbility>()?.onSafeStop(), null);
+    if (changed.contains('voiceRequests') && !settings.anyAllowedFor('record')) await _safe(() async => calls.find<VoiceCallAbility>()?.onSafeStop(), null);
   }
 
   // ---- Settings ----
@@ -1582,6 +1620,8 @@ class Companion extends ChangeNotifier {
         if (!settings.anyAllowedFor('capture')) await _safe(() async => calls.find<CaptureAbility>()?.onSafeStop(), null);
       case 'record':
         if (!settings.anyAllowedFor('record')) await _safe(() async => calls.find<RecordAbility>()?.onSafeStop(), null);
+      case 'widget':
+        if (!settings.anyAllowedFor('widget')) await _safe(() async => calls.find<WidgetAbility>()?.onSafeStop(), null);
       default:
         break;
     }
@@ -1664,8 +1704,14 @@ class Companion extends ChangeNotifier {
     int? vibrateMaxMs,
     bool? wallpaper,
     bool? wallpaperLockScreen,
+    bool? mediaControl,
+    bool? widget,
+    bool? neutralWidget,
   }) async {
     await settings.update(
+      phoneMediaControl: mediaControl,
+      phoneWidget: widget,
+      neutralWidget: neutralWidget,
       phoneAlarms: alarms,
       phoneFocus: focus,
       phoneOverlay: overlay,
@@ -1678,6 +1724,9 @@ class Companion extends ChangeNotifier {
     if (focus == false && !settings.phoneFocus) await _safe(() async => calls.find<FocusAbility>()?.onSafeStop(), null);
     if (overlay == false && !settings.phoneOverlay) await _safe(() async => calls.find<OverlayAbility>()?.onSafeStop(), null);
     if (vibrate == false && !settings.phoneVibrate) await _safe(() async => calls.find<VibrateAbility>()?.onSafeStop(), null);
+    // Off clears the widget; the neutral card takes over (or lets go) at once.
+    if (widget == false && !settings.anyAllowedFor('widget')) await _safe(() async => calls.find<WidgetAbility>()?.onSafeStop(), null);
+    if (neutralWidget != null) await _safe(() async => calls.find<WidgetAbility>()?.refresh(), null);
     await _offerAbilitiesAgain();
   }
 
@@ -1713,6 +1762,7 @@ class Companion extends ChangeNotifier {
       notificationAccess: sensors?.notificationMode,
       healthInstalled: h == null ? null : _healthAvailable,
       health: h == null || !_healthAvailable ? null : await _safe<bool?>(h.permitted, null),
+      healthSleep: h == null || !_healthAvailable ? null : await _safe<bool?>(h.sleepPermitted, null),
       caps: _capsKnown ? _caps : null,
       camera: await _safe<bool?>(runtimePermissions.camera, null),
       microphone: await _safe<bool?>(runtimePermissions.microphone, null),

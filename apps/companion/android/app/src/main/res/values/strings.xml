@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">Companion</string>
     <string name="stop">Stop</string>
+    <string name="widget_description">What your characters put on your home screen.</string>
 </resources>

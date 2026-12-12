@@ -57,18 +57,18 @@ describe('message buttons', () => {
   it('notify: inline buttons in the own thread, with the message id', async () => {
     const { h, sent } = handler([own]);
     const result = await h.invoke('notify', ['Still in?', { buttons: [{ id: 'in', label: 'Still in' }], keepButtons: true }], ctx);
-    expect(result).toEqual({ ok: true, messageId: '77', buttons: 'inline', channel: 'luna' });
+    expect(result).toEqual({ ok: true, messageId: '77', buttons: 'inline', channel: 'luna', attached: 0 });
     expect(sent[0]!.body).toMatchObject({ text: 'Still in?', reply_markup: { inline_keyboard: [[{ text: 'Still in', callback_data: 'rpk:in' }]] } });
   });
 
   it('send: text fallback on a channel taps cannot come back from', async () => {
     const { h, sent } = handler([own, shared, { ...own, name: 'muted', receive: false }]);
-    expect(await h.invoke('send', ['discord', 'Ready?', { buttons: [{ id: 'y', label: 'Yes' }] }], ctx)).toEqual({ ok: true, buttons: 'text' });
+    expect(await h.invoke('send', ['discord', 'Ready?', { buttons: [{ id: 'y', label: 'Yes' }] }], ctx)).toEqual({ ok: true, buttons: 'text', attached: 0 });
     expect(sent[0]!.body).toEqual({ content: 'Ready?\n\n[Yes]' });
-    expect(await h.invoke('send', ['muted', 'Ready?', { buttons: [{ id: 'y', label: 'Yes' }] }], ctx)).toEqual({ ok: true, messageId: '77', buttons: 'text' });
+    expect(await h.invoke('send', ['muted', 'Ready?', { buttons: [{ id: 'y', label: 'Yes' }] }], ctx)).toEqual({ ok: true, messageId: '77', buttons: 'text', attached: 0 });
     expect(sent[1]!.body.reply_markup).toBeUndefined();
     // Without buttons the result is as before (plus Telegram's message id).
-    expect(await h.invoke('send', ['discord', 'plain'], ctx)).toEqual({ ok: true });
+    expect(await h.invoke('send', ['discord', 'plain'], ctx)).toEqual({ ok: true, attached: 0 });
   });
 });
 
@@ -101,7 +101,7 @@ describe('a connected phone takes personal messages', () => {
   it('notify goes to the phone, not Telegram, with tappable buttons', async () => {
     const { h, sent, shown } = withPhone([own]);
     const result = await h.invoke('notify', ['Still in?', { buttons: [{ id: 'in', label: 'Still in' }], threadId: 't1' }], ctx);
-    expect(result).toEqual({ ok: true, channel: 'Pixel 9', kind: 'companion', messageId: 'n1', buttons: 'inline' });
+    expect(result).toEqual({ ok: true, channel: 'Pixel 9', kind: 'companion', messageId: 'n1', buttons: 'inline', attached: 0 });
     expect(sent).toEqual([]);
     expect(shown).toEqual([{ device: 'dev1', m: { characterRef: LUNA, text: 'Still in?', buttons: [{ id: 'in', label: 'Still in' }], thread: { sessionId: 's1', id: 't1', title: 'Gym' } } }]);
   });
@@ -116,7 +116,7 @@ describe('a connected phone takes personal messages', () => {
   it('works without a channel of its own, and a muted thread still sends nothing', async () => {
     const { h, shown } = withPhone([]);
     expect(await h.invoke('notify', ['Hi'], ctx)).toMatchObject({ ok: true, kind: 'companion' });
-    expect(await h.invoke('notify', ['Hi', { threadId: 'quiet' }], ctx)).toEqual({ ok: false, channel: 'Pixel 9', kind: 'companion', muted: true });
+    expect(await h.invoke('notify', ['Hi', { threadId: 'quiet' }], ctx)).toEqual({ ok: false, channel: 'Pixel 9', kind: 'companion', muted: true, attached: 0 });
     expect(shown).toHaveLength(1);
   });
 

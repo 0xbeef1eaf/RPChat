@@ -1,4 +1,4 @@
-/// `health.read`: steps and workouts from Health Connect (`sdk.phone.health`). Off by default; the
+/// `health.read`: steps, workouts and sleep sessions from Health Connect (`sdk.phone.health`). Off by default; the
 /// user switches it on in Settings and grants access in Health Connect. Not offered at all when
 /// Health Connect is missing or access was not granted.
 library;
@@ -11,7 +11,7 @@ const healthAbility = 'health';
 
 /// Health Connect only gives 30 days without the history permission; the desktop asks for no more.
 const healthMaxDays = 30;
-const _kinds = {'steps', 'workouts'};
+const _kinds = {'steps', 'workouts', 'sleep'};
 
 class HealthAbility implements Ability {
   HealthAbility({required this.source, required this.on, required this.ready, DateTime Function()? now})
@@ -43,11 +43,15 @@ class HealthAbility implements Ability {
     if (!await source.permitted()) {
       throw const AbilityError(ErrorCodes.permissionDenied, 'Health Connect access was taken back on the phone');
     }
+    if (kinds.contains('sleep') && !await source.sleepPermitted()) {
+      throw const AbilityError(ErrorCodes.permissionDenied, 'Health Connect has not given the phone access to sleep (Settings → Health)');
+    }
     try {
       return {
         'since': since.toUtc().toIso8601String(),
         if (kinds.contains('steps')) 'steps': await _steps(since, now),
         if (kinds.contains('workouts')) 'workouts': await _workouts(since, now),
+        if (kinds.contains('sleep')) 'sleep': await _sleep(since, now),
       };
     } on AbilityError {
       rethrow;
@@ -67,7 +71,7 @@ class HealthAbility implements Ability {
   Set<String> _kindsOf(Object? v) {
     if (v == null) return _kinds;
     if (v is! List || v.isEmpty || v.any((k) => !_kinds.contains(k))) {
-      throw const AbilityError(ErrorCodes.invalidArgument, 'kinds must be a non-empty list of "steps" and "workouts"');
+      throw const AbilityError(ErrorCodes.invalidArgument, 'kinds must be a non-empty list of "steps", "workouts" and "sleep"');
     }
     return {for (final k in v) k as String};
   }
@@ -103,6 +107,27 @@ class HealthAbility implements Ability {
           if (w.distanceKm != null) 'distanceKm': (w.distanceKm! * 100).round() / 100,
         },
     ];
+  }
+
+  /// Sessions that start in the window, oldest first (at most 100), times rounded to 5 minutes.
+  Future<List<Map<String, Object?>>> _sleep(DateTime since, DateTime now) async {
+    final list = await source.sleep(since, now)
+      ..sort((a, b) => a.start.compareTo(b.start));
+    return [
+      for (final s in list.where((s) => s.end.isAfter(s.start)).take(100))
+        {
+          'start': _round5(s.start).toIso8601String(),
+          'end': _round5(s.end).toIso8601String(),
+          'durationMin': s.end.difference(s.start).inMinutes,
+        },
+    ];
+  }
+
+  /// To the nearest 5 minutes, in UTC.
+  static DateTime _round5(DateTime t) {
+    const step = 5 * 60 * 1000;
+    final ms = t.millisecondsSinceEpoch;
+    return DateTime.fromMillisecondsSinceEpoch(((ms + step ~/ 2) ~/ step) * step, isUtc: true);
   }
 
   static String _date(DateTime d) =>

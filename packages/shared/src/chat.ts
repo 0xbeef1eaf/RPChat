@@ -55,6 +55,11 @@ export interface ChatMessage {
    * phone); a tap on them raises `notify-action`, not `message-button`.
    */
   notification?: ChatNotification;
+  /**
+   * Pictures, sounds and short videos a character sent with a message (`sdk.messaging.notify(text,
+   * { attach })` that went to the phone). The message is the notification as the chat keeps it.
+   */
+  attachments?: ChatAttachment[];
   /** Provider usage for the turn that produced this message. */
   usage?: { inputTokens: number; outputTokens: number };
   error?: SerializedError;
@@ -74,6 +79,18 @@ export interface ChatQuestion {
   status: 'pending' | 'answered' | 'dismissed';
   /** The user's answer when `status === 'answered'` (`boolean` for `confirm`, `string` for `choose` / `text`). */
   answer?: boolean | string;
+}
+
+/** A file sent with a message (`ChatMessage.attachments`). */
+export interface ChatAttachment {
+  kind: 'image' | 'audio' | 'video';
+  /** The blob id a client fetches it by: `pack:<packId>/<path>` or `home:<characterRef, URI-encoded>/<path>`. */
+  blob: string;
+  mime: string;
+  /** Bytes. */
+  size: number;
+  /** The file name, for display. */
+  name: string;
 }
 
 /** A notification with buttons as the conversation keeps it (`ChatMessage.notification`). */

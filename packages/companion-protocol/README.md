@@ -564,15 +564,17 @@ pack set with `sdk.calendar.setWeek`. The desktop calls it on every phone that o
 
 ### `health.read`
 
-Steps and workouts from Health Connect. The desktop sends it for `sdk.phone.health(...)`. The phone
-offers `health` only when the user switched it on and Health Connect granted access.
+Steps, workouts and sleep from Health Connect. The desktop sends it for `sdk.phone.health(...)`. The
+phone offers `health` only when the user switched it on and Health Connect granted access to steps
+and workouts. Sleep has its own grant: without it a read that asks for `sleep` is refused with
+`PERMISSION_DENIED` (access given before sleep existed is asked again in Settings).
 
 `args`:
 
 | Field | Type | Meaning |
 |---|---|---|
 | `since` | ISO time | Where to start. The phone moves it up to 30 days back. |
-| `kinds` | `["steps" \| "workouts"]`, optional | Default: both. |
+| `kinds` | `["steps" \| "workouts" \| "sleep"]`, optional | Default: all three. The server always names them (steps and workouts unless the pack asks for sleep). |
 
 `value`:
 
@@ -584,7 +586,41 @@ offers `health` only when the user switched it on and Health Connect granted acc
 
 - `days` are the phone's local days, oldest first. The first and last are partial.
 - `workouts` are oldest first, at most 100. `type` is Health Connect's exercise type in lower case.
+- `sleep` is `[{ start, end, durationMin }]`: Health Connect sleep sessions that start in the window,
+  oldest first, at most 100, without stages. `start` and `end` are rounded to 5 minutes.
 - The desktop waits 30 s.
+
+### `widget.set` / `widget.clear`
+
+The home-screen widget (`sdk.phone.widget`). One entry per character; the widget shows the newest
+that has not expired. Offered while the user's "Home screen widget" switch is on (the default).
+
+- `set` `args`: `{ characterRef, widgetId, title? (≤ 60), line? (≤ 200), blob?, tap?: { buttonId },
+  until? (ms since the epoch), discreet?: { title?, line? } }`; at least a title, a line or a blob.
+  `blob` is a one-use blob id for the picture. `value`: `{ placed, shown }` (a widget is on the home
+  screen; this character's entry is the one it shows).
+- `clear` `args`: `{ characterRef }`; `value`: `{ cleared }`.
+- A tap on an entry with `tap` sends the reliable `notify-action` `{ notificationId: widgetId,
+  actionId: buttonId }`; the server turns it into `message-button` for that character. Without
+  `tap`, a tap opens the app.
+- The user's "Neutral widget" setting draws a neutral card (no picture, the `discreet` words or the
+  app's name). Stop clears every entry.
+
+### `media-control.control` / `media-control.open`
+
+The music player on the phone (`sdk.media.control` / `sdk.media.openUri` with a phone device). Off
+until the user switches on "Control music players".
+
+- `control` `args`: `{ characterRef, action: "play" | "pause" | "toggle" | "next" | "previous" |
+  "volume", value? (0..1, volume only), settleMs? }`. The phone drives the media session that plays
+  (Android shows them only with notification access), waits `settleMs` (default 300) and answers
+  `{ nowPlaying: { title, artist?, album?, app?, status, durationMs? } | null }`. No session:
+  `NOT_FOUND`; no notification access: `PERMISSION_DENIED`, `reason: "notification-access"`.
+- `open` `args`: `{ characterRef, uri }`, a `spotify:` URI or an https link to a known music
+  service (the same allowlist as the server). `value`: `{ opened: true }`. Refused while driving,
+  and with `CAPABILITY_FAILED` `reason: "no-app"` or `"background"` (Android does not let the app
+  start another app from the background unless it may draw over other apps).
+- Both are refused during a call (`reason: "on-call"`); the server does not send them then.
 
 ### Acting on the phone
 

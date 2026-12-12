@@ -861,6 +861,20 @@ export class ClientGateway {
     return { id };
   }
 
+  /**
+   * A companion widget's tap action (`sdk.phone.widget.set({ tapAction })`), kept like a notification
+   * the phone showed: its `notify-action { notificationId: widgetId, actionId }` then raises
+   * `message-button` (`kind: 'companion'`) for that character, as a messaging notification's button does.
+   */
+  rememberWidgetTap(deviceId: string, widgetId: string, characterRef: string, action: { id: string; label: string }): void {
+    this.stateStore.rememberNotification(deviceId, widgetId, {
+      characterRef,
+      actions: [action],
+      at: new Date(this.now()).toISOString(),
+      message: { threadId: null },
+    });
+  }
+
   // ---- connection lifecycle -------------------------------------------------
 
   private accept(ws: WebSocket, headerToken?: string): void {

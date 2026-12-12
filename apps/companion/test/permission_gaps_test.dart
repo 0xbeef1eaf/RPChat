@@ -88,6 +88,13 @@ void main() {
       expect(gaps.first.title, 'Notifications from the server, To-do reminders', reason: 'one notification gap names every switch that needs it');
     });
 
+    test('health access given before sleep was added asks again for sleep', () async {
+      await s.applyPins({'health': true}, lockOverrides: false);
+      final gaps = policyPermissionGaps(s, const PermissionState(healthInstalled: true, health: true, healthSleep: false));
+      expect(gaps.map((g) => (g.setting, g.fix, g.problem)), [('health', PermissionFix.health, 'Health Connect has not given Companion access to sleep.')]);
+      expect(policyPermissionGaps(s, const PermissionState(healthInstalled: true, health: true, healthSleep: true)), isEmpty);
+    });
+
     test('location: no access at all asks for it; Health Connect missing has no button', () async {
       await s.applyPins({'location': true, 'health': true}, lockOverrides: false);
       final gaps = policyPermissionGaps(s, const PermissionState(location: LocationAccess.denied, healthInstalled: false));
