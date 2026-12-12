@@ -143,7 +143,7 @@ export interface ShownNotification {
   at: string;
   /**
    * A `sdk.messaging.notify` message shown on the phone: a tap raises `message-button` (kind
-   * `companion`) like a tap in the character's Telegram thread, not `notify-action`.
+   * `companion`), not `notify-action`.
    */
   message?: { threadId: string | null };
 }

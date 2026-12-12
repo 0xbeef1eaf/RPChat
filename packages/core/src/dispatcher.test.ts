@@ -214,12 +214,12 @@ describe('CapabilityDispatcher', () => {
     const { dispatcher } = setup('allow', { moduleId: 'messaging', invoke: async (_m, args) => { calls.push(args); return null; } }, packs);
     const ctx = { ...context, packId: LUNA_ID, packRoot: luna.root };
     const note = { source: 'home', path: 'voice/abc.wav' };
-    const attach = ['images/luna-wave.png', note, 'telegram/photo.jpg'] as unknown as Json;
+    const attach = ['images/luna-wave.png', note, 'companion/photo.jpg'] as unknown as Json;
     expect(await dispatcher.invoke({ callId: '1', module: 'messaging', method: 'notify', args: ['Hi', { attach, buttons: [] }], context: ctx })).toMatchObject({ ok: true });
     expect(await dispatcher.invoke({ callId: '2', module: 'messaging', method: 'send', args: ['tg', 'Hi', { attach: ['audio/chime.wav'] }], context: ctx })).toMatchObject({ ok: true });
     expect(await dispatcher.invoke({ callId: '3', module: 'messaging', method: 'notify', args: ['Hi'], context: ctx })).toMatchObject({ ok: true });
     expect(calls).toEqual([
-      ['Hi', { attach: ['media/images/luna-wave.png', 'home:voice/abc.wav', 'home:telegram/photo.jpg'], buttons: [] }],
+      ['Hi', { attach: ['media/images/luna-wave.png', 'home:voice/abc.wav', 'home:companion/photo.jpg'], buttons: [] }],
       ['tg', 'Hi', { attach: ['media/audio/chime.wav'] }],
       ['Hi'],
     ]);

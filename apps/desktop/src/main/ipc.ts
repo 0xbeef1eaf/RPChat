@@ -465,7 +465,6 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         }
         if (patch && patch.senses !== undefined) await services.senses.refresh().catch((err) => logger.warn('[senses] refresh failed', err));
         if (patch && patch.updates !== undefined) services.updates.refreshSchedule();
-        if (patch && patch.messaging !== undefined) await services.telegram.refresh().catch((err) => logger.warn('[telegram] refresh failed', err));
         return next;
       },
       testProvider: (_e, config: ProviderConfig) => engine.settings.testProvider(config),
@@ -510,7 +509,6 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         return services.commands.runTemplate(effective, vars, `test:${name}`);
       },
       defaultCommands: async () => services.commands.defaults(),
-      telegramChats: (_e, token: string) => services.telegramChats(requireString(token, 'token')),
       webCallbacks: () => services.webCallbacks.status(),
       revokeWebCallback: async (_e, characterRef: string, id: string) => {
         await services.webCallbacks.revokeByUser(requireString(characterRef, 'characterRef'), requireString(id, 'id'));

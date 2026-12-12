@@ -84,8 +84,8 @@ describe('ServerMessagingHandler attach', () => {
   });
 
   it('reads send(channel, text, opts) and says attached: 0 without files', async () => {
-    const r = await handler().invoke('send', ['own', 'Hi', { buttons: [{ id: 'y', label: 'Yes' }] }], ctx);
-    expect(r).toMatchObject({ ok: true, attached: 0 });
+    const r = await handler().invoke('send', ['phone', 'Hi', { buttons: [{ id: 'y', label: 'Yes' }] }], ctx);
+    expect(r).toEqual({ ok: true, channel: 'Pixel', kind: 'companion', messageId: 'n1', buttons: 'inline', attached: 0 });
     expect(notified[0]).toMatchObject({ body: 'Hi', actions: [{ id: 'y', label: 'Yes' }] });
     expect(recorded).toEqual([]);
   });
@@ -93,7 +93,7 @@ describe('ServerMessagingHandler attach', () => {
   it('sends the text alone where files cannot go, saying why', async () => {
     phone = false;
     desktop = true;
-    expect(await handler().invoke('notify', ['Hi', { attach: ['media/wave.png'] }], ctx)).toEqual({ ok: true, via: 'desktop', attached: 0, reason: 'desktop-notification' });
+    expect(await handler().invoke('notify', ['Hi', { attach: ['media/wave.png'] }], ctx)).toEqual({ ok: true, channel: 'desktop', kind: 'desktop', attached: 0, reason: 'desktop-notification' });
     expect(desktopCalls).toHaveLength(1);
     phone = true;
     expect(await handler(false).invoke('notify', ['Hi', { attach: ['media/wave.png'] }], ctx)).toMatchObject({ ok: true, attached: 0, reason: 'no-chat' });
@@ -111,6 +111,28 @@ describe('ServerMessagingHandler attach', () => {
     await bad(['media/huge.jpg']);
     expect(notified).toEqual([]);
     expect(recorded).toEqual([]);
+  });
+});
+
+describe('ServerMessagingHandler channels', () => {
+  it('lists the connected channels and sends only to those', async () => {
+    expect(await handler().invoke('channels', [], ctx)).toEqual([{ name: 'phone', kind: 'companion' }]);
+    desktop = true;
+    expect(await handler().invoke('channels', [], ctx)).toEqual([{ name: 'phone', kind: 'companion' }, { name: 'desktop', kind: 'desktop' }]);
+    expect(await handler().invoke('send', ['desktop', 'Hi', { buttons: [{ id: 'y', label: 'Yes' }] }], ctx)).toEqual({ ok: true, channel: 'desktop', kind: 'desktop', buttons: 'text', attached: 0 });
+    expect(desktopCalls).toEqual([expect.objectContaining({ args: [{ title: 'Luna', body: 'Hi\n\n[Yes]' }] })]);
+    await expect(handler().invoke('send', ['telegram', 'Hi'], ctx)).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'No messaging channel named "telegram" (available: phone, desktop)' });
+    phone = false;
+    desktop = false;
+    expect(await handler().invoke('channels', [], ctx)).toEqual([]);
+    await expect(handler().invoke('send', ['phone', 'Hi'], ctx)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(await handler().invoke('notify', ['Hi'], ctx)).toEqual({ ok: false, reason: 'no-connected-client', attached: 0 });
+  });
+
+  it('lists more than three buttons under the text on the phone', async () => {
+    const buttons = [1, 2, 3, 4].map((i) => ({ id: `b${i}`, label: `B${i}` }));
+    expect(await handler().invoke('notify', ['Pick', { buttons }], ctx)).toMatchObject({ ok: true, buttons: 'text' });
+    expect(notified[0]).toEqual({ characterRef: 'pk/luna', title: 'Luna', body: 'Pick\n\n[B1]  [B2]  [B3]  [B4]', message: { threadId: null } });
   });
 });
 
