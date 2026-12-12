@@ -1,4 +1,9 @@
-/** `sdk.messaging`: send text to user-configured channels (webhooks or a command template). */
+/**
+ * `sdk.messaging`: send text to user-configured channels (webhooks or a command template). Files
+ * (`attach`) go to Telegram channels as photos, albums, videos and voice notes (@rp/core
+ * message-attachments.ts); other channels send the text alone (`attached: 0`, with a reason).
+ */
+import { resolveAttachments, sendTelegramMedia, type MessageAttachment, type TelegramTarget, type ToVoiceNote } from '@rp/core';
 import type { ActionContext, CapabilityHandler, CommandTemplate, Json, MessagingChannel, TelegramChat } from '@rp/shared';
 import { RpError, characterRef } from '@rp/shared';
 import type { CommandResult } from '../commands.js';
@@ -213,6 +218,13 @@ export interface MessagingHandlerDeps {
    * channel. When the phone cannot take one, the channel is used after all.
    */
   phone?: MessagingPhone;
+  /**
+   * The file of an `attach` item as the dispatcher normalised it (a pack path or `home:<path>`),
+   * throwing when it leaves its root. Absent: `attach` is refused.
+   */
+  locate?: (asset: string, context: ActionContext) => string;
+  /** Makes a wav or flac a Telegram voice note (OGG/Opus), e.g. with ffmpeg; absent or failing: it goes with sendAudio. */
+  toVoice?: ToVoiceNote;
 }
 
 export interface MessagingPhone {
@@ -223,7 +235,30 @@ export interface MessagingPhone {
 }
 
 /** What `notify`/`send` answer. */
-type DeliverResult = { ok: boolean; messageId?: string; buttons?: 'inline' | 'text'; kind?: 'companion'; channel?: string };
+type DeliverResult = { ok: boolean; messageId?: string; buttons?: 'inline' | 'text'; kind?: 'companion'; channel?: string; attached: number; reason?: string };
+
+/** Pure: the Bot API base and the chat of a Telegram channel (token and chat id, or an older full sendMessage URL). */
+export function telegramTarget(channel: MessagingChannel, topicId?: number): TelegramTarget | undefined {
+  const token = channel.token?.trim() ?? '';
+  let base: string;
+  let chatId = channel.chatId?.trim() ?? '';
+  if (token) {
+    if (!TELEGRAM_TOKEN_RE.test(token)) return undefined;
+    base = `https://api.telegram.org/bot${token}`;
+  } else {
+    let parsed: URL;
+    try {
+      parsed = new URL(channel.url ?? '');
+    } catch {
+      return undefined;
+    }
+    if (!/^https?:$/.test(parsed.protocol)) return undefined;
+    chatId ||= parsed.searchParams.get('chat_id') ?? '';
+    base = `${parsed.origin}${parsed.pathname.replace(/\/[^/]*$/, '')}`;
+  }
+  if (!chatId) return undefined;
+  return { base, chatId, ...(topicId !== undefined ? { topicId } : {}) };
+}
 
 export class MessagingHandler implements CapabilityHandler {
   readonly moduleId = 'messaging';
@@ -236,9 +271,9 @@ export class MessagingHandler implements CapabilityHandler {
       case 'channels':
         return channelsForCharacter(await this.deps.channels(), ref).map((c) => ({ name: c.name, kind: c.kind, own: c.character === ref }));
       case 'send':
-        return await this.send(ref, args[0], args[1], args[2]);
+        return await this.send(ref, args[0], args[1], args[2], context);
       case 'notify':
-        return await this.notify(ref, args[0], args[1], context.sessionId);
+        return await this.notify(ref, args[0], args[1], context);
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.messaging.${method}`);
     }
@@ -266,16 +301,19 @@ export class MessagingHandler implements CapabilityHandler {
   }
 
   /** `notify(text)`: deliver to this character's own channel — its own thread — and nowhere else. */
-  private async notify(ref: string, textArg: unknown, optsArg: unknown, sessionId: string): Promise<Json> {
+  private async notify(ref: string, textArg: unknown, optsArg: unknown, context: ActionContext): Promise<Json> {
+    const sessionId = context.sessionId;
     const own = (await this.deps.channels()).find((c) => c.character === ref);
     const opts = (optsArg && typeof optsArg === 'object' && !Array.isArray(optsArg) ? optsArg : {}) as Record<string, unknown>;
+    // Every file is found and checked before anything is sent.
+    const files = await this.attachments(opts, context);
     const phone = this.deps.phone?.device();
     if (phone) {
       const thread = this.deps.threadOf ? await this.deps.threadOf(sessionId, opts['threadId']) : null;
-      if (thread?.muted) return { ok: false, channel: phone.name, kind: 'companion', muted: true };
-      const shown = await this.onPhone(phone, ref, textArg, optsArg, thread, own !== undefined);
+      if (thread?.muted) return { ok: false, channel: phone.name, kind: 'companion', muted: true, attached: 0 };
+      const shown = await this.onPhone(phone, ref, textArg, optsArg, thread, own !== undefined, files);
       if (shown) return shown;
-      return { ...(await this.deliver(own!, ref, textArg, optsArg, await this.placement(own!, thread))), channel: own!.name };
+      return { ...(await this.deliver(own!, ref, textArg, optsArg, await this.placement(own!, thread), files)), channel: own!.name };
     }
     if (!own) {
       throw new RpError(
@@ -284,11 +322,20 @@ export class MessagingHandler implements CapabilityHandler {
       );
     }
     const thread = this.deps.threadOf ? await this.deps.threadOf(sessionId, opts['threadId']) : null;
-    if (thread?.muted) return { ok: false, channel: own.name, muted: true };
-    return { ...(await this.deliver(own, ref, textArg, optsArg, await this.placement(own, thread))), channel: own.name };
+    if (thread?.muted) return { ok: false, channel: own.name, muted: true, attached: 0 };
+    return { ...(await this.deliver(own, ref, textArg, optsArg, await this.placement(own, thread), files)), channel: own.name };
   }
 
-  private async send(ref: string, nameArg: unknown, textArg: unknown, optsArg: unknown): Promise<Json> {
+  /** The `attach` files of a call, found and checked (INVALID_ARGUMENT before anything is sent). */
+  private async attachments(opts: unknown, context: ActionContext): Promise<MessageAttachment[]> {
+    const raw = opts && typeof opts === 'object' && !Array.isArray(opts) ? (opts as Record<string, unknown>)['attach'] : undefined;
+    if (raw === undefined || raw === null) return [];
+    const locate = this.deps.locate;
+    if (!locate) throw new RpError('CAPABILITY_FAILED', 'This app cannot send files with messages', { reason: 'no-attachments' });
+    return resolveAttachments(raw, (asset) => locate(asset, context));
+  }
+
+  private async send(ref: string, nameArg: unknown, textArg: unknown, optsArg: unknown, context: ActionContext): Promise<Json> {
     if (typeof nameArg !== 'string' || nameArg.length === 0) throw new RpError('INVALID_ARGUMENT', 'channel must be a non-empty string');
     const visible = channelsForCharacter(await this.deps.channels(), ref);
     const channel = visible.find((c) => c.name === nameArg);
@@ -302,13 +349,14 @@ export class MessagingHandler implements CapabilityHandler {
         { channel: nameArg, configured: names },
       );
     }
+    const files = await this.attachments(optsArg, context);
     // The character's own channel is personal: a connected phone takes it instead.
     const phone = channel.character === ref ? this.deps.phone?.device() : undefined;
     if (phone) {
-      const shown = await this.onPhone(phone, ref, textArg, optsArg, null, true);
+      const shown = await this.onPhone(phone, ref, textArg, optsArg, null, true, files);
       if (shown) return shown;
     }
-    return this.deliver(channel, ref, textArg, optsArg);
+    return this.deliver(channel, ref, textArg, optsArg, {}, files);
   }
 
   /**
@@ -322,6 +370,7 @@ export class MessagingHandler implements CapabilityHandler {
     optsArg: unknown,
     thread: MessagingThread | null,
     fallback: boolean,
+    files: MessageAttachment[] = [],
   ): Promise<DeliverResult | undefined> {
     if (typeof textArg !== 'string' || textArg.trim().length === 0) throw new RpError('INVALID_ARGUMENT', 'text must be a non-empty string');
     const opts = (optsArg && typeof optsArg === 'object' && !Array.isArray(optsArg) ? optsArg : {}) as Record<string, unknown>;
@@ -332,7 +381,16 @@ export class MessagingHandler implements CapabilityHandler {
     const text = base.length > MESSAGE_MAX_CHARS ? `${base.slice(0, MESSAGE_MAX_CHARS - 1)}…` : base;
     try {
       const shown = await this.deps.phone!.show(phone.id, { characterRef: ref, text, ...(tappable ? { buttons } : {}), thread });
-      return { ok: true, channel: shown.device, kind: 'companion', messageId: shown.notificationId, ...(buttons ? { buttons: tappable ? ('inline' as const) : ('text' as const) } : {}) };
+      // Files reach the phone's chat only through the server, which keeps the message in the chat it syncs.
+      return {
+        ok: true,
+        channel: shown.device,
+        kind: 'companion',
+        messageId: shown.notificationId,
+        ...(buttons ? { buttons: tappable ? ('inline' as const) : ('text' as const) } : {}),
+        attached: 0,
+        ...(files.length > 0 ? { reason: 'phone-needs-server' } : {}),
+      };
     } catch (err) {
       if (!fallback) throw err;
       return undefined;
@@ -344,7 +402,7 @@ export class MessagingHandler implements CapabilityHandler {
    * back to this character (its own telegram thread, read by the inbox); anywhere else they are
    * listed under the text. The result says which (`buttons`), and carries Telegram's message id.
    */
-  private async deliver(channel: MessagingChannel, ref: string, textArg: unknown, optsArg: unknown, place: ThreadPlacement = {}): Promise<DeliverResult> {
+  private async deliver(channel: MessagingChannel, ref: string, textArg: unknown, optsArg: unknown, place: ThreadPlacement = {}, files: MessageAttachment[] = []): Promise<DeliverResult> {
     if (typeof textArg !== 'string' || textArg.trim().length === 0) throw new RpError('INVALID_ARGUMENT', 'text must be a non-empty string');
     const opts = (optsArg && typeof optsArg === 'object' && !Array.isArray(optsArg) ? optsArg : {}) as Record<string, unknown>;
     const buttons = parseButtons(opts['buttons']);
@@ -353,14 +411,39 @@ export class MessagingHandler implements CapabilityHandler {
     const base = buttons && !inline ? textWithButtons(labelled, buttons) : labelled;
     const text = base.length > MESSAGE_MAX_CHARS ? `${base.slice(0, MESSAGE_MAX_CHARS - 1)}…` : base;
     const mode = buttons ? { buttons: inline ? ('inline' as const) : ('text' as const) } : {};
+    // Only Telegram carries the files; anywhere else the text goes alone and the result says why.
+    const unattached = files.length > 0 && channel.kind !== 'telegram' ? { attached: 0, reason: 'channel-cannot-attach' } : { attached: 0 };
+    if (files.length > 0 && channel.kind === 'telegram') {
+      const target = telegramTarget(channel, place.topicId);
+      if (!target) {
+        throw new RpError(
+          'CAPABILITY_FAILED',
+          `Messaging channel "${channel.name}" needs a Telegram bot token (\`<bot id>:<secret>\` from @BotFather) and a chat id; set them under Settings → Integrations → Messaging channels`,
+          { channel: channel.name, reason: 'misconfigured' },
+        );
+      }
+      const markup = inline ? inlineKeyboard(buttons!, opts['keepButtons'] === true) : undefined;
+      const sent = await sendTelegramMedia(target, text, files, {
+        ...(markup !== undefined ? { replyMarkup: markup } : {}),
+        sendText: (t, m) => this.post(channel, t, m, place.topicId),
+        ...(this.deps.fetchImpl ? { fetchImpl: this.deps.fetchImpl } : {}),
+        ...(this.deps.toVoice ? { toVoice: this.deps.toVoice } : {}),
+      });
+      return { ok: sent.ok, ...(sent.messageId !== undefined ? { messageId: sent.messageId } : {}), ...mode, attached: sent.attached };
+    }
     if (channel.kind === 'command') {
       if (!channel.command || channel.command.command.trim().length === 0) {
         throw new RpError('CAPABILITY_FAILED', `Messaging channel "${channel.name}" has no command; edit it under Settings → Integrations → Messaging channels`, { channel: channel.name });
       }
       const result = await this.deps.runCommand(channel.command, { text, channel: channel.name }, `messaging:${channel.name}`);
-      return { ok: result.code === 0, ...mode };
+      return { ok: result.code === 0, ...mode, ...unattached };
     }
-    const request = buildMessageRequest(channel, text, inline ? inlineKeyboard(buttons!, opts['keepButtons'] === true) : undefined, place.topicId);
+    return { ...(await this.post(channel, text, inline ? inlineKeyboard(buttons!, opts['keepButtons'] === true) : undefined, place.topicId)), ...mode, ...unattached };
+  }
+
+  /** One text message to a webhook channel (Telegram's sendMessage), with Telegram's message id. */
+  private async post(channel: MessagingChannel, text: string, replyMarkup: Json | undefined, topicId: number | undefined): Promise<{ ok: boolean; messageId?: string }> {
+    const request = buildMessageRequest(channel, text, replyMarkup, topicId);
     if (!request || !/^https?:\/\//i.test(request.url)) {
       throw new RpError(
         'CAPABILITY_FAILED',
@@ -378,7 +461,7 @@ export class MessagingHandler implements CapabilityHandler {
       const res = await (this.deps.fetchImpl ?? fetch)(request.url, init);
       const ok = res.status >= 200 && res.status < 300;
       const messageId = channel.kind === 'telegram' && ok ? telegramMessageId(await Promise.resolve().then(() => res.json()).catch(() => undefined)) : undefined;
-      return { ok, ...(messageId !== undefined ? { messageId } : {}), ...mode };
+      return { ok, ...(messageId !== undefined ? { messageId } : {}) };
     } catch (err) {
       throw new RpError('CAPABILITY_FAILED', `Sending to "${channel.name}" failed: ${(err as Error).message}`, undefined, { cause: err });
     } finally {

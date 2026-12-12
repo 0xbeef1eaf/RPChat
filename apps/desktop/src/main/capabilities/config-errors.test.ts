@@ -286,7 +286,7 @@ describe('messaging', () => {
     });
 
     it('notify writes to the own channel only', async () => {
-      expect(await handler.invoke('notify', ['the tea is ready'], ctx)).toEqual({ ok: true, channel: 'luna-bot' });
+      expect(await handler.invoke('notify', ['the tea is ready'], ctx)).toEqual({ ok: true, channel: 'luna-bot', attached: 0 });
       expect(sent).toEqual([{ url: 'https://api.telegram.org/bot111:luna/sendMessage', body: '{"text":"the tea is ready","chat_id":"42"}' }]);
     });
 

@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const messagingModule: CapabilityModuleSpec = {
   id: 'messaging',
-  version: '1.3.0',
+  version: '1.4.0',
   title: 'Messaging',
   summary: 'Send short messages to channels the user configured (Discord/Slack/Telegram webhooks or a command), including your own thread.',
   permission: 'pack',
@@ -30,6 +30,26 @@ interface MessageOptions {
    * nothing (ok: false, muted: true).
    */
   threadId?: string | null;
+  /**
+   * Up to 4 files sent with the message: pictures, sounds (a voice note from sdk.voice.render) and
+   * short videos. Pack assets, AssetRefs from your home ({ source: "home", path }), "home:<path>",
+   * or a plain path, looked for in the pack and then in your home. At most 10 MB for a picture and
+   * 50 MB for a sound or video. A missing or oversized file, another type, or more than 4 throws
+   * INVALID_ARGUMENT and nothing is sent.
+   */
+  attach?: Array<AssetRef | string>;
+}
+
+/** What notify() and send() add for attach: how many files went, and why none could. */
+interface MessageAttachResult {
+  /** Files delivered with the message (0 without attach). */
+  attached: number;
+  /**
+   * Set when the message went without its files: 'channel-cannot-attach' (a Discord, Slack,
+   * webhook or command channel), 'desktop-notification' (a desktop notification) or
+   * 'no-telegram-on-server' (the server cannot reach Telegram channels yet).
+   */
+  reason?: string;
 }
 
 interface MessagingApi {
@@ -51,7 +71,7 @@ interface MessagingApi {
    * @example await sdk.messaging.notify("The laundry is done.");
    * @example const sent = await sdk.messaging.notify("Plug check: still in?", { buttons: [{ id: "in", label: "Still in" }, { id: "stop", label: "Safe stop" }] });
    */
-  notify(text: string, opts?: MessageOptions): Promise<{ ok: boolean; channel: string; kind?: 'companion'; messageId?: string; buttons?: 'inline' | 'text'; muted?: true }>;
+  notify(text: string, opts?: MessageOptions): Promise<{ ok: boolean; channel: string; kind?: 'companion'; messageId?: string; buttons?: 'inline' | 'text'; muted?: true } & MessageAttachResult>;
   /**
    * Send a message to a channel. Fails with NOT_FOUND for unknown channel names.
    * @param channel Channel name from channels().
@@ -61,7 +81,7 @@ interface MessagingApi {
    *   channel their labels are listed under the text.
    * @example await sdk.messaging.send("phone", "Reminder from Luna: the laundry is done.");
    */
-  send(channel: string, text: string, opts?: MessageOptions): Promise<{ ok: boolean; messageId?: string; buttons?: 'inline' | 'text' }>;
+  send(channel: string, text: string, opts?: MessageOptions): Promise<{ ok: boolean; messageId?: string; buttons?: 'inline' | 'text' } & MessageAttachResult>;
   /**
    * Channels you may use, with their kind: your own first (own: true), then the ones every character
    * shares. Other characters' own channels are never listed.
@@ -77,6 +97,7 @@ interface MessagingApi {
 - \`notify(text, { threadId })\` sends for one of your threads (\`sdk.chat.threads\`). In a Telegram forum group each thread has its own topic; elsewhere the message starts with "[Thread title]". What the user writes in that topic, or in reply to such a message, arrives in that thread. A thread the user muted sends nothing.
 - A location they share shows up as \`[location shared]\`; its coordinates go only to your \`message-received\` handler (\`data.location\`), never into the chat.
 - Buttons: \`notify(text, { buttons: [{ id, label }] })\` puts tappable buttons under the message in your own Telegram thread. A tap raises \`message-button\` \`{ id, label, messageId, channel }\` for you only, and no reply turn runs: handle it in \`onEvent\` or with \`sdk.events.on("message-button", …)\`. The buttons go away after the first tap and the message notes the choice; pass \`keepButtons: true\` to keep them. Where buttons cannot be tapped (any other channel, or a thread whose replies the app does not read) the labels are listed under the text, and the result says \`buttons: 'text'\`. Telegram's \`messageId\` comes back from the call, so you can match a tap to the message.
+- \`attach: [file]\` sends up to 4 pictures, sounds or short videos with the text: in Telegram a photo, album, video or voice note with the text as its caption; on the phone they show in the chat. \`sdk.voice.render(text)\` makes a voice note. \`attached\` says how many went; a channel that cannot carry files sends the text alone with \`attached: 0\` and a \`reason\`.
 - Typical use is from a timer or event ("user idle 30 min → ping their phone"). Check \`channels()\` once and remember the name. One message per occasion; do not chatter into channels.
 - \`send()\` throws NOT_FOUND for an unknown channel (the message lists the configured ones) and CAPABILITY_FAILED when the channel is misconfigured or delivery fails (Settings → Integrations → Messaging channels); \`{ ok: false }\` means the service rejected the message. Tell the user.
 

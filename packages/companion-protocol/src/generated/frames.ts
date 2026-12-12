@@ -119,6 +119,9 @@ export const PHONE_NOTIFICATION_REMOVE_REASON_VALUES: readonly PhoneNotification
 export type ByeReason = 'shutdown' | 'revoked' | 'rejected' | 'replaced' | 'protocol-error' | 'unsupported-version' | 'idle';
 export const BYE_REASON_VALUES: readonly ByeReason[] = ['shutdown', 'revoked', 'rejected', 'replaced', 'protocol-error', 'unsupported-version', 'idle'];
 
+export type AttachmentKind = 'image' | 'audio' | 'video';
+export const ATTACHMENT_KIND_VALUES: readonly AttachmentKind[] = ['image', 'audio', 'video'];
+
 /** An upload, chosen by the phone. Safe as a file name. */
 export type UploadId = string;
 
@@ -223,6 +226,18 @@ export interface MessageButton {
   label: string;
 }
 
+/** A picture, sound or short video sent with a message (sdk.messaging notify/send attach). The phone fetches it with blob.request. */
+export interface MessageAttachment {
+  kind: AttachmentKind;
+  /** The blob id to request. */
+  blob: string;
+  mime: string;
+  /** Bytes. */
+  size: number;
+  /** The file name, for display. */
+  name?: string;
+}
+
 /** A chat message (the visible fields of the desktop's ChatMessage). */
 export interface Message {
   id: Id;
@@ -243,6 +258,8 @@ export interface Message {
   truncated?: boolean;
   /** On a user message that came from a phone's send: the clientMessageId that phone chose, so it can replace its pending copy. */
   clientMessageId?: Id;
+  /** Pictures, sounds and short videos sent with the message, shown in it. */
+  attachments?: MessageAttachment[];
 }
 
 /** What the user changed on the phone's Calendar screen. An event edit sets title, from, until, allDay, description (or remove). Legacy block/override edits keep their fields. */
@@ -1501,6 +1518,51 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           }
         }
       },
+      AttachmentKind: {
+        type: "string",
+        enum: [
+          "image",
+          "audio",
+          "video"
+        ]
+      },
+      MessageAttachment: {
+        description: "A picture, sound or short video sent with a message (sdk.messaging notify/send attach). The phone fetches it with blob.request.",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "kind",
+          "blob",
+          "mime",
+          "size"
+        ],
+        properties: {
+          kind: {
+            $ref: "#/$defs/AttachmentKind"
+          },
+          blob: {
+            description: "The blob id to request.",
+            type: "string",
+            minLength: 1,
+            maxLength: 1024
+          },
+          mime: {
+            type: "string",
+            minLength: 1,
+            maxLength: 128
+          },
+          size: {
+            description: "Bytes.",
+            type: "integer",
+            minimum: 0
+          },
+          name: {
+            description: "The file name, for display.",
+            type: "string",
+            maxLength: 200
+          }
+        }
+      },
       Message: {
         description: "A chat message (the visible fields of the desktop's ChatMessage).",
         type: "object",
@@ -1562,6 +1624,14 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           clientMessageId: {
             description: "On a user message that came from a phone's send: the clientMessageId that phone chose, so it can replace its pending copy.",
             $ref: "#/$defs/Id"
+          },
+          attachments: {
+            description: "Pictures, sounds and short videos sent with the message, shown in it.",
+            type: "array",
+            maxItems: 4,
+            items: {
+              $ref: "#/$defs/MessageAttachment"
+            }
           }
         }
       },

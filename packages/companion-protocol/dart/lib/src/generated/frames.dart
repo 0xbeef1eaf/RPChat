@@ -987,9 +987,68 @@ final class MessageButton {
       };
 }
 
+enum AttachmentKind {
+  image('image'),
+  audio('audio'),
+  video('video');
+
+  const AttachmentKind(this.wire);
+
+  /// The value on the wire.
+  final String wire;
+
+  static AttachmentKind fromJson(Object? json, [String path = r'$']) {
+    final s = checkString(json, path);
+    for (final v in values) {
+      if (v.wire == s) return v;
+    }
+    fail(path, 'must be one of image, audio, video');
+  }
+}
+
+/// A picture, sound or short video sent with a message (sdk.messaging notify/send attach). The phone fetches it with blob.request.
+final class MessageAttachment {
+  const MessageAttachment({required this.kind, required this.blob, required this.mime, required this.size, this.name});
+
+  final AttachmentKind kind;
+
+  /// The blob id to request.
+  final String blob;
+
+  final String mime;
+
+  /// Bytes.
+  final int size;
+
+  /// The file name, for display.
+  final String? name;
+
+  static const _keys = <String>{'kind', 'blob', 'mime', 'size', 'name'};
+  static const _required = <String>{'kind', 'blob', 'mime', 'size'};
+
+  factory MessageAttachment.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return MessageAttachment(
+      kind: AttachmentKind.fromJson(m['kind'], '$path.kind'),
+      blob: checkString(m['blob'], '$path.blob', minLength: 1, maxLength: 1024),
+      mime: checkString(m['mime'], '$path.mime', minLength: 1, maxLength: 128),
+      size: checkInt(m['size'], '$path.size', minimum: 0),
+      name: m.containsKey('name') ? checkString(m['name'], '$path.name', maxLength: 200) : null,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'kind': kind.wire,
+        'blob': blob,
+        'mime': mime,
+        'size': size,
+        if (name != null) 'name': name!,
+      };
+}
+
 /// A chat message (the visible fields of the desktop's ChatMessage).
 final class Message {
-  const Message({required this.id, required this.sessionId, required this.role, required this.content, required this.createdAt, this.kind, this.origin, this.turnId, this.via, this.sentVia, this.error, this.buttons, this.truncated, this.clientMessageId});
+  const Message({required this.id, required this.sessionId, required this.role, required this.content, required this.createdAt, this.kind, this.origin, this.turnId, this.via, this.sentVia, this.error, this.buttons, this.truncated, this.clientMessageId, this.attachments});
 
   final String id;
 
@@ -1023,7 +1082,10 @@ final class Message {
   /// On a user message that came from a phone's send: the clientMessageId that phone chose, so it can replace its pending copy.
   final String? clientMessageId;
 
-  static const _keys = <String>{'id', 'sessionId', 'role', 'content', 'createdAt', 'kind', 'origin', 'turnId', 'via', 'sentVia', 'error', 'buttons', 'truncated', 'clientMessageId'};
+  /// Pictures, sounds and short videos sent with the message, shown in it.
+  final List<MessageAttachment>? attachments;
+
+  static const _keys = <String>{'id', 'sessionId', 'role', 'content', 'createdAt', 'kind', 'origin', 'turnId', 'via', 'sentVia', 'error', 'buttons', 'truncated', 'clientMessageId', 'attachments'};
   static const _required = <String>{'id', 'sessionId', 'role', 'content', 'createdAt'};
 
   factory Message.fromJson(Object? json, [String path = r'$']) {
@@ -1043,6 +1105,7 @@ final class Message {
       buttons: m.containsKey('buttons') ? checkList(m['buttons'], '$path.buttons', (e, ep) => MessageButton.fromJson(e, ep), maxItems: 8) : null,
       truncated: m.containsKey('truncated') ? checkBool(m['truncated'], '$path.truncated') : null,
       clientMessageId: m.containsKey('clientMessageId') ? checkString(m['clientMessageId'], '$path.clientMessageId', minLength: 1, maxLength: 128) : null,
+      attachments: m.containsKey('attachments') ? checkList(m['attachments'], '$path.attachments', (e, ep) => MessageAttachment.fromJson(e, ep), maxItems: 4) : null,
     );
   }
 
@@ -1061,6 +1124,7 @@ final class Message {
         if (buttons != null) 'buttons': buttons!.map((e) => e.toJson()).toList(),
         if (truncated != null) 'truncated': truncated!,
         if (clientMessageId != null) 'clientMessageId': clientMessageId!,
+        if (attachments != null) 'attachments': attachments!.map((e) => e.toJson()).toList(),
       };
 }
 
