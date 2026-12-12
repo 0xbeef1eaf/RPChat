@@ -374,8 +374,9 @@ and agrees (`sdk.voice.ask`, below), and play.
   Delivery tags (`[laugh]`, `[sigh]`…) work in any mood.
 - **Direction**: the character writes plain speech and never sees the tags, so they stay out of its
   chat. Just before a line is spoken, the server's voice director (a side call to the session's model,
-  thinking off) returns the same words marked up with delivery tags and `[emotion: …]` switches from
-  the character's moods; tags the engine or the voice lacks are dropped. A line that already has
+  thinking off) returns the same words marked up with sound tags where a person would make the sound
+  (`[laugh]` after a tease, `[sigh]` when resigned), tone tags and `[emotion: …]` switches from the
+  character's moods; sounds the line spells out (`haha`, `ugh`, `*sighs*`) become tags in their place; tags the engine or the voice lacks are dropped. A line that already has
   bracketed tags, or `speak(text, { direct: false })`, is spoken as written, and so is one whose words
   the director changed or that it failed on. The result's `text` is the line as performed.
 - **Transcribing**: `sdk.voice.transcribe`, phone voice messages and `sdk.webcam.takeVideo({ transcribe,
