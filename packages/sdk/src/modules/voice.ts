@@ -4,7 +4,7 @@ export const voiceModule: CapabilityModuleSpec = {
   id: 'voice',
   version: '2.3.0',
   title: 'Voice',
-  summary: 'Speak out loud in your own voice, transcribe recordings, and ask the user to record something for you.',
+  summary: 'Speak out loud in your own voice, transcribe recordings, ask the user to record something for you, and call them.',
   permission: 'pack',
   apiTypeName: 'VoiceApi',
   typings: `/** One open recording request, as sdk.voice.pending() lists it. */
@@ -89,8 +89,24 @@ interface VoiceApi {
    * @example await sdk.voice.cancel("goodnight");
    */
   cancel(id: string): Promise<boolean>;
+  /**
+   * Call the user live: their device rings (~45 s) with your name and picture. Once answered you
+   * say \`opening\`, then each thing they say gets your reply spoken in your voice; they can talk
+   * over you, hang up, or press Stop. Returns at once; then 'voice-call-answered',
+   * 'voice-call-declined' { reason } or 'voice-call-ended' { seconds, transcript, reason }.
+   * @param opts opening: first line (≤2000 chars); maxMinutes: default 10, max 30; device: 'auto'
+   *   (default), "desktop", "phone", an id or name; note: a turn note for every reply (≤1000 chars).
+   * @throws CAPABILITY_FAILED { reason: 'busy' | 'driving' | 'no-device' | 'no-speech' | 'no-voice' }.
+   * @example const { callId } = await sdk.voice.call({ opening: "Hey you. Got a minute?", note: "Keep it light." });
+   */
+  call(opts?: { opening?: string; maxMinutes?: number; device?: 'auto' | 'desktop' | 'phone' | string; note?: string }): Promise<{ callId: string; device: string }>;
+  /**
+   * Hang up your call (ringing or answered). Returns false when that call is not in progress.
+   * @example await sdk.voice.endCall(callId);
+   */
+  endCall(callId: string): Promise<boolean>;
 }`,
-  docs: `Talk out loud, transcribe recordings, and ask the user to record something. Requires the \`voice\` capability.
+  docs: `Talk out loud, transcribe recordings, ask the user to record something, and call them. Requires the \`voice\` capability.
 
 - Speak for short, spoken-worthy lines (a greeting when the user comes back, a reminder, a joke) — not your whole reply. Your chat text still appears as usual, so avoid saying and typing the same sentence.
 - You already sound like yourself: the server clones your voice from the recording in your character's configuration. Without one, \`speak\` fails.
@@ -100,7 +116,8 @@ interface VoiceApi {
 - Use \`wait: true\` only when the next thing depends on the speech having finished.
 - \`transcribe()\` returns plain text, possibly empty; confirm what you understood before acting on it. Phone voice messages arrive already transcribed in the chat; \`transcribe()\` is for other recordings.
 - To hear the user, ask: \`ask({ id, reason })\` returns at once; the user records it on their phone or desktop, or says no. Handle \`voice-recorded\` (with \`text\`, the transcript, and \`asset\` in your home), \`voice-declined\` and \`voice-expired\` in \`sdk.events.on\` with \`filter: { id }\`. One open request per \`id\`, at most 10; \`pending()\`, \`cancel(id)\`. Nothing ever listens without the user.
-- \`speak()\` and \`transcribe()\` need the server's speech engine (without it \`voice-recorded\` has \`text: ''\` and \`transcribeError\`). A CAPABILITY_FAILED from any method names what is missing — tell the user rather than retrying.
+- To talk live, \`call({ opening, note })\` rings the user; handle \`voice-call-answered\`, \`-declined\` and \`-ended\` (with the \`transcript\`) with \`filter: { callId }\`. Your call replies are spoken: short, no emotes or formatting. One call at a time, never while driving; a decline is an answer, do not ring again at once.
+- \`speak()\`, \`transcribe()\` and \`call()\` need the server's speech engine (without it \`voice-recorded\` has \`text: ''\` and \`transcribeError\`). A CAPABILITY_FAILED from any method names what is missing — tell the user rather than retrying.
 
 \`\`\`ts
 const said = await sdk.voice.speak("Welcome back! Tea?");
@@ -115,5 +132,7 @@ return { clip: said.file.path, ms: said.durationMs };
     ask: { description: 'Ask the user to record something on one of their devices.', dangerous: true },
     pending: { description: 'Read your open recording requests.' },
     cancel: { description: 'Withdraw an open recording request.' },
+    call: { description: 'Call the user: a live voice call they answer on a device.', dangerous: true },
+    endCall: { description: 'Hang up your voice call.' },
   },
 };

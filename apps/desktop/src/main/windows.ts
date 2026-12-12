@@ -221,7 +221,7 @@ export class WindowManager {
     };
   }
 
-  private load(win: BrowserWindow, page: 'index.html' | 'media.html' | 'prompt.html' | 'recorder.html'): void {
+  private load(win: BrowserWindow, page: 'index.html' | 'media.html' | 'prompt.html' | 'recorder.html' | 'call.html'): void {
     const url = this.opts.rendererUrl;
     if (url) void win.loadURL(`${url.replace(/\/+$/, '')}/${page}`);
     else void win.loadFile(path.join(this.rendererDir, page));
@@ -498,6 +498,49 @@ export class WindowManager {
       win.focus();
     });
     this.load(win, 'recorder.html');
+    return win;
+  }
+
+  /**
+   * The call window (call.html) for `voice-call`: small, always on top and shown at once, in its
+   * own `session` (the only other one granted the microphone) with its own narrow preload
+   * (preload/call.ts) instead of `window.rp`. The caller owns its lifecycle.
+   */
+  createCallWindow(options: { title: string; session: Session }): BrowserWindow {
+    const win = new BrowserWindow({
+      width: 320,
+      height: 420,
+      minWidth: 280,
+      minHeight: 360,
+      show: false,
+      center: true,
+      frame: true,
+      autoHideMenuBar: true,
+      alwaysOnTop: true,
+      minimizable: true,
+      maximizable: false,
+      fullscreenable: false,
+      title: options.title,
+      backgroundColor: '#1b1b1f',
+      webPreferences: { ...this.webPreferences(), preload: this.preloadFile('call'), session: options.session },
+    });
+    win.setMenuBarVisibility(false);
+    win.on('page-title-updated', (event) => event.preventDefault());
+    const id = win.webContents.id;
+    // A dialog of rpchat's own, like the recorder (`ownWindows`).
+    this.recorders.add(id);
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (event, url) => {
+      if (!this.isAppUrl(url)) event.preventDefault();
+    });
+    win.once('closed', () => this.recorders.delete(id));
+    win.once('ready-to-show', () => {
+      if (win.isDestroyed()) return;
+      win.show();
+      win.moveTop();
+      win.focus();
+    });
+    this.load(win, 'call.html');
     return win;
   }
 

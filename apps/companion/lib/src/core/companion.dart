@@ -48,6 +48,7 @@ import '../abilities/overlay.dart';
 import '../abilities/registry.dart';
 import '../abilities/toys.dart';
 import '../abilities/vibrate.dart';
+import '../abilities/voice_call.dart';
 import '../abilities/widget.dart';
 import '../audio/audio_cache.dart';
 import '../audio/audio_platform.dart';
@@ -155,6 +156,8 @@ class Companion extends ChangeNotifier {
     AudioPlatform? audio,
     this.mediaDir,
     this.voiceRecorder,
+    this.callMic,
+    this.callPlayer,
     int Function()? now,
     LocationService? location,
     BleTransport? ble,
@@ -278,6 +281,13 @@ class Companion extends ChangeNotifier {
   /// The microphone for voice messages; null where there is none (tests without one).
   final VoiceRecorder? voiceRecorder;
 
+  /// The microphone and speaker of voice calls (`voice-call`); null where there are none (tests).
+  final CallMic? callMic;
+  final CallPlayer? callPlayer;
+
+  /// The call screen for voice calls. The UI sets it once it has a navigator.
+  CallUi? callUi;
+
   /// The camera screen. The UI sets it once it has a navigator.
   CaptureUi? captureUi;
 
@@ -329,6 +339,10 @@ class Companion extends ChangeNotifier {
       cancelCapture: () => captureUi?.cancel(),
       record: recordings.take,
       cancelRecord: () => recordUi?.cancel(),
+      callUi: () => callUi,
+      callMic: callMic,
+      callPlayer: callPlayer,
+      callAlert: _alertCall,
       toys: toys,
       // While a toy plays, check the desktop link every few seconds: the toys stop when it drops.
       onToysPlaying: (playing) => _conn?.fastKeepAlive = playing,
@@ -1195,6 +1209,16 @@ class Companion extends ChangeNotifier {
     return ui.record(request);
   }
 
+  /// A character is calling (`voice-call`) while the app is not in front: a notification from them
+  /// says so, and the call screen is waiting when the user opens the app.
+  Future<void> _alertCall(CallSession call) async {
+    if (_presence.foreground) return;
+    final avatarId = chat.character(call.characterRef)?.avatar;
+    final avatar = avatarId == null ? null : blobs.cached(avatarId)?.path;
+    // Not a chat message: opening it must not take the user away from the call screen.
+    await notifier.showDesktop(DesktopNotice(id: 'call:${call.callId}', title: call.name, body: 'is calling you. Open Companion to answer.', characterRef: call.characterRef, avatarPath: avatar));
+  }
+
   /// Waits for the app to be in front. In the background it posts a notification from the
   /// character first ([messageId], [body]) and waits up to [wait]. False: the user never came.
   Future<bool> _toFront(String? ref, String messageId, String body, Duration wait) async {
@@ -1469,6 +1493,7 @@ class Companion extends ChangeNotifier {
     if (changed.contains('phoneAudio') && !settings.anyAllowedFor('audio')) await _safe(() async => calls.find<AudioAbility>()?.onSafeStop(), null);
     if (changed.contains('cameraCaptures') && !settings.anyAllowedFor('capture')) await _safe(() async => calls.find<CaptureAbility>()?.onSafeStop(), null);
     if (changed.contains('voiceRequests') && !settings.anyAllowedFor('record')) await _safe(() async => calls.find<RecordAbility>()?.onSafeStop(), null);
+    if (changed.contains('voiceRequests') && !settings.anyAllowedFor('record')) await _safe(() async => calls.find<VoiceCallAbility>()?.onSafeStop(), null);
   }
 
   // ---- Settings ----
