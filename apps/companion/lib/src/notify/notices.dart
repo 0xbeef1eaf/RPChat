@@ -6,14 +6,26 @@
 /// with its content intact, so the phone's own lock-screen setting decides what shows.
 library;
 
+import 'dart:convert';
+
 import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
 
 import '../core/ids.dart';
 
+/// Buttons Android shows on one notification. A message with more has them all in the chat.
+const messageNoticeActionsMax = 3;
+
 /// A new assistant message, shown while its conversation is not on screen.
 class MessageNotice {
-  const MessageNotice({required this.sessionId, required this.messageId, required this.title, required this.body, this.avatarPath, String? sender})
-      : sender = sender ?? title;
+  const MessageNotice({
+    required this.sessionId,
+    required this.messageId,
+    required this.title,
+    required this.body,
+    this.avatarPath,
+    String? sender,
+    this.actions = const [],
+  }) : sender = sender ?? title;
   final String sessionId;
   final String messageId;
 
@@ -29,9 +41,16 @@ class MessageNotice {
   /// The character's default avatar file, when cached.
   final String? avatarPath;
 
+  /// The message's first buttons (up to [messageNoticeActionsMax]), tappable on the notification.
+  /// A tap is the same `button` event as a tap in the chat, which has all of them.
+  final List<NoticeAction> actions;
+
   /// One notification per conversation: a newer message replaces the older one.
   int get notificationId => notificationIdFor('session:$sessionId');
-  String get payload => 'session:$sessionId';
+
+  /// `session:<id>`, or with buttons `message:["<sessionId>","<messageId>"]`, so a button tap
+  /// knows its message.
+  String get payload => actions.isEmpty ? 'session:$sessionId' : 'message:${jsonEncode([sessionId, messageId])}';
 }
 
 class NoticeAction {
@@ -128,7 +147,15 @@ MessageNotice? noticeFor(
   final body = m.content.trim();
   if (body.isEmpty) return null;
   final title = thread == null ? characterName : '$characterName · ${thread.title}';
-  return MessageNotice(sessionId: m.sessionId, messageId: m.id, title: title, sender: characterName, body: body, avatarPath: avatarPath);
+  return MessageNotice(
+    sessionId: m.sessionId,
+    messageId: m.id,
+    title: title,
+    sender: characterName,
+    body: body,
+    avatarPath: avatarPath,
+    actions: [for (final b in (m.buttons ?? const <MessageButton>[]).take(messageNoticeActionsMax)) NoticeAction(b.id, b.label)],
+  );
 }
 
 /// What a notification tap means.
@@ -138,12 +165,37 @@ sealed class NoticeTap {
   static NoticeTap? parse(String? payload, String? actionId) {
     if (payload == null) return null;
     if (payload.startsWith('session:')) return OpenSession(payload.substring(8));
+    if (payload.startsWith('message:')) {
+      final ids = _messageIds(payload.substring(8));
+      if (ids == null) return null;
+      return (actionId == null || actionId.isEmpty) ? OpenSession(ids.$1) : MessageButtonTap(ids.$1, ids.$2, actionId);
+    }
     if (payload.startsWith('desktop:')) {
       final id = payload.substring(8);
       return (actionId == null || actionId.isEmpty) ? OpenDesktopNotice(id) : DesktopAction(id, actionId);
     }
     return null;
   }
+}
+
+(String, String)? _messageIds(String json) {
+  try {
+    final v = jsonDecode(json);
+    if (v is List && v.length == 2 && v[0] is String && v[1] is String) return (v[0] as String, v[1] as String);
+  } on FormatException {
+    return null;
+  }
+  return null;
+}
+
+/// A button tapped on a message notification: the same `button` event as a tap in the chat.
+class MessageButtonTap extends NoticeTap {
+  const MessageButtonTap(this.sessionId, this.messageId, this.buttonId);
+  final String sessionId;
+  final String messageId;
+  final String buttonId;
+
+  EventData get event => ButtonEventData(messageId: messageId, buttonId: buttonId);
 }
 
 class OpenSession extends NoticeTap {

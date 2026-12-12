@@ -199,6 +199,7 @@ class LocalNotifier implements Notifier {
           ),
           shortcutId: hasShortcut ? shortcutId : null,
           autoCancel: true,
+          actions: [for (final a in n.actions) AndroidNotificationAction(a.id, a.label, cancelNotification: true)],
         ),
         iOS: DarwinNotificationDetails(
           threadIdentifier: 'session:${n.sessionId}',
