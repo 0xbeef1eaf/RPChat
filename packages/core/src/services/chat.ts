@@ -238,6 +238,54 @@ export class ChatService {
     for (const message of batch) message.settle.resolve();
   }
 
+  /**
+   * One exchange of a live voice call (`sdk.voice.call`). What the user said on the call is kept
+   * as a user message (`via` says it came from the call, like a phone's voice message) and is
+   * answered by a normal turn, with `turnNotes` for this turn only; `onUserMessage` does not run,
+   * the call's own notes steer it. Queued behind any running turn. Resolves with what the
+   * character said (its words, without emotes, questions or cards; may be empty). `signal`
+   * cancels the turn (the user talked over it); what it already said stays in the conversation.
+   */
+  async callTurn(sessionId: string, text: string, opts: { via: MessageVia; turnNotes?: string[]; signal?: AbortSignal }): Promise<string> {
+    if (typeof text !== 'string' || text.trim().length === 0) {
+      throw new RpError('INVALID_ARGUMENT', 'Message text must be a non-empty string');
+    }
+    const session = await this.o.sessions.require(sessionId);
+    this.requireCharacter(session);
+    return this.enqueue(sessionId, async () => {
+      if (opts.signal?.aborted) return '';
+      await this.o.sessions.addMessage({ sessionId, role: 'user', content: text.trim(), via: { kind: opts.via.kind, channel: opts.via.channel } });
+      await this.o.storage.state.set(`session:${sessionId}`, AUTONOMY_CONSECUTIVE_KEY, 0);
+      if (opts.signal?.aborted) return '';
+      const cancel = (): void => this.controllers.get(sessionId)?.abort();
+      opts.signal?.addEventListener('abort', cancel, { once: true });
+      try {
+        const notes = (opts.turnNotes ?? []).filter((n) => n.trim().length > 0).map((n) => n.trim().slice(0, TURN_NOTE_MAX));
+        const reply = await this.runLlmTurn(await this.o.sessions.require(sessionId), 'llm', notes.length > 0 ? { turnNotes: notes } : {});
+        await this.afterTurn(sessionId);
+        if (opts.signal?.aborted || reply.turnId === undefined) return '';
+        const said = (await this.o.sessions.messages(sessionId)).filter(
+          (m) => m.role === 'assistant' && m.turnId === reply.turnId && !m.error && m.kind !== 'emote' && !m.question && !m.notification && m.content.trim().length > 0,
+        );
+        return said.map((m) => m.content.trim()).join(' ');
+      } finally {
+        opts.signal?.removeEventListener('abort', cancel);
+      }
+    });
+  }
+
+  /**
+   * A line the character said on a live voice call without a turn (the call's opening), kept in
+   * the conversation so its next turns know it was said. Queued like a turn.
+   */
+  async callLine(sessionId: string, text: string): Promise<void> {
+    if (typeof text !== 'string' || text.trim().length === 0) return;
+    await this.o.sessions.require(sessionId);
+    await this.enqueue(sessionId, async () => {
+      await this.o.sessions.addMessage({ sessionId, role: 'assistant', content: text.trim() });
+    });
+  }
+
   /** Take the session's whole queue; the next `send` starts a new batch behind this one. */
   private take(sessionId: string): PendingMessage[] {
     const batch = this.pending.get(sessionId) ?? [];
