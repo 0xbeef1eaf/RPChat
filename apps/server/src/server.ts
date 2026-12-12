@@ -361,6 +361,12 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     camera,
     voiceAsk,
     images,
+    // sdk.messaging attach on the phone: the message and its files are kept in the chat the phone syncs.
+    recordMessage: async (sessionId, threadId, m) => {
+      const target = await engine.threads.resolve(sessionId, threadId);
+      const { turnId, ...rest } = m;
+      await engine.sessions.addMessage({ sessionId: target.id, role: 'assistant', ...rest, ...(turnId !== undefined && target.id === sessionId ? { turnId } : {}) });
+    },
     // The voice director marks a line up for the speech engine with the session's own model.
     ...(speech ? { speech: { service: speech, character: characterVoice, complete: (sessionId, request) => engine.llm.complete(sessionId, request), logger } } : {}),
     look: (sessionId, images, request, subject) =>

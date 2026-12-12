@@ -136,7 +136,7 @@ describe('sdk.messaging.notify with threadId', () => {
     expect(api.sent().at(-1)).toEqual({ chat_id: GROUP, text: 'Main.' });
     expect(await h.invoke('notify', ['Shh'], { ...ctx })).toMatchObject({ ok: true });
     const before = api.sent().length;
-    expect(await h.invoke('notify', ['Shh', { threadId: 'quiet' }], ctx)).toEqual({ ok: false, channel: 'luna', muted: true });
+    expect(await h.invoke('notify', ['Shh', { threadId: 'quiet' }], ctx)).toEqual({ ok: false, channel: 'luna', muted: true, attached: 0 });
     expect(api.sent()).toHaveLength(before);
 
     const flat = new FakeBotApi();

@@ -38,6 +38,7 @@ import type { SpeechService } from './speech.js';
 import { ServerVoiceHandler, type ServerVoiceDeps } from './voice.js';
 import type { VoiceAskService } from './voice-ask.js';
 import { ServerImagesHandler, type ImageGenService } from './images.js';
+import { ServerMessagingHandler, type ServerMessagingDeps } from './messaging.js';
 import type { ServerSecretStore } from './secrets.js';
 import type { ServerTrayMenus } from './tray-menus.js';
 
@@ -883,51 +884,6 @@ export class ServerWebHandler implements CapabilityHandler {
   }
 }
 
-// ---- Server Messaging Handler -----------------------------------------------
-
-export class ServerMessagingHandler implements CapabilityHandler {
-  readonly moduleId = 'messaging';
-
-  constructor(
-    private readonly gateway: () => ClientGateway | undefined,
-    private readonly characterName: (ref: string) => string,
-  ) {}
-
-  async invoke(method: string, args: Json[], context: ActionContext): Promise<Json> {
-    const ref = `${context.packId}/${context.characterId}`;
-    if (method === 'notify' || method === 'send') {
-      const payload = (args[0] && typeof args[0] === 'object' ? args[0] : { text: String(args[0] ?? '') }) as {
-        text?: string;
-        body?: string;
-        title?: string;
-        buttons?: Array<{ id: string; label: string }>;
-      };
-      const gw = this.gateway();
-      if (gw?.hasPhoneClient('notifications')) {
-        const res = await gw.notifyPhone(undefined, {
-          characterRef: ref,
-          title: payload.title ?? this.characterName(ref),
-          body: payload.text ?? payload.body ?? '',
-          ...(payload.buttons ? { actions: payload.buttons } : {}),
-          // A tap on one of its buttons is a `message-button`, like a tap in Telegram.
-          message: { threadId: null },
-        });
-        return { ok: true, id: res.id, via: 'phone' };
-      }
-      if (gw?.hasDesktopClient('ui')) {
-        await gw.callDesktop('ui', 'notify', {
-          args: [{ title: payload.title ?? this.characterName(ref), body: payload.text ?? payload.body ?? '' }],
-          context: { packId: context.packId, characterId: context.characterId, sessionId: context.sessionId, trigger: context.trigger },
-        });
-        return { ok: true, via: 'desktop' };
-      }
-      return { ok: false, reason: 'no-connected-client' };
-    }
-    if (method === 'channels') return [];
-    throw new RpError('CAPABILITY_UNKNOWN', `Unknown messaging method "${method}"`);
-  }
-}
-
 /** `sdk.location` on the server: the shared handler, calling the phone through the gateway. */
 export function serverLocationHandler(gateway: () => ClientGateway | undefined): LocationHandler {
   return new LocationHandler({
@@ -984,6 +940,8 @@ export function buildServerHostHandlers(opts: {
   voiceAsk?: VoiceAskService;
   /** `sdk.images`: pictures drawn by the ComfyUI in Settings → Images. Absent: not registered. */
   images?: ImageGenService;
+  /** Keeps a message sent to the phone with files in the character's chat (`sdk.messaging` attach). */
+  recordMessage?: ServerMessagingDeps['record'];
   trayMenus?: ServerTrayMenus;
   cards?: RemoteDesktopHandlerOptions['cards'];
   threadOf?: RemoteDesktopHandlerOptions['threadOf'];
@@ -1004,7 +962,12 @@ export function buildServerHostHandlers(opts: {
     opts.calendar,
     serverLocationHandler(opts.gateway),
     ...(opts.camera ? [new CameraHandler(opts.camera), serverPhoneHandler(opts.gateway, opts.camera, opts.packRoot, opts.allowNotify)] : []),
-    new ServerMessagingHandler(opts.gateway, opts.characterName),
+    new ServerMessagingHandler({
+      gateway: opts.gateway,
+      characterName: opts.characterName,
+      files: { packRoot: opts.packRoot, homeDir: (ref) => opts.files.homeDir(ref) },
+      ...(opts.recordMessage ? { record: opts.recordMessage } : {}),
+    }),
     new ServerScreenHandler(opts.gateway, opts.describeImage),
     new ServerVisionHandler(opts.packRoot, opts.files, opts.look),
     ...(opts.images ? [new ServerImagesHandler(opts.images)] : []),
