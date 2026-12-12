@@ -38,6 +38,7 @@ function handler(record = true): ServerMessagingHandler {
       ? {
           record: async (sessionId: string, threadId: unknown, message: RecordedMessage) => {
             recorded.push({ sessionId, threadId, message });
+            return `m${recorded.length}`;
           },
         }
       : {}),
@@ -60,11 +61,11 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 describe('ServerMessagingHandler attach', () => {
-  it('sends a phone notification and keeps the message with its files in the chat', async () => {
+  it('keeps the message with its files in the chat, which the phone syncs and notifies for', async () => {
     const r = await handler().invoke('notify', ['Morning!', { attach: ['media/wave.png', 'home:voice/note.wav'], threadId: null }], ctx);
-    expect(r).toMatchObject({ ok: true, kind: 'companion', channel: 'Pixel', messageId: 'n1', attached: 2 });
-    expect(r).not.toHaveProperty('reason');
-    expect(notified).toEqual([{ characterRef: 'pk/luna', title: 'Luna', body: 'Morning!', message: { threadId: null } }]);
+    expect(r).toEqual({ ok: true, kind: 'companion', channel: 'Pixel', messageId: 'm1', attached: 2 });
+    // No second, separate notification: the synced chat message is the one the phone shows.
+    expect(notified).toEqual([]);
     expect(recorded).toEqual([
       {
         sessionId: 's1',
@@ -85,9 +86,9 @@ describe('ServerMessagingHandler attach', () => {
 
   it('reads send(channel, text, opts) and says attached: 0 without files', async () => {
     const r = await handler().invoke('send', ['phone', 'Hi', { buttons: [{ id: 'y', label: 'Yes' }] }], ctx);
-    expect(r).toEqual({ ok: true, channel: 'Pixel', kind: 'companion', messageId: 'n1', buttons: 'inline', attached: 0 });
-    expect(notified[0]).toMatchObject({ body: 'Hi', actions: [{ id: 'y', label: 'Yes' }] });
-    expect(recorded).toEqual([]);
+    expect(r).toEqual({ ok: true, channel: 'Pixel', kind: 'companion', messageId: 'm1', buttons: 'inline', tappable: 1, attached: 0 });
+    expect(recorded[0]?.message).toEqual({ content: 'Hi', buttons: [{ id: 'y', label: 'Yes' }], sentVia: { kind: 'companion', channel: 'Pixel' }, origin: 'llm', turnId: 't1' });
+    expect(notified).toEqual([]);
   });
 
   it('sends the text alone where files cannot go, saying why', async () => {
@@ -119,7 +120,7 @@ describe('ServerMessagingHandler channels', () => {
     expect(await handler().invoke('channels', [], ctx)).toEqual([{ name: 'phone', kind: 'companion' }]);
     desktop = true;
     expect(await handler().invoke('channels', [], ctx)).toEqual([{ name: 'phone', kind: 'companion' }, { name: 'desktop', kind: 'desktop' }]);
-    expect(await handler().invoke('send', ['desktop', 'Hi', { buttons: [{ id: 'y', label: 'Yes' }] }], ctx)).toEqual({ ok: true, channel: 'desktop', kind: 'desktop', buttons: 'text', attached: 0 });
+    expect(await handler().invoke('send', ['desktop', 'Hi', { buttons: [{ id: 'y', label: 'Yes' }] }], ctx)).toEqual({ ok: true, channel: 'desktop', kind: 'desktop', buttons: 'text', tappable: 0, attached: 0 });
     expect(desktopCalls).toEqual([expect.objectContaining({ args: [{ title: 'Luna', body: 'Hi\n\n[Yes]' }] })]);
     await expect(handler().invoke('send', ['telegram', 'Hi'], ctx)).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'No messaging channel named "telegram" (available: phone, desktop)' });
     phone = false;
@@ -129,10 +130,20 @@ describe('ServerMessagingHandler channels', () => {
     expect(await handler().invoke('notify', ['Hi'], ctx)).toEqual({ ok: false, reason: 'no-connected-client', attached: 0 });
   });
 
-  it('lists more than three buttons under the text on the phone', async () => {
+  it('makes all eight buttons tappable in the phone\'s chat', async () => {
+    const buttons = [1, 2, 3, 4, 5, 6, 7, 8].map((i) => ({ id: `b${i}`, label: `Button number ${i}` }));
+    expect(await handler().invoke('notify', ['Pick', { buttons }], ctx)).toEqual({ ok: true, channel: 'Pixel', kind: 'companion', messageId: 'm1', buttons: 'inline', tappable: 8, attached: 0 });
+    expect(recorded[0]?.message.buttons).toEqual(buttons);
+    expect(recorded[0]?.message.content).toBe('Pick');
+  });
+
+  it('without a chat to keep it in, the phone gets a notification: three tappable, more listed', async () => {
+    const r = await handler(false).invoke('send', ['phone', 'Hi', { buttons: [{ id: 'y', label: 'Yes' }] }], ctx);
+    expect(r).toEqual({ ok: true, channel: 'Pixel', kind: 'companion', messageId: 'n1', buttons: 'inline', tappable: 1, attached: 0 });
+    expect(notified[0]).toMatchObject({ body: 'Hi', actions: [{ id: 'y', label: 'Yes' }], message: { threadId: null } });
     const buttons = [1, 2, 3, 4].map((i) => ({ id: `b${i}`, label: `B${i}` }));
-    expect(await handler().invoke('notify', ['Pick', { buttons }], ctx)).toMatchObject({ ok: true, buttons: 'text' });
-    expect(notified[0]).toEqual({ characterRef: 'pk/luna', title: 'Luna', body: 'Pick\n\n[B1]  [B2]  [B3]  [B4]', message: { threadId: null } });
+    expect(await handler(false).invoke('notify', ['Pick', { buttons }], ctx)).toMatchObject({ ok: true, buttons: 'text', tappable: 0 });
+    expect(notified[1]).toEqual({ characterRef: 'pk/luna', title: 'Luna', body: 'Pick\n\n[B1]  [B2]  [B3]  [B4]', message: { threadId: null } });
   });
 });
 

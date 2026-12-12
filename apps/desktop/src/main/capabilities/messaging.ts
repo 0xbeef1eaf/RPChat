@@ -97,6 +97,7 @@ type DeliverResult = {
   kind?: 'companion' | 'desktop';
   messageId?: string;
   buttons?: 'inline' | 'text';
+  tappable?: number;
   muted?: true;
   attached: number;
   reason?: string;
@@ -162,7 +163,7 @@ export class MessagingHandler implements CapabilityHandler {
           channel: shown.device,
           kind: 'companion',
           messageId: shown.notificationId,
-          ...(buttons ? { buttons: tappable ? ('inline' as const) : ('text' as const) } : {}),
+          ...(buttons ? { buttons: tappable ? ('inline' as const) : ('text' as const), tappable: tappable ? buttons.length : 0 } : {}),
           attached: 0,
           ...(files.length > 0 ? { reason: 'phone-needs-server' } : {}),
         };
@@ -178,7 +179,7 @@ export class MessagingHandler implements CapabilityHandler {
       ok: true,
       channel: DESKTOP_CHANNEL,
       kind: 'desktop',
-      ...(buttons ? { buttons: 'text' as const } : {}),
+      ...(buttons ? { buttons: 'text' as const, tappable: 0 } : {}),
       attached: 0,
       ...(files.length > 0 ? { reason: 'desktop-notification' } : {}),
     };
