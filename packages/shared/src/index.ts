@@ -10,6 +10,7 @@ export * from './llm.js';
 export * from './settings.js';
 export * from './permissions.js';
 export * from './media.js';
+export * from './widget-assets.js';
 export * from './storage.js';
 export * from './memory.js';
 export * from './senses.js';

@@ -51,6 +51,8 @@ const ASSET_ARG_METHODS: Record<string, { kinds: readonly AssetKind[]; home: boo
   // A plain path that is not in the pack is looked for in the character home (a photo the user dropped there).
   'vision.look': { kinds: ['image', 'video'], home: true, remote: true, homeFallback: true },
   'vision.meta': { kinds: ['image'], home: true, remote: true, homeFallback: true },
+  // A widget page's URL for a picture or video of the pack or the character's own home.
+  'widgets.assetUrl': { kinds: ['image', 'video'], home: true, remote: false },
 };
 
 /** Calls whose first argument is a list of assets, each normalised like an `ASSET_ARG_METHODS` argument. */
