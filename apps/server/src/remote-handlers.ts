@@ -38,6 +38,7 @@ import type { SpeechService } from './speech.js';
 import { ServerVoiceHandler, type ServerVoiceDeps } from './voice.js';
 import type { VoiceAskService } from './voice-ask.js';
 import type { VoiceCallService } from './voice-call.js';
+import { ServerWidgetsHandler, type PhoneWidgets } from './phone-widgets.js';
 import { ServerImagesHandler, type ImageGenService } from './images.js';
 import { ServerMessagingHandler, type ServerMessagingDeps } from './messaging.js';
 import type { ServerSecretStore } from './secrets.js';
@@ -995,6 +996,8 @@ export function buildServerHostHandlers(opts: {
   images?: ImageGenService;
   /** Keeps a message sent to the phone with files in the character's chat (`sdk.messaging` attach). */
   recordMessage?: ServerMessagingDeps['record'];
+  /** Pack widgets on the phone's home screen (`sdk.widgets.show({ phone })`). Absent: `phone` reaches the desktop, which ignores it. */
+  phoneWidgets?: PhoneWidgets;
   trayMenus?: ServerTrayMenus;
   cards?: RemoteDesktopHandlerOptions['cards'];
   threadOf?: RemoteDesktopHandlerOptions['threadOf'];
@@ -1058,7 +1061,21 @@ export function buildServerHostHandlers(opts: {
       ...(opts.speech?.logger ? { logger: opts.speech.logger } : {}),
     }),
   );
-  for (const [, proxy] of proxies) handlers.push(proxy);
+  const files = { packRoot: opts.packRoot, homeDir: (ref: string) => opts.files.homeDir(ref) };
+  for (const [moduleId, proxy] of proxies) {
+    if (moduleId === 'widgets' && opts.phoneWidgets) {
+      handlers.push(
+        new ServerWidgetsHandler({
+          desktop: proxy,
+          phone: opts.phoneWidgets,
+          pictureFile: (picture, context) => assetFile(picture, context, files),
+          hasDesktop: () => opts.gateway()?.hasDesktopClient('widgets') === true,
+        }),
+      );
+    } else {
+      handlers.push(proxy);
+    }
+  }
 
   for (const moduleId of PHONE_PROXY_MODULES) {
     handlers.push(new RemotePhoneHandler(moduleId, opts.gateway));

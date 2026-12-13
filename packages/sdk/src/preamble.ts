@@ -413,7 +413,7 @@ interface CalendarEvent {
  * 'app-launched' { app }; 'file-added' { path, dir, name } (watched directories);
  * 'battery-low' { percent } (crosses below filter.percent, default 20); 'screen-locked' {};
  * 'screen-unlocked' {}; 'song-changed' NowPlaying & { device?: string } (device is the phone's name when it came from a paired phone); 'time' { hour, minute, weekday, iso }
- * (filter { hour?, minute?, weekday? }, checked every minute); 'widget-message' { widgetId, message };
+ * (filter { hour?, minute?, weekday? }, checked every minute); 'widget-message' { widgetId, message, by: 'desktop' | 'phone', device? } (device: the phone's name);
  * 'avatar-clicked' {}; 'chat-shown' { device, hiddenMs?, sessionId? } and 'chat-hidden' { device, shownMs?, reason, sessionId? }
  * (on a desktop: the rpchat window itself became visible or went away; on a phone: a chat came in front or left it,
  * sessionId says which, reason 'hidden' or 'switched'. On a desktop: the tray, close-to-tray, minimising, a notification click; reason is 'hidden',
