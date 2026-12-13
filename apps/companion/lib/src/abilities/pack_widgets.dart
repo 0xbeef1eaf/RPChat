@@ -1,13 +1,13 @@
-/// Pack widgets on the home screen (`sdk.widgets.show({ phone })`), the `pack.*` methods of the
+/// Pack widgets on the home screen (`sdk.widgets.show({ phone })`), the `packSet`, `packRemove`, `packRetain` methods of the
 /// `widget` ability. The server keeps every widget and pushes each change; this side keeps what it
 /// got (so the "Character widgets" redraw after a reboot without the server), checks the limits
 /// again, and tells Kotlin which ids changed, so only the placed widgets showing those redraw.
 ///
-/// - `pack.set { characterRef, id, key, rev, who?, title?, lines?, progress?, buttons?, accent?, discreet?, picture? }`
+/// - `packSet { characterRef, id, key, rev, who?, title?, lines?, progress?, buttons?, accent?, discreet?, picture? }`
 ///   adds or replaces one. `picture { sha, blob }` is fetched only when no widget here has that
 ///   picture yet, then kept at widget size.
-/// - `pack.remove { id }` takes one away.
-/// - `pack.retain { keep: [{ id, rev }] }` (each connection) drops what is not named and answers
+/// - `packRemove { id }` takes one away.
+/// - `packRetain { keep: [{ id, rev }] }` (each connection) drops what is not named and answers
 ///   `{ have }`: the ids already here at that rev. The server sends the rest.
 ///
 /// Stop and panic hide clear every pack widget. What they cleared is remembered by rev, so a sync
@@ -22,6 +22,10 @@ import 'ability.dart';
 import 'args.dart';
 
 const _doc = 'phone-pack-widgets';
+
+/// The widget ability's methods for pack widgets. Call method names are letters and digits only
+/// (the protocol's `CallFrame.method` pattern): a dotted name never reaches the phone.
+const packWidgetMethods = {'packSet', 'packRemove', 'packRetain'};
 const packTitleMax = 60;
 const packLinesMax = 4;
 const packLineMax = 120;
@@ -35,7 +39,7 @@ final _buttonId = RegExp(r'^[A-Za-z0-9_.:-]{1,48}$');
 final _accent = RegExp(r'^#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$');
 final _sha = RegExp(r'^[0-9a-f]{64}$');
 
-/// A `pack.set`'s widget, checked against the limits. [imagePath] and [setAt] come from this side.
+/// A `packSet`'s widget, checked against the limits. [imagePath] and [setAt] come from this side.
 PackWidget parsePackWidget(Map<String, Object?> args, {required int setAt, String? imagePath, String? pictureSha}) {
   final ref = stringArg(args, 'characterRef', max: 300);
   if (ref == null || ref.isEmpty) invalid('characterRef is required');
@@ -168,9 +172,9 @@ class PackWidgets {
 
   Future<Object?> call(String method, Map<String, Object?> args) async {
     switch (method) {
-      case 'pack.set':
+      case 'packSet':
         return _set(args);
-      case 'pack.remove':
+      case 'packRemove':
         final id = stringArg(args, 'id', max: 128) ?? invalid('id is required');
         final gone = _widgets.remove(id);
         if (gone != null) {
@@ -179,7 +183,7 @@ class PackWidgets {
           await push(changed: [id]);
         }
         return {'removed': gone != null};
-      case 'pack.retain':
+      case 'packRetain':
         return _retain(args);
       default:
         unknownMethod('widget', method);

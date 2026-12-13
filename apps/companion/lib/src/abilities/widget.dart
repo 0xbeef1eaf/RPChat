@@ -9,7 +9,7 @@
 /// - A tap with a tap action becomes `notify-action { notificationId: widgetId, actionId }`, which
 ///   the server turns into `message-button` for that character. Without one a tap opens the app.
 /// - Stop clears every widget.
-/// - `pack.*`: pack widgets on the "Character widgets" (`sdk.widgets.show({ phone })`), kept by
+/// - `packSet`, `packRemove`, `packRetain`: pack widgets on the "Character widgets" (`sdk.widgets.show({ phone })`), kept by
 ///   [PackWidgets]. Their taps take the same path (`notify-action` on their `pw:` id).
 library;
 
@@ -53,7 +53,7 @@ class WidgetAbility with AbilityHooks implements Ability {
 
   final Map<String, WidgetEntry> _entries = {};
 
-  /// The pack widgets (`pack.*`).
+  /// The pack widgets (`packSet`, `packRemove`, `packRetain`).
   final PackWidgets packs;
 
   /// Every entry, oldest first.
@@ -105,9 +105,9 @@ class WidgetAbility with AbilityHooks implements Ability {
 
   @override
   Future<Object?> call(String method, Map<String, Object?> args) async {
-    if (method.startsWith('pack.')) {
+    if (packWidgetMethods.contains(method)) {
       // Removing and syncing always work, so the switch never keeps an old widget up.
-      if (method == 'pack.set' && !on()) switchedOff('The home screen widget');
+      if (method == 'packSet' && !on()) switchedOff('The home screen widget');
       return packs.call(method, args);
     }
     switch (method) {
