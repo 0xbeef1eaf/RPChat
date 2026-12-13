@@ -54,6 +54,15 @@ void main() {
       expect(n(msg('m', content: '   ')), isNull);
     });
 
+    test('a message that is only a clip (or pictures) notifies with what it carries', () {
+      const clip = MessageAttachment(kind: AttachmentKind.video, blob: 'home:p%2Fluna/videos/a.mp4', mime: 'video/mp4', size: 4700000, name: 'a.mp4');
+      const pic = MessageAttachment(kind: AttachmentKind.image, blob: 'home:p%2Fluna/images/a.png', mime: 'image/png', size: 9);
+      expect(n(msg('m', content: '', attachments: [clip]))!.body, '🎬 Video');
+      expect(n(msg('m', content: '', attachments: [clip, pic, pic]))!.body, '🎬 Video · 📷 2 pictures');
+      // With text, the text is the notification.
+      expect(n(msg('m', content: 'and moving ♡', attachments: [clip]))!.body, 'and moving ♡');
+    });
+
     test('one notification id per conversation, stable and positive', () {
       final a = n(msg('m1'))!.notificationId;
       final b = n(msg('m2'))!.notificationId;

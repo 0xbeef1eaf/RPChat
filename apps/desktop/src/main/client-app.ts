@@ -45,6 +45,7 @@ import { CryptoHandler, CryptoService } from './capabilities/crypto.js';
 import { DesktopHandler } from './capabilities/desktop.js';
 import { DisplayHandler } from './capabilities/display.js';
 import { FilesHandler, HomeAssetRoots } from './capabilities/files.js';
+import { attachmentUrl } from './chat-attachments.js';
 import { InputHandler } from './capabilities/input.js';
 import { MediaControl } from './capabilities/media-control.js';
 import { MediaHandler, MediaManager } from './capabilities/media.js';
@@ -117,6 +118,8 @@ export interface DesktopClientServices {
   packRootFor(packId: string): string | undefined;
   /** Lazily ensure a server pack asset is cached on disk before serving via `rp-asset://`. */
   ensurePackAsset(packId: string, relPath: string): Promise<string | undefined>;
+  /** Where a file kept with a chat message plays from (`rp-asset://`), fetched from the server first. */
+  attachmentUrl(blob: string): Promise<string | null>;
   /** Upload a local `.rppack` file or pack directory to the server and install it. */
   installLocalPackToServer(sourcePath: string): Promise<unknown>;
   /** Notify local desktop subsystems and renderer of a new server config push. */
@@ -839,6 +842,13 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
     }),
     packRootFor,
     ensurePackAsset,
+    attachmentUrl: (blob) =>
+      attachmentUrl(blob, {
+        homeDir: (ref) => homes.dirFor(ref),
+        homeHost: (ref) => homes.host(ref),
+        fetchHome: (ref, rel, root) => server.ensureCachedHomeAsset(ref, rel, root),
+        ensurePack: ensurePackAsset,
+      }),
     installLocalPackToServer,
     applyConfigPush,
     stop: async () => {

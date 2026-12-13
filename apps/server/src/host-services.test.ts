@@ -3,18 +3,20 @@
  * feed) and `sdk.location` geofences, end to end through the sandbox, the RPCs and a phone client.
  */
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { PROTOCOL_VERSION, blobWireId } from '@rp/companion-protocol';
 import { createStandardRegistry } from '@rp/sdk';
-import type { ActionContext, HostEvent, Json, LlmProvider, ProviderConfig } from '@rp/shared';
+import type { ActionContext, ChatMessage, HostEvent, Json, LlmProvider, ProviderConfig } from '@rp/shared';
 import { parseServerPairPayload } from '@rp/shared';
 import { dedupeTodoItems, legacyTodoItem, migrateLegacyHostData } from './host-data.js';
 import { buildServerHostHandlers, ServerFilesStore, ServerPresenceProvider, serverCalendarHandler, serverCharacterHomeDir } from './remote-handlers.js';
 import { ServerSecretStore } from './secrets.js';
 import { createServer, type RpServer } from './server.js';
+import { wireMessage } from './sync.js';
 import { OwnCalendarStore, TodoStore } from '@rp/core';
 
 type WireMsg = Record<string, unknown> & { t: string };
@@ -113,7 +115,21 @@ function createTempPack(dir: string): string {
     path.join(packDir, 'pack.json'),
     JSON.stringify({ formatVersion: 1, id: 'com.test.sample', name: 'Sample Pack', version: '1.0.0', description: 'Test pack', author: { name: 'test' }, characters: ['characters/aria'] }),
   );
-  fs.writeFileSync(path.join(packDir, 'characters', 'aria', 'character.json'), JSON.stringify({ id: 'aria', name: 'Aria', tagline: 'Test', persona: 'persona.md', greeting: 'Hi', avatar: 'avatar.png' }));
+  fs.writeFileSync(
+    path.join(packDir, 'characters', 'aria', 'character.json'),
+    JSON.stringify({ id: 'aria', name: 'Aria', tagline: 'Test', persona: 'persona.md', greeting: 'Hi', avatar: 'avatar.png', videos: { workflow: 'comfy/video.json', prompt: 'An adult woman with red hair.' } }),
+  );
+  fs.mkdirSync(path.join(packDir, 'characters', 'aria', 'comfy'), { recursive: true });
+  fs.writeFileSync(
+    path.join(packDir, 'characters', 'aria', 'comfy', 'video.json'),
+    JSON.stringify({
+      '10': { class_type: 'PrimitiveStringMultiline', inputs: { value: '{{prompt}}' } },
+      '12': { class_type: 'PrimitiveFloat', inputs: { value: '{{seconds}}' } },
+      '16': { class_type: 'PrimitiveBoolean', inputs: { value: '{{fromImage}}' } },
+      '17': { class_type: 'LoadImage', inputs: { image: '{{image}}' } },
+      '47': { class_type: 'SaveVideo', inputs: { format: 'mp4' }, _meta: { title: 'Save MP4' } },
+    }),
+  );
   fs.writeFileSync(path.join(packDir, 'characters', 'aria', 'persona.md'), 'You are Aria.');
   // Bigger than one blob chunk (32 KiB), so the phone gets it in several.
   fs.writeFileSync(path.join(packDir, 'characters', 'aria', 'avatar.png'), Buffer.alloc(70_000, 7));
@@ -518,6 +534,86 @@ describe('server host services (todo, calendar, location)', () => {
     expect(new Set(chunks.map((c) => c.id))).toEqual(new Set([wire]));
     expect(chunks.reduce((n, c) => n + Buffer.from(String(c.data), 'base64').length, 0)).toBe(40_000);
   });
+
+  it('makes a clip with sdk.videos from a picture in the home, sends it with sdk.chat.say, and serves the 5 MB MP4 to a phone', async () => {
+    // A fake ComfyUI over real HTTP.
+    const clip = Buffer.alloc(5 * 1024 * 1024, 0x42);
+    clip.write('ftypisom', 4, 'latin1');
+    const seen: { uploads: string[]; graph?: Record<string, { inputs: Record<string, unknown> }> } = { uploads: [] };
+    const comfy = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const body = Buffer.concat(chunks);
+        const url = new URL(req.url ?? '/', 'http://x');
+        const json = (v: unknown) => {
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify(v));
+        };
+        if (url.pathname === '/upload/image') {
+          const name = /filename="([^"]+)"/.exec(body.toString('latin1'))?.[1] ?? 'x.png';
+          seen.uploads.push(name);
+          return json({ name, subfolder: '', type: 'input' });
+        }
+        if (url.pathname === '/prompt') {
+          seen.graph = JSON.parse(body.toString()).prompt;
+          return json({ prompt_id: 'p1' });
+        }
+        if (url.pathname === '/history/p1') {
+          return json({ p1: { status: { status_str: 'success' }, outputs: { '47': { images: [{ filename: 'aria_00001_.mp4', subfolder: 'rpchat', type: 'output', metadata: { width: 544, height: 768, duration: 1.0417 } }], animated: [true] } } } });
+        }
+        if (url.pathname === '/view') {
+          res.setHeader('content-type', 'video/mp4');
+          return res.end(clip);
+        }
+        json({});
+      });
+    });
+    await new Promise<void>((r) => comfy.listen(0, '127.0.0.1', () => r()));
+    cleanups.push(() => new Promise<void>((r) => comfy.close(() => r())));
+    const { server, desktop, sessionId, run } = await start((dataDir) => {
+      const home = serverCharacterHomeDir(path.join(dataDir, 'characters'), REF);
+      fs.mkdirSync(path.join(home, 'images'), { recursive: true });
+      fs.writeFileSync(path.join(home, 'images', 'selfie.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]));
+    });
+    await desktop.rpc('settings:update', { images: { comfyUrl: `http://127.0.0.1:${(comfy.address() as { port: number }).port}` } });
+    const made = await run(`const v = await sdk.videos.generate({ prompt: "She waves. Audio: a giggle.", seconds: 1, image: { source: "home", path: "images/selfie.png" }, seed: 3 });
+      const sent = await sdk.chat.say("and moving", { attach: [v.file] });
+      return { v, sent };`);
+    expect(made.ok, JSON.stringify(made.error)).toBe(true);
+    const { v, sent } = made.returnValue as { v: { file: { path: string; bytes: number }; seconds: number; fromImage: boolean; usedToday: number }; sent: { messageId: string; attached: number } };
+    expect(seen.uploads).toEqual(['rpchat-video-start.png']);
+    expect(seen.graph!['10']!.inputs.value).toBe('An adult woman with red hair. She waves. Audio: a giggle.');
+    expect(seen.graph!['16']!.inputs.value).toBe(true);
+    expect(v).toMatchObject({ seconds: 1.04, fromImage: true, usedToday: 1, file: { bytes: clip.length } });
+    expect(sent.attached).toBe(1);
+
+    // The message keeps the clip; the phone gets it by its b64: wire id, in many chunks.
+    const msg = (await desktop.rpc<ChatMessage[]>('sessions:messages', sessionId)).find((m) => m.id === sent.messageId)!;
+    expect(msg.content).toBe('and moving');
+    expect(msg.attachments).toEqual([{ kind: 'video', blob: `home:${encodeURIComponent(REF)}/${v.file.path}`, mime: 'video/mp4', size: clip.length, name: path.basename(v.file.path) }]);
+    const wire = wireMessage(msg).attachments![0]!;
+    expect(wire).toMatchObject({ kind: 'video', mime: 'video/mp4', size: clip.length });
+    expect(wire.blob).toMatch(/^b64:/);
+    const pair = parseServerPairPayload(server.pair().qr);
+    const phone = new Client({ deviceId: 'phone-vid', name: 'Pixel', clientKind: 'phone', abilities: [] });
+    cleanups.push(() => phone.close());
+    await phone.connect(pair.endpoints[0]!, pair.code);
+    let bytes = 0;
+    let count = 0;
+    const last = phone.waitFor((f) => {
+      if (f.t === 'blob.chunk' && f.id === wire.blob) {
+        bytes += Buffer.from(String(f.data), 'base64').length;
+        count++;
+      }
+      return f.t === 'blob.chunk' && f.last === true;
+    }, 20_000);
+    phone.send({ t: 'blob.request', id: wire.blob, offset: 0 });
+    const end = await last;
+    expect(end.error).toBeUndefined();
+    expect(bytes).toBe(clip.length);
+    expect(count).toBeGreaterThan(1);
+  }, 30_000);
 
   it('says when an offline phone was last seen', async () => {
     const { server, run } = await start();

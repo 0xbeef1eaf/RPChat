@@ -361,6 +361,11 @@ export interface IpcApi {
     unqueue(sessionId: string, messageId: string): Promise<boolean>;
     /** A tap on a button under a chat message (`ChatMessage.buttons`): raises `message-button` with `kind: 'chat'`. */
     tapButton(sessionId: string, messageId: string, buttonId: string): Promise<void>;
+    /**
+     * Where a file kept with a message (`ChatAttachment.blob`) plays from: an `rp-asset://` URL,
+     * fetched from the server into the local cache first. Null when it cannot be had.
+     */
+    attachmentUrl(blob: string): Promise<string | null>;
     onEvent(listener: (event: ChatEvent) => void): Unsubscribe;
   };
   permissions: {

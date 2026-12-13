@@ -22,7 +22,7 @@ import { ActionLoop } from './action-loop.js';
 import { BehaviourRunner } from './behaviours.js';
 import { CapabilityDispatcher } from './dispatcher.js';
 import { TypedEmitter } from './emitter.js';
-import { ChatHandler } from './handlers/chat.js';
+import { ChatHandler, type ChatAttachmentResolver } from './handlers/chat.js';
 import { LlmHandler } from './handlers/llm.js';
 import type { SideCompletion, VisionImage } from './handlers/llm.js';
 import type { VisionRequest, VisionResult, VisionSubject } from './vision.js';
@@ -87,6 +87,11 @@ export interface EngineOptions {
    * without it (and without a configured embeddings endpoint) memories are ranked by keywords.
    */
   localEmbedder?: () => Promise<Embedder | undefined>;
+  /**
+   * Files of `sdk.chat.say(text, { attach })`: found, checked and answered as the message keeps them
+   * (the server's character homes and packs). Absent: `attach` fails with CAPABILITY_FAILED.
+   */
+  chatAttachments?: ChatAttachmentResolver;
 }
 
 /** How often core evaluates `time` events and routine transitions. */
@@ -231,7 +236,7 @@ export class Engine {
     });
 
     const coreHandlers: CapabilityHandler[] = [
-      new ChatHandler(this.sessions, opts.storage.messages, this.events, this.threads),
+      new ChatHandler(this.sessions, opts.storage.messages, this.events, this.threads, opts.chatAttachments),
       new HelpHandler(opts.registry, this.permissions, (packId, characterId) => this.packs.tryGetLoaded(packId)?.characters.find((c) => c.definition.id === characterId)?.definition.promptFunctions),
       new StateHandler(opts.storage.state),
       new PackHandler(this.packs),
