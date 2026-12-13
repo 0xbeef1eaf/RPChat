@@ -7,15 +7,20 @@
  *
  * - Clips and pictures share one queue (`GpuQueue`): a clip never runs beside a picture, and only
  *   one clip runs at a time; a few may wait.
- * - A clip may take up to six minutes once it starts; each character may make `VIDEOS_PER_DAY` a
- *   day (counted on the server's local date, kept across restarts; a failed clip does not count).
+ * - A clip may take up to six minutes once it starts; each character may make `videos.dailyLimit`
+ *   clips a day (a server setting, default 20), counted on the server's local date and kept across
+ *   restarts; a failed clip does not count.
+ * - A character.json may declare named budgets (`videos.budgets`, e.g. a feed): a call with
+ *   `budget` counts against that bucket's own day and line instead of the main ones. A budget makes
+ *   min(its perDay, the `videos.budgetMaxPerDay` setting) a day. Budgets change counting only:
+ *   every clip still waits for the one GPU queue.
  * - Like pictures, clips are adult only: a prompt that asks for a minor is refused.
  */
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { ActionContext, CapabilityHandler, CharacterVideos, HostEvent, ImageGenSettings, Json } from '@rp/shared';
-import { HOME_ASSET_PREFIX, RpError } from '@rp/shared';
+import type { ActionContext, CapabilityHandler, CharacterVideos, HostEvent, ImageGenSettings, Json, VideoGenSettings } from '@rp/shared';
+import { DEFAULT_VIDEO_GEN_SETTINGS, HOME_ASSET_PREFIX, RpError, VIDEO_BUDGET_NAME_PATTERN, clampVideoGenSettings } from '@rp/shared';
 import { ComfyClient, GpuQueue, comfyFailed, type ComfyNodeOutputs, type ComfyOutput, type Fetch, type JobWords } from './comfy.js';
 import { fillWorkflow, prune, readsAsMinor } from './images.js';
 import { assetFile, type AssetFiles } from './routing.js';
@@ -24,10 +29,14 @@ import { assetFile, type AssetFiles } from './routing.js';
 export const VIDEOS_DIR = 'videos';
 /** Clips kept per character; the oldest go first. */
 const KEEP_VIDEOS = 60;
-/** Clips that may be in line at once (the one being made included). */
+/** Clips of one character's main bucket that may be in line at once (the one being made included). */
 export const MAX_VIDEOS_IN_LINE = 3;
-/** Clips each character may make a day. */
-export const VIDEOS_PER_DAY = 20;
+/** Clips of a budget that may be in line at once when its character.json gives no `queued`. */
+export const DEFAULT_BUDGET_IN_LINE = 1;
+/** Clips of all characters and buckets that may be in line at once: a safety cap on the shared GPU. */
+export const MAX_VIDEOS_WAITING = 6;
+/** Clips each character may make a day when the settings say nothing (`videos.dailyLimit`). */
+export const VIDEOS_PER_DAY = DEFAULT_VIDEO_GEN_SETTINGS.dailyLimit;
 /** The longest one clip may take once ComfyUI starts on it. */
 export const VIDEO_TIMEOUT_MS = 6 * 60 * 1000;
 export const SECONDS_MIN = 1;
@@ -63,6 +72,8 @@ export interface VideoRequest {
   seed?: number;
   width?: number;
   height?: number;
+  /** The character's budget (`videos.budgets`) this clip counts against; absent: the main count. */
+  budget?: string;
 }
 
 /** What the service needs of a request: the start image found on disk. */
@@ -77,13 +88,43 @@ export interface GeneratedVideo {
   height?: number;
   fromImage: boolean;
   durationMs: number;
+  /** The bucket's count today (this clip included) and its limit. */
   usedToday: number;
   dailyLimit: number;
+  /** The budget it counted against, when one was named. */
+  budget?: string;
+}
+
+/** One bucket's state: the main count (no `budget`) or a named budget's. */
+export interface VideoBucketStatus {
+  available: boolean;
+  reason?: string;
+  /** Jobs (pictures or clips) waiting on the GPU. */
+  queued: number;
+  /** This bucket's clips in line (made or waiting) and how many it may have. */
+  inLine: number;
+  maxInLine: number;
+  usedToday: number;
+  dailyLimit: number;
+  budget?: string;
+}
+
+/** `status()` without a budget: the main bucket, and every declared budget's counts. */
+export type VideoStatus = VideoBucketStatus & { budgets?: Record<string, { usedToday: number; dailyLimit: number; queued: number; maxQueued: number }> };
+
+/** What `submit` answers at once. */
+export interface SubmittedVideo {
+  id: string;
+  requestId: string;
+  queued: number;
+  usedToday: number;
+  dailyLimit: number;
+  budget?: string;
 }
 
 /** Validates `generate(req)`. `seconds` is clamped to 1..10. */
 export function parseVideoRequest(arg: unknown): VideoRequest & { wait: boolean; id: string } {
-  if (!arg || typeof arg !== 'object' || Array.isArray(arg)) throw new RpError('INVALID_ARGUMENT', 'generate expects { prompt, seconds?, image?, seed?, width?, height?, wait?, id? }');
+  if (!arg || typeof arg !== 'object' || Array.isArray(arg)) throw new RpError('INVALID_ARGUMENT', 'generate expects { prompt, seconds?, image?, seed?, width?, height?, wait?, id?, budget? }');
   const o = arg as Record<string, unknown>;
   if (typeof o.prompt !== 'string' || o.prompt.trim().length === 0) throw new RpError('INVALID_ARGUMENT', 'prompt is required');
   const prompt = o.prompt.trim();
@@ -120,6 +161,7 @@ export function parseVideoRequest(arg: unknown): VideoRequest & { wait: boolean;
     if (typeof o.id !== 'string' || o.id.trim().length === 0 || o.id.trim().length > 64) throw new RpError('INVALID_ARGUMENT', 'id must be a string of 1 to 64 characters');
     id = o.id.trim();
   }
+  const budget = parseBudgetName(o.budget);
   const w = size('width');
   const h = size('height');
   return {
@@ -129,9 +171,17 @@ export function parseVideoRequest(arg: unknown): VideoRequest & { wait: boolean;
     ...(typeof seed === 'number' ? { seed } : {}),
     ...(w !== undefined ? { width: w } : {}),
     ...(h !== undefined ? { height: h } : {}),
+    ...(budget !== undefined ? { budget } : {}),
     wait: o.wait !== false,
     id,
   };
+}
+
+/** A `budget` argument: absent, or a name shaped like the ones character.json may declare. */
+export function parseBudgetName(v: unknown): string | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'string' || !VIDEO_BUDGET_NAME_PATTERN.test(v)) throw new RpError('INVALID_ARGUMENT', 'budget must be the name of one of your videos.budgets (lowercase letters, digits and dashes)');
+  return v;
 }
 
 /** The MP4 a video job saved: the node titled "Save MP4" first, else any `.mp4` output. */
@@ -161,6 +211,11 @@ function saveNodes(graph: unknown): string[] {
   return [...titled, ...savers];
 }
 
+/** Where a budget's count is kept: beside the main count (the bare ref) in the same file. */
+function budgetKey(ref: string, budget: string): string {
+  return `${ref}#${budget}`;
+}
+
 /** The server's local date, "2026-12-13": the day the daily limit counts in. */
 function localDay(ms: number): string {
   const d = new Date(ms);
@@ -178,8 +233,8 @@ export interface VideoGenDeps {
   queue?: GpuQueue;
   /** Where the daily counts are kept across restarts. Absent: in memory only. */
   stateFile?: string;
-  /** Clips per character a day (default `VIDEOS_PER_DAY`). */
-  dailyLimit?: number;
+  /** The `videos` settings: the main daily limit and the cap on budgets. Default `DEFAULT_VIDEO_GEN_SETTINGS`. */
+  limits?(): Partial<VideoGenSettings> | Promise<Partial<VideoGenSettings>>;
   /** How long one clip may take once it starts (default `VIDEO_TIMEOUT_MS`). */
   timeoutMs?: number;
   fetch?: Fetch;
@@ -187,19 +242,28 @@ export interface VideoGenDeps {
   sleep?: (ms: number) => Promise<void>;
 }
 
+/** The bucket a clip counts against: the character's main count, or one of its budgets. */
+interface Bucket {
+  /** Where its count is kept: the character ref, or "<ref>#<budget>". */
+  key: string;
+  budget?: string;
+  dailyLimit: number;
+  maxInLine: number;
+}
+
 /** Makes clips on ComfyUI, one at a time and never beside a picture. */
 export class VideoGenService {
   private readonly comfy: ComfyClient;
   private readonly queue: GpuQueue;
-  private readonly limit: number;
-  private waiting = 0;
-  /** Clips counted today per character (made, or in line). */
+  /** Clips in line (made or waiting) per bucket key, and in all. */
+  private readonly waiting = new Map<string, number>();
+  private waitingAll = 0;
+  /** Clips counted today per bucket key (made, or in line). */
   private counts: Record<string, { day: string; n: number }> = {};
 
   constructor(private readonly deps: VideoGenDeps) {
     this.comfy = new ComfyClient(deps);
     this.queue = deps.queue ?? new GpuQueue();
-    this.limit = deps.dailyLimit ?? VIDEOS_PER_DAY;
     if (deps.stateFile) {
       try {
         const saved = JSON.parse(fs.readFileSync(deps.stateFile, 'utf8')) as unknown;
@@ -210,17 +274,21 @@ export class VideoGenService {
     }
   }
 
-  /** Clips `ref` made (or has in line) today. */
-  usedToday(ref: string): number {
-    const c = this.counts[ref];
+  /** Clips `ref` made (or has in line) today, in its main count or in `budget`. */
+  usedToday(ref: string, budget?: string): number {
+    return this.used(budget === undefined ? ref : budgetKey(ref, budget));
+  }
+
+  private used(key: string): number {
+    const c = this.counts[key];
     return c && c.day === localDay(this.comfy.now()) ? c.n : 0;
   }
 
-  private count(ref: string, delta: number): void {
+  private count(key: string, delta: number): void {
     const day = localDay(this.comfy.now());
-    const n = Math.max(0, this.usedToday(ref) + delta);
+    const n = Math.max(0, this.used(key) + delta);
     this.counts = Object.fromEntries(Object.entries(this.counts).filter(([, c]) => c.day === day));
-    this.counts[ref] = { day, n };
+    this.counts[key] = { day, n };
     if (this.deps.stateFile) {
       try {
         fs.mkdirSync(path.dirname(this.deps.stateFile), { recursive: true });
@@ -231,70 +299,145 @@ export class VideoGenService {
     }
   }
 
-  /** Whether clips can be made now, how many jobs wait, and `ref`'s count today. */
-  async status(ref: string): Promise<{ available: boolean; reason?: string; queued: number; usedToday: number; dailyLimit: number }> {
-    const counts = { queued: this.queue.size, usedToday: this.usedToday(ref), dailyLimit: this.limit };
-    if (!this.deps.character(ref)?.videos?.workflow) return { available: false, reason: 'character.json has no videos.workflow', ...counts };
-    if (this.usedToday(ref) >= this.limit) return { available: false, reason: `the ${this.limit} clips of today are made`, ...counts };
-    return { ...(await this.comfy.reachable()), ...counts };
+  private async limits(): Promise<VideoGenSettings> {
+    return clampVideoGenSettings(await this.deps.limits?.());
   }
 
-  /** Checks a clip may be made now and takes its place in line and in the day's count. */
-  private async admit(ref: string): Promise<void> {
+  /** The bucket of `budget` (absent: the main one); an undeclared budget is an INVALID_ARGUMENT. */
+  private async bucket(ref: string, budget: string | undefined): Promise<Bucket> {
+    const limits = await this.limits();
+    if (budget === undefined) return { key: ref, dailyLimit: limits.dailyLimit, maxInLine: MAX_VIDEOS_IN_LINE };
+    const declared = this.deps.character(ref)?.videos?.budgets ?? {};
+    const b = Object.hasOwn(declared, budget) ? declared[budget] : undefined;
+    if (!b) {
+      const names = Object.keys(declared);
+      throw new RpError(
+        'INVALID_ARGUMENT',
+        names.length > 0 ? `budget "${budget}" is not one of your videos.budgets (${names.join(', ')})` : `budget "${budget}" is unknown: your character.json declares no videos.budgets`,
+      );
+    }
+    return { key: budgetKey(ref, budget), budget, dailyLimit: Math.min(b.perDay, limits.budgetMaxPerDay), maxInLine: b.queued ?? DEFAULT_BUDGET_IN_LINE };
+  }
+
+  /** Why a clip of `bucket` cannot start now, or undefined when it can. */
+  private refusal(bucket: Bucket): { reason: string; message: string; details?: Record<string, Json> } | undefined {
+    const used = this.used(bucket.key);
+    const { dailyLimit: limit, budget } = bucket;
+    const of = budget ? ` of budget "${budget}"` : '';
+    if (used >= limit) {
+      const message =
+        limit === 0
+          ? `budget "${budget}" is turned off: the server's videos.budgetMaxPerDay setting is 0`
+          : `${used} of ${limit} clips${of} today are made: the next can be made tomorrow`;
+      return { reason: 'daily-limit', message, details: { used, limit, ...(budget ? { budget } : {}) } };
+    }
+    const inLine = this.waiting.get(bucket.key) ?? 0;
+    if (inLine >= bucket.maxInLine) return { reason: 'busy', message: `${inLine} clip${inLine === 1 ? '' : 's'}${of} ${inLine === 1 ? 'is' : 'are'} already in line; try again when ${inLine === 1 ? 'it is' : 'they are'} done` };
+    if (this.waitingAll >= MAX_VIDEOS_WAITING) return { reason: 'busy', message: `${this.waitingAll} clips are already in line; try again when they are done` };
+    return undefined;
+  }
+
+  /**
+   * Whether a clip of the bucket (`budget`, else the main count) can be made now, how many jobs
+   * wait, and its count today. Without a budget it also lists every declared budget's counts.
+   */
+  async status(ref: string, budget?: string): Promise<VideoStatus> {
+    const bucket = await this.bucket(ref, budget);
+    const videos = this.deps.character(ref)?.videos;
+    const counts: VideoStatus = {
+      available: false,
+      queued: this.queue.size,
+      inLine: this.waiting.get(bucket.key) ?? 0,
+      maxInLine: bucket.maxInLine,
+      usedToday: this.used(bucket.key),
+      dailyLimit: bucket.dailyLimit,
+      ...(bucket.budget ? { budget: bucket.budget } : {}),
+    };
+    if (budget === undefined && videos?.budgets && Object.keys(videos.budgets).length > 0) {
+      const cap = (await this.limits()).budgetMaxPerDay;
+      counts.budgets = Object.fromEntries(
+        Object.entries(videos.budgets).map(([name, b]) => {
+          const key = budgetKey(ref, name);
+          return [name, { usedToday: this.used(key), dailyLimit: Math.min(b.perDay, cap), queued: this.waiting.get(key) ?? 0, maxQueued: b.queued ?? DEFAULT_BUDGET_IN_LINE }];
+        }),
+      );
+    }
+    if (!videos?.workflow) return { ...counts, reason: 'character.json has no videos.workflow' };
+    const refused = this.refusal(bucket);
+    if (refused) return { ...counts, reason: refused.message };
+    const { available, reason } = await this.comfy.reachable();
+    return { ...counts, available, ...(reason !== undefined ? { reason } : {}) };
+  }
+
+  /** Checks a clip may be made now and takes its place in line and in its bucket's day. */
+  private async admit(ref: string, budget: string | undefined): Promise<Bucket> {
     await this.comfy.baseUrl();
     if (!this.deps.character(ref)?.videos?.workflow) {
       throw comfyFailed('not-configured', 'This character has no video workflow: its character.json needs videos.workflow (a ComfyUI API-format video graph)');
     }
-    const used = this.usedToday(ref);
-    if (used >= this.limit) {
-      throw comfyFailed('daily-limit', `${used} of ${this.limit} clips today are made: the next can be made tomorrow`, { used, limit: this.limit });
-    }
-    if (this.waiting >= MAX_VIDEOS_IN_LINE) throw comfyFailed('busy', `${this.waiting} clips are already in line; try again when they are done`);
-    this.waiting++;
-    this.count(ref, 1);
+    const bucket = await this.bucket(ref, budget);
+    const refused = this.refusal(bucket);
+    if (refused) throw comfyFailed(refused.reason, refused.message, refused.details);
+    this.waiting.set(bucket.key, (this.waiting.get(bucket.key) ?? 0) + 1);
+    this.waitingAll++;
+    this.count(bucket.key, 1);
+    return bucket;
   }
 
   /** Make one clip for a character; resolves when it is saved. */
   async generate(job: VideoJob, characterRef: string): Promise<GeneratedVideo> {
-    await this.admit(characterRef);
-    return this.run(job, characterRef);
+    const bucket = await this.admit(characterRef, job.budget);
+    return this.run(job, characterRef, bucket);
   }
 
-  private run(job: VideoJob, characterRef: string): Promise<GeneratedVideo> {
+  private run(job: VideoJob, characterRef: string, bucket: Bucket): Promise<GeneratedVideo> {
     return this.queue
       .run(() => this.make(job, characterRef))
       .then(
-        (video) => video,
+        (video): GeneratedVideo => ({ ...video, ...this.tally(bucket) }),
         (err: unknown) => {
           // A clip that was not made does not count.
-          this.count(characterRef, -1);
+          this.count(bucket.key, -1);
           throw err;
         },
       )
       .finally(() => {
-        this.waiting--;
+        const n = (this.waiting.get(bucket.key) ?? 1) - 1;
+        if (n > 0) this.waiting.set(bucket.key, n);
+        else this.waiting.delete(bucket.key);
+        this.waitingAll--;
       });
   }
 
+  /** The bucket's count for an answer or an event. */
+  private tally(bucket: Bucket): { usedToday: number; dailyLimit: number; budget?: string } {
+    return { usedToday: this.used(bucket.key), dailyLimit: bucket.dailyLimit, ...(bucket.budget ? { budget: bucket.budget } : {}) };
+  }
+
   /** `wait: false`: put it in line and raise `video-ready` / `video-failed` for the character later. */
-  async submit(job: VideoJob, characterRef: string, id: string): Promise<{ id: string; requestId: string; queued: number; usedToday: number; dailyLimit: number }> {
-    await this.admit(characterRef);
+  async submit(job: VideoJob, characterRef: string, id: string): Promise<SubmittedVideo> {
+    const bucket = await this.admit(characterRef, job.budget);
     const requestId = randomUUID();
     const queued = this.queue.size;
     const at = () => new Date(this.comfy.now()).toISOString();
-    this.run(job, characterRef).then(
+    this.run(job, characterRef, bucket).then(
       (video) => this.deps.emit({ name: 'video-ready', data: { characterRef, id, requestId, ...(video as unknown as Record<string, Json>) }, at: at() }),
       (err: unknown) => {
         const message = err instanceof Error ? err.message : String(err);
-        this.deps.logger.warn(`[videos] ${characterRef} "${id}" failed: ${message}`);
+        this.deps.logger.warn(`[videos] ${characterRef} "${id}"${bucket.budget ? ` (budget ${bucket.budget})` : ''} failed: ${message}`);
         const reason = err instanceof RpError && err.details && typeof err.details === 'object' ? (err.details as { reason?: unknown }).reason : undefined;
-        this.deps.emit({ name: 'video-failed', data: { characterRef, id, requestId, error: message, reason: typeof reason === 'string' ? reason : 'failed' }, at: at() });
+        this.deps.emit({
+          name: 'video-failed',
+          data: { characterRef, id, requestId, error: message, reason: typeof reason === 'string' ? reason : 'failed', ...this.tally(bucket) },
+          at: at(),
+        });
       },
     );
-    return { id, requestId, queued, usedToday: this.usedToday(characterRef), dailyLimit: this.limit };
+    return { id, requestId, queued, ...this.tally(bucket) };
   }
 
-  private async make(job: VideoJob, characterRef: string): Promise<GeneratedVideo> {
+  /** Makes the clip; the bucket's count is added by `run`. */
+  private async make(job: VideoJob, characterRef: string): Promise<Omit<GeneratedVideo, 'usedToday' | 'dailyLimit' | 'budget'>> {
     const started = this.comfy.now();
     const base = await this.comfy.baseUrl();
     const char = this.deps.character(characterRef);
@@ -358,8 +501,6 @@ export class VideoGenService {
       ...(h !== undefined ? { height: h } : {}),
       fromImage,
       durationMs: this.comfy.now() - started,
-      usedToday: this.usedToday(characterRef),
-      dailyLimit: this.limit,
     };
   }
 }
@@ -382,8 +523,12 @@ export class ServerVideosHandler implements CapabilityHandler {
         if (!wait) return (await this.service.submit(job, ref, id)) as unknown as Json;
         return (await this.service.generate(job, ref)) as unknown as Json;
       }
-      case 'status':
-        return (await this.service.status(ref)) as unknown as Json;
+      case 'status': {
+        const o = args[0];
+        if (o !== undefined && o !== null && (typeof o !== 'object' || Array.isArray(o))) throw new RpError('INVALID_ARGUMENT', 'status expects { budget? }');
+        const budget = parseBudgetName((o as { budget?: unknown } | null | undefined)?.budget);
+        return (await this.service.status(ref, budget)) as unknown as Json;
+      }
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.videos.${method}`);
     }

@@ -1,4 +1,4 @@
-import { DEFAULT_RUN_LIMITS, DEFAULT_SETTINGS, clampChatZoom, clampToyMaxDuration, clampToyMaxStrength, clampVisionMaxImagePx, mergeLegacyModuleAllow } from '@rp/shared';
+import { DEFAULT_RUN_LIMITS, DEFAULT_SETTINGS, clampChatZoom, clampToyMaxDuration, clampToyMaxStrength, clampVideoGenSettings, clampVisionMaxImagePx, mergeLegacyModuleAllow } from '@rp/shared';
 import type { AppSettings, CommandTemplates, RunLimits } from '@rp/shared';
 
 /** A fresh, fully populated `AppSettings` (deep copies of the defaults). */
@@ -9,6 +9,7 @@ export function defaultSettings(): AppSettings {
     providers: [],
     vision: { ...rest.vision },
     images: { ...rest.images },
+    videos: { ...rest.videos },
     toys: { ...rest.toys },
     companion: { ...rest.companion },
     runLimits: { ...(runLimits ?? DEFAULT_RUN_LIMITS) },
@@ -79,6 +80,7 @@ export function mergeSettings(stored: Partial<AppSettings> | undefined, base: Ap
   else if (!merged.vision || typeof merged.vision !== 'object') merged.vision = { ...base.vision };
   merged.vision = { ...merged.vision, maxImagePx: clampVisionMaxImagePx(merged.vision.maxImagePx) };
   merged.images = stored.images && typeof stored.images === 'object' ? { ...base.images, ...stored.images } : { ...base.images };
+  merged.videos = clampVideoGenSettings(stored.videos);
   const storedToys = stored.toys && typeof stored.toys === 'object' ? stored.toys : undefined;
   // The caps are safety limits: a hand-edited file must not be able to lift them out of range.
   // Legacy desktop-Intiface fields (enabled, connection, serverUrl, pairedDevices) are dropped.

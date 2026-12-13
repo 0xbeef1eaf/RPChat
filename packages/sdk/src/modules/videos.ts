@@ -30,9 +30,27 @@ interface GeneratedVideo {
   fromImage: boolean;
   /** How long it took to make, ms (from the moment it started, not counting the queue). */
   durationMs: number;
-  /** Clips made for you today, this one included, and how many you may make a day. */
+  /** Clips made today in the clip's budget (or your main count), this one included, and how many it may make a day. */
   usedToday: number;
   dailyLimit: number;
+  /** The budget it counted against, when you named one. */
+  budget?: string;
+}
+
+/** One daily count's state: your main one, or a budget's. */
+interface VideoBudgetStatus {
+  /** Whether a clip of this count can start now; reason says why not. */
+  available: boolean;
+  reason?: string;
+  /** Jobs (pictures or clips, anyone's) waiting on the GPU. */
+  queued: number;
+  /** This count's clips in line (made or waiting) and how many it may have. */
+  inLine: number;
+  maxInLine: number;
+  usedToday: number;
+  dailyLimit: number;
+  /** The budget reported, when you asked for one. */
+  budget?: string;
 }
 
 /**
@@ -41,6 +59,12 @@ interface GeneratedVideo {
  * at a time (pictures wait behind a clip), and there is a daily limit, so make them sparingly: start
  * one with wait: false, keep talking, and send it from your 'video-ready' handler. Nothing fails
  * silently: the call throws CAPABILITY_FAILED naming why.
+ *
+ * Budgets: your character.json may declare named counts beside the main one, e.g.
+ * "videos": { "workflow": "…", "budgets": { "feed": { "perDay": 12, "queued": 2 } } } (up to 4 names
+ * of lowercase letters, digits and dashes; perDay 1..50; queued 1..3, default 1).
+ * generate({ budget: "feed" }) counts against that budget's own day and line, not the main ones;
+ * the user's server setting caps every perDay. All clips still share the one GPU.
  */
 interface VideosApi {
   /**
@@ -54,23 +78,30 @@ interface VideosApi {
    *   width/height: text to video only, 256..1280, multiples of 32 (default from your character, else
    *   512 × 768). wait: false returns { id, requestId } at once and the clip arrives as a
    *   'video-ready' event { id, requestId, file, seconds, … } (or 'video-failed' { id, requestId,
-   *   error, reason }); id is your own name for it (default "video").
-   * @returns The clip (with wait: false, { id, requestId, queued, usedToday, dailyLimit }: queued is
-   *   how many jobs (pictures or clips) run before it).
+   *   error, reason }); id is your own name for it (default "video"). budget: one of your
+   *   character.json videos.budgets to count against instead of your main daily count.
+   * @returns The clip (with wait: false, { id, requestId, queued, usedToday, dailyLimit, budget? }:
+   *   queued is how many jobs (pictures or clips) run before it).
    * @throws CAPABILITY_FAILED { reason: 'not-configured' } when no generator is set up or your
    *   character.json has no videos.workflow, { reason: 'unreachable' } when it cannot be reached,
    *   { reason: 'failed' } when it could not make the clip (or took longer than 6 minutes),
-   *   { reason: 'busy' } when clips are already waiting, { reason: 'daily-limit', used, limit } when
-   *   you made your clips for today.
+   *   { reason: 'busy' } when this count's clips are already in line, { reason: 'daily-limit', used,
+   *   limit, budget? } when you made its clips for today. INVALID_ARGUMENT when budget is not one
+   *   your character.json declares (the message lists them).
    * @example const pic = await sdk.images.generate({ prompt: "selfie, cafe, waving at the camera", outfit: "leather jacket" });
    *   await sdk.videos.generate({ image: pic.file, seconds: 4, wait: false, id: "wave",
    *     prompt: "An adult woman with long pink hair in a black leather jacket smiles, lifts her hand and waves at the viewer, then giggles. Soft daylight, handheld camera. Audio: quiet cafe ambience, a soft giggle." });
    * @example // in your 'video-ready' handler:
    *   await sdk.chat.say("and moving ♡", { attach: [event.data.file] });
    */
-  generate(req: { prompt: string; seconds?: number; image?: AssetRef | string; seed?: number; width?: number; height?: number; wait?: boolean; id?: string }): Promise<GeneratedVideo | { id: string; requestId: string; queued: number; usedToday: number; dailyLimit: number }>;
-  /** Whether clips can be made now, and why not when they cannot; how many jobs wait, and your clips today. */
-  status(): Promise<{ available: boolean; reason?: string; queued: number; usedToday: number; dailyLimit: number }>;
+  generate(req: { prompt: string; seconds?: number; image?: AssetRef | string; seed?: number; width?: number; height?: number; wait?: boolean; id?: string; budget?: string }): Promise<GeneratedVideo | { id: string; requestId: string; queued: number; usedToday: number; dailyLimit: number; budget?: string }>;
+  /**
+   * Whether a clip can be made now (and why not), how many jobs wait, and the day's count: of
+   * budget when given, else of your main count plus budgets, each declared budget's
+   * { usedToday, dailyLimit, queued (its clips in line), maxQueued }.
+   * @throws INVALID_ARGUMENT when budget is not one your character.json declares.
+   */
+  status(req?: { budget?: string }): Promise<VideoBudgetStatus & { budgets?: Record<string, { usedToday: number; dailyLimit: number; queued: number; maxQueued: number }> }>;
 }`,
   docs: `Make short video clips with sound with the server's video generator. Requires a \`videos.workflow\` in your character.json.
 
@@ -78,6 +109,7 @@ interface VideosApi {
 - Write the prompt as a short scene in plain sentences: who is in shot and how they look (restate it, even when animating a picture), what happens in order, the camera, the light, then "Audio: …". One or two actions fit in a few seconds. Adults only.
 - It is slow: about 2 minutes for 4 seconds. Start it with \`wait: false\` and send the clip from your \`video-ready\` handler with \`sdk.chat.say(text, { attach: [event.data.file] })\` (it plays inline in the app and on the phone). One clip is made at a time and pictures wait behind it.
 - There is a daily limit per character (\`usedToday\` / \`dailyLimit\` in every answer); a call past it throws CAPABILITY_FAILED with \`reason: 'daily-limit'\`. Keep clips for moments that matter.
+- Regular work (a feed) can get its own count: declare \`"budgets": { "feed": { "perDay": 12 } }\` under \`videos\` in character.json and pass \`budget: "feed"\`; \`status({ budget })\` reports it.
 - A CAPABILITY_FAILED names what is missing or went wrong. Tell the user rather than retrying in a loop.
 
 \`\`\`ts
@@ -86,6 +118,6 @@ await sdk.videos.generate({ image: pic.file, seconds: 4, wait: false, id: "wave"
 \`\`\``,
   methods: {
     generate: { description: 'Make a short video clip with the video generator.' },
-    status: { description: 'Whether clips can be made now, and the daily count.' },
+    status: { description: 'Whether clips can be made now, and the daily count (of a budget, or the main one and every budget).' },
   },
 };
