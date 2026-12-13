@@ -583,6 +583,18 @@ describe('server host services (todo, calendar, location)', () => {
       expect(packCalls(third)[0]!.args).toEqual({ keep: [] });
     });
 
+    it('syncs on the new connection when the phone reconnects in the middle of a sync', async () => {
+      const { server, run } = await start();
+      await run(`await sdk.widgets.show({ id: 'today', phone: { title: 'Today' } });`);
+      // The first connection gets pack.retain and is replaced before it answers (the phone connected twice).
+      const first = await pairPhone(server, ['widget'], (call) => (call.method === 'pack.retain' ? new Promise(() => undefined) : phoneAnswers(call)));
+      await vi.waitFor(() => expect(packCalls(first).map((c) => c.method)).toEqual(['pack.retain']));
+      const again = await pairPhone(server, ['widget'], phoneAnswers);
+      // Well inside the 30 s call timeout: the old connection's call fails at once and the new one syncs.
+      await vi.waitFor(() => expect(packCalls(again).map((c) => c.method)).toEqual(['pack.retain', 'pack.set']), { timeout: 3000 });
+      expect(packCalls(again)[1]!.args['key']).toBe('today');
+    });
+
     it("turns a tap on a phone widget's button into widget-message for that character, once per tap", async () => {
       const { server, run, events } = await start();
       const phone = await pairPhone(server, ['widget'], phoneAnswers);

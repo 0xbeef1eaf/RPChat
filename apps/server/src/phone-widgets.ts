@@ -29,6 +29,9 @@ import { RpError, characterRef, parseCharacterRef } from '@rp/shared';
 import { readJsonFile, writeJsonFile } from './store.js';
 
 export const PHONE_WIDGET_ABILITY = 'widget';
+/** A failed connection sync goes again this many times, this far apart. */
+const SYNC_RETRIES = 3;
+const SYNC_RETRY_MS = 10_000;
 /** The phone ids of pack widgets start with this, so a tap on one is told apart from a notification's. */
 export const PHONE_WIDGET_ID_PREFIX = 'pw:';
 export const PHONE_WIDGET_TITLE_MAX = 60;
@@ -264,6 +267,8 @@ export class PhoneWidgets {
   private readonly entries = new Map<string, PhoneWidgetEntry>();
   private chain: Promise<unknown> = Promise.resolve();
   private lastRev = 0;
+  /** Sync retries per phone after a sync that failed while it stayed connected. */
+  private readonly syncRetries = new Map<string, number>();
 
   constructor(private readonly deps: PhoneWidgetsDeps) {
     const saved = readJsonFile<PhoneWidgetEntry[]>(deps.file);
@@ -409,15 +414,45 @@ export class PhoneWidgets {
         const answer = (await gw.call(deviceId, PHONE_WIDGET_ABILITY, 'pack.retain', { keep: all.map((e) => ({ id: e.phoneId, rev: e.rev })) })) as { have?: unknown } | null;
         have = Array.isArray(answer?.have) ? answer.have.filter((v): v is string => typeof v === 'string') : [];
       } catch (err) {
-        // An app from before pack widgets: nothing to sync.
-        this.deps.logger.debug(`[phone-widgets] ${deviceId} did not take pack.retain`, err);
+        const reason = errorReason(err);
+        if (reason === 'CAPABILITY_UNKNOWN') {
+          // An app from before pack widgets: nothing to sync.
+          this.deps.logger.debug(`[phone-widgets] ${deviceId} has no pack widgets (an older app)`);
+          return;
+        }
+        if (reason === 'replaced' || reason === 'device-offline') {
+          // The phone's next connection syncs again.
+          this.deps.logger.info(`[phone-widgets] ${deviceId} reconnected during the widget sync; syncing on the new connection`);
+          return;
+        }
+        this.retrySync(deviceId, `pack.retain failed (${reason})`);
         return;
       }
+      let failed = 0;
       for (const e of all) {
         if (have.includes(e.phoneId)) continue;
-        await this.push(gw, deviceId, e).catch((err: unknown) => this.deps.logger.debug(`[phone-widgets] could not send ${e.widgetId} of ${e.characterRef} to ${deviceId}`, err));
+        await this.push(gw, deviceId, e).catch((err: unknown) => {
+          failed++;
+          this.deps.logger.info(`[phone-widgets] could not send ${e.widgetId} of ${e.characterRef} to ${deviceId}: ${errorReason(err)}`);
+        });
       }
+      if (all.length > 0) this.deps.logger.info(`[phone-widgets] synced ${deviceId}: ${all.length} widget(s), ${have.length} already there, ${all.length - have.length - failed} sent${failed ? `, ${failed} failed` : ''}`);
+      if (failed === 0) this.syncRetries.delete(deviceId);
     });
+  }
+
+  /** A sync that failed while the phone stayed connected goes again a little later, a few times. */
+  private retrySync(deviceId: string, why: string): void {
+    const n = (this.syncRetries.get(deviceId) ?? 0) + 1;
+    if (n > SYNC_RETRIES) {
+      this.syncRetries.delete(deviceId);
+      this.deps.logger.info(`[phone-widgets] ${deviceId}: ${why}; gave up after ${SYNC_RETRIES} retries (the next connection syncs again)`);
+      return;
+    }
+    this.syncRetries.set(deviceId, n);
+    this.deps.logger.info(`[phone-widgets] ${deviceId}: ${why}; trying again in ${SYNC_RETRY_MS / 1000}s`);
+    const t = setTimeout(() => void this.deviceReady(deviceId), SYNC_RETRY_MS);
+    t.unref?.();
   }
 
   /**

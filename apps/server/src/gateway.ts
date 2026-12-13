@@ -225,6 +225,8 @@ export interface PhoneActivity {
 
 interface PendingCall {
   deviceId: string;
+  /** The connection the call went out on: its answer can only come back there. */
+  conn: ClientConnection;
   resolve(value: unknown): void;
   reject(err: unknown): void;
   timer: NodeJS.Timeout;
@@ -696,6 +698,7 @@ export class ClientGateway {
       };
       const pending: PendingCall = {
         deviceId,
+        conn,
         resolve,
         reject,
         timer: arm(),
@@ -1049,6 +1052,9 @@ export class ClientGateway {
     const prev = this.live.get(client.id);
     if (prev && prev !== conn) {
       prev.bye('replaced', CLOSE_CODES.normal);
+      // Calls that went out on the old connection can never be answered: fail them now rather
+      // than at their timeout, so their callers can go again on this one.
+      this.rejectCallsOn(prev, 'replaced');
     }
 
     conn.client = client;
@@ -1799,25 +1805,33 @@ export class ClientGateway {
     }
   }
 
+  /** Fails every call still waiting for an answer on [conn]. */
+  private rejectCallsOn(conn: ClientConnection, reason: 'replaced' | 'device-offline'): void {
+    const client = conn.client;
+    for (const [callId, pending] of this.pendingCalls) {
+      if (pending.conn !== conn) continue;
+      clearTimeout(pending.timer);
+      this.pendingCalls.delete(callId);
+      const name = client?.name ?? pending.deviceId;
+      const message = reason === 'replaced' ? `Client "${name}" reconnected before answering` : `Client "${name}" disconnected`;
+      pending.reject(new RpError('CAPABILITY_FAILED', message, { reason, deviceId: pending.deviceId }));
+    }
+  }
+
   private onClose(conn: ClientConnection, code?: number, reason?: string): void {
     // Already closed here means the server ended it (idle, replaced, shutdown…); otherwise the
     // client or the network did.
     const by = conn.closedByClientBye ? 'client bye' : conn.state === 'closed' ? 'server' : 'client/network';
     conn.close();
     this.allConns.delete(conn);
+    // Whether or not it was still the live one, nothing sent on it will be answered now.
+    this.rejectCallsOn(conn, 'device-offline');
     const client = conn.client;
     if (!client) return;
     if (this.live.get(client.id) === conn) {
       this.live.delete(client.id);
       this.registry.update(client.id, { lastSeen: new Date(this.now()).toISOString() });
       this.uploads.abortAllForDevice(client.id);
-      for (const [callId, pending] of this.pendingCalls) {
-        if (pending.deviceId === client.id) {
-          clearTimeout(pending.timer);
-          this.pendingCalls.delete(callId);
-          pending.reject(new RpError('CAPABILITY_FAILED', `Client "${client.name}" disconnected`, { reason: 'device-offline', deviceId: client.id }));
-        }
-      }
       const idleS = Math.round((this.now() - conn.lastFrameAt) / 1000);
       this.deps.logger.info(
         `[gateway] ${client.clientKind} client "${client.name}" (${client.id}) disconnected (code ${code ?? '?'}${reason ? `: ${reason}` : ''}, closed by ${by}, last frame ${idleS}s ago)`,
