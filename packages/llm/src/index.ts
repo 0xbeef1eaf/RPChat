@@ -38,6 +38,7 @@ export {
   IMAGE_OMITTED_TEXT,
   extractJsonObject,
   isLocalProvider,
+  stripThinking,
   parseToolInput,
   resolveSupportsVision,
   stringifyToolInput,

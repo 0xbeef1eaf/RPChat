@@ -86,11 +86,20 @@ export function stripImages(messages: LlmMessage[], supportsVision: boolean): Ll
 export { isLocalProvider } from '@rp/shared';
 
 /**
+ * The text without the `<think>…</think>` blocks local models put in front of their answer, and
+ * without everything up to a lone `</think>` (what is left when the server swallowed the opening
+ * tag). What remains is what the model meant the reader to see.
+ */
+export function stripThinking(raw: string): string {
+  return raw.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^[\s\S]*<\/think>/i, '');
+}
+
+/**
  * First balanced JSON object in the text. Code fences, chatter and the `<think>…</think>` block
  * local models like to put in front of their answer are ignored.
  */
 export function extractJsonObject(raw: string): string | undefined {
-  const text = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^[\s\S]*<\/think>/i, '').replace(/```(?:json)?/gi, '');
+  const text = stripThinking(raw).replace(/```(?:json)?/gi, '');
   const start = text.indexOf('{');
   if (start < 0) return undefined;
   let depth = 0;
