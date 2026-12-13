@@ -461,7 +461,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     emit({ name: 'browser-navigated', data: { tabId: ev.data.tabId, url: ev.data.url, title: ev.data.title ?? '' }, at: new Date().toISOString() });
   });
   const avatar = new AvatarHandler({ backend: () => backend, packs, emit, logger, store: new AvatarFileStore(path.join(dataDir, AVATAR_STATE_FILENAME)) });
-  const widgets = new WidgetsHandler({ backend: () => backend, emit, packs, logger, defaultLayer: async () => ((await settingsOf()).mediaAlwaysOnTop ? 'top' : 'bottom') });
+  const widgets = new WidgetsHandler({ backend: () => backend, emit, packs, homes, logger, defaultLayer: async () => ((await settingsOf()).mediaAlwaysOnTop ? 'top' : 'bottom') });
   // `window-changed` says whether the focused window is ours (chat, a question dialog, a widget).
   senses.provider.setWindowClassifier((window) =>
     classifyWindow(window, {

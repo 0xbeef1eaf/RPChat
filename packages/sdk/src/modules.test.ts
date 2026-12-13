@@ -34,7 +34,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   oauth: { permission: 'pack', methods: ['connect', 'status', 'disconnect', 'redirectUri'] },
   events: { permission: 'trusted', methods: ['on', 'off', 'list', 'emit'] },
   avatar: { permission: 'pack', methods: ['show', 'set', 'say', 'animate', 'moveTo', 'hide', 'state', 'expressions'] },
-  widgets: { permission: 'pack', methods: ['show', 'ask', 'update', 'navigate', 'close', 'closeAll', 'list'] },
+  widgets: { permission: 'pack', methods: ['show', 'ask', 'update', 'navigate', 'assetUrl', 'close', 'closeAll', 'list'] },
   voice: { permission: 'pack', methods: ['speak', 'render', 'stop', 'emotions', 'transcribe', 'ask', 'pending', 'cancel', 'call', 'endCall'] },
   desktop: {
     permission: 'pack',

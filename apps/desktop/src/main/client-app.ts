@@ -62,7 +62,7 @@ import { RecorderHandler } from './capabilities/recorder.js';
 import { askMicrophoneAccess, recorderWindowOpener } from './capabilities/recorder-window.js';
 import { CallHandler } from './capabilities/call.js';
 import { callWindowScreen } from './capabilities/call-window.js';
-import { WidgetsHandler } from './capabilities/widgets.js';
+import { WidgetsHandler, ensureHomeAsset } from './capabilities/widgets.js';
 import type { WidgetRecord } from './capabilities/widgets.js';
 import { electronCapturer } from './capture.js';
 import { hasExecutable } from './commands.js';
@@ -203,7 +203,17 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
   /** A pack id the server installed (not an editor project, a character home or an app-made root). */
   const isServerPack = (packId: string): boolean => !keyFromAssetHost(packId) && !homes.rootFor(packId) && !extraRoots[packId];
 
+  /**
+   * Make sure the file behind `rp-asset://<packId>/<relPath>` is on disk before it is served: a
+   * server pack's file, a character home's file, or a widget variant, each fetched from the server
+   * the first time it is asked for (so a widget page can show what a character made a moment ago).
+   */
   const ensurePackAsset = async (packId: string, relPath: string): Promise<string | undefined> => {
+    const home = await ensureHomeAsset(homes, packId, relPath, {
+      home: (ref, rel, root) => server.ensureCachedHomeAsset(ref, rel, root),
+      blob: (blobId, target) => server.downloadBlobToFile(blobId, target),
+    });
+    if (home !== null) return home;
     if (!isServerPack(packId)) return undefined;
     return server.ensureCachedPackAsset(packId, relPath);
   };
@@ -484,7 +494,7 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
     await Promise.all(records.map((r) => prepareAvatar(r.packId, r.characterId)));
     await avatarHandler.restore();
   };
-  const widgetsHandler = new WidgetsHandler({ backend: () => backend, emit, packs, logger, defaultLayer: async () => ((await settingsOf()).mediaAlwaysOnTop ? 'top' : 'bottom') });
+  const widgetsHandler = new WidgetsHandler({ backend: () => backend, emit, packs, homes, logger, defaultLayer: async () => ((await settingsOf()).mediaAlwaysOnTop ? 'top' : 'bottom') });
   senses.provider.setWindowClassifier((window) =>
     classifyWindow(window, {
       pid: process.pid,
@@ -555,7 +565,8 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
       // Ensure referenced server pack or character-home assets are cached locally before invoking desktop handlers
       if (handler.moduleId === 'files' && method === 'open' && typeof args[0] === 'string') {
         await server.ensureCachedHomeAsset(charRef, args[0], homes.dirFor(charRef)).catch(() => undefined);
-      } else if (handler.moduleId === 'media' || handler.moduleId === 'wallpaper' || handler.moduleId === 'avatar' || handler.moduleId === 'widgets') {
+      } else if (handler.moduleId === 'media' || handler.moduleId === 'wallpaper' || handler.moduleId === 'avatar' || (handler.moduleId === 'widgets' && method !== 'assetUrl')) {
+        // (A widget's `assetUrl` file, or its variant, is fetched when the page asks for it.)
         const first = args[0];
         const firstPath = typeof first === 'string' ? first : first && typeof first === 'object' ? (first as { path?: unknown }).path : undefined;
         const firstSource = first && typeof first === 'object' ? (first as { source?: unknown }).source : undefined;
