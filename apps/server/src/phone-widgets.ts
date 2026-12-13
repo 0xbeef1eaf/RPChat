@@ -21,6 +21,21 @@
  * A button tap comes back as the phone's `notify-action { notificationId: id, actionId: buttonId }`
  * (the tap id and debounce path of the simple widget); [PhoneWidgets.tap] turns it into the
  * `widget-message` a desktop widget's `postMessage` raises.
+ *
+ * **Pages** (`phone: { page: true | { width } }`): the widget's HTML page itself, which the phone shows
+ * full screen in the app (a sandboxed web view) when the user taps the widget. The server keeps the
+ * page's HTML with the widget (asset URLs already turned client-neutral, `widget-page-urls.ts`), so
+ * the phone has it while the desktop is off. More `widget` calls:
+ *
+ * - `pageSet { characterRef, id, key, rev, who?, title?, html, width? }`: add or replace the page of
+ *   widget `id` (`rev`: the page's own version).
+ * - `pageRemove { id }`: the widget stays, its page goes (`packRemove` takes the page with it).
+ * - `pageRetain { keep: [{ id, rev }] }`: sent after `packRetain`; answers `{ have }` like it.
+ * - `pagePost { id, message }`: a message for the page's script; answers `{ open }`. A page that is
+ *   not open drops it (a page asks for what it needs when it loads).
+ *
+ * The page's own `parent.postMessage(msg, "*")` comes back as the event
+ * `widget-page-message { id, message }`; [PhoneWidgets.pageMessage] turns it into `widget-message`.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -28,6 +43,7 @@ import type { ActionContext, CapabilityHandler, Json } from '@rp/shared';
 import { HOME_ASSET_PREFIX, RpError, WIDGET_ASSET_PLACEHOLDER_RE, characterRef, parseCharacterRef, rejectWidgetAssetOptions, widgetAssetSource, widgetPlaceholderAsset } from '@rp/shared';
 import { normalizeRelativePath } from '@rp/pack';
 import { readJsonFile, writeJsonFile } from './store.js';
+import { jsonStrings, mapJsonStrings, neutralAssetUrl, neutralAssetsIn, replaceNeutralAssetUrls, tagDesktopAssetUrl, untagDesktopAssetUrls } from './widget-page-urls.js';
 
 export const PHONE_WIDGET_ABILITY = 'widget';
 /** A failed connection sync goes again this many times, this far apart. */
@@ -44,6 +60,15 @@ export const PHONE_WIDGET_BUTTONS_MAX = 4;
 export const PHONE_WIDGET_BUTTON_LABEL_MAX = 24;
 /** A button's `message` stays on the server; this bounds what one tap hands back. */
 export const PHONE_WIDGET_MESSAGE_MAX = 4096;
+/** A phone page's HTML, like a desktop widget's. */
+export const PHONE_PAGE_HTML_MAX = 256 * 1024;
+/** A message to or from a phone page, as JSON (a desktop widget's limit). */
+export const PHONE_PAGE_MESSAGE_MAX = 16 * 1024;
+/** `page.width`: the CSS width the phone lays the page out at. */
+export const PHONE_PAGE_WIDTH_MIN = 240;
+export const PHONE_PAGE_WIDTH_MAX = 2400;
+/** A page message waits this long for each phone. */
+const PAGE_POST_TIMEOUT_MS = 10_000;
 /** Phone widgets one character may have at once (desktop widgets have the same cap). */
 export const PHONE_WIDGETS_PER_CHARACTER = 8;
 /** The companion protocol's `ButtonId`: what a phone's `notify-action.actionId` may be. */
@@ -70,6 +95,8 @@ export interface PhoneWidgetSpec {
   /** `#RRGGBB` or `#AARRGGBB`. */
   accent?: string;
   discreet?: { title?: string; lines?: string[] };
+  /** The widget's HTML page opens on the phone when the widget is tapped; `width` in CSS px (default: the phone's). */
+  page?: { width?: number };
 }
 
 function isObj(v: unknown): v is Record<string, unknown> {
@@ -115,7 +142,7 @@ function accent(v: unknown): string | undefined {
  */
 export function phoneWidgetSpec(raw: unknown): PhoneWidgetSpec {
   if (!isObj(raw)) throw new RpError('INVALID_ARGUMENT', 'phone must be an object: { title?, picture?, lines?, progress?, buttons?, accent?, discreet? }');
-  const known = new Set(['title', 'picture', 'lines', 'progress', 'buttons', 'accent', 'discreet']);
+  const known = new Set(['title', 'picture', 'lines', 'progress', 'buttons', 'accent', 'discreet', 'page']);
   for (const k of Object.keys(raw)) if (!known.has(k)) throw new RpError('INVALID_ARGUMENT', `phone.${k} is not a phone widget field`);
   const out: PhoneWidgetSpec = {};
   const title = text(raw['title'], 'phone.title', PHONE_WIDGET_TITLE_MAX);
@@ -182,7 +209,19 @@ export function phoneWidgetSpec(raw: unknown): PhoneWidgetSpec {
     const dl = lines(d['lines'], 'phone.discreet.lines');
     if (dt || dl) out.discreet = { ...(dt ? { title: dt } : {}), ...(dl ? { lines: dl } : {}) };
   }
-  if (!out.title && !out.lines && out.picture === undefined && !out.progress) {
+  const page = raw['page'];
+  if (page !== undefined && page !== null && page !== false) {
+    if (page === true) out.page = {};
+    else if (isObj(page)) {
+      for (const k of Object.keys(page)) if (k !== 'width') throw new RpError('INVALID_ARGUMENT', `phone.page.${k} is not a page field (only width)`);
+      const w = page['width'];
+      if (w !== undefined && w !== null && (typeof w !== 'number' || !Number.isInteger(w) || w < PHONE_PAGE_WIDTH_MIN || w > PHONE_PAGE_WIDTH_MAX)) {
+        throw new RpError('INVALID_ARGUMENT', `phone.page.width must be a whole number of CSS px from ${PHONE_PAGE_WIDTH_MIN} to ${PHONE_PAGE_WIDTH_MAX}`);
+      }
+      out.page = typeof w === 'number' ? { width: w } : {};
+    } else throw new RpError('INVALID_ARGUMENT', 'phone.page must be true or { width? }');
+  }
+  if (!out.title && !out.lines && out.picture === undefined && !out.progress && !out.page) {
     throw new RpError('INVALID_ARGUMENT', 'phone needs something to show: a title, lines, a picture or a progress bar');
   }
   return out;
@@ -222,6 +261,8 @@ export interface PhoneWidgetEntry {
   /** It also has a desktop window (shown with `html`). */
   desktop: boolean;
   createdAt: number;
+  /** Its HTML page on the phone (`spec.page`): the HTML with client-neutral asset URLs, and the page's own version. */
+  page?: { html: string; width?: number; rev: number };
 }
 
 /** What `show` / `update` report about the phone. */
@@ -256,6 +297,11 @@ export interface PhoneWidgetsDeps {
 }
 
 const keyOf = (ref: string, widgetId: string): string => `${ref}\u0000${widgetId}`;
+
+function checkPageHtml(html: string): void {
+  if (typeof html !== 'string' || html.length === 0) throw new RpError('INVALID_ARGUMENT', 'html must be a non-empty string');
+  if (html.length > PHONE_PAGE_HTML_MAX) throw new RpError('INVALID_ARGUMENT', `html exceeds ${PHONE_PAGE_HTML_MAX} characters`);
+}
 
 function errorReason(err: unknown): string {
   const e = err as { code?: unknown; details?: { reason?: unknown } };
@@ -326,10 +372,18 @@ export class PhoneWidgets {
    * Add or replace a character's phone widget and push it to every connected phone. `picture`
    * is the file behind `spec.picture` (the caller resolves it against the pack or the home).
    */
-  async set(characterRef: string, widgetId: string, spec: PhoneWidgetSpec, opts: { picture?: PictureFile; desktop: boolean }): Promise<PhonePushResult> {
+  async set(characterRef: string, widgetId: string, spec: PhoneWidgetSpec, opts: { picture?: PictureFile; desktop: boolean; pageHtml?: string }): Promise<PhonePushResult> {
     const key = keyOf(characterRef, widgetId);
     const old = this.entries.get(key);
     this.checkRoom(characterRef, widgetId);
+    let page: PhoneWidgetEntry['page'];
+    if (spec.page) {
+      const html = opts.pageHtml ?? old?.page?.html;
+      if (html === undefined) throw new RpError('INVALID_ARGUMENT', 'phone.page shows the widget\'s HTML on the phone: give html with it');
+      checkPageHtml(html);
+      const same = old?.page && old.page.html === html && old.page.width === spec.page.width;
+      page = same ? old.page : { html, ...(spec.page.width !== undefined ? { width: spec.page.width } : {}), rev: this.nextRev() };
+    }
     let picture: PhoneWidgetEntry['picture'];
     if (opts.picture) {
       const data = await fs.promises.readFile(opts.picture.file).catch(() => undefined);
@@ -345,10 +399,69 @@ export class PhoneWidgets {
       ...(picture ? { picture } : {}),
       desktop: opts.desktop,
       createdAt: old?.createdAt ?? this.now(),
+      ...(page ? { page } : {}),
     };
     this.entries.set(key, entry);
     this.save();
-    return this.serial(() => this.pushAll(entry));
+    const pageChange = page !== old?.page ? (page ? 'set' : 'remove') : undefined;
+    return this.serial(() => this.pushAll(entry, pageChange));
+  }
+
+  /** A new page HTML for a widget that has a page (`update`/`navigate` with html). False when it has none. */
+  async setPageHtml(characterRef: string, widgetId: string, html: string): Promise<boolean> {
+    const e = this.entries.get(keyOf(characterRef, widgetId));
+    if (!e?.page) return false;
+    checkPageHtml(html);
+    if (e.page.html === html) return true;
+    e.page = { ...e.page, html, rev: this.nextRev() };
+    this.save();
+    await this.serial(async () => {
+      const gw = this.deps.gateway();
+      for (const p of gw?.livePhones(PHONE_WIDGET_ABILITY) ?? []) {
+        await this.pushPage(gw!, p.id, e).catch((err: unknown) => this.deps.logger.info(`[phone-widgets] could not send the page of ${e.widgetId} to ${p.name}: ${errorReason(err)}`));
+      }
+    });
+    return true;
+  }
+
+  /**
+   * A message for a widget's page on the phone (`update({ postMessage })`), already JSON-checked.
+   * Goes to every connected phone; one that does not have the page open drops it. Resolves on how
+   * many phones had it open.
+   */
+  async post(characterRef: string, widgetId: string, message: Json): Promise<number> {
+    const e = this.entries.get(keyOf(characterRef, widgetId));
+    const gw = this.deps.gateway();
+    if (!e?.page || !gw) return 0;
+    let open = 0;
+    await Promise.all(
+      gw.livePhones(PHONE_WIDGET_ABILITY).map(async (p) => {
+        try {
+          const r = (await gw.call(p.id, PHONE_WIDGET_ABILITY, 'pagePost', { id: e.phoneId, message }, PAGE_POST_TIMEOUT_MS)) as { open?: unknown } | null;
+          if (r?.open === true) open++;
+        } catch (err) {
+          this.deps.logger.debug(`[phone-widgets] a message for the page of ${e.widgetId} did not reach ${p.name}: ${errorReason(err)}`);
+        }
+      }),
+    );
+    return open;
+  }
+
+  /**
+   * A message the page sent (`widget-page-message { id, message }`): the character, its widget id
+   * and the message. Undefined when the widget or its page is gone, or the message is too big.
+   */
+  pageMessage(phoneId: string, message: unknown): { characterRef: string; widgetId: string; message: Json } | undefined {
+    const e = [...this.entries.values()].find((x) => x.phoneId === phoneId);
+    if (!e?.page) return undefined;
+    let json: string | undefined;
+    try {
+      json = JSON.stringify(message);
+    } catch {
+      json = undefined;
+    }
+    if (json === undefined || Buffer.byteLength(json) > PHONE_PAGE_MESSAGE_MAX) return undefined;
+    return { characterRef: e.characterRef, widgetId: e.widgetId, message: JSON.parse(json) as Json };
   }
 
   /** Take one widget off the phones. Resolves whether there was one. */
@@ -438,8 +551,33 @@ export class PhoneWidgets {
         });
       }
       if (all.length > 0) this.deps.logger.info(`[phone-widgets] synced ${deviceId}: ${all.length} widget(s), ${have.length} already there, ${all.length - have.length - failed} sent${failed ? `, ${failed} failed` : ''}`);
+      failed += await this.syncPages(gw, deviceId, all.filter((e) => e.page));
       if (failed === 0) this.syncRetries.delete(deviceId);
     });
+  }
+
+  /** The pages part of a sync (`pageRetain`, then `pageSet` for each page the phone lacks). Resolves how many failed. */
+  private async syncPages(gw: PhoneWidgetsGateway, deviceId: string, withPage: PhoneWidgetEntry[]): Promise<number> {
+    let have: string[] = [];
+    try {
+      const answer = (await gw.call(deviceId, PHONE_WIDGET_ABILITY, 'pageRetain', { keep: withPage.map((e) => ({ id: e.phoneId, rev: e.page!.rev })) })) as { have?: unknown } | null;
+      have = Array.isArray(answer?.have) ? answer.have.filter((v): v is string => typeof v === 'string') : [];
+    } catch (err) {
+      const reason = errorReason(err);
+      // An app from before pages: its cards still work.
+      if (reason === 'CAPABILITY_UNKNOWN') return 0;
+      this.deps.logger.info(`[phone-widgets] ${deviceId}: pageRetain failed (${reason})`);
+      return withPage.length > 0 ? 1 : 0;
+    }
+    let failed = 0;
+    for (const e of withPage) {
+      if (have.includes(e.phoneId)) continue;
+      await this.pushPage(gw, deviceId, e).catch((err: unknown) => {
+        failed++;
+        this.deps.logger.info(`[phone-widgets] could not send the page of ${e.widgetId} to ${deviceId}: ${errorReason(err)}`);
+      });
+    }
+    return failed;
   }
 
   /** A sync that failed while the phone stayed connected goes again a little later, a few times. */
@@ -467,7 +605,7 @@ export class PhoneWidgets {
     return { characterRef: e.characterRef, widgetId: e.widgetId, message: button.message ?? { button: button.id } };
   }
 
-  private async pushAll(entry: PhoneWidgetEntry): Promise<PhonePushResult> {
+  private async pushAll(entry: PhoneWidgetEntry, pageChange?: 'set' | 'remove'): Promise<PhonePushResult> {
     const gw = this.deps.gateway();
     const phones = gw?.livePhones(PHONE_WIDGET_ABILITY) ?? [];
     if (!gw || phones.length === 0) return { shown: false, placed: false, pending: true };
@@ -477,6 +615,15 @@ export class PhoneWidgets {
       try {
         const answer = (await this.push(gw, p.id, entry)) as { shown?: unknown; placed?: unknown } | null;
         r = { shown: answer?.shown === true, placed: answer?.placed === true, device: p.name };
+        if (pageChange) {
+          const call = pageChange === 'set' ? this.pushPage(gw, p.id, entry) : gw.call(p.id, PHONE_WIDGET_ABILITY, 'pageRemove', { id: entry.phoneId });
+          await call.catch((err: unknown) => {
+            const reason = errorReason(err);
+            this.deps.logger.info(`[phone-widgets] could not ${pageChange} the page of ${entry.widgetId} on ${p.name}: ${reason}`);
+            // An app from before pages shows the card but cannot open the page.
+            if (pageChange === 'set') r.reason = reason === 'CAPABILITY_UNKNOWN' ? 'no-pages' : reason;
+          });
+        }
       } catch (err) {
         r = { shown: false, placed: false, reason: errorReason(err), device: p.name };
       }
@@ -498,6 +645,7 @@ export class PhoneWidgets {
     if (s.buttons) args['buttons'] = s.buttons.map((b) => ({ id: b.id, label: b.label }));
     if (s.accent) args['accent'] = s.accent;
     if (s.discreet) args['discreet'] = s.discreet;
+    if (e.page) args['page'] = true;
     const pic = e.picture;
     if (pic) {
       const { blob } = gw.shareBlob(deviceId, async () => {
@@ -507,6 +655,16 @@ export class PhoneWidgets {
       args['picture'] = { sha: pic.sha256, blob };
     }
     return gw.call(deviceId, PHONE_WIDGET_ABILITY, 'packSet', args, pic ? PICTURE_CALL_TIMEOUT_MS : undefined);
+  }
+
+  private pushPage(gw: PhoneWidgetsGateway, deviceId: string, e: PhoneWidgetEntry): Promise<unknown> {
+    const page = e.page!;
+    const args: Record<string, unknown> = { characterRef: e.characterRef, id: e.phoneId, key: e.widgetId, rev: page.rev, html: page.html };
+    const who = this.deps.characterName?.(e.characterRef);
+    if (who) args['who'] = who.slice(0, 100);
+    if (e.spec.title) args['title'] = e.spec.title;
+    if (page.width !== undefined) args['width'] = page.width;
+    return gw.call(deviceId, PHONE_WIDGET_ABILITY, 'pageSet', args);
   }
 
   private async removeEverywhere(gone: PhoneWidgetEntry[]): Promise<void> {
@@ -526,6 +684,8 @@ export class PhoneWidgets {
 
 /** The desktop fields of `update`'s patch: anything but `phone`. */
 const DESKTOP_PATCH_KEYS = ['width', 'height', 'html', 'title', 'postMessage'] as const;
+/** The fields of `update`'s patch only a desktop window has. */
+const WINDOW_ONLY_PATCH_KEYS = ['width', 'height', 'title'] as const;
 
 export interface ServerWidgetsDeps {
   /** The desktop proxy for `sdk.widgets` (the window part). */
@@ -535,6 +695,11 @@ export interface ServerWidgetsDeps {
   pictureFile(picture: Json, context: ActionContext): PictureFile;
   /** Whether a desktop that draws widgets is connected. */
   hasDesktop(): boolean;
+  /**
+   * A pack asset's path from the pack root (the desktop's lookup: the path itself, else under the
+   * pack's media root), or undefined when the pack has no such file. Without it the path is taken as is.
+   */
+  packAssetPath?(packId: string, asset: string): string | undefined;
 }
 
 /** The HTML a widget call carries: `show`/`ask` spec.html, `update`/`navigate` patch.html. */
@@ -543,10 +708,31 @@ function htmlOf(method: string, args: Json[]): string | undefined {
   return isObj(o) && typeof o['html'] === 'string' ? o['html'] : undefined;
 }
 
+/** A phone version with nothing of its own to show (a page alone) gets a title. */
+function hasCardContent(spec: PhoneWidgetSpec): boolean {
+  return Boolean(spec.title || spec.lines || spec.picture !== undefined || spec.progress);
+}
+
+/** A message for a phone page: plain JSON of at most PHONE_PAGE_MESSAGE_MAX bytes. */
+function pageMessageArg(v: unknown): Json {
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(v);
+  } catch {
+    json = undefined;
+  }
+  if (json === undefined) throw new RpError('INVALID_ARGUMENT', 'postMessage must be JSON');
+  if (Buffer.byteLength(json) > PHONE_PAGE_MESSAGE_MAX) throw new RpError('INVALID_ARGUMENT', `postMessage must be at most ${PHONE_PAGE_MESSAGE_MAX} bytes of JSON for a phone page`);
+  return JSON.parse(json) as Json;
+}
+
 /**
  * `sdk.widgets` on the server: the window goes to a desktop as before, and the `phone` part of a
  * widget is kept and pushed here (`PhoneWidgets`). A widget with `phone` and no `html` is the
- * phone's alone: no desktop is asked.
+ * phone's alone: no desktop is asked; so is one with `phone.page` and `desktop: false`.
+ *
+ * Asset URLs: what goes to the phone carries client-neutral URLs (`widget-page-urls.ts`), what
+ * goes to a desktop carries the desktop's own.
  */
 export class ServerWidgetsHandler implements CapabilityHandler {
   readonly moduleId = 'widgets';
@@ -564,6 +750,8 @@ export class ServerWidgetsHandler implements CapabilityHandler {
         return this.show(ref, args, context);
       case 'update':
         return this.update(ref, args, context);
+      case 'navigate':
+        return this.navigate(ref, args, context);
       case 'close': {
         const id = args[0];
         const e = typeof id === 'string' ? this.deps.phone.get(ref, id) : undefined;
@@ -593,7 +781,7 @@ export class ServerWidgetsHandler implements CapabilityHandler {
       }
       case 'ask': {
         if (isObj(args[0]) && args[0]['phone'] !== undefined) throw new RpError('INVALID_ARGUMENT', 'ask() shows a form on the desktop; it takes no phone version');
-        return this.deps.desktop.invoke(method, args, context);
+        return this.deps.desktop.invoke(method, [await this.forDesktop(args[0] as Json, context), ...args.slice(1)], context);
       }
       default:
         return this.deps.desktop.invoke(method, args, context);
@@ -605,20 +793,26 @@ export class ServerWidgetsHandler implements CapabilityHandler {
    * pack), checked: a safe relative path, a picture or a video. Undefined when there is no such file.
    * Throws for anything a pack may not ask for.
    */
-  private widgetAsset(asset: string, context: ActionContext, what: string): { file: string; mime: string } | undefined {
+  private widgetAsset(asset: string, context: ActionContext, what: string): { file: string; mime: string; neutral: string } | undefined {
     const { source, path: raw } = widgetAssetSource(asset.trim());
     const n = normalizeRelativePath(raw);
     if (!n.ok) throw new RpError('PATH_ESCAPE', `${what}: unsafe path "${raw}": ${n.reason}`, { path: raw });
+    let rel = n.path;
+    if (source === 'pack' && this.deps.packAssetPath) {
+      const r = this.deps.packAssetPath(context.packId, n.path);
+      if (r === undefined) return undefined;
+      rel = r;
+    }
     let found: { file: string; mime: string };
     try {
-      found = this.deps.pictureFile((source === 'home' ? { source: 'home', path: n.path } : n.path) as Json, context);
+      found = this.deps.pictureFile((source === 'home' ? { source: 'home', path: rel } : rel) as Json, context);
     } catch (err) {
       if (err instanceof RpError && err.code === 'PATH_ESCAPE') throw new RpError('PATH_ESCAPE', `${what}: ${err.message}`, { path: raw });
       return undefined;
     }
     if (!found.mime.startsWith('image/') && !found.mime.startsWith('video/')) throw new RpError('INVALID_ARGUMENT', `${what}: "${raw}" is not a picture or a video`, { path: raw });
     if (!fs.existsSync(found.file) || !fs.statSync(found.file).isFile()) return undefined;
-    return found;
+    return { ...found, neutral: neutralAssetUrl(source, rel) };
   }
 
   /**
@@ -640,17 +834,68 @@ export class ServerWidgetsHandler implements CapabilityHandler {
   }
 
   /**
-   * `assetUrl(ref)`: the URL a widget page loads the file from, made by the desktop that draws
-   * widgets (it serves the file). Null when the file is not there or no desktop is connected.
+   * A page's HTML as the phone keeps it: each `{{asset:…}}` placeholder (home or pack) becomes a
+   * client-neutral URL, and each tagged desktop URL (from `assetUrl`) its neutral form. Throws
+   * INVALID_ARGUMENT for a placeholder whose file is not there.
+   */
+  private phoneHtml(html: string, context: ActionContext): string {
+    const out = html.replace(WIDGET_ASSET_PLACEHOLDER_RE, (_m, inner: string) => {
+      const asset = widgetPlaceholderAsset(inner.trim());
+      const what = `Widget placeholder {{asset:${inner.trim()}}}`;
+      const found = this.widgetAsset(asset, context, what);
+      if (!found) throw new RpError('INVALID_ARGUMENT', `${what}: there is no such file`, { path: asset });
+      return found.neutral;
+    });
+    return untagDesktopAssetUrls(out);
+  }
+
+  /**
+   * `value` (HTML, a `postMessage` payload, a whole spec) for a desktop: each client-neutral asset
+   * URL in its strings replaced by the desktop's own URL. Left as it is without a desktop.
+   */
+  private async forDesktop(value: Json, context: ActionContext): Promise<Json> {
+    if (value === undefined || value === null) return value;
+    const assets = new Map<string, string>();
+    for (const s of jsonStrings(value)) for (const [url, asset] of neutralAssetsIn(s)) assets.set(url, asset);
+    if (assets.size === 0 || !this.deps.hasDesktop()) return value;
+    const urls = new Map<string, string>();
+    for (const [url, asset] of assets) {
+      const desk = await this.deps.desktop.invoke('assetUrl', [asset], context).catch(() => undefined);
+      if (typeof desk === 'string') urls.set(url, tagDesktopAssetUrl(desk, url));
+    }
+    return mapJsonStrings(value, (s) => replaceNeutralAssetUrls(s, urls));
+  }
+
+  /**
+   * `assetUrl(ref)`: the URL a widget page loads the file from. With a desktop that draws widgets
+   * connected, the desktop's URL tagged with the client-neutral one (it loads on the desktop as
+   * before, and the server hands the phone the neutral form); else the neutral URL, which the
+   * server turns into each client's own when it carries it there. Null when the file is not there.
    */
   private async assetUrl(args: Json[], context: ActionContext): Promise<Json> {
     const asset = args[0];
     if (typeof asset !== 'string' || !asset.trim()) throw new RpError('INVALID_ARGUMENT', 'assetUrl takes a pack path, "home:<path>" or an AssetRef');
     rejectWidgetAssetOptions(args[1]);
     const found = this.widgetAsset(asset, context, 'assetUrl');
-    if (!found || !this.deps.hasDesktop()) return null;
+    if (!found) return null;
+    if (!this.deps.hasDesktop()) return found.neutral;
     const url = await this.deps.desktop.invoke('assetUrl', [asset], context);
-    return typeof url === 'string' ? url : null;
+    return typeof url === 'string' ? tagDesktopAssetUrl(url, found.neutral) : found.neutral;
+  }
+
+  /**
+   * The window part of a call on a widget that has a phone page: the page works with the desktop
+   * off, so no desktop connected skips it, and a window the desktop does not have (it was away when
+   * the widget was shown, or closed it) is no error.
+   */
+  private async desktopForPage(method: string, args: Json[], context: ActionContext): Promise<Json | void> {
+    if (!this.deps.hasDesktop()) return undefined;
+    try {
+      return await this.deps.desktop.invoke(method, args, context);
+    } catch (err) {
+      if ((err as { code?: unknown })?.code === 'NOT_FOUND') return undefined;
+      throw err;
+    }
   }
 
   private info(e: PhoneWidgetEntry): Json {
@@ -668,24 +913,36 @@ export class ServerWidgetsHandler implements CapabilityHandler {
   private async show(ref: string, args: Json[], context: ActionContext): Promise<Json | void> {
     const spec = args[0];
     if (!isObj(spec) || spec['phone'] === undefined || spec['phone'] === null) {
+      if (isObj(spec) && spec['desktop'] === false) throw new RpError('INVALID_ARGUMENT', 'desktop: false is for a phone page: give phone: { page: true } with it');
       // No phone version: the desktop's show, as before. Showing an id again without one takes the old one off the phone.
-      const shown = await this.deps.desktop.invoke('show', args, context);
+      const { desktop: _desktop, ...deskSpec } = isObj(spec) ? spec : {};
+      const shown = await this.deps.desktop.invoke('show', [isObj(spec) ? await this.forDesktop(deskSpec as Json, context) : (spec as Json), ...args.slice(1)], context);
       const id = isObj(shown) && typeof shown['id'] === 'string' ? shown['id'] : isObj(spec) && typeof spec['id'] === 'string' ? spec['id'] : undefined;
       if (id) await this.deps.phone.remove(ref, id);
       return shown;
     }
     const phone = phoneWidgetSpec(spec['phone']);
-    const picture = this.picture(phone, context);
-    const { phone: _phone, ...rest } = spec;
+    const { phone: _phone, desktop: deskFlag, ...rest } = spec;
+    if (deskFlag !== undefined && typeof deskFlag !== 'boolean') throw new RpError('INVALID_ARGUMENT', 'desktop must be true or false');
     const rawId = rest['id'];
     if (rawId !== undefined && (typeof rawId !== 'string' || !rawId.trim() || rawId.length > 128)) throw new RpError('INVALID_ARGUMENT', 'id must be a non-empty string of at most 128 characters');
     const id = typeof rawId === 'string' ? rawId : randomUUID();
     const html = rest['html'];
+    if (phone.page && typeof html !== 'string') throw new RpError('INVALID_ARGUMENT', "phone.page shows the widget's HTML on the phone: give html with it");
+    if (deskFlag === false && !phone.page) throw new RpError('INVALID_ARGUMENT', 'desktop: false is for a phone page: give phone: { page: true } with it');
+    if (phone.page && !hasCardContent(phone)) phone.title = (typeof rest['title'] === 'string' && rest['title'].trim() ? rest['title'].trim() : id).slice(0, PHONE_WIDGET_TITLE_MAX);
+    const picture = this.picture(phone, context);
+    const pageHtml = phone.page ? this.phoneHtml(html as string, context) : undefined;
     let shown: Json | void = { id, ...(phone.title ? { title: phone.title } : {}) };
-    const desktop = html !== undefined && html !== null;
+    const desktop = html !== undefined && html !== null && deskFlag !== false;
     this.deps.phone.checkRoom(ref, id);
-    if (desktop) shown = await this.deps.desktop.invoke('show', [{ ...rest, id }, ...args.slice(1)], context);
-    const result = await this.deps.phone.set(ref, id, phone, { ...(picture ? { picture } : {}), desktop });
+    if (desktop) {
+      const deskArgs: Json[] = [{ ...((await this.forDesktop(rest as Json, context)) as Record<string, Json>), id }, ...args.slice(1)];
+      // A page shows on the phone with the desktop off; the window is the desktop's when it is there.
+      const deskShown = phone.page ? await this.desktopForPage('show', deskArgs, context) : await this.deps.desktop.invoke('show', deskArgs, context);
+      if (deskShown !== undefined) shown = deskShown;
+    }
+    const result = await this.deps.phone.set(ref, id, phone, { ...(picture ? { picture } : {}), desktop, ...(pageHtml !== undefined ? { pageHtml } : {}) });
     return { ...(isObj(shown) ? (shown as Record<string, Json>) : { id }), phone: result as unknown as Json };
   }
 
@@ -693,25 +950,59 @@ export class ServerWidgetsHandler implements CapabilityHandler {
     const id = args[0];
     const patch = args[1];
     const current = typeof id === 'string' ? this.deps.phone.get(ref, id) : undefined;
-    if (typeof id !== 'string' || !isObj(patch) || !('phone' in patch)) {
-      if (current && !current.desktop) throw new RpError('INVALID_ARGUMENT', `widget "${current.widgetId}" is on the phone only: change it with { phone }`);
-      return this.deps.desktop.invoke('update', args, context);
+    if (typeof id !== 'string' || !isObj(patch) || (!current && !('phone' in patch))) {
+      // A desktop widget alone.
+      return this.deps.desktop.invoke('update', typeof id === 'string' && isObj(patch) ? [id, await this.forDesktop(patch, context), ...args.slice(2)] : args, context);
     }
     const { phone: phonePatch, ...rest } = patch;
-    const desktopPart = DESKTOP_PATCH_KEYS.some((k) => rest[k] !== undefined);
-    if (desktopPart && current && !current.desktop) {
-      throw new RpError('INVALID_ARGUMENT', `widget "${id}" is on the phone only: change it with { phone }`);
+    const onDesktop = current ? current.desktop : true;
+    // The phone version after this update (null: it goes).
+    let next: PhoneWidgetSpec | null | undefined = current?.spec;
+    if ('phone' in patch) next = phonePatch === null ? null : mergePhoneWidgetSpec(current?.spec, phonePatch);
+    const pageAfter = Boolean(next?.page);
+    if (!onDesktop) {
+      const windowOnly = WINDOW_ONLY_PATCH_KEYS.some((k) => rest[k] !== undefined);
+      const pageOnly = rest['html'] !== undefined || rest['postMessage'] !== undefined;
+      if (windowOnly || (pageOnly && !pageAfter)) {
+        throw new RpError('INVALID_ARGUMENT', `widget "${id}" is on the phone only: change it with { phone${pageAfter ? ', html, postMessage' : ''} }`);
+      }
     }
-    if (phonePatch === null) {
-      if (desktopPart) await this.deps.desktop.invoke('update', [id, rest], context);
-      await this.deps.phone.remove(ref, id);
+    const message = rest['postMessage'] !== undefined && pageAfter ? pageMessageArg(rest['postMessage']) : undefined;
+    if (rest['html'] !== undefined && typeof rest['html'] !== 'string') throw new RpError('INVALID_ARGUMENT', 'html must be a string');
+    const pageHtml = typeof rest['html'] === 'string' && pageAfter ? this.phoneHtml(rest['html'], context) : undefined;
+    let picture: PictureFile | undefined;
+    if (next) {
+      if (next.page && !hasCardContent(next)) next = { ...next, title: id.slice(0, PHONE_WIDGET_TITLE_MAX) };
+      picture = this.picture(next, context);
+    }
+    if (onDesktop && DESKTOP_PATCH_KEYS.some((k) => rest[k] !== undefined)) {
+      const deskArgs: Json[] = [id, await this.forDesktop(rest, context)];
+      if (current?.page || pageAfter) await this.desktopForPage('update', deskArgs, context);
+      else await this.deps.desktop.invoke('update', deskArgs, context);
+    }
+    let result: PhonePushResult | undefined;
+    if ('phone' in patch) {
+      if (next === null || next === undefined) await this.deps.phone.remove(ref, id);
+      // A desktop widget that gains a phone version keeps its window; one only the phone has stays so.
+      else result = await this.deps.phone.set(ref, id, next, { ...(picture ? { picture } : {}), desktop: onDesktop, ...(pageHtml !== undefined ? { pageHtml } : {}) });
+    } else if (pageHtml !== undefined) {
+      await this.deps.phone.setPageHtml(ref, id, pageHtml);
+    }
+    if (message !== undefined) await this.deps.phone.post(ref, id, mapJsonStrings(message, untagDesktopAssetUrls));
+    return result ? { phone: result as unknown as Json } : undefined;
+  }
+
+  /** `navigate(id, { html })`: the phone page (if any) gets the new HTML too; transitions are the desktop's. */
+  private async navigate(ref: string, args: Json[], context: ActionContext): Promise<Json | void> {
+    const id = args[0];
+    const page = args[1];
+    const current = typeof id === 'string' ? this.deps.phone.get(ref, id) : undefined;
+    if (current?.page && isObj(page) && typeof page['html'] === 'string') await this.deps.phone.setPageHtml(ref, current.widgetId, this.phoneHtml(page['html'], context));
+    if (current && !current.desktop) {
+      if (!current.page) throw new RpError('INVALID_ARGUMENT', `widget "${current.widgetId}" is on the phone only: change it with { phone }`);
       return;
     }
-    const next = mergePhoneWidgetSpec(current?.spec, phonePatch);
-    const picture = this.picture(next, context);
-    if (desktopPart) await this.deps.desktop.invoke('update', [id, rest], context);
-    // A desktop widget that gains a phone version keeps its window; one only the phone has stays so.
-    const result = await this.deps.phone.set(ref, id, next, { ...(picture ? { picture } : {}), desktop: current ? current.desktop : true });
-    return { phone: result as unknown as Json };
+    const deskArgs = isObj(page) ? [id as Json, await this.forDesktop(page, context), ...args.slice(2)] : args;
+    return current?.page ? this.desktopForPage('navigate', deskArgs, context) : this.deps.desktop.invoke('navigate', deskArgs, context);
   }
 }
