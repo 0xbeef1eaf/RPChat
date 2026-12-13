@@ -6,6 +6,7 @@ import 'common.dart';
 import 'conversation_screen.dart';
 import 'permission_gaps.dart';
 import 'settings_screen.dart';
+import 'widget_page_screen.dart';
 
 /// Every character the desktop has, each with its sessions.
 class HomeScreen extends StatelessWidget {
@@ -16,6 +17,18 @@ class HomeScreen extends StatelessWidget {
     final core = CompanionScope.of(context);
     return Scaffold(
       appBar: companionAppBar(context, title: const Text('Chats'), actions: [
+        if (core.widgetPages case final pages?)
+          ListenableBuilder(
+            listenable: pages,
+            builder: (context, _) => pages.visible.isEmpty
+                ? const SizedBox.shrink()
+                : IconButton(
+                    key: const Key('open-widget-pages'),
+                    tooltip: 'Widgets',
+                    icon: const Icon(Icons.widgets_outlined),
+                    onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const WidgetPagesScreen())),
+                  ),
+          ),
         IconButton(
           key: const Key('open-calendar'),
           tooltip: 'Calendar',

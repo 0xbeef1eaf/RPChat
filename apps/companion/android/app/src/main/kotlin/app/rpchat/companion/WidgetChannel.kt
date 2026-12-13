@@ -20,6 +20,7 @@ object WidgetChannel {
     private const val PREFS = "companion-widget"
     private const val KEY_STATE = "state"
     private const val KEY_TAPS = "taps"
+    private const val KEY_OPEN_PAGE = "openPage"
 
     private val main = Handler(Looper.getMainLooper())
 
@@ -58,6 +59,7 @@ object WidgetChannel {
                     }
                     "placed" -> result.success(CharacterWidgetProvider.ids(context).size)
                     "drainTaps" -> result.success(drainTaps(context))
+                    "drainOpenPage" -> result.success(drainOpenPage(context))
                     // Pack widgets ("Character widgets", PackWidgetProvider).
                     "packUpdate" -> {
                         val widgets = call.argument<List<Map<String, Any?>>>("widgets").orEmpty()
@@ -160,6 +162,42 @@ object WidgetChannel {
                 },
             )
         }
+    }
+
+    /**
+     * The app was opened to show a pack widget's page (a tap on a placed widget that has one): to
+     * Dart now, or kept (the newest only) until Dart drains it.
+     */
+    fun openPage(context: Context, id: String) {
+        val ch = channel
+        if (ch == null) {
+            keepOpenPage(context, id)
+            return
+        }
+        main.post {
+            ch.invokeMethod(
+                "openPage",
+                mapOf("id" to id),
+                object : MethodChannel.Result {
+                    override fun success(result: Any?) {}
+                    override fun error(code: String, message: String?, details: Any?) = keepOpenPage(context, id)
+                    override fun notImplemented() = keepOpenPage(context, id)
+                },
+            )
+        }
+    }
+
+    @Synchronized
+    private fun keepOpenPage(context: Context, id: String) {
+        prefs(context).edit().putString(KEY_OPEN_PAGE, id).commit()
+    }
+
+    @Synchronized
+    private fun drainOpenPage(context: Context): String? {
+        val p = prefs(context)
+        val id = p.getString(KEY_OPEN_PAGE, null)
+        p.edit().remove(KEY_OPEN_PAGE).commit()
+        return id
     }
 
     @Synchronized

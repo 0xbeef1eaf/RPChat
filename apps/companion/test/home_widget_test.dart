@@ -23,6 +23,19 @@ class FakeHomeWidget implements HomeWidget {
   @override
   set onTap(void Function(WidgetTap tap)? fn) => listener = fn;
 
+  void Function(String id)? openListener;
+  String? queuedOpen;
+
+  @override
+  set onOpenPage(void Function(String id)? fn) => openListener = fn;
+
+  @override
+  Future<String?> drainOpenPage() async {
+    final o = queuedOpen;
+    queuedOpen = null;
+    return o;
+  }
+
   @override
   Future<void> update(List<WidgetEntry> entries, {required bool neutral}) async {
     shown = entries;

@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Character } from '@rp/companion-protocol';
-import { CALENDAR_ABILITY, CalendarSync, chatAttachment, resolveAttachments, Engine, FileStorage, NotificationCards, OWN_CALENDAR_ROUTE, OwnCalendarStore, TODO_ABILITY, TodoPhoneSync, TodoStore } from '@rp/core';
+import { CALENDAR_ABILITY, CalendarSync, chatAttachment, resolveAttachments, resolvePackAsset, Engine, FileStorage, NotificationCards, OWN_CALENDAR_ROUTE, OwnCalendarStore, TODO_ABILITY, TodoPhoneSync, TodoStore } from '@rp/core';
 import type { Logger, ProviderFactory } from '@rp/core';
 import { createProvider } from '@rp/llm';
 import { mimeFor, resolveAssetPath } from '@rp/pack';
@@ -402,6 +402,15 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
 
   const hostHandlers = buildServerHostHandlers({
     phoneWidgets,
+    packAssetPath: (packId, asset) => {
+      const pack = engine.packs.tryGetLoaded(packId);
+      if (!pack) return undefined;
+      try {
+        return resolvePackAsset(pack, asset).path;
+      } catch {
+        return undefined;
+      }
+    },
     cards: notificationCards,
     threadOf: async (sessionId, threadId) => {
       const thread = (await engine.threads.resolve(sessionId, threadId)).thread;
@@ -808,6 +817,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     },
     onRpc: rpcHandler,
     phoneWidgetTap: (notificationId, actionId) => phoneWidgets.tap(notificationId, actionId),
+    phoneWidgetPageMessage: (id, message) => phoneWidgets.pageMessage(id, message),
     onClientReady: (client) => {
       camera.deviceReady(client.id);
       voiceAsk.deviceReady(client.id);

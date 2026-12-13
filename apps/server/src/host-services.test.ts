@@ -671,7 +671,12 @@ describe('server host services (todo, calendar, location)', () => {
         await sdk.widgets.assetUrl('home:images/missing.png'),
       ];`);
       expect(ok.ok).toBe(true);
-      expect(ok.returnValue).toEqual(['rp-asset://home-0123456789ab/images/a.png', 'rp-asset://home-0123456789ab/images/b.gif', null]);
+      // The desktop's URL, tagged with the client-neutral one the phone resolves.
+      expect(ok.returnValue).toEqual([
+        'rp-asset://home-0123456789ab/images/a.png#rpchat-asset://home/images/a.png',
+        'rp-asset://home-0123456789ab/images/b.gif#rpchat-asset://home/images/b.gif',
+        null,
+      ]);
       // The desktop got the normalised ref and the caller; nothing for a missing file.
       expect(desktop.dropped).toEqual([]);
       const asked = calls.filter((c) => c.method === 'assetUrl') as unknown as Array<{ ability: string; args: { args: unknown[]; context: { characterId: string } } }>;
@@ -694,10 +699,213 @@ describe('server host services (todo, calendar, location)', () => {
       expect(calls.filter((c) => c.method === 'assetUrl')).toHaveLength(2);
     });
 
-    it('is null with no desktop that draws widgets', async () => {
+    it('is the client-neutral URL with no desktop that draws widgets', async () => {
       const { server, run } = await start();
       seedHome(server);
-      expect((await run(`return await sdk.widgets.assetUrl('home:images/a.png');`)).returnValue).toBeNull();
+      fs.writeFileSync(path.join(server.engine.packs.getLoaded('com.test.sample').root, 'my pic.png'), png());
+      expect((await run(`return [await sdk.widgets.assetUrl('home:images/a.png'), await sdk.widgets.assetUrl('my pic.png'), await sdk.widgets.assetUrl('home:images/nope.png')];`)).returnValue).toEqual([
+        'rpchat-asset://home/images/a.png',
+        'rpchat-asset://pack/my%20pic.png',
+        null,
+      ]);
+    });
+
+    describe('pages on the phone (phone.page)', () => {
+      type Call = { ability: string; method: string; args: Record<string, unknown> };
+      const widgetCalls = (c: Client, prefix = ''): Call[] => (c.calls as unknown as Call[]).filter((x) => x.ability === 'widget' && x.method.startsWith(prefix));
+      const phoneAnswers = (call: WireMsg): unknown => {
+        if (call.method === 'packRetain' || call.method === 'pageRetain') return { have: [] };
+        if (call.method === 'packSet') return { shown: true, placed: true };
+        if (call.method === 'pagePost') return { open: true };
+        return { ok: true };
+      };
+      const deskArgs = (c: WireMsg): unknown[] => (c as unknown as { args: { args: unknown[] } }).args.args;
+
+      it('keeps the page with the widget, rewrites its assets for the phone, and carries messages both ways', async () => {
+        const calls: WireMsg[] = [];
+        const { server, run, events, desktop } = await start(undefined, desk(calls));
+        seedHome(server);
+        fs.writeFileSync(path.join(server.engine.packs.getLoaded('com.test.sample').root, 'water.png'), png());
+        const phone = await pairPhone(server, ['widget'], phoneAnswers);
+        const html = '<img src="{{asset:home:images/a.png}}"><img src="{{ asset: water.png }}"><script>parent.postMessage({ kind: "feed", action: "ready" }, "*")</script>';
+        const shown = await run(`return await sdk.widgets.show({ id: 'feed', title: 'Feed', html: ${JSON.stringify(html)}, phone: { page: true } });`);
+        expect(shown.ok, JSON.stringify(shown.error)).toBe(true);
+        expect(shown.returnValue).toMatchObject({ phone: { shown: true, placed: true, device: 'Pixel' } });
+        // The desktop gets its window as before; the phone the card (titled from the widget) and the page.
+        expect(deskArgs(calls.find((c) => c.method === 'show')!)[0]).toEqual({ id: 'feed', title: 'Feed', html });
+        const card = widgetCalls(phone, 'packSet')[0]!;
+        expect(card.args).toMatchObject({ key: 'feed', title: 'Feed', page: true });
+        const page = widgetCalls(phone, 'pageSet')[0]!;
+        expect(page.args).toMatchObject({ characterRef: REF, id: card.args['id'], key: 'feed', title: 'Feed', who: 'Aria' });
+        expect(page.args['html']).toBe('<img src="rpchat-asset://home/images/a.png"><img src="rpchat-asset://pack/water.png"><script>parent.postMessage({ kind: "feed", action: "ready" }, "*")</script>');
+        expect(page.args['width']).toBeUndefined();
+
+        // The page asks for its data; the pack answers with a URL from assetUrl (the desktop's, tagged).
+        phone.event('widget-page-message', { id: card.args['id'], message: { kind: 'feed', action: 'ready' } });
+        await vi.waitFor(() => expect(events.filter((e) => e.name === 'widget-message')).toHaveLength(1));
+        expect(events.find((e) => e.name === 'widget-message')!.data).toEqual({ widgetId: 'feed', message: { kind: 'feed', action: 'ready' }, characterRef: REF, by: 'phone', device: 'Pixel' });
+        const posted = await run(`const url = await sdk.widgets.assetUrl('home:images/a.png');
+          await sdk.widgets.update('feed', { postMessage: { posts: [{ id: 'p1', url, html: '<img src="' + url + '">' }], neutral: 'rpchat-asset://pack/water.png' } });`);
+        expect(posted.ok, JSON.stringify(posted.error)).toBe(true);
+        const post = widgetCalls(phone, 'pagePost').at(-1)!;
+        expect(post.args).toEqual({ id: card.args['id'], message: { posts: [{ id: 'p1', url: 'rpchat-asset://home/images/a.png', html: '<img src="rpchat-asset://home/images/a.png">' }], neutral: 'rpchat-asset://pack/water.png' } });
+        // The desktop gets its own URLs: the tagged one as it was, the neutral one made the desktop's.
+        const deskPost = deskArgs(calls.filter((c) => c.method === 'update').at(-1)!);
+        expect(deskPost[1]).toEqual({
+          postMessage: {
+            posts: [{ id: 'p1', url: 'rp-asset://home-0123456789ab/images/a.png#rpchat-asset://home/images/a.png', html: '<img src="rp-asset://home-0123456789ab/images/a.png#rpchat-asset://home/images/a.png">' }],
+            neutral: 'rp-asset://home-0123456789ab/water.png#rpchat-asset://pack/water.png',
+          },
+        });
+
+        // New HTML reaches both; the page gets a newer version.
+        await run(`await sdk.widgets.update('feed', { html: '<p>{{asset:home:images/b.gif}}</p>' });`);
+        const again = widgetCalls(phone, 'pageSet').at(-1)!;
+        expect(again.args['html']).toBe('<p>rpchat-asset://home/images/b.gif</p>');
+        expect(Number(again.args['rev'])).toBeGreaterThan(Number(page.args['rev']));
+        expect(deskArgs(calls.filter((c) => c.method === 'update').at(-1)!)[1]).toEqual({ html: '<p>{{asset:home:images/b.gif}}</p>' });
+        await run(`await sdk.widgets.navigate('feed', { html: '<p>two</p>', transition: 'slide' });`);
+        expect(widgetCalls(phone, 'pageSet').at(-1)!.args['html']).toBe('<p>two</p>');
+        expect(calls.filter((c) => c.method === 'navigate')).toHaveLength(1);
+
+        // A message for a page that is gone, or too big, raises nothing.
+        phone.event('widget-page-message', { id: 'pw:nope', message: { a: 1 } });
+        phone.event('widget-page-message', { id: card.args['id'], message: { big: 'x'.repeat(20_000) } });
+        await new Promise((r) => setTimeout(r, 200));
+        expect(events.filter((e) => e.name === 'widget-message')).toHaveLength(1);
+        expect((await run(`try { await sdk.widgets.update('feed', { postMessage: 'x'.repeat(20000) }); } catch (e) { return e.code; }`)).returnValue).toBe('INVALID_ARGUMENT');
+
+        // The page goes; the card and the window stay.
+        await run(`await sdk.widgets.update('feed', { phone: { page: null } });`);
+        expect(widgetCalls(phone).at(-1)!).toMatchObject({ method: 'pageRemove', args: { id: card.args['id'] } });
+        expect(widgetCalls(phone, 'packSet').at(-1)!.args['page']).toBeUndefined();
+        // Every call the phone got was a valid frame.
+        expect(phone.dropped).toEqual([]);
+        expect(desktop.dropped).toEqual([]);
+      });
+
+      it('shows a phone-only page with no desktop window', async () => {
+        const calls: WireMsg[] = [];
+        const { server, run } = await start(undefined, desk(calls));
+        const phone = await pairPhone(server, ['widget'], phoneAnswers);
+        const r = await run(`return await sdk.widgets.show({ id: 'game', html: '<p>play</p>', desktop: false, phone: { page: { width: 400 }, lines: ['Your move'] } });`);
+        expect(r.ok, JSON.stringify(r.error)).toBe(true);
+        expect(calls.filter((c) => c.method === 'show')).toEqual([]);
+        // A card with something of its own keeps it: no title is made up.
+        expect(widgetCalls(phone, 'packSet')[0]!.args).toMatchObject({ key: 'game', lines: ['Your move'], page: true });
+        expect(widgetCalls(phone, 'packSet')[0]!.args['title']).toBeUndefined();
+        expect(widgetCalls(phone, 'pageSet')[0]!.args).toMatchObject({ key: 'game', html: '<p>play</p>', width: 400 });
+        await run(`await sdk.widgets.update('game', { postMessage: { turn: 2 } });`);
+        expect(widgetCalls(phone, 'pagePost').at(-1)!.args['message']).toEqual({ turn: 2 });
+        await run(`await sdk.widgets.update('game', { html: '<p>again</p>' });`);
+        await run(`await sdk.widgets.navigate('game', { html: '<p>next</p>' });`);
+        expect(widgetCalls(phone, 'pageSet').map((c) => c.args['html'])).toEqual(['<p>play</p>', '<p>again</p>', '<p>next</p>']);
+        expect(calls.filter((c) => c.method === 'update' || c.method === 'navigate')).toEqual([]);
+        expect((await run(`try { await sdk.widgets.update('game', { width: 300 }); } catch (e) { return e.code; }`)).returnValue).toBe('INVALID_ARGUMENT');
+        await run(`await sdk.widgets.close('game');`);
+        expect(widgetCalls(phone).at(-1)!.method).toBe('packRemove');
+        expect(calls.filter((c) => c.method === 'close')).toEqual([]);
+        // Checks: a page needs html; desktop: false needs a page; the width has bounds; missing files fail.
+        const code = async (spec: string): Promise<unknown> => (await run(`try { await sdk.widgets.show(${spec}); return 'ok'; } catch (e) { return e.code; }`)).returnValue;
+        expect(await code(`{ id: 'x', phone: { page: true } }`)).toBe('INVALID_ARGUMENT');
+        expect(await code(`{ id: 'x', html: '<p>', desktop: false }`)).toBe('INVALID_ARGUMENT');
+        expect(await code(`{ id: 'x', html: '<p>', desktop: false, phone: { title: 'x' } }`)).toBe('INVALID_ARGUMENT');
+        expect(await code(`{ id: 'x', html: '<p>', desktop: false, phone: { page: { width: 100 } } }`)).toBe('INVALID_ARGUMENT');
+        expect(await code(`{ id: 'x', html: '<p>', desktop: false, phone: { page: { zoom: 2 } } }`)).toBe('INVALID_ARGUMENT');
+        expect(await code(`{ id: 'x', html: '<img src="{{asset:nope.png}}">', desktop: false, phone: { page: true } }`)).toBe('INVALID_ARGUMENT');
+        expect(phone.dropped).toEqual([]);
+      });
+
+      it('works with the desktop off: show, update and navigate reach the page, a window the desktop lacks is no error', async () => {
+        const { server, run } = await start();
+        const phone = await pairPhone(server, ['widget'], phoneAnswers);
+        const r = await run(`return await sdk.widgets.show({ id: 'feed', title: 'Feed', html: '<p>feed</p>', phone: { page: true } });`);
+        expect(r.ok, JSON.stringify(r.error)).toBe(true);
+        expect(r.returnValue).toMatchObject({ id: 'feed', title: 'Feed', phone: { shown: true } });
+        const card = widgetCalls(phone, 'packSet')[0]!;
+        phone.event('widget-page-message', { id: card.args['id'], message: { kind: 'feed', action: 'ready' } });
+        const up = await run(`await sdk.widgets.update('feed', { postMessage: { posts: [] } }); await sdk.widgets.update('feed', { html: '<p>2</p>' }); await sdk.widgets.navigate('feed', { html: '<p>3</p>' });`);
+        expect(up.ok, JSON.stringify(up.error)).toBe(true);
+        expect(widgetCalls(phone, 'pagePost').at(-1)!.args['message']).toEqual({ posts: [] });
+        expect(widgetCalls(phone, 'pageSet').map((c) => c.args['html'])).toEqual(['<p>feed</p>', '<p>2</p>', '<p>3</p>']);
+        // A widget without a page still needs the desktop for its window.
+        expect((await run(`try { await sdk.widgets.show({ id: 'w', html: '<p>', phone: { title: 'W' } }); return 'ok'; } catch (e) { return 'failed'; }`)).returnValue).toBe('failed');
+      });
+
+      it('reaches the page when the desktop has no such window', async () => {
+        const calls: WireMsg[] = [];
+        const d = desk(calls);
+        const { server, run } = await start(undefined, {
+          ...d,
+          onCall: (call: WireMsg) => {
+            if (call.method === 'update' || call.method === 'navigate') throw Object.assign(new Error('no such widget'), { code: 'NOT_FOUND' });
+            return d.onCall(call);
+          },
+        });
+        const phone = await pairPhone(server, ['widget'], phoneAnswers);
+        await run(`await sdk.widgets.show({ id: 'feed', html: '<p>feed</p>', phone: { page: true } });`);
+        const up = await run(`await sdk.widgets.update('feed', { postMessage: { n: 1 } });`);
+        expect(up.ok, JSON.stringify(up.error)).toBe(true);
+        expect(widgetCalls(phone, 'pagePost').at(-1)!.args['message']).toEqual({ n: 1 });
+        // Without a page the desktop's error stands.
+        await run(`await sdk.widgets.show({ id: 'plain', html: '<p>' });`);
+        expect((await run(`try { await sdk.widgets.update('plain', { postMessage: 1 }); return 'ok'; } catch (e) { return e.code; }`)).returnValue).toBe('NOT_FOUND');
+      });
+
+      it('sends no page for a widget that does not ask for one', async () => {
+        const calls: WireMsg[] = [];
+        const { server, run } = await start(undefined, desk(calls));
+        const phone = await pairPhone(server, ['widget'], phoneAnswers);
+        await run(`await sdk.widgets.show({ id: 'desk', html: '<p>desktop only</p>' });
+          await sdk.widgets.show({ id: 'card', html: '<p>window</p>', phone: { title: 'Card' } });
+          await sdk.widgets.update('desk', { postMessage: { a: 1 } });
+          await sdk.widgets.update('card', { postMessage: { a: 1 }, html: '<p>2</p>' });`);
+        // Only the sync's (empty) pageRetain.
+        expect(widgetCalls(phone, 'page').map((c) => [c.method, c.args])).toEqual([['pageRetain', { keep: [] }]]);
+        expect(widgetCalls(phone, 'packSet').map((c) => c.args['key'])).toEqual(['card']);
+        expect(widgetCalls(phone, 'packSet')[0]!.args['page']).toBeUndefined();
+      });
+
+      it('syncs pages on connect, skips what the phone has, copes with an older app, and forgets them at Stop', async () => {
+        const { server, run } = await start();
+        await run(`await sdk.widgets.show({ id: 'feed', html: '<p>feed</p>', desktop: false, phone: { page: true } });
+          await sdk.widgets.show({ id: 'card', phone: { title: 'Card' } });`);
+        const phone = await pairPhone(server, ['widget'], phoneAnswers);
+        await vi.waitFor(() => expect(widgetCalls(phone, 'pageSet')).toHaveLength(1));
+        expect(widgetCalls(phone).map((c) => c.method)).toEqual(['packRetain', 'packSet', 'packSet', 'pageRetain', 'pageSet']);
+        const retain = widgetCalls(phone, 'pageRetain')[0]!;
+        expect(retain.args['keep']).toEqual([{ id: widgetCalls(phone, 'packSet')[0]!.args['id'], rev: widgetCalls(phone, 'pageSet')[0]!.args['rev'] }]);
+        expect(widgetCalls(phone, 'pageSet')[0]!.args).toMatchObject({ key: 'feed', html: '<p>feed</p>', title: 'feed' });
+
+        const has = await pairPhone(server, ['widget'], (call) => (call.method === 'packRetain' || call.method === 'pageRetain' ? { have: (call.args as { keep: Array<{ id: string }> }).keep.map((k) => k.id) } : phoneAnswers(call)), 'phone-2', 'Tablet');
+        await vi.waitFor(() => expect(widgetCalls(has).map((c) => c.method)).toEqual(['packRetain', 'pageRetain']));
+
+        const old = await pairPhone(server, ['widget'], (call) => {
+          if (call.method.startsWith('page')) throw Object.assign(new Error('no method'), { code: 'CAPABILITY_UNKNOWN' });
+          return phoneAnswers(call);
+        }, 'phone-3', 'Old');
+        await vi.waitFor(() => expect(widgetCalls(old).map((c) => c.method)).toEqual(['packRetain', 'packSet', 'packSet', 'pageRetain']));
+        // An older app shows the card but says it cannot open the page.
+        const r = await run(`return (await sdk.widgets.update('feed', { phone: { lines: ['new'] } })).phone;`);
+        expect(r.returnValue).toMatchObject({ shown: true });
+
+        phone.event('safe-stop', { source: 'app' });
+        await vi.waitFor(async () => expect((await run(`return await sdk.widgets.list().catch(() => 'none');`)).returnValue).toBe('none'));
+        const fresh = await pairPhone(server, ['widget'], phoneAnswers, 'phone-4', 'New');
+        await vi.waitFor(() => expect(widgetCalls(fresh).map((c) => c.method)).toEqual(['packRetain', 'pageRetain']));
+        expect(widgetCalls(fresh, 'pageRetain')[0]!.args).toEqual({ keep: [] });
+        expect([phone, has, old, fresh].flatMap((c) => c.dropped)).toEqual([]);
+      });
+
+      it("reports a phone that refuses the page (the character's \"Home screen widget\" switch)", async () => {
+        const { server, run } = await start();
+        await pairPhone(server, ['widget'], (call) => {
+          if (call.method === 'pageSet') throw Object.assign(new Error('switched off for this character'), { code: 'PERMISSION_DENIED', details: { reason: 'ability-off' } });
+          return phoneAnswers(call);
+        });
+        const r = await run(`return (await sdk.widgets.show({ id: 'p', html: '<p>', desktop: false, phone: { page: true } })).phone;`);
+        expect(r.returnValue).toEqual({ shown: true, placed: true, reason: 'ability-off', device: 'Pixel' });
+      });
     });
 
     it('checks {{asset:home:…}} placeholders before the desktop gets the widget', async () => {

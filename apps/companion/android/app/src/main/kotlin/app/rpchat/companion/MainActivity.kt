@@ -1,5 +1,6 @@
 package app.rpchat.companion
 
+import android.content.Intent
 import android.os.Bundle
 import io.flutter.embedding.android.FlutterFragmentActivity
 import java.lang.ref.WeakReference
@@ -14,6 +15,21 @@ class MainActivity : FlutterFragmentActivity() {
         CompanionEngine.ensure(this)
         super.onCreate(savedInstanceState)
         SensorsChannel.activity = WeakReference(this)
+        // A recreated activity keeps its intent: the page was opened already.
+        if (savedInstanceState == null) openWidgetPage(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openWidgetPage(intent)
+    }
+
+    /** A tap on a placed pack widget that has a page ([PackWidgetProvider]): Dart opens the page. */
+    private fun openWidgetPage(intent: Intent?) {
+        val id = intent?.getStringExtra(EXTRA_OPEN_WIDGET_PAGE) ?: return
+        intent.removeExtra(EXTRA_OPEN_WIDGET_PAGE)
+        WidgetChannel.openPage(applicationContext, id)
     }
 
     override fun onDestroy() {
@@ -42,4 +58,8 @@ class MainActivity : FlutterFragmentActivity() {
     override fun getCachedEngineId(): String = CompanionEngine.ID
 
     override fun shouldDestroyEngineWithHost(): Boolean = false
+
+    companion object {
+        const val EXTRA_OPEN_WIDGET_PAGE = "app.rpchat.companion.OPEN_WIDGET_PAGE"
+    }
 }
