@@ -98,10 +98,10 @@ describe('mergeSettings chatZoom', () => {
 
 describe('mergeSettings videos', () => {
   it('defaults to 20 a day and 12 per budget, and keeps stored values in range', () => {
-    expect(defaultSettings().videos).toEqual({ dailyLimit: 20, budgetMaxPerDay: 12 });
-    expect(mergeSettings({}).videos).toEqual({ dailyLimit: 20, budgetMaxPerDay: 12 });
-    expect(mergeSettings({ videos: { dailyLimit: 30 } } as unknown as Partial<AppSettings>).videos).toEqual({ dailyLimit: 30, budgetMaxPerDay: 12 });
-    expect(mergeSettings({ videos: { dailyLimit: 0, budgetMaxPerDay: 9999 } }).videos).toEqual({ dailyLimit: 1, budgetMaxPerDay: 200 });
-    expect(mergeSettings({ videos: { dailyLimit: 4.6, budgetMaxPerDay: 0 } }).videos).toEqual({ dailyLimit: 5, budgetMaxPerDay: 0 });
+    expect(defaultSettings().videos).toEqual({ dailyLimit: 20, budgetMaxPerDay: 12, timeoutMinutes: 15 });
+    expect(mergeSettings({}).videos).toEqual({ dailyLimit: 20, budgetMaxPerDay: 12, timeoutMinutes: 15 });
+    expect(mergeSettings({ videos: { dailyLimit: 30 } } as unknown as Partial<AppSettings>).videos).toEqual({ dailyLimit: 30, budgetMaxPerDay: 12, timeoutMinutes: 15 });
+    expect(mergeSettings({ videos: { dailyLimit: 0, budgetMaxPerDay: 9999, timeoutMinutes: 999 } }).videos).toEqual({ dailyLimit: 1, budgetMaxPerDay: 200, timeoutMinutes: 60 });
+    expect(mergeSettings({ videos: { dailyLimit: 4.6, budgetMaxPerDay: 0, timeoutMinutes: 0 } }).videos).toEqual({ dailyLimit: 5, budgetMaxPerDay: 0, timeoutMinutes: 1 });
   });
 });
