@@ -54,8 +54,8 @@ export const MESSAGE_KIND_VALUES: readonly MessageKind[] = ['text', 'emote'];
 export type MessageOrigin = 'llm' | 'behaviour' | 'timer' | 'event' | 'routine' | 'greeting';
 export const MESSAGE_ORIGIN_VALUES: readonly MessageOrigin[] = ['llm', 'behaviour', 'timer', 'event', 'routine', 'greeting'];
 
-export type EventName = 'button' | 'notify-action' | 'safe-stop' | 'presence' | 'todo-action' | 'geofence' | 'calendar-edit' | 'calendar-answer' | 'audio-track' | 'audio-ended' | 'toy-connected' | 'toy-disconnected' | 'lock-changed' | 'lock-request' | 'lock-proposal' | 'phone-notification' | 'phone-notification-removed' | 'host-event';
-export const EVENT_NAME_VALUES: readonly EventName[] = ['button', 'notify-action', 'safe-stop', 'presence', 'todo-action', 'geofence', 'calendar-edit', 'calendar-answer', 'audio-track', 'audio-ended', 'toy-connected', 'toy-disconnected', 'lock-changed', 'lock-request', 'lock-proposal', 'phone-notification', 'phone-notification-removed', 'host-event'];
+export type EventName = 'button' | 'notify-action' | 'safe-stop' | 'presence' | 'todo-action' | 'geofence' | 'calendar-edit' | 'calendar-answer' | 'audio-track' | 'audio-ended' | 'toy-connected' | 'toy-disconnected' | 'lock-changed' | 'lock-request' | 'lock-proposal' | 'phone-notification' | 'phone-notification-removed' | 'host-event' | 'widget-page-message';
+export const EVENT_NAME_VALUES: readonly EventName[] = ['button', 'notify-action', 'safe-stop', 'presence', 'todo-action', 'geofence', 'calendar-edit', 'calendar-answer', 'audio-track', 'audio-ended', 'toy-connected', 'toy-disconnected', 'lock-changed', 'lock-request', 'lock-proposal', 'phone-notification', 'phone-notification-removed', 'host-event', 'widget-page-message'];
 
 /** What the user did with a to-do item (sdk.todo). */
 export type TodoActionKind = 'done' | 'snooze' | 'decline' | 'open';
@@ -478,6 +478,14 @@ export interface HostEventEventData {
   data?: Record<string, unknown>;
 }
 
+/** A pack widget's page open in the app posted a message (its parent.postMessage). The server raises it as widget-message for the widget's character. */
+export interface WidgetPageMessageEventData {
+  /** The widget's id on the phone (the id of pageSet). */
+  id: Id;
+  /** The message: any JSON, at most 16384 bytes of it. */
+  message: unknown;
+}
+
 /** The JSON inside the pairing QR code. */
 export interface QrPayload {
   v: 1;
@@ -871,6 +879,7 @@ export interface EventDataMap {
   'phone-notification': PhoneNotificationEventData;
   'phone-notification-removed': PhoneNotificationRemovedEventData;
   'host-event': HostEventEventData;
+  'widget-page-message': WidgetPageMessageEventData;
 }
 
 /** Any frame. Switch on `t`. */
@@ -1085,7 +1094,8 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           "lock-proposal",
           "phone-notification",
           "phone-notification-removed",
-          "host-event"
+          "host-event",
+          "widget-page-message"
         ]
       },
       TodoActionKind: {
@@ -2324,6 +2334,24 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           },
           data: {
             type: "object"
+          }
+        }
+      },
+      "widget-page-message": {
+        description: "A pack widget's page open in the app posted a message (its parent.postMessage). The server raises it as widget-message for the widget's character.",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "id",
+          "message"
+        ],
+        properties: {
+          id: {
+            description: "The widget's id on the phone (the id of pageSet).",
+            $ref: "defs.json#/$defs/Id"
+          },
+          message: {
+            description: "The message: any JSON, at most 16384 bytes of it."
           }
         }
       }

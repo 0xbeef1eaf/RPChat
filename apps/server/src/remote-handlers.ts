@@ -1012,6 +1012,8 @@ export function buildServerHostHandlers(opts: {
   recordMessage?: ServerMessagingDeps['record'];
   /** Pack widgets on the phone's home screen (`sdk.widgets.show({ phone })`). Absent: `phone` reaches the desktop, which ignores it. */
   phoneWidgets?: PhoneWidgets;
+  /** A pack asset's path from the pack root (see `ServerWidgetsDeps.packAssetPath`). */
+  packAssetPath?: (packId: string, asset: string) => string | undefined;
   trayMenus?: ServerTrayMenus;
   cards?: RemoteDesktopHandlerOptions['cards'];
   threadOf?: RemoteDesktopHandlerOptions['threadOf'];
@@ -1085,6 +1087,7 @@ export function buildServerHostHandlers(opts: {
           phone: opts.phoneWidgets,
           pictureFile: (picture, context) => assetFile(picture, context, files),
           hasDesktop: () => opts.gateway()?.hasDesktopClient('widgets') === true,
+          ...(opts.packAssetPath ? { packAssetPath: opts.packAssetPath } : {}),
         }),
       );
     } else {

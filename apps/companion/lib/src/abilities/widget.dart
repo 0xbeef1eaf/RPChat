@@ -11,6 +11,8 @@
 /// - Stop clears every widget.
 /// - `packSet`, `packRemove`, `packRetain`: pack widgets on the "Character widgets" (`sdk.widgets.show({ phone })`), kept by
 ///   [PackWidgets]. Their taps take the same path (`notify-action` on their `pw:` id).
+/// - `pageSet`, `pageRemove`, `pageRetain`, `pagePost`: a pack widget's HTML page (`phone: { page }`), kept by
+///   [WidgetPages] and opened full screen in the app; a tap on a placed widget that has one opens it.
 library;
 
 import 'dart:io';
@@ -22,6 +24,7 @@ import '../store/store.dart';
 import 'ability.dart';
 import 'args.dart';
 import 'pack_widgets.dart';
+import 'widget_pages.dart';
 
 const widgetAbility = 'widget';
 const _doc = 'phone-widgets';
@@ -36,7 +39,9 @@ class WidgetAbility with AbilityHooks implements Ability {
     required this.sendEvent,
     required this.now,
     bool Function(String characterRef)? allowed,
-  }) : packs = PackWidgets(home: home, docs: docs, fetchBlob: fetchBlob, neutral: neutral, allowed: allowed ?? ((_) => true), now: now);
+    Future<void> Function(String blobId)? prefetchAsset,
+  })  : packs = PackWidgets(home: home, docs: docs, fetchBlob: fetchBlob, neutral: neutral, allowed: allowed ?? ((_) => true), now: now),
+        pages = WidgetPages(docs: docs, allowed: allowed ?? ((_) => true), sendEvent: sendEvent, now: now, prefetch: prefetchAsset);
 
   final HomeWidget home;
   final bool Function() on;
@@ -56,6 +61,9 @@ class WidgetAbility with AbilityHooks implements Ability {
   /// The pack widgets (`packSet`, `packRemove`, `packRetain`).
   final PackWidgets packs;
 
+  /// Their HTML pages (`pageSet`, `pageRemove`, `pageRetain`, `pagePost`).
+  final WidgetPages pages;
+
   /// Every entry, oldest first.
   List<WidgetEntry> get entries => [..._entries.values]..sort((a, b) => a.setAt.compareTo(b.setAt));
 
@@ -74,11 +82,15 @@ class WidgetAbility with AbilityHooks implements Ability {
       }
     }
     await packs.load();
+    await pages.load();
     home.onTap = _tapped;
+    home.onOpenPage = pages.requestOpen;
     await refresh();
     for (final t in await home.drainTaps()) {
       _tapped(t);
     }
+    final open = await home.drainOpenPage();
+    if (open != null) pages.requestOpen(open);
   }
 
   void _tapped(WidgetTap t) {
@@ -101,6 +113,8 @@ class WidgetAbility with AbilityHooks implements Ability {
     await docs.write(_doc, [for (final e in entries) e.toJson()]);
     await home.update(entries, neutral: neutral());
     if (withPacks) await packs.push();
+    // A character switched off closes its open page.
+    pages.permissionsChanged();
   }
 
   @override
@@ -108,7 +122,14 @@ class WidgetAbility with AbilityHooks implements Ability {
     if (packWidgetMethods.contains(method)) {
       // Removing and syncing always work, so the switch never keeps an old widget up.
       if (method == 'packSet' && !on()) switchedOff('The home screen widget');
-      return packs.call(method, args);
+      final result = await packs.call(method, args);
+      // A widget that goes takes its page with it.
+      if (method == 'packRemove') await pages.remove(stringArg(args, 'id', max: 128) ?? '');
+      return result;
+    }
+    if (pageMethods.contains(method)) {
+      if (method == 'pageSet' && !on()) switchedOff('The home screen widget');
+      return pages.call(method, args);
     }
     switch (method) {
       case 'set':
@@ -233,6 +254,7 @@ class WidgetAbility with AbilityHooks implements Ability {
       await _remove(ref);
     }
     await packs.clear(remember: remember);
+    await pages.clear(remember: remember);
     await refresh(withPacks: false);
   }
 }

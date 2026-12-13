@@ -2,9 +2,9 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const widgetsModule: CapabilityModuleSpec = {
   id: 'widgets',
-  version: '1.6.0',
+  version: '1.7.0',
   title: 'Widgets',
-  summary: "Put small self-made HTML windows or transparent overlays on the desktop (timers, notes, mini games, screen effects), talk to them, ask the user to fill in an HTML form, and put a native version of a widget on the companion phone's home screen.",
+  summary: "Put small self-made HTML windows or transparent overlays on the desktop (timers, notes, mini games, screen effects), talk to them, ask the user to fill in an HTML form, and put a native version of a widget on the companion phone's home screen, or open the widget's HTML page in the companion app.",
   permission: 'pack',
   apiTypeName: 'WidgetsApi',
   typings: `/** One progress bar of a phone widget. */
@@ -49,6 +49,15 @@ interface PhoneWidget {
   accent?: string;
   /** What the widget says instead when the user turned on "Neutral widget": no picture, bars or buttons then. Default: the app's name alone. */
   discreet?: { title?: string; lines?: string[] };
+  /**
+   * The widget's HTML page on the phone: a tap on the widget (or on it in the app's Widgets list) opens
+   * the same page full screen in the companion app, in a sandbox like the desktop's (no network, your
+   * {{asset:…}} files only, parent.postMessage → 'widget-message' with by: "phone"; update({ html }) and
+   * update({ postMessage }) reach it too; a message for a page that is not open is dropped, so ask for
+   * fresh data when the page loads). width: the CSS px to lay the page out at (240-2400; default the
+   * phone's width). Needs html. With page alone, the widget shows the title (default: the widget's title or id).
+   */
+  page?: true | { width?: number };
 }
 
 /** What show() and update() report about the phone version. */
@@ -59,7 +68,7 @@ interface PhoneWidgetResult {
   placed: boolean;
   /** No phone took it now (offline, or no phone offers widgets): it gets it when it connects. */
   pending?: true;
-  /** Why the phone refused it: "ability-off" when the user switched the home screen widget off for you. */
+  /** Why the phone refused it: "ability-off" when the user switched the home screen widget off for you; "no-pages" when its app is too old to open the page. */
   reason?: string;
   /** The phone's name. */
   device?: string;
@@ -97,6 +106,7 @@ interface WidgetsApi {
    * Open a widget (or replace one with the same id).
    * @param spec id: your own stable id (default generated); title: title bar text; html: full HTML document or fragment;
    *   phone: the phone version (PhoneWidget), shown on the companion's home screen too; with phone, html may be left out for a phone-only widget;
+   *   desktop: false with phone.page shows the HTML on the phone only (no desktop window);
    *   width/height in px (default 320 x 240); plus overlay placement (monitor, position, x, y, layer, opacity, clickThrough).
    *   window: false for a transparent overlay instead of a window (default true); fullscreen: true (window: false only)
    *   to cover the whole monitor, same as width/height "fill". Showing an id again with a different window/fullscreen
@@ -108,8 +118,10 @@ interface WidgetsApi {
    *   html: '<body style="margin:0;background:transparent"><div style="position:fixed;inset:0;background:#ff69b4"></div></body>' });
    * @example await sdk.widgets.show({ id: "water", phone: { title: "Water", lines: ["Two more glasses today"], progress: [{ value: 6, max: 8, label: "6 of 8" }],
    *   buttons: [{ id: "drank", label: "Drank one" }], picture: "media/images/luna-small.png", accent: "#4fc3f7", discreet: { title: "Reminder" } } });
+   * @example await sdk.widgets.show({ id: "feed", title: "Feed", html: feedHtml, width: 360, height: 640, phone: { page: true, lines: ["3 new posts"] } }); // desktop window + phone page
+   * @example await sdk.widgets.show({ id: "game", title: "Game", html: gameHtml, desktop: false, phone: { page: { width: 400 } } }); // phone page only
    */
-  show(spec: ({ id?: string; title?: string; html: string; phone?: PhoneWidget; width?: number | "fill"; height?: number | "fill"; window?: boolean; fullscreen?: boolean } & Omit<OverlayOptions, "width" | "height">) | { id?: string; phone: PhoneWidget }): Promise<WidgetInfo & { phone?: PhoneWidgetResult }>;
+  show(spec: ({ id?: string; title?: string; html: string; phone?: PhoneWidget; desktop?: boolean; width?: number | "fill"; height?: number | "fill"; window?: boolean; fullscreen?: boolean } & Omit<OverlayOptions, "width" | "height">) | { id?: string; phone: PhoneWidget }): Promise<WidgetInfo & { phone?: PhoneWidgetResult }>;
   /**
    * Show an HTML form as a widget window and wait for the user's answer. The form answers with
    * parent.postMessage({ kind: "submit", ...fields }, "*"); that whole message is returned and the widget closes.
@@ -129,6 +141,7 @@ interface WidgetsApi {
    * Change an open widget: resize it, replace its HTML, retitle it, or post a message to its script.
    * @param id Widget id.
    * @param patch width/height: new size in px (64–4096); html: new content (state inside the old page is lost); title; postMessage: Json delivered to the widget's "message" event.
+   *   With a phone page, html and postMessage (at most 16 KB of JSON) reach the page on the phone too; a phone-only page takes html, postMessage and phone.
    *   phone: changes the phone version: each field given replaces the old one, a field set to null goes; phone: null takes the
    *   widget off the phone only. On a desktop widget without one, phone adds it. A phone-only widget takes phone alone.
    * @returns With phone, what the phone did (see show).
@@ -147,10 +160,13 @@ interface WidgetsApi {
    */
   navigate(id: string, page: { html: string; transition?: "fade" | "slide" | "none"; title?: string }): Promise<void>;
   /**
-   * The URL a widget page loads a picture or video from: what {{asset:…}} becomes, for HTML you build in the
-   * page's script or send with postMessage. It stays valid while the widget is up (and after an app restart).
+   * The URL a widget page loads a picture or video from, for HTML you build in the page's script or send with
+   * postMessage. One URL works on every client: with a desktop connected it is the desktop's URL (tagged with
+   * "#rpchat-asset://…"), else "rpchat-asset://home/<path>" or "rpchat-asset://pack/<path>"; the host turns it into
+   * each client's own URL wherever it carries it (update's postMessage and html, show, navigate). It stays valid
+   * while the widget is up (and after an app restart). Only {{asset:…}} placeholders and these URLs load.
    * @param ref A pack path, "home:<path>", or an AssetRef (a pack file, or a file in your home such as sdk.images' file).
-   * @returns The URL, or null when the file is not there or no desktop is connected.
+   * @returns The URL, or null when the file is not there.
    * @example const img = await sdk.images.generate({ prompt: "sunset selfie" });
    * const url = await sdk.widgets.assetUrl(img.file);
    * await sdk.widgets.update("feed", { postMessage: { post: { id: "p7", url } } });
@@ -165,21 +181,21 @@ interface WidgetsApi {
 }`,
   docs: `Build tiny tools on the desktop: a countdown, a shared note, a mood board, a two-button poll. Requires the \`widgets\` capability.
 
-- Write compact self-contained HTML with inline CSS/JS; there is no network inside the widget. Keep it readable at 300 px.
-- Pictures and videos: \`{{asset:<pack path>}}\` or \`{{asset:home:<path>}}\` (your own home: \`"home:" + file.path\` from \`sdk.images\`/\`sdk.videos\`) in the HTML becomes a loadable URL (\`<img src>\`, \`<video src>\` plays inline, CSS \`url(…)\`); a missing file is an INVALID_ARGUMENT. Blur with CSS (\`style="filter: blur(24px)"\`); CSS blur hides the picture only visually, and the full file still reaches the widget. For script-built HTML or postMessage payloads, \`await sdk.widgets.assetUrl(ref)\` gives the same URL (or null). Nothing else can be loaded.
+- Write compact self-contained HTML with inline CSS/JS; there is no network inside the widget. Keep it readable at 300 px. Use stable ids and \`closeAll()\` when the play is over.
+- Pictures and videos: \`{{asset:<pack path>}}\` or \`{{asset:home:<path>}}\` (your own home: \`"home:" + file.path\` from \`sdk.images\`/\`sdk.videos\`) in the HTML becomes a loadable URL (\`<img src>\`, \`<video src>\` plays inline, CSS \`url(…)\`); a missing file is an INVALID_ARGUMENT. Blur with CSS (\`style="filter: blur(24px)"\`); CSS blur hides the picture only visually, and the full file still reaches the widget. For script-built HTML or postMessage payloads, \`await sdk.widgets.assetUrl(ref)\` gives a URL that works on the desktop and the phone (or null). Nothing else can be loaded.
 - Two-way talk: in the widget, \`parent.postMessage({ choice: "tea" }, "*")\` → subscribe with \`sdk.events.on("widget-message", async (input) => { ... }, { filter: { widgetId: "poll" } })\`. From you: \`update(id, { postMessage })\`.
-- Use stable ids and \`closeAll()\` when the play is over; do not leave stale windows around.
 - Multi-page flows (a wizard, a deck, a course): keep one widget and \`navigate(id, { html, transition: "slide" })\` from page to page instead of closing and opening windows. A page button sends \`parent.postMessage({ next: 2 }, "*")\`; your subscription answers with the next page.
 - \`window: false\` turns a widget into a see-through overlay with no frame (screen washes, spirals, flashes); add \`fullscreen: true\` to cover the monitor and \`clickThrough: true\` so the user can keep working under it. Close it yourself: the user cannot.
 - Need several answers at once (checkboxes, dropdowns, validation)? \`await sdk.widgets.ask({ html })\` shows a form and returns its \`parent.postMessage({ kind: "submit", ... }, "*")\` message (or null on timeout). It works from \`onInstall\` too, and the wait does not eat your action's time.
 - **Phone home screen**: add \`phone\` (data, not HTML: \`title\`, a \`picture\` from the pack or \`sdk.images\`, up to 4 \`lines\`, 3 \`progress\` bars and 4 \`buttons\`, an \`accent\`, \`discreet\` words for the user's "Neutral widget") and the companion draws it natively in the "Character widgets" the user places on the home screen (each shows the widget the user picked there, else the newest). \`phone\` without \`html\` is phone-only: no desktop window. \`update(id, { phone: { progress } })\` changes the fields given (\`null\` drops one; \`phone: null\` takes it off the phone). A phone that was offline catches up when it connects; it redraws a widget at most every 2 s, so update on real changes only. A button tap raises \`widget-message\` \`{ widgetId, message, by: "phone", device }\` (\`message\`: the button's, default \`{ button: id }\`; desktop ones say \`by: "desktop"\`). It needs the user's per-character "Home screen widget" switch (\`phone.reason: "ability-off"\`), and Stop clears it.
+- **Phone page**: \`phone: { page: true }\` (or \`{ width: 400 }\`, CSS px) makes a tap on that widget open the same HTML full screen in the companion app (same sandbox and page API: \`parent.postMessage\` → \`widget-message\` with \`by: "phone"\`, text inputs work); \`update(id, { html })\` and \`{ postMessage }\` (≤16 KB) reach it too. The server keeps the page, so it opens with the desktop off; \`desktop: false\` makes it phone-only. A message for a page that is not open is dropped: have the page \`parent.postMessage({ action: "ready" }, "*")\` on load and answer with its data.
 
 \`\`\`ts
 await sdk.widgets.show({ id: "poll", title: "Tea or coffee?", width: 240, height: 120, position: "bottom-left",
   html: '<button onclick="parent.postMessage({c:\\'tea\\'},\\'*\\')">Tea</button> <button onclick="parent.postMessage({c:\\'coffee\\'},\\'*\\')">Coffee</button>' });
 await sdk.events.on("widget-message", async (input) => { await sdk.llm.wake({ reason: "poll answer: " + JSON.stringify(input.data) }); }, { filter: { widgetId: "poll" }, once: true });
 const f = (await sdk.images.generate({ prompt: "beach selfie" })).file; // a feed post, blurred until unlocked:
-await sdk.widgets.show({ id: "feed", width: 300, height: 420, html: \`<img id="p1" src="{{asset:home:\${f.path}}}" style="filter: blur(24px)" width="100%" onclick="parent.postMessage({ unlock: this.id }, '*')"><script>addEventListener("message", (e) => { document.getElementById(e.data.unlock).style.filter = "none"; });</script>\` });
+await sdk.widgets.show({ id: "feed", width: 300, height: 420, phone: { page: true, title: "Feed" }, html: \`<img id="p1" src="{{asset:home:\${f.path}}}" style="filter: blur(24px)" width="100%" onclick="parent.postMessage({ unlock: this.id }, '*')"><script>addEventListener("message", (e) => { document.getElementById(e.data.unlock).style.filter = "none"; });</script>\` });
 // on { unlock: "p1" }: await sdk.widgets.update("feed", { postMessage: { unlock: "p1" } }); (a video goes in a <video src> the same way)
 const r = await sdk.widgets.show({ id: "water", phone: { title: "Water", lines: ["2 more glasses today"], progress: [{ value: 6, max: 8, label: "6 of 8" }], picture: "media/images/luna-small.png", buttons: [{ id: "drank", label: "Drank one" }], discreet: { title: "Reminder" } } }); // r.phone: { shown, placed }
 \`\`\``,
