@@ -372,9 +372,19 @@ the server reaches over HTTP, set under Settings → Images (`settings.images`: 
 - The clip is the `.mp4` output of the node titled "Save MP4" (else any SaveVideo node's MP4), fetched from
   `/view` and saved as `videos/<stamp>-<id>.mp4` (60 kept, at most 50 MB). Its length, width and height come
   from the node's metadata.
+- Last frame: when the workflow has a SaveImage node titled "Last frame", its PNG is fetched too and saved as
+  `images/<clip name>-last.png` (pruned with the pictures); the answer and `video-ready` carry it as
+  `lastFrame` (a home AssetRef), so a pack can chain clips with `generate({ image: lastFrame })`. No such
+  node, or a fetch that fails: no `lastFrame` (a warning in the log), never an error.
+- `join(parts, { id? })` (apps/server `video-join.ts`): 2..12 clips from the character's home `videos/` put end to
+  end with ffmpeg on the server (`no-ffmpeg` without it). Parts whose streams match (ffprobe: codec, pixel format,
+  size, frame rate, audio codec/rate/channels) are joined with the concat demuxer and `-c copy`; others are
+  re-encoded (H.264 + AAC) at the first part's size and rate, without sound when a part has none. The result is
+  `videos/<stamp>-<id>-<hex>.mp4` (at most 50 MB, `too-large` past it), returned as a home AssetRef. One join at
+  a time, on the CPU; it counts against no daily limit or budget.
 - Pictures and clips share one queue (`GpuQueue`, apps/server `comfy.ts`): one ComfyUI job of ours at a time;
   at most 3 clips of a character's main count in line, a budget's `queued` (default 1), and 6 clips of anyone
-  in all (`busy` past those). A clip may take 6 minutes once it starts (`failed` after).
+  in all (`busy` past those). A clip may take `settings.videos.timeoutMinutes` (1..60, default 15) once it starts (`failed` after).
 - `settings.videos.dailyLimit` (default 20) clips per character a day (the server's local date; kept in
   `<data>/data/videos-today.json`; a clip that fails is not counted). Past it: CAPABILITY_FAILED
   `reason: 'daily-limit', used, limit`. Every answer carries `usedToday` and `dailyLimit`.
@@ -388,7 +398,7 @@ the server reaches over HTTP, set under Settings → Images (`settings.images`: 
 - A prompt that reads as a minor is refused (INVALID_ARGUMENT), as for pictures.
 - `wait: false` returns `{ id, requestId, queued, usedToday, dailyLimit }` and raises `video-ready
   { characterRef, id, requestId, file, seconds, prompt, seed, width?, height?, fromImage, durationMs, usedToday,
-  dailyLimit, budget? }` or `video-failed { characterRef, id, requestId, error, reason, usedToday, dailyLimit, budget? }`.
+  dailyLimit, budget?, lastFrame? }` or `video-failed { characterRef, id, requestId, error, reason, usedToday, dailyLimit, budget? }`.
 - Send the clip with `sdk.chat.say(text, { attach: [file] })` (or `sdk.messaging` attach): the desktop chat plays
   it in a `<video>` from its `rp-asset://` home cache, the phone fetches it by its `b64:` wire id and plays it
   inline (`video_player`); a message that is only a clip notifies as "🎬 Video".

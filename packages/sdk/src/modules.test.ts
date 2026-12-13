@@ -53,7 +53,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   lock: { permission: 'pack', methods: ['status', 'propose', 'setInitialTime', 'addTime', 'removeTime', 'freeze', 'unfreeze', 'setHidden', 'setSettings', 'release', 'allowHygiene', 'task', 'verify'] },
   camera: { permission: 'pack', methods: ['ask', 'pending', 'cancel'] },
   images: { permission: 'pack', methods: ['generate', 'status'] },
-  videos: { permission: 'pack', methods: ['generate', 'status'] },
+  videos: { permission: 'pack', methods: ['generate', 'join', 'status'] },
   system: {
     permission: 'pack',
     methods: ['openExternal', 'exec', 'readFile', 'writeFile', 'clipboardWrite', 'clipboardRead', 'vtStatus', 'vtSwitchBack', 'vtPreventSwitching', 'vtAllowSwitching'],

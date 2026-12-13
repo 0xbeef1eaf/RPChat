@@ -39,6 +39,7 @@ import { VoiceCallService } from './voice-call.js';
 import { callHostDeps } from './voice-call-host.js';
 import { GpuQueue } from './comfy.js';
 import { ImageGenService } from './images.js';
+import { VideoJoinService } from './video-join.js';
 import { VideoGenService } from './videos.js';
 import { assetFile } from './routing.js';
 import { handleSendMedia } from './phone-media.js';
@@ -342,6 +343,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     limits: async () => (await engine.settings.get()).videos,
     logger,
   });
+  const videoJoin = new VideoJoinService({ homeDir: (ref) => files.homeDir(ref), logger });
   const characterVoice = (ref: string): { voice?: CharacterVoice; dir: string } | undefined => {
     try {
       const { pack, character } = engine.packs.getCharacter(ref);
@@ -434,6 +436,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     voiceCall,
     images,
     videos,
+    videoJoin,
     // sdk.messaging attach on the phone: the message and its files are kept in the chat the phone syncs.
     recordMessage: async (sessionId, threadId, m) => {
       const target = await engine.threads.resolve(sessionId, threadId);

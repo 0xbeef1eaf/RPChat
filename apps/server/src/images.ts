@@ -23,7 +23,7 @@ import { ComfyClient, GpuQueue, comfyFailed, type ComfyNodeOutputs, type ComfyOu
 /** The folder in a character's home that pictures are saved in. */
 export const IMAGES_DIR = 'images';
 /** Pictures kept per character; the oldest go first. */
-const KEEP_IMAGES = 300;
+export const KEEP_IMAGES = 300;
 /** Pictures that may wait behind the one being drawn. */
 export const MAX_QUEUED_IMAGES = 4;
 export const MAX_PROMPT_CHARS = 1000;

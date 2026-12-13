@@ -96,6 +96,11 @@ describe('VideoGenService', () => {
     stateFile?: string;
     queue?: GpuQueue;
     clock?: { t: number };
+    /** The history also has a "Last frame" PNG (the workflow gets that node with `lastFrameNode`). */
+    lastFrameOutput?: boolean;
+    /** /view fails for PNGs. */
+    lastFrameFails?: boolean;
+    timeoutMinutes?: number;
   }
 
   function setup(opts: Opts = {}) {
@@ -142,13 +147,16 @@ describe('VideoGenService', () => {
             status: { status_str: 'success' },
             outputs: {
               '50': { images: [{ filename: 'preview.png', subfolder: '', type: 'temp' }] },
+              ...(opts.lastFrameOutput ? { '61': { images: [{ filename: `nyx-last_${id}.png`, subfolder: 'rpchat', type: 'output' }] } } : {}),
               '47': { images: [{ filename: `nyx-video_${id}.mp4`, subfolder: 'rpchat', type: 'output', metadata: { kind: 'video', width: 544, height: 768, duration: 4.458333 } }], animated: [true] },
             },
           },
         });
       }
       if (u.pathname === '/view') {
-        log.push(`view ${u.searchParams.get('filename')}`);
+        const name = u.searchParams.get('filename') ?? '';
+        log.push(`view ${name}`);
+        if (name.endsWith('.png')) return opts.lastFrameFails ? res(500, {}) : res(200, null, PNG);
         return res(200, null, MP4);
       }
       return res(404, {});
@@ -173,6 +181,7 @@ describe('VideoGenService', () => {
       limits: () => ({
         ...(opts.dailyLimit !== undefined ? { dailyLimit: opts.dailyLimit } : {}),
         ...(opts.budgetMaxPerDay !== undefined ? { budgetMaxPerDay: opts.budgetMaxPerDay } : {}),
+        ...(opts.timeoutMinutes !== undefined ? { timeoutMinutes: opts.timeoutMinutes } : {}),
       }),
       ...(opts.stateFile ? { stateFile: opts.stateFile } : {}),
     });
@@ -218,12 +227,53 @@ describe('VideoGenService', () => {
     await expect(setup({ failRun: true }).service.generate({ prompt: 'p', seconds: 4 }, 'p/nyx')).rejects.toThrow(/CUDA out of memory/);
   });
 
-  it('gives up after six minutes and does not count the clip', async () => {
+  it('gives up after fifteen minutes and does not count the clip', async () => {
     const { service, clock } = setup({ historyAfter: Infinity });
     const started = clock.t;
-    await expect(service.generate({ prompt: 'p', seconds: 6 }, 'p/nyx')).rejects.toThrow(/not ready within 360 s/);
+    await expect(service.generate({ prompt: 'p', seconds: 6 }, 'p/nyx')).rejects.toThrow(/not ready within 900 s/);
+    expect(VIDEO_TIMEOUT_MS).toBe(15 * 60 * 1000);
     expect(clock.t - started).toBeGreaterThanOrEqual(VIDEO_TIMEOUT_MS);
     expect(service.usedToday('p/nyx')).toBe(0);
+  });
+
+  it('takes the timeout from the videos.timeoutMinutes setting', async () => {
+    const { service } = setup({ historyAfter: Infinity, timeoutMinutes: 25 });
+    await expect(service.generate({ prompt: 'p', seconds: 6 }, 'p/nyx')).rejects.toThrow(/not ready within 1500 s/);
+  });
+
+  describe('last frame', () => {
+    const withLastFrameNode = () =>
+      fs.writeFileSync(
+        path.join(dir, 'video.json'),
+        JSON.stringify({ ...WORKFLOW, '61': { class_type: 'SaveImage', inputs: { images: ['60', 0], filename_prefix: 'rpchat/nyx-last' }, _meta: { title: 'Last frame' } } }),
+      );
+
+    it('saves the "Last frame" PNG in images/ and returns it beside the clip', async () => {
+      withLastFrameNode();
+      const { service, log } = setup({ lastFrameOutput: true });
+      const clip = await service.generate({ prompt: 'p', seconds: 4 }, 'p/nyx');
+      expect(log).toContain('view nyx-last_job1.png');
+      expect(clip.lastFrame).toMatchObject({ source: 'home', kind: 'image', mime: 'image/png', bytes: PNG.length });
+      expect(clip.lastFrame!.path).toBe(`images/${path.basename(clip.file.path, '.mp4')}-last.png`);
+      expect(fs.readFileSync(path.join(dir, 'home', clip.lastFrame!.path))).toEqual(PNG);
+    });
+
+    it('puts it in video-ready', async () => {
+      withLastFrameNode();
+      const { service, events } = setup({ lastFrameOutput: true });
+      await service.submit({ prompt: 'p', seconds: 4 }, 'p/nyx', 'part1');
+      await flush(() => events.length > 0);
+      expect(events[0]).toMatchObject({ name: 'video-ready', data: { id: 'part1', lastFrame: { source: 'home', kind: 'image', mime: 'image/png' } } });
+    });
+
+    it('has none without the node, and none (no error) when the PNG cannot be fetched', async () => {
+      const plain = await setup({ lastFrameOutput: true }).service.generate({ prompt: 'p', seconds: 4 }, 'p/nyx');
+      expect(plain.lastFrame).toBeUndefined();
+      withLastFrameNode();
+      const broken = await setup({ lastFrameOutput: true, lastFrameFails: true }).service.generate({ prompt: 'p', seconds: 4 }, 'p/nyx');
+      expect(broken.lastFrame).toBeUndefined();
+      expect(broken.file.path).toMatch(/\.mp4$/);
+    });
   });
 
   it('wait: false raises video-ready with the file and length', async () => {
