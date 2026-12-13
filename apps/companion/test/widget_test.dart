@@ -2,6 +2,7 @@
 import 'package:companion/src/device/phone_actions.dart';
 import 'package:companion/src/protocol/connection.dart';
 import 'package:companion/src/ui/app.dart';
+import 'package:companion/src/notify/notices.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
@@ -238,6 +239,34 @@ void main() {
     await tester.tap(find.byKey(const Key('unlock')));
     await tester.pumpAndSettle();
     expect(find.text('Luna'), findsOneWidget);
+  });
+
+  testWidgets('the lock also hides a conversation opened on top of home (a notification tap), and keeps the app out of the app switcher', (tester) async {
+    final h = await _harness(tester);
+    await tester.runAsync(() => h.core.settings.update(appLock: true));
+    final hidden = <bool>[];
+    var allow = false;
+    await tester.pumpWidget(CompanionApp(
+      core: h.core,
+      authenticate: () async => allow,
+      hideFromRecents: (v) async => hidden.add(v),
+    ));
+    await tester.pump();
+    await tester.pump();
+    expect(hidden, [true]);
+    // A notification tap opens the conversation while the app is still locked.
+    h.notifier.onTap!(const OpenSession('s-1'));
+    await tester.pumpAndSettle();
+    expect(find.text('Did you finish?'), findsNothing);
+    expect(find.byKey(const Key('unlock')), findsOneWidget);
+    allow = true;
+    await tester.tap(find.byKey(const Key('unlock')));
+    await tester.pumpAndSettle();
+    expect(find.text('Did you finish?'), findsOneWidget);
+    // Turning the lock off lets the app switcher show the app again.
+    await tester.runAsync(() => h.core.settings.update(appLock: false));
+    await tester.pump();
+    expect(hidden, [true, false]);
   });
 
   testWidgets('typing indicator shows in home list and conversation, yields to stream, and clears', (tester) async {
