@@ -4,7 +4,10 @@
 /// decides what the lock screen shows. The avatar is attached as an image. Desktop notifications
 /// show without their buttons there (iOS needs button sets declared at start); a tap opens the app.
 ///
-/// Action buttons on desktop notifications do not open the app. Android delivers those taps to a
+/// Message notifications on Android carry a Reply that takes text in the notification; the text
+/// is sent like a message typed in the chat. iOS shows no Reply (a tap opens the chat).
+///
+/// Action buttons and Reply do not open the app. Android delivers those taps to a
 /// background isolate ([onBackgroundNoticeResponse]); it hands them to the main isolate through
 /// a named port, or, when the app's isolate is gone, appends them to a file the app reads on
 /// start ([drainQueuedTaps]).
@@ -41,7 +44,7 @@ const _desktopChannel = AndroidNotificationChannel(
 
 @pragma('vm:entry-point')
 Future<void> onBackgroundNoticeResponse(NotificationResponse r) async {
-  final msg = jsonEncode({'payload': r.payload, 'actionId': r.actionId});
+  final msg = jsonEncode({'payload': r.payload, 'actionId': r.actionId, 'input': r.input});
   final port = IsolateNameServer.lookupPortByName(_portName);
   if (port != null) {
     port.send(msg);
@@ -69,7 +72,7 @@ Future<List<NoticeTap>> drainQueuedTaps() async {
 NoticeTap? _decode(String line) {
   try {
     final m = jsonDecode(line) as Map;
-    return NoticeTap.parse(m['payload'] as String?, m['actionId'] as String?);
+    return NoticeTap.parse(m['payload'] as String?, m['actionId'] as String?, m['input'] as String?);
   } on Object {
     return null;
   }
@@ -105,7 +108,7 @@ class LocalNotifier implements Notifier {
         iOS: DarwinInitializationSettings(requestAlertPermission: false, requestSoundPermission: false, requestBadgePermission: false),
       ),
       onDidReceiveNotificationResponse: (r) {
-        final t = NoticeTap.parse(r.payload, r.actionId);
+        final t = NoticeTap.parse(r.payload, r.actionId, r.input);
         if (t != null) onTap(t);
       },
       onDidReceiveBackgroundNotificationResponse: onBackgroundNoticeResponse,
@@ -149,7 +152,7 @@ class LocalNotifier implements Notifier {
     final d = await _plugin.getNotificationAppLaunchDetails();
     final r = d?.notificationResponse;
     if (d == null || !d.didNotificationLaunchApp || r == null) return null;
-    return NoticeTap.parse(r.payload, r.actionId);
+    return NoticeTap.parse(r.payload, r.actionId, r.input);
   }
 
   /// Pushes the conversation's sharing shortcut (Android 11+), once per name and picture.
@@ -199,7 +202,16 @@ class LocalNotifier implements Notifier {
           ),
           shortcutId: hasShortcut ? shortcutId : null,
           autoCancel: true,
-          actions: [for (final a in n.actions) AndroidNotificationAction(a.id, a.label, cancelNotification: true)],
+          actions: [
+            for (final a in n.actions) AndroidNotificationAction(a.id, a.label, cancelNotification: true),
+            const AndroidNotificationAction(
+              replyActionId,
+              'Reply',
+              inputs: [AndroidNotificationActionInput(label: 'Message')],
+              semanticAction: SemanticAction.reply,
+              cancelNotification: true,
+            ),
+          ],
         ),
         iOS: DarwinNotificationDetails(
           threadIdentifier: 'session:${n.sessionId}',
