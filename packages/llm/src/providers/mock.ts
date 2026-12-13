@@ -26,6 +26,8 @@ export interface MockTurn {
   text?: string;
   toolCalls?: MockToolCall[];
   stopReason?: StopReason;
+  /** Thinking returned apart from the text (`LlmChatResponse.reasoning`); never streamed. */
+  reasoning?: string;
   /** Simulated latency before streaming starts (abortable via `signal`). */
   delayMs?: number;
 }
@@ -166,6 +168,7 @@ export class MockProvider implements LlmProvider {
       },
       model: request.model,
     };
+    if (turn.reasoning) response.reasoning = turn.reasoning;
     this.responses.push(response);
     return response;
   }
