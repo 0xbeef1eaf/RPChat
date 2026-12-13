@@ -169,6 +169,7 @@ sealed class EventData {
         EventName.phoneNotification => PhoneNotificationEventData.fromJson(json, path),
         EventName.phoneNotificationRemoved => PhoneNotificationRemovedEventData.fromJson(json, path),
         EventName.hostEvent => HostEventEventData.fromJson(json, path),
+        EventName.widgetPageMessage => WidgetPageMessageEventData.fromJson(json, path),
       };
 }
 
@@ -330,7 +331,8 @@ enum EventName {
   lockProposal('lock-proposal'),
   phoneNotification('phone-notification'),
   phoneNotificationRemoved('phone-notification-removed'),
-  hostEvent('host-event');
+  hostEvent('host-event'),
+  widgetPageMessage('widget-page-message');
 
   const EventName(this.wire);
 
@@ -342,7 +344,7 @@ enum EventName {
     for (final v in values) {
       if (v.wire == s) return v;
     }
-    fail(path, 'must be one of button, notify-action, safe-stop, presence, todo-action, geofence, calendar-edit, calendar-answer, audio-track, audio-ended, toy-connected, toy-disconnected, lock-changed, lock-request, lock-proposal, phone-notification, phone-notification-removed, host-event');
+    fail(path, 'must be one of button, notify-action, safe-stop, presence, todo-action, geofence, calendar-edit, calendar-answer, audio-track, audio-ended, toy-connected, toy-disconnected, lock-changed, lock-request, lock-proposal, phone-notification, phone-notification-removed, host-event, widget-page-message');
   }
 }
 
@@ -2017,6 +2019,37 @@ final class HostEventEventData extends EventData {
   Map<String, Object?> toJson() => <String, Object?>{
         'eventName': eventName,
         if (data != null) 'data': data!,
+      };
+}
+
+/// A pack widget's page open in the app posted a message (its parent.postMessage). The server raises it as widget-message for the widget's character.
+final class WidgetPageMessageEventData extends EventData {
+  const WidgetPageMessageEventData({required this.id, required this.message});
+
+  /// The widget's id on the phone (the id of pageSet).
+  final String id;
+
+  /// The message: any JSON, at most 16384 bytes of it.
+  final Object? message;
+
+  @override
+  EventName get name => EventName.widgetPageMessage;
+
+  static const _keys = <String>{'id', 'message'};
+  static const _required = <String>{'id', 'message'};
+
+  factory WidgetPageMessageEventData.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return WidgetPageMessageEventData(
+      id: checkString(m['id'], '$path.id', minLength: 1, maxLength: 128),
+      message: checkJson(m['message'], '$path.message'),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        'id': id,
+        'message': message,
       };
 }
 

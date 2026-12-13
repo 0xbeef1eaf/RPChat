@@ -218,6 +218,16 @@
         "eventName": { "type": "string", "minLength": 1, "maxLength": 128 },
         "data": { "type": "object" }
       }
+    },
+    "widget-page-message": {
+      "description": "A pack widget's page open in the app posted a message (its parent.postMessage). The server raises it as widget-message for the widget's character.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "message"],
+      "properties": {
+        "id": { "description": "The widget's id on the phone (the id of pageSet).", "$ref": "defs.json#/$defs/Id" },
+        "message": { "description": "The message: any JSON, at most 16384 bytes of it." }
+      }
     }
   }
 }
