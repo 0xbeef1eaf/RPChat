@@ -47,6 +47,7 @@ all mirroring `@rp/shared` (add them to the structural-identity test where they 
 | `phone` (capture) | pack | `capture({ kind?: 'photo' \| 'video', seconds?, facing?: 'front' \| 'back', overlay?, timeoutMs?, device? }): { asset: AssetRef; kind; takenAt; location?: { lat, lon, accuracyM? }; device; verified: true; durationMs? }` (D) — a trusted capture from the companion phone's own camera screen (no gallery), signed by the phone with Ed25519 and checked before it is saved under `companion/` in the character home; waits up to 5 min (`timeoutMs` 10 s..5 min); a cancel is `CAPABILITY_FAILED` `reason: 'cancelled'`, a bad proof `reason: 'unverified'`, an offline phone `reason: 'device-offline'`; see "Phone companion" |
 | `lock` | pack | `status({ device? }): { ready, lock?: { name, digits }, session, proposal? }`; `propose({ durationMs? \| minMs + maxMs, hidden?, requireKeyholder?, message?, device? }): { proposalId, state }` (D); `addTime(ms)` / `removeTime(ms)` (D); `freeze()` / `unfreeze()` (D); `setHidden(hidden)` (D); `release()` (D); `allowHygiene({ durationMs, withinMs? })` (D); `task({ title, notes?, due?, proof?, penaltyMs?, rewardMs? }): { todoId, session }` (D; an `sdk.todo` item linked as `linkTask`); `verify({ facing?, timeoutMs? }): { code, capture }` (D; a trusted phone photo with the code in the viewfinder) — keyholding of a timed session on a combination lock set up in the companion app; the phone keeps the session, the combination and the wearer's hard limit, and its emergency release always works; events `lock-changed`, `lock-request`, `lock-proposal` reach only the keyholder; see docs/spec/companion.md "Lock sessions" |
 | `images` | pack | Server only (§4c): `generate({ prompt, kind?: "selfie" \| "picture", outfit?, negative?, width?, height?, seed?, wait?, id? }): GeneratedImage \| { id, requestId, queued }` (a ComfyUI picture saved under `images/` in the character home; `wait: false` answers with `image-ready` / `image-failed`); `status(): { available, reason?, queued }` |
+| `videos` | pack | Server only (§4c): `generate({ prompt, seconds?, image?, seed?, width?, height?, wait?, id? }): GeneratedVideo \| { id, requestId, queued, usedToday, dailyLimit }` (an MP4 clip with sound made by the same ComfyUI from the character's `videos.workflow`, saved under `videos/` in the character home; `wait: false` answers with `video-ready` / `video-failed`); `status(): { available, reason?, queued, usedToday, dailyLimit }` |
 | `system` (v1.1) | pack | + `clipboardRead(): string` (D) |
 | `system` (v1.2) | pack | + the virtual terminals (Linux, daemon-only except the first): `vtStatus(): { available; vt?; ourVt?; ours; locked; until? }`; `vtSwitchBack(): { vt; switched }` (D); `vtPreventSwitching(durationMs?, opts?: { reason? }): { indefinite; until?; durationMs? }` (D; no duration holds the console until `vtAllowSwitching`); `vtAllowSwitching(): void` (D) |
 
@@ -357,6 +358,32 @@ the server reaches over HTTP, set under Settings → Images (`settings.images`: 
 - `status(): { available, reason?, queued }` asks ComfyUI's `/system_stats`.
 - CAPABILITY_FAILED reasons: `not-configured` (no URL, no checkpoint, no `images.prompt` for a selfie),
   `unreachable`, `failed`, `busy`.
+
+`sdk.videos` (apps/server `videos.ts`) makes short clips with sound on the same ComfyUI:
+
+- The graph is always the character's own `videos.workflow` (character.json; API-format JSON). There is no
+  built-in one: without it the call fails `not-configured`. Placeholders: `{{prompt}}` (text; `videos.prompt`,
+  the character's look as a sentence, goes first when set), `{{seed}}` (int), `{{seconds}}` (float, 1..10,
+  clamped, default 4), `{{fromImage}}` (bool), `{{image}}` (a file name in ComfyUI's `input/`), `{{width}}`,
+  `{{height}}` (text to video; 256..1280, multiples of 32, default `videos.width`/`height`, else 512 × 768).
+- `image` (an AssetRef or path: a pack picture, or a home file such as a `GeneratedImage.file`) is uploaded
+  with `POST /upload/image` as `rpchat-video-start.<ext>` and `fromImage` is true. Without one, a blank 64 × 64
+  PNG is uploaded as `rpchat-video-blank.png` (the loader must name a file) and `fromImage` is false.
+- The clip is the `.mp4` output of the node titled "Save MP4" (else any SaveVideo node's MP4), fetched from
+  `/view` and saved as `videos/<stamp>-<id>.mp4` (60 kept, at most 50 MB). Its length, width and height come
+  from the node's metadata.
+- Pictures and clips share one queue (`GpuQueue`, apps/server `comfy.ts`): one ComfyUI job of ours at a time;
+  at most 3 clips in line (`busy` past that). A clip may take 6 minutes once it starts (`failed` after).
+- 20 clips per character a day (the server's local date; kept in `<data>/data/videos-today.json`; a clip that
+  fails is not counted). Past it: CAPABILITY_FAILED `reason: 'daily-limit', used, limit`. Every answer carries
+  `usedToday` and `dailyLimit`.
+- A prompt that reads as a minor is refused (INVALID_ARGUMENT), as for pictures.
+- `wait: false` returns `{ id, requestId, queued, usedToday, dailyLimit }` and raises `video-ready
+  { characterRef, id, requestId, file, seconds, prompt, seed, width?, height?, fromImage, durationMs, usedToday,
+  dailyLimit }` or `video-failed { characterRef, id, requestId, error, reason }`.
+- Send the clip with `sdk.chat.say(text, { attach: [file] })` (or `sdk.messaging` attach): the desktop chat plays
+  it in a `<video>` from its `rp-asset://` home cache, the phone fetches it by its `b64:` wire id and plays it
+  inline (`video_player`); a message that is only a clip notifies as "🎬 Video".
 
 ### 4b. Toys (`sdk.toys`)
 

@@ -2414,6 +2414,35 @@ textarea.code.invalid {
   margin-top: 6px;
 }
 
+/* Files sent with a chat message (sdk.chat.say / sdk.messaging attach): pictures, sounds, clips. */
+.msg-attachments {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 6px;
+}
+.msg-attachment-image,
+.msg-attachment-video {
+  display: block;
+  max-width: min(360px, 100%);
+  max-height: 420px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: #000;
+}
+.msg-attachment-image {
+  background: transparent;
+}
+.msg-attachment-audio {
+  max-width: min(360px, 100%);
+}
+.msg-attachment-loading,
+.msg-attachment-failed {
+  color: var(--fg-muted);
+  font-size: 0.9em;
+}
+
 /* Persisted sdk.ui questions (confirm / choose / ask) shown inline in the conversation. */
 .question-bubble {
   display: flex;

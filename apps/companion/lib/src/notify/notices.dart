@@ -144,7 +144,7 @@ MessageNotice? noticeFor(
   if (thread?.muted == true) return null;
   if (m.role != MessageRole.assistant) return null;
   if (appInForeground && visibleSessionId == m.sessionId) return null;
-  final body = m.content.trim();
+  final body = m.content.trim().isNotEmpty ? m.content.trim() : attachmentsSummary(m.attachments);
   if (body.isEmpty) return null;
   final title = thread == null ? characterName : '$characterName · ${thread.title}';
   return MessageNotice(
@@ -156,6 +156,22 @@ MessageNotice? noticeFor(
     avatarPath: avatarPath,
     actions: [for (final b in (m.buttons ?? const <MessageButton>[]).take(messageNoticeActionsMax)) NoticeAction(b.id, b.label)],
   );
+}
+
+/// A message's files in words, for a notification of a message that is only its files: "🎬 Video",
+/// "📷 2 pictures", "🎬 Video · 📷 Picture". Empty without files.
+String attachmentsSummary(List<MessageAttachment>? attachments) {
+  final list = attachments ?? const <MessageAttachment>[];
+  String part(AttachmentKind kind, String icon, String one, String many) {
+    final n = list.where((a) => a.kind == kind).length;
+    return n == 0 ? '' : (n == 1 ? '$icon $one' : '$icon $n $many');
+  }
+
+  return [
+    part(AttachmentKind.video, '🎬', 'Video', 'videos'),
+    part(AttachmentKind.image, '📷', 'Picture', 'pictures'),
+    part(AttachmentKind.audio, '🎤', 'Voice note', 'sounds'),
+  ].where((p) => p.isNotEmpty).join(' · ');
 }
 
 /// What a notification tap means.

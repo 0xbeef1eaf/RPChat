@@ -17,7 +17,8 @@ import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ActionContext, CapabilityHandler, CharacterImages, HostEvent, ImageGenSettings, Json } from '@rp/shared';
-import { DEFAULT_IMAGE_GEN_SETTINGS, RpError } from '@rp/shared';
+import { RpError } from '@rp/shared';
+import { ComfyClient, GpuQueue, comfyFailed, type ComfyNodeOutputs, type ComfyOutput, type Fetch, type JobWords } from './comfy.js';
 
 /** The folder in a character's home that pictures are saved in. */
 export const IMAGES_DIR = 'images';
@@ -32,8 +33,7 @@ const DEFAULT_HEIGHT = 1216;
 const SIZE_MIN = 256;
 const SIZE_MAX = 2048;
 const POLL_MS = 1000;
-/** How long ComfyUI may take to answer a plain request (not the drawing). */
-const REQUEST_TIMEOUT_MS = 15_000;
+const PICTURE: JobWords = { noun: 'picture', verb: 'draw' };
 /** The most a picture from ComfyUI may weigh. */
 const MAX_IMAGE_BYTES = 40 * 1024 * 1024;
 
@@ -44,6 +44,11 @@ const MINOR_TERMS =
   /\b(child|children|kids?|loli|lolita|shota|underage|preteen|pre-teen|teens?|teenage|teenager|toddlers?|infants?|schoolgirl|schoolboy|young (girl|boy)|little (girl|boy))\b/i;
 /** Ages under 18 written out ("15yo", "aged 16", "16 year"). */
 const MINOR_AGE = /\b(1[0-7]|[1-9])\s*(yo|y\/o|-?years?[ -]old|yrs? old)\b|\baged (1[0-7]|[1-9])\b/i;
+
+/** Whether a prompt asks for a minor (`sdk.images` and `sdk.videos` refuse it). */
+export function readsAsMinor(text: string): boolean {
+  return MINOR_TERMS.test(text) || MINOR_AGE.test(text);
+}
 
 export interface GenerateRequest {
   prompt: string;
@@ -100,7 +105,7 @@ export function parseGenerate(arg: unknown): GenerateRequest & { wait: boolean; 
   const outfit = kind === 'selfie' ? text('outfit', MAX_OUTFIT_CHARS) : undefined;
   const negative = text('negative', MAX_PROMPT_CHARS);
   for (const part of [prompt, outfit]) {
-    if (part && (MINOR_TERMS.test(part) || MINOR_AGE.test(part))) throw new RpError('INVALID_ARGUMENT', 'pictures may only show adults; rewrite the prompt without anything that reads as a minor');
+    if (part && readsAsMinor(part)) throw new RpError('INVALID_ARGUMENT', 'pictures may only show adults; rewrite the prompt without anything that reads as a minor');
   }
   const w = size('width');
   const h = size('height');
@@ -134,12 +139,13 @@ export type WorkflowValues = Record<'prompt' | 'negative' | 'checkpoint' | 'refe
  * Fill an API-format workflow: a string that is exactly "{{name}}" becomes the value (a number stays
  * a number); "{{name}}" inside a longer string is replaced as text. Unknown names are left alone.
  */
-export function fillWorkflow(graph: unknown, values: Partial<WorkflowValues>): unknown {
+export function fillWorkflow(graph: unknown, values: Partial<WorkflowValues> | Readonly<Record<string, string | number | boolean>>): unknown {
+  const named = values as Readonly<Record<string, string | number | boolean>>;
   const walk = (v: unknown): unknown => {
     if (typeof v === 'string') {
       const whole = /^\{\{(\w+)\}\}$/.exec(v);
-      if (whole && Object.prototype.hasOwnProperty.call(values, whole[1]!)) return values[whole[1] as keyof WorkflowValues];
-      return v.replace(/\{\{(\w+)\}\}/g, (m, name: string) => (Object.prototype.hasOwnProperty.call(values, name) ? String(values[name as keyof WorkflowValues]) : m));
+      if (whole && Object.prototype.hasOwnProperty.call(named, whole[1]!)) return named[whole[1]!];
+      return v.replace(/\{\{(\w+)\}\}/g, (m, name: string) => (Object.prototype.hasOwnProperty.call(named, name) ? String(named[name]) : m));
     }
     if (Array.isArray(v)) return v.map(walk);
     if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
@@ -164,14 +170,6 @@ export function defaultWorkflow(v: WorkflowValues & { sampler: string; scheduler
   };
 }
 
-type Fetch = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: unknown; signal?: AbortSignal }) => Promise<{
-  ok: boolean;
-  status: number;
-  json(): Promise<unknown>;
-  text(): Promise<string>;
-  arrayBuffer(): Promise<ArrayBuffer>;
-}>;
-
 export interface ImageGenDeps {
   settings(): ImageGenSettings | Promise<ImageGenSettings>;
   /** The character's `images` block and its folder on disk, or undefined when unknown. */
@@ -182,77 +180,48 @@ export interface ImageGenDeps {
   fetch?: Fetch;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  /** The queue shared with `sdk.videos`, so a picture never runs beside a clip. Default: its own. */
+  queue?: GpuQueue;
 }
 
-function failed(reason: string, message: string): RpError {
-  return new RpError('CAPABILITY_FAILED', message, { reason } as never);
-}
+const failed = (reason: string, message: string): RpError => comfyFailed(reason, message);
 
-/** Draws pictures on ComfyUI, one at a time. */
+/** Draws pictures on ComfyUI, one at a time (and never beside a clip). */
 export class ImageGenService {
-  private chain: Promise<unknown> = Promise.resolve();
   private waiting = 0;
-  private readonly clientId = randomUUID();
+  private readonly comfy: ComfyClient;
+  private readonly queue: GpuQueue;
 
-  constructor(private readonly deps: ImageGenDeps) {}
+  constructor(private readonly deps: ImageGenDeps) {
+    this.comfy = new ComfyClient(deps);
+    this.queue = deps.queue ?? new GpuQueue();
+  }
 
   private now(): number {
-    return (this.deps.now ?? Date.now)();
-  }
-
-  private async settings(): Promise<ImageGenSettings> {
-    return { ...DEFAULT_IMAGE_GEN_SETTINGS, ...(await this.deps.settings()) };
-  }
-
-  private async baseUrl(): Promise<string> {
-    const url = (await this.settings()).comfyUrl.trim().replace(/\/+$/, '');
-    if (!url) throw failed('not-configured', 'No image generator is set up: the user can add a ComfyUI URL under Settings → Images');
-    if (!/^https?:\/\//i.test(url)) throw failed('not-configured', `The image generator URL "${url}" must start with http:// or https:// (Settings → Images)`);
-    return url;
-  }
-
-  private async request(url: string, init: Parameters<Fetch>[1] = {}, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Awaited<ReturnType<Fetch>>> {
-    const f = this.deps.fetch ?? (globalThis.fetch as unknown as Fetch);
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), timeoutMs);
-    try {
-      return await f(url, { ...init, signal: abort.signal });
-    } catch (err) {
-      throw failed('unreachable', `The image generator at ${new URL(url).origin} could not be reached: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      clearTimeout(timer);
-    }
+    return this.comfy.now();
   }
 
   /** Whether pictures can be made now (asks ComfyUI), and how many are waiting. */
   async status(): Promise<{ available: boolean; reason?: string; queued: number }> {
-    try {
-      const res = await this.request(`${await this.baseUrl()}/system_stats`, {}, 5_000);
-      if (!res.ok) return { available: false, reason: `the image generator answered ${res.status}`, queued: this.waiting };
-      return { available: true, queued: this.waiting };
-    } catch (err) {
-      return { available: false, reason: (err as Error).message, queued: this.waiting };
-    }
+    return { ...(await this.comfy.reachable()), queued: this.waiting };
   }
 
   /** Draw one picture for a character; resolves when it is saved. */
   async generate(req: GenerateRequest, characterRef: string): Promise<GeneratedImage> {
-    await this.baseUrl();
+    await this.comfy.baseUrl();
     if (this.waiting > MAX_QUEUED_IMAGES) throw failed('busy', `${this.waiting} pictures are already waiting to be drawn; try again when they are done`);
     this.waiting++;
-    const job = this.chain.then(() => this.draw(req, characterRef)).finally(() => {
+    return this.queue.run(() => this.draw(req, characterRef)).finally(() => {
       this.waiting--;
     });
-    this.chain = job.catch(() => undefined);
-    return job;
   }
 
   /** `wait: false`: queue it and raise `image-ready` / `image-failed` for the character later. */
   async submit(req: GenerateRequest, characterRef: string, id: string): Promise<{ id: string; requestId: string; queued: number }> {
-    await this.baseUrl();
+    await this.comfy.baseUrl();
     if (this.waiting > MAX_QUEUED_IMAGES) throw failed('busy', `${this.waiting} pictures are already waiting to be drawn; try again when they are done`);
     const requestId = randomUUID();
-    const queued = this.waiting;
+    const queued = this.queue.size;
     const at = () => new Date(this.now()).toISOString();
     this.generate(req, characterRef).then(
       (image) => this.deps.emit({ name: 'image-ready', data: { characterRef, id, requestId, image: image as unknown as Json }, at: at() }),
@@ -266,8 +235,8 @@ export class ImageGenService {
 
   private async draw(req: GenerateRequest, characterRef: string): Promise<GeneratedImage> {
     const started = this.now();
-    const base = await this.baseUrl();
-    const s = await this.settings();
+    const base = await this.comfy.baseUrl();
+    const s = await this.comfy.settings();
     const char = this.deps.character(characterRef);
     const look = char?.images;
     if (req.kind === 'selfie' && !look?.prompt) {
@@ -295,17 +264,15 @@ export class ImageGenService {
       graph = defaultWorkflow({ ...values, sampler: s.sampler, scheduler: s.scheduler });
     }
 
-    const queued = await this.request(`${base}/prompt`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: graph, client_id: this.clientId }) });
-    const answer = (await queued.json().catch(() => null)) as { prompt_id?: unknown; error?: { message?: unknown }; node_errors?: unknown } | null;
-    if (!queued.ok || typeof answer?.prompt_id !== 'string') {
-      const why = typeof answer?.error?.message === 'string' ? answer.error.message : `HTTP ${queued.status}`;
-      throw failed('failed', `The image generator refused the picture: ${why}${answer?.node_errors && Object.keys(answer.node_errors as object).length ? ` (${JSON.stringify(answer.node_errors).slice(0, 300)})` : ''}`);
-    }
-    const out = await this.waitForImage(base, answer.prompt_id, s.timeoutMs);
-    const view = await this.request(`${base}/view?${new URLSearchParams({ filename: out.filename, subfolder: out.subfolder, type: out.type }).toString()}`, {}, 60_000);
-    if (!view.ok) throw failed('failed', `The picture could not be fetched from the image generator (HTTP ${view.status})`);
-    const bytes = Buffer.from(await view.arrayBuffer());
-    if (bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES) throw failed('failed', 'The image generator sent an empty or oversized picture');
+    const promptId = await this.comfy.queue(base, graph, PICTURE);
+    const out = await this.comfy.waitForOutput(base, promptId, {
+      timeoutMs: s.timeoutMs,
+      pollMs: POLL_MS,
+      words: PICTURE,
+      missing: 'The workflow finished without saving a picture (it needs a SaveImage node)',
+      pick: firstPicture,
+    });
+    const bytes = await this.comfy.fetchOutput(base, out, MAX_IMAGE_BYTES, PICTURE);
 
     const stamp = new Date(this.now()).toISOString().replace(/[:.]/g, '-');
     const rel = `${IMAGES_DIR}/${stamp}-${randomBytes(4).toString('hex')}.png`;
@@ -316,32 +283,6 @@ export class ImageGenService {
     return { file: { source: 'home', path: rel, kind: 'image', mime: 'image/png', bytes: bytes.length }, prompt, seed, width, height, durationMs: this.now() - started };
   }
 
-  /** Poll ComfyUI's history until the prompt has an image, fails, or the time is up. */
-  private async waitForImage(base: string, promptId: string, timeoutMs: number): Promise<{ filename: string; subfolder: string; type: string }> {
-    const deadline = this.now() + timeoutMs;
-    const sleep = this.deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-    while (this.now() < deadline) {
-      await sleep(POLL_MS);
-      const res = await this.request(`${base}/history/${encodeURIComponent(promptId)}`);
-      if (!res.ok) continue;
-      const history = (await res.json().catch(() => null)) as Record<string, { outputs?: Record<string, { images?: Array<Record<string, unknown>> }>; status?: { status_str?: string; messages?: unknown[] } }> | null;
-      const entry = history?.[promptId];
-      if (!entry) continue;
-      if (entry.status?.status_str === 'error') {
-        const msg = (entry.status.messages ?? []).map((m) => JSON.stringify(m)).join(' ').slice(0, 300);
-        throw failed('failed', `The image generator failed to draw the picture${msg ? `: ${msg}` : ''}`);
-      }
-      for (const node of Object.values(entry.outputs ?? {})) {
-        const img = node.images?.find((i) => i.type === 'output') ?? node.images?.[0];
-        if (img && typeof img.filename === 'string') {
-          return { filename: img.filename, subfolder: typeof img.subfolder === 'string' ? img.subfolder : '', type: typeof img.type === 'string' ? img.type : 'output' };
-        }
-      }
-      if (entry.status?.status_str === 'success') throw failed('failed', 'The workflow finished without saving a picture (it needs a SaveImage node)');
-    }
-    throw failed('failed', `The picture was not ready within ${Math.round(timeoutMs / 1000)} s`);
-  }
-
   /** Upload the character's reference image to ComfyUI's input folder; returns the name to use in the workflow. */
   private async uploadReference(base: string, file: string): Promise<string> {
     let data: Buffer;
@@ -350,19 +291,25 @@ export class ImageGenService {
     } catch (err) {
       throw failed('failed', `The character's reference image could not be read: ${(err as Error).message}`);
     }
-    const form = new FormData();
-    form.append('image', new Blob([new Uint8Array(data)]), `rpchat-${path.basename(file)}`);
-    form.append('overwrite', 'true');
-    const res = await this.request(`${base}/upload/image`, { method: 'POST', body: form });
-    const body = (await res.json().catch(() => null)) as { name?: unknown; subfolder?: unknown } | null;
-    if (!res.ok || typeof body?.name !== 'string') throw failed('failed', `The reference image could not be uploaded to the image generator (HTTP ${res.status})`);
-    return typeof body.subfolder === 'string' && body.subfolder ? `${body.subfolder}/${body.name}` : body.name;
+    return this.comfy.upload(base, data, `rpchat-${path.basename(file)}`, 'reference image');
   }
 }
 
-async function prune(dir: string, keep: number): Promise<void> {
+/** The first picture a job saved (an `output` one before a preview). */
+function firstPicture(outputs: ComfyNodeOutputs): ComfyOutput | undefined {
+  for (const node of Object.values(outputs)) {
+    const img = node.images?.find((i) => i.type === 'output') ?? node.images?.[0];
+    if (img && typeof img.filename === 'string') {
+      return { filename: img.filename, subfolder: typeof img.subfolder === 'string' ? img.subfolder : '', type: typeof img.type === 'string' ? img.type : 'output' };
+    }
+  }
+  return undefined;
+}
+
+/** Keep the newest `keep` files with extension `ext` (names sort by time) in `dir`. */
+export async function prune(dir: string, keep: number, ext = '.png'): Promise<void> {
   try {
-    const names = (await fs.promises.readdir(dir)).filter((n) => n.endsWith('.png')).sort();
+    const names = (await fs.promises.readdir(dir)).filter((n) => n.endsWith(ext)).sort();
     for (const name of names.slice(0, Math.max(0, names.length - keep))) await fs.promises.rm(path.join(dir, name), { force: true });
   } catch {
     /* nothing to prune */

@@ -1,4 +1,4 @@
-import type { ActionContext, CapabilityHandler, ChatButton, ChatMessage, Json, Storage } from '@rp/shared';
+import type { ActionContext, CapabilityHandler, ChatAttachment, ChatButton, ChatMessage, Json, Storage } from '@rp/shared';
 import { RpError } from '@rp/shared';
 import type { SessionService } from '../services/sessions.js';
 import type { ThreadService } from '../services/threads.js';
@@ -54,6 +54,13 @@ function requireText(value: unknown, what: string): string {
 }
 
 /**
+ * Finds and checks the files of `say`'s `attach` option (already normalised by the dispatcher to
+ * pack paths or `home:<path>`) and answers them as the message keeps them. Throws
+ * INVALID_ARGUMENT naming the first problem, before anything is said.
+ */
+export type ChatAttachmentResolver = (attach: unknown, context: ActionContext) => Promise<ChatAttachment[]>;
+
+/**
  * `sdk.chat`: emote and say append an assistant message (say may carry buttons), history reads the
  * transcript, setStatus emits a status event, and `threads.*` manages the character's extra threads.
  */
@@ -65,6 +72,7 @@ export class ChatHandler implements CapabilityHandler {
     private readonly messages: Storage['messages'],
     private readonly emitter: EngineEmitter,
     private readonly threads?: ThreadService,
+    private readonly attachments?: ChatAttachmentResolver,
   ) {}
 
   async invoke(method: string, args: Json[], context: ActionContext): Promise<Json | void> {
@@ -86,17 +94,26 @@ export class ChatHandler implements CapabilityHandler {
         return;
       }
       case 'say': {
-        const text = requireText(args[0], 'text');
-        if (text.length > SAY_MAX) throw new RpError('INVALID_ARGUMENT', `text must be at most ${SAY_MAX} characters`);
         const opts = (args[1] && typeof args[1] === 'object' && !Array.isArray(args[1]) ? args[1] : {}) as Record<string, unknown>;
+        const attach = opts['attach'];
+        const hasAttach = Array.isArray(attach) && attach.length > 0;
+        // A message may be only its files: the text is then empty.
+        const text = hasAttach && (args[0] === undefined || args[0] === null || args[0] === '') ? '' : requireText(args[0], 'text');
+        if (text.length > SAY_MAX) throw new RpError('INVALID_ARGUMENT', `text must be at most ${SAY_MAX} characters`);
         const buttons = parseChatButtons(opts['buttons']);
+        let files: ChatAttachment[] = [];
+        if (attach !== undefined && attach !== null) {
+          if (!this.attachments) throw new RpError('CAPABILITY_FAILED', 'This app cannot send files with chat messages', { reason: 'no-attachments' });
+          files = await this.attachments(attach, context);
+        }
         // `threadId`: say it in one of your threads (null: the main conversation) instead of here.
         const target = opts['threadId'] !== undefined ? await this.requireThreads().resolve(context.sessionId, opts['threadId']) : await this.sessions.require(context.sessionId);
         const message: Parameters<SessionService['addMessage']>[0] = { sessionId: target.id, role: 'assistant', content: text.trim(), origin: originOf(context) };
         if (buttons) message.buttons = buttons;
+        if (files.length > 0) message.attachments = files;
         if (target.id === context.sessionId && context.trigger.kind === 'llm' && context.trigger.turnId !== undefined) message.turnId = context.trigger.turnId;
         const added = await this.sessions.addMessage(message);
-        return { messageId: added.id, ...(target.thread ? { threadId: target.thread.id } : { threadId: null }) };
+        return { messageId: added.id, ...(target.thread ? { threadId: target.thread.id } : { threadId: null }), ...(attach !== undefined && attach !== null ? { attached: files.length } : {}) };
       }
       case 'threads.create':
         return (await this.requireThreads().create(context.sessionId, args[0])) as unknown as Json;

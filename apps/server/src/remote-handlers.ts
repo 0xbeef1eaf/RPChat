@@ -39,6 +39,7 @@ import { ServerVoiceHandler, type ServerVoiceDeps } from './voice.js';
 import type { VoiceAskService } from './voice-ask.js';
 import type { VoiceCallService } from './voice-call.js';
 import { ServerImagesHandler, type ImageGenService } from './images.js';
+import { ServerVideosHandler, type VideoGenService } from './videos.js';
 import { ServerMessagingHandler, type ServerMessagingDeps } from './messaging.js';
 import type { ServerSecretStore } from './secrets.js';
 import type { ServerTrayMenus } from './tray-menus.js';
@@ -993,6 +994,8 @@ export function buildServerHostHandlers(opts: {
   voiceCall?: VoiceCallService;
   /** `sdk.images`: pictures drawn by the ComfyUI in Settings → Images. Absent: not registered. */
   images?: ImageGenService;
+  /** `sdk.videos`: clips made by the same ComfyUI from the character's video workflow. Absent: not registered. */
+  videos?: VideoGenService;
   /** Keeps a message sent to the phone with files in the character's chat (`sdk.messaging` attach). */
   recordMessage?: ServerMessagingDeps['record'];
   trayMenus?: ServerTrayMenus;
@@ -1024,6 +1027,7 @@ export function buildServerHostHandlers(opts: {
     new ServerScreenHandler(opts.gateway, opts.describeImage),
     new ServerVisionHandler(opts.packRoot, opts.files, opts.look),
     ...(opts.images ? [new ServerImagesHandler(opts.images)] : []),
+    ...(opts.videos ? [new ServerVideosHandler(opts.videos, { packRoot: opts.packRoot, homeDir: (ref) => opts.files.homeDir(ref) })] : []),
   ];
 
   const speech = opts.speech?.service;

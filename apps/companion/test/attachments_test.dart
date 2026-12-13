@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:companion/src/audio/audio_platform.dart';
 import 'package:companion/src/ui/attachments.dart';
+import 'package:companion/src/ui/clip_player.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
@@ -44,17 +45,71 @@ const _png = <int>[
   0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 ];
 
+class _Clip extends ChangeNotifier implements ClipPlayer {
+  File? file;
+  bool _playing = false;
+  bool _finished = false;
+  bool disposed = false;
+  bool fail = false;
+
+  @override
+  Future<void> open(File file) async {
+    if (fail) throw StateError('cannot play');
+    this.file = file;
+  }
+
+  @override
+  double get aspectRatio => 544 / 768;
+  @override
+  bool get playing => _playing;
+  @override
+  bool get finished => _finished;
+  @override
+  Future<void> play() async {
+    _playing = true;
+    _finished = false;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> pause() async {
+    _playing = false;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> rewind() async {}
+  @override
+  Widget view() => const SizedBox.expand(key: Key('clip-surface'));
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+    super.dispose();
+  }
+
+  void end() {
+    _playing = false;
+    _finished = true;
+    notifyListeners();
+  }
+}
+
 void main() {
   late Directory dir;
   late List<String> fetched;
   late List<_Player> players;
+  late List<_Clip> clips;
+  late bool clipsFail;
 
   setUp(() {
     dir = Directory.systemTemp.createTempSync('attach-test');
     File('${dir.path}/pic').writeAsBytesSync(_png);
     File('${dir.path}/note').writeAsBytesSync([1, 2, 3]);
+    File('${dir.path}/clip').writeAsBytesSync(List.filled(4096, 7));
     fetched = [];
     players = [];
+    clips = [];
+    clipsFail = false;
   });
   tearDown(() => dir.deleteSync(recursive: true));
 
@@ -62,6 +117,7 @@ void main() {
     fetched.add(blob);
     if (blob.endsWith('.png')) return File('${dir.path}/pic');
     if (blob.endsWith('.wav')) return File('${dir.path}/note');
+    if (blob.endsWith('.mp4')) return File('${dir.path}/clip');
     return null;
   }
 
@@ -71,8 +127,14 @@ void main() {
     return p;
   }
 
+  ClipPlayer newClip() {
+    final c = _Clip()..fail = clipsFail;
+    clips.add(c);
+    return c;
+  }
+
   Widget host(List<MessageAttachment> attachments) => MaterialApp(
-        home: Scaffold(body: MessageAttachments(attachments: attachments, fetch: fetch, newPlayer: newPlayer, color: Colors.black)),
+        home: Scaffold(body: MessageAttachments(attachments: attachments, fetch: fetch, newPlayer: newPlayer, newClipPlayer: newClip, color: Colors.black)),
       );
 
   test('a synced message carries its attachments', () {
@@ -134,5 +196,49 @@ void main() {
   testWidgets('labels a video', (tester) async {
     await tester.pumpWidget(host(const [MessageAttachment(kind: AttachmentKind.video, blob: 'pack:pk/clip.mp4', mime: 'video/mp4', size: 3 * 1024 * 1024, name: 'clip.mp4')]));
     expect(find.text('Video · clip.mp4, 3.0 MB'), findsOneWidget);
+  });
+
+  testWidgets('plays a video clip inline in the bubble: fetched on the first tap, paused and replayed by taps', (tester) async {
+    const clip = MessageAttachment(kind: AttachmentKind.video, blob: 'home:pk%2Fluna/videos/2026-12-13-ab.mp4', mime: 'video/mp4', size: 4700000, name: 'wave.mp4');
+    await tester.pumpWidget(host(const [clip]));
+    await tester.pumpAndSettle();
+    // Not fetched until asked for: a clip is a few MB.
+    expect(fetched, isEmpty);
+    expect(find.text('Video · wave.mp4, 4.5 MB'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('attachment-video')));
+    await tester.pumpAndSettle();
+    expect(fetched, [clip.blob]);
+    expect(clips.single.file!.path, '${dir.path}/clip');
+    expect(clips.single.playing, isTrue);
+    expect(find.byKey(const Key('clip-surface')), findsOneWidget);
+    expect(find.byKey(const Key('attachment-video-paused')), findsNothing);
+    await tester.tap(find.byKey(const Key('attachment-video-player')));
+    await tester.pumpAndSettle();
+    expect(clips.single.playing, isFalse);
+    expect(find.byKey(const Key('attachment-video-paused')), findsOneWidget);
+    clips.single.end();
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.replay), findsOneWidget);
+    await tester.tap(find.byKey(const Key('attachment-video-player')));
+    await tester.pumpAndSettle();
+    expect(clips.single.playing, isTrue);
+    // Leaving the chat lets the player go.
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    expect(clips.single.disposed, isTrue);
+  });
+
+  testWidgets('a clip that does not arrive or cannot be played offers a retry', (tester) async {
+    await tester.pumpWidget(host(const [MessageAttachment(kind: AttachmentKind.video, blob: 'home:pk%2Fluna/videos/gone.webm', mime: 'video/webm', size: 9)]));
+    await tester.tap(find.byKey(const Key('attachment-video')));
+    await tester.pumpAndSettle();
+    expect(find.text('Video not loaded · tap to retry'), findsOneWidget);
+    expect(clips, isEmpty);
+
+    clipsFail = true;
+    await tester.pumpWidget(host(const [MessageAttachment(kind: AttachmentKind.video, blob: 'home:pk%2Fluna/videos/bad.mp4', mime: 'video/mp4', size: 9)]));
+    await tester.tap(find.byKey(const Key('attachment-video')));
+    await tester.pumpAndSettle();
+    expect(find.text('Video not loaded · tap to retry'), findsOneWidget);
+    expect(clips.single.disposed, isTrue);
   });
 }

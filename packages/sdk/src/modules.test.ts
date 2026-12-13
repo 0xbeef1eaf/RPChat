@@ -53,6 +53,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   lock: { permission: 'pack', methods: ['status', 'propose', 'setInitialTime', 'addTime', 'removeTime', 'freeze', 'unfreeze', 'setHidden', 'setSettings', 'release', 'allowHygiene', 'task', 'verify'] },
   camera: { permission: 'pack', methods: ['ask', 'pending', 'cancel'] },
   images: { permission: 'pack', methods: ['generate', 'status'] },
+  videos: { permission: 'pack', methods: ['generate', 'status'] },
   system: {
     permission: 'pack',
     methods: ['openExternal', 'exec', 'readFile', 'writeFile', 'clipboardWrite', 'clipboardRead', 'vtStatus', 'vtSwitchBack', 'vtPreventSwitching', 'vtAllowSwitching'],
@@ -105,7 +106,7 @@ describe('standard modules', () => {
     expect(modules.mediaModule.id).toBe('media');
     expect(modules.uiModule.id).toBe('ui');
     expect(modules.systemModule.id).toBe('system');
-    for (const id of ['presence', 'screen', 'vision', 'calendar', 'web', 'secrets', 'oauth', 'events', 'avatar', 'widgets', 'voice', 'desktop', 'files', 'mood', 'routine', 'messaging', 'webcam', 'crypto', 'toys', 'todo', 'location', 'phone', 'lock', 'camera', 'images']) {
+    for (const id of ['presence', 'screen', 'vision', 'calendar', 'web', 'secrets', 'oauth', 'events', 'avatar', 'widgets', 'voice', 'desktop', 'files', 'mood', 'routine', 'messaging', 'webcam', 'crypto', 'toys', 'todo', 'location', 'phone', 'lock', 'camera', 'images', 'videos']) {
       const exported = (modules as Record<string, unknown>)[`${id}Module`] as { id: string } | undefined;
       expect(exported?.id, id).toBe(id);
     }
@@ -113,7 +114,7 @@ describe('standard modules', () => {
     const ids = r.list().map((m) => m.id);
     expect(ids.at(-1)).toBe('system');
     expect(ids.indexOf('presence')).toBe(ids.indexOf('input') + 1);
-    expect(ids.slice(ids.indexOf('presence'), -1)).toEqual(['presence', 'screen', 'vision', 'calendar', 'web', 'secrets', 'oauth', 'events', 'avatar', 'widgets', 'voice', 'desktop', 'files', 'mood', 'routine', 'messaging', 'webcam', 'crypto', 'toys', 'todo', 'location', 'phone', 'lock', 'camera', 'images']);
+    expect(ids.slice(ids.indexOf('presence'), -1)).toEqual(['presence', 'screen', 'vision', 'calendar', 'web', 'secrets', 'oauth', 'events', 'avatar', 'widgets', 'voice', 'desktop', 'files', 'mood', 'routine', 'messaging', 'webcam', 'crypto', 'toys', 'todo', 'location', 'phone', 'lock', 'camera', 'images', 'videos']);
   });
 
   it('expose exactly the methods and permissions from the spec', () => {

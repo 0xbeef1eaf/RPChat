@@ -1,6 +1,7 @@
-/// Files a character sent with a message (`sdk.messaging.notify(text, { attach })`): pictures shown
-/// in the bubble, sounds with a play button of their own, videos as a labelled tile. Each is fetched
-/// from the server by its blob id (`blob.request`) when the bubble is first built, and cached.
+/// Files a character sent with a message (`sdk.chat.say` / `sdk.messaging.notify(text, { attach })`):
+/// pictures shown in the bubble, sounds with a play button of their own, video clips played inline.
+/// Each is fetched from the server by its blob id (`blob.request`) and cached: a picture when the
+/// bubble is first built, a sound or a clip on the first tap (a clip is a few MB).
 library;
 
 import 'dart:async';
@@ -10,18 +11,20 @@ import 'package:material_ui/material_ui.dart';
 import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
 
 import '../audio/audio_platform.dart';
+import 'clip_player.dart';
 
 /// Gets a blob's file, or null when it cannot be had in time.
 typedef FetchBlob = Future<File?> Function(String blob);
 
-/// How long a picture or sound may take to arrive.
-const attachmentFetchTimeout = Duration(seconds: 60);
+/// How long a picture, sound or clip may take to arrive (a 5 MB clip over a slow connection).
+const attachmentFetchTimeout = Duration(minutes: 3);
 
 class MessageAttachments extends StatelessWidget {
-  const MessageAttachments({super.key, required this.attachments, required this.fetch, required this.newPlayer, required this.color});
+  const MessageAttachments({super.key, required this.attachments, required this.fetch, required this.newPlayer, required this.color, this.newClipPlayer = newPluginClipPlayer});
   final List<MessageAttachment> attachments;
   final FetchBlob fetch;
   final TrackPlayer Function() newPlayer;
+  final ClipPlayer Function() newClipPlayer;
   final Color color;
 
   @override
@@ -32,7 +35,7 @@ class MessageAttachments extends StatelessWidget {
             child: switch (a.kind) {
               AttachmentKind.image => AttachedImage(key: ValueKey('image-${a.blob}'), attachment: a, fetch: fetch, color: color),
               AttachmentKind.audio => AttachedSound(key: ValueKey('audio-${a.blob}'), attachment: a, fetch: fetch, newPlayer: newPlayer, color: color),
-              AttachmentKind.video => _FileTile(icon: Icons.movie_outlined, label: 'Video · ${_label(a)}', color: color, key: Key('attachment-video')),
+              AttachmentKind.video => AttachedVideo(key: ValueKey('video-${a.blob}'), attachment: a, fetch: fetch, newPlayer: newClipPlayer, color: color),
             },
           ),
       ]);
@@ -45,7 +48,7 @@ String _label(MessageAttachment a) {
 }
 
 class _FileTile extends StatelessWidget {
-  const _FileTile({super.key, required this.icon, required this.label, required this.color});
+  const _FileTile({required this.icon, required this.label, required this.color});
   final IconData icon;
   final String label;
   final Color color;
@@ -194,5 +197,125 @@ class _AttachedSoundState extends State<AttachedSound> {
       ),
       Flexible(child: Text(label, style: TextStyle(color: widget.color), overflow: TextOverflow.ellipsis)),
     ]);
+  }
+}
+
+enum _ClipState { idle, loading, ready, failed }
+
+/// A video clip in the bubble: a tap fetches it and plays it inline; a tap on the picture pauses or
+/// plays it again. It stops when the chat closes.
+class AttachedVideo extends StatefulWidget {
+  const AttachedVideo({super.key, required this.attachment, required this.fetch, required this.newPlayer, required this.color});
+  final MessageAttachment attachment;
+  final FetchBlob fetch;
+  final ClipPlayer Function() newPlayer;
+  final Color color;
+
+  @override
+  State<AttachedVideo> createState() => _AttachedVideoState();
+}
+
+class _AttachedVideoState extends State<AttachedVideo> {
+  _ClipState _state = _ClipState.idle;
+  ClipPlayer? _player;
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _load() async {
+    setState(() => _state = _ClipState.loading);
+    final file = await widget.fetch(widget.attachment.blob);
+    if (!mounted || _state != _ClipState.loading) return;
+    if (file == null) {
+      setState(() => _state = _ClipState.failed);
+      return;
+    }
+    final player = widget.newPlayer();
+    try {
+      await player.open(file);
+    } on Object {
+      await player.dispose();
+      if (mounted) setState(() => _state = _ClipState.failed);
+      return;
+    }
+    if (!mounted) {
+      await player.dispose();
+      return;
+    }
+    _player = player;
+    player.addListener(_changed);
+    setState(() => _state = _ClipState.ready);
+    await player.play();
+  }
+
+  Future<void> _toggle() async {
+    final p = _player;
+    if (p == null) return;
+    if (p.playing) {
+      await p.pause();
+    } else {
+      if (p.finished) await p.rewind();
+      await p.play();
+    }
+  }
+
+  @override
+  void dispose() {
+    final p = _player;
+    _player = null;
+    p?.removeListener(_changed);
+    unawaited(p?.dispose());
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final a = widget.attachment;
+    final player = _player;
+    if (_state == _ClipState.ready && player != null) {
+      return GestureDetector(
+        key: const Key('attachment-video-player'),
+        onTap: _toggle,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 240, maxHeight: 360),
+            child: AspectRatio(
+              aspectRatio: player.aspectRatio,
+              child: Stack(alignment: Alignment.center, children: [
+                Positioned.fill(child: ColoredBox(color: Colors.black, child: player.view())),
+                if (!player.playing)
+                  Icon(player.finished ? Icons.replay : Icons.play_arrow, key: const Key('attachment-video-paused'), size: 48, color: Colors.white70),
+              ]),
+            ),
+          ),
+        ),
+      );
+    }
+    return InkWell(
+      key: const Key('attachment-video'),
+      onTap: _state == _ClipState.loading ? null : _load,
+      child: Container(
+        width: 220,
+        height: 124,
+        decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(8)),
+        child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+          if (_state == _ClipState.loading)
+            const SizedBox(width: 36, height: 36, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+          else
+            Icon(_state == _ClipState.failed ? Icons.refresh : Icons.play_circle_outline, size: 44, color: Colors.white),
+          const SizedBox(height: 6),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Text(
+              _state == _ClipState.failed ? 'Video not loaded · tap to retry' : 'Video · ${_label(a)}',
+              style: const TextStyle(color: Colors.white, fontSize: 12),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ]),
+      ),
+    );
   }
 }

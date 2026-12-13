@@ -279,8 +279,15 @@ class Harness {
   }
 }
 
-Message msg(String id, {String session = 's-1', MessageRole role = MessageRole.assistant, String content = 'Hello there', String at = '2026-12-06T10:00:00Z', String? clientMessageId, List<MessageButton>? buttons}) =>
-    Message(id: id, sessionId: session, role: role, content: content, createdAt: at, clientMessageId: clientMessageId, buttons: buttons);
+Message msg(String id,
+        {String session = 's-1',
+        MessageRole role = MessageRole.assistant,
+        String content = 'Hello there',
+        String at = '2026-12-06T10:00:00Z',
+        String? clientMessageId,
+        List<MessageButton>? buttons,
+        List<MessageAttachment>? attachments}) =>
+    Message(id: id, sessionId: session, role: role, content: content, createdAt: at, clientMessageId: clientMessageId, buttons: buttons, attachments: attachments);
 
 const session1 = Session(id: 's-1', characterRef: 'p/luna', title: 'Evening', createdAt: '2026-12-06T09:00:00Z', updatedAt: '2026-12-06T10:00:00Z', messageCount: 1);
 
