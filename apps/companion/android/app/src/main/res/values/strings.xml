@@ -3,4 +3,10 @@
     <string name="app_name">Companion</string>
     <string name="stop">Stop</string>
     <string name="widget_description">What your characters put on your home screen.</string>
+    <string name="pack_widget_label">Character widgets</string>
+    <string name="pack_widget_description">One of the widgets your characters show, drawn on your home screen.</string>
+    <string name="pack_widget_empty">Nothing to show yet. Tap to choose.</string>
+    <string name="pack_widget_pick">Show on this widget</string>
+    <string name="pack_widget_newest">The newest one (changes by itself)</string>
+    <string name="pack_widget_none">No character has a widget on this phone yet. The newest one will show here.</string>
 </resources>

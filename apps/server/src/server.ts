@@ -50,6 +50,7 @@ import { ServerTailnet, formatTailscaleSetupGuide, type TailnetStatus } from './
 import { TailnetAdminClient, tailnetAdminConfigFromEnv, type TailnetAdminConfig } from './tailnet-api.js';
 import { loadOrCreateTls, type TlsMaterial } from './tls.js';
 import { ServerTrayMenus } from './tray-menus.js';
+import { PHONE_WIDGET_ABILITY, PhoneWidgets } from './phone-widgets.js';
 import {
   readServerPackageVersion,
   ServerUpdateManager,
@@ -390,7 +391,17 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     logger,
   });
 
+  // Pack widgets on the phone's home screen (`sdk.widgets.show({ phone })`): kept here, pushed to the phones.
+  const phoneWidgets = new PhoneWidgets({
+    file: path.join(opts.dataDir, 'data', 'phone-widgets.json'),
+    gateway: () => gateway,
+    known: (ref) => engine.packs.characters().some((c) => c.ref === ref),
+    characterName,
+    logger,
+  });
+
   const hostHandlers = buildServerHostHandlers({
+    phoneWidgets,
     cards: notificationCards,
     threadOf: async (sessionId, threadId) => {
       const thread = (await engine.threads.resolve(sessionId, threadId)).thread;
@@ -781,6 +792,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
       voiceAsk.deviceReady(client.id);
     },
     onRpc: rpcHandler,
+    phoneWidgetTap: (notificationId, actionId) => phoneWidgets.tap(notificationId, actionId),
     onClientReady: (client) => {
       camera.deviceReady(client.id);
       voiceAsk.deviceReady(client.id);
@@ -790,11 +802,14 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
         // The phone's To-do and Calendar screens: everything again on each connection, nothing queued.
         if (client.abilities.includes(TODO_ABILITY)) void todoSync.deviceReady(client.id);
         if (client.abilities.includes(CALENDAR_ABILITY)) void calendarSync?.syncDevice({ id: client.id, name: client.name });
+        if (client.abilities.includes(PHONE_WIDGET_ABILITY)) void phoneWidgets.deviceReady(client.id);
       }
     },
     ...(opts.confirmPairing ? { confirmPairing: opts.confirmPairing } : {}),
     safeStop: async (info) => {
       engine.hush.start(info.device);
+      // The phone cleared its widgets at Stop: none come back when it reconnects.
+      phoneWidgets.clear();
       voiceCall.stopAll('stopped');
       if (gateway?.hasPhoneClient('toys')) {
         await gateway.callPhone(undefined, 'toys', 'stopAll', {}).catch(() => undefined);
@@ -882,6 +897,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
       await secrets.clearPack(packId).catch(() => 0);
       await todo.clearPack(packId).catch(() => undefined);
       await calendars.clearPack(packId).catch(() => undefined);
+      await phoneWidgets.removePack(packId).catch(() => 0);
     }
   });
 

@@ -272,7 +272,7 @@ export class WidgetsHandler implements CapabilityHandler {
           form.settle(message as Json);
           return;
         }
-        this.deps.emit({ name: 'widget-message', data: { widgetId: id, message: (message ?? null) as Json, characterRef: owner }, at: new Date().toISOString() });
+        this.deps.emit({ name: 'widget-message', data: { widgetId: id, message: (message ?? null) as Json, characterRef: owner, by: 'desktop' }, at: new Date().toISOString() });
       }),
       handle.on('closed', () => {
         if (this.live.get(id)?.handle === handle) {

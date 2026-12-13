@@ -9,6 +9,8 @@
 /// - A tap with a tap action becomes `notify-action { notificationId: widgetId, actionId }`, which
 ///   the server turns into `message-button` for that character. Without one a tap opens the app.
 /// - Stop clears every widget.
+/// - `pack.*`: pack widgets on the "Character widgets" (`sdk.widgets.show({ phone })`), kept by
+///   [PackWidgets]. Their taps take the same path (`notify-action` on their `pw:` id).
 library;
 
 import 'dart:io';
@@ -19,6 +21,7 @@ import '../device/home_widget.dart';
 import '../store/store.dart';
 import 'ability.dart';
 import 'args.dart';
+import 'pack_widgets.dart';
 
 const widgetAbility = 'widget';
 const _doc = 'phone-widgets';
@@ -32,7 +35,8 @@ class WidgetAbility with AbilityHooks implements Ability {
     required this.fetchBlob,
     required this.sendEvent,
     required this.now,
-  });
+    bool Function(String characterRef)? allowed,
+  }) : packs = PackWidgets(home: home, docs: docs, fetchBlob: fetchBlob, neutral: neutral, allowed: allowed ?? ((_) => true), now: now);
 
   final HomeWidget home;
   final bool Function() on;
@@ -48,6 +52,9 @@ class WidgetAbility with AbilityHooks implements Ability {
   final int Function() now;
 
   final Map<String, WidgetEntry> _entries = {};
+
+  /// The pack widgets (`pack.*`).
+  final PackWidgets packs;
 
   /// Every entry, oldest first.
   List<WidgetEntry> get entries => [..._entries.values]..sort((a, b) => a.setAt.compareTo(b.setAt));
@@ -66,6 +73,7 @@ class WidgetAbility with AbilityHooks implements Ability {
         _entries[e.characterRef] = e;
       }
     }
+    await packs.load();
     home.onTap = _tapped;
     await refresh();
     for (final t in await home.drainTaps()) {
@@ -85,17 +93,23 @@ class WidgetAbility with AbilityHooks implements Ability {
   }
 
   /// Drops what expired and draws the widget again (the neutral setting changed, the app started).
-  Future<void> refresh() async {
+  Future<void> refresh({bool withPacks = true}) async {
     final t = now();
     for (final e in [..._entries.values.where((e) => e.expired(t))]) {
       await _remove(e.characterRef);
     }
     await docs.write(_doc, [for (final e in entries) e.toJson()]);
     await home.update(entries, neutral: neutral());
+    if (withPacks) await packs.push();
   }
 
   @override
   Future<Object?> call(String method, Map<String, Object?> args) async {
+    if (method.startsWith('pack.')) {
+      // Removing and syncing always work, so the switch never keeps an old widget up.
+      if (method == 'pack.set' && !on()) switchedOff('The home screen widget');
+      return packs.call(method, args);
+    }
     switch (method) {
       case 'set':
         return _set(args);
@@ -103,7 +117,7 @@ class WidgetAbility with AbilityHooks implements Ability {
         final ref = _ref(args);
         final had = _entries.containsKey(ref);
         await _remove(ref);
-        await refresh();
+        await refresh(withPacks: false);
         return {'cleared': had};
       default:
         unknownMethod(name, method);
@@ -158,7 +172,7 @@ class WidgetAbility with AbilityHooks implements Ability {
       discreetTitle: discreetTitle,
       discreetLine: discreetLine,
     );
-    await refresh();
+    await refresh(withPacks: false);
     final shown = entries.lastOrNull?.characterRef == ref;
     var placed = false;
     try {
@@ -206,12 +220,19 @@ class WidgetAbility with AbilityHooks implements Ability {
     }
   }
 
-  /// Stop, panic hide, or the switch turned off: every widget goes blank.
+  /// Stop or panic hide: every widget goes blank, and the pack widgets cleared stay so until the
+  /// pack sends a newer version.
   @override
-  Future<void> onSafeStop() async {
+  Future<void> onSafeStop() => _blank(remember: true);
+
+  /// The switch turned off: every widget goes blank; the next connection brings the pack widgets back.
+  Future<void> turnedOff() => _blank(remember: false);
+
+  Future<void> _blank({required bool remember}) async {
     for (final ref in [..._entries.keys]) {
       await _remove(ref);
     }
-    await refresh();
+    await packs.clear(remember: remember);
+    await refresh(withPacks: false);
   }
 }

@@ -1625,7 +1625,12 @@ class Companion extends ChangeNotifier {
       case 'record':
         if (!settings.anyAllowedFor('record')) await _safe(() async => calls.find<RecordAbility>()?.onSafeStop(), null);
       case 'widget':
-        if (!settings.anyAllowedFor('widget')) await _safe(() async => calls.find<WidgetAbility>()?.onSafeStop(), null);
+        // Off for everyone clears the widgets; off for one character hides its pack widgets.
+        if (!settings.anyAllowedFor('widget')) {
+          await _safe(() async => calls.find<WidgetAbility>()?.turnedOff(), null);
+        } else {
+          await _safe(() async => calls.find<WidgetAbility>()?.refresh(), null);
+        }
       default:
         break;
     }
@@ -1637,6 +1642,7 @@ class Companion extends ChangeNotifier {
   /// Resets all per-character overrides for [characterRef] back to global defaults.
   Future<void> clearCharacterPermissions(String characterRef) async {
     await settings.clearCharacterPermissions(characterRef);
+    await _safe(() async => calls.find<WidgetAbility>()?.refresh(), null);
     await _checkHealth();
     await _safe(() => toys.setWanted(settings.anyAllowedFor('toys')), null);
     notifyListeners();
@@ -1729,7 +1735,7 @@ class Companion extends ChangeNotifier {
     if (overlay == false && !settings.phoneOverlay) await _safe(() async => calls.find<OverlayAbility>()?.onSafeStop(), null);
     if (vibrate == false && !settings.phoneVibrate) await _safe(() async => calls.find<VibrateAbility>()?.onSafeStop(), null);
     // Off clears the widget; the neutral card takes over (or lets go) at once.
-    if (widget == false && !settings.anyAllowedFor('widget')) await _safe(() async => calls.find<WidgetAbility>()?.onSafeStop(), null);
+    if (widget == false && !settings.anyAllowedFor('widget')) await _safe(() async => calls.find<WidgetAbility>()?.turnedOff(), null);
     if (neutralWidget != null) await _safe(() async => calls.find<WidgetAbility>()?.refresh(), null);
     await _offerAbilitiesAgain();
   }
