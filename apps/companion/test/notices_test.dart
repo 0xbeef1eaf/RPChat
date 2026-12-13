@@ -18,10 +18,10 @@ void main() {
       expect(r.payload, 'session:s-1');
     });
 
-    test('a message with buttons carries the first three as actions; the chat has them all', () {
+    test('a message with buttons carries the first two as actions (Reply is third); the chat has them all', () {
       final buttons = [for (var i = 1; i <= 5; i++) MessageButton(id: 'b$i', label: 'Choice $i')];
       final r = n(msg('m9', buttons: buttons))!;
-      expect([for (final a in r.actions) a.id], ['b1', 'b2', 'b3']);
+      expect([for (final a in r.actions) a.id], ['b1', 'b2']);
       expect(r.actions.first.label, 'Choice 1');
       final tap = NoticeTap.parse(r.payload, 'b2')! as MessageButtonTap;
       expect(tap.event.toJson(), {'messageId': 'm9', 'buttonId': 'b2'});
@@ -110,6 +110,21 @@ void main() {
       final t = NoticeTap.parse('session:s-1', null);
       expect(t, isA<OpenSession>());
       expect((t! as OpenSession).sessionId, 's-1');
+    });
+
+    test('text typed into Reply is sent to that conversation; an empty reply only opens it', () {
+      final plain = NoticeTap.parse('session:s-1', replyActionId, '  on my way ')! as NoticeReply;
+      expect((plain.sessionId, plain.text), ('s-1', 'on my way'));
+      final withButtons = NoticeTap.parse('message:["s-2","m9"]', replyActionId, 'ok')! as NoticeReply;
+      expect((withButtons.sessionId, withButtons.text), ('s-2', 'ok'));
+      expect(NoticeTap.parse('session:s-1', replyActionId, '  '), isA<OpenSession>());
+      expect(NoticeTap.parse('session:s-1', replyActionId), isA<OpenSession>());
+    });
+
+    test('a button that happens to be called like Reply is left off the notification', () {
+      final m = msg('m9', buttons: const [MessageButton(id: replyActionId, label: 'Clash'), MessageButton(id: 'b1', label: 'One')]);
+      final r = noticeFor(m, characterName: 'Luna', visibleSessionId: null, appInForeground: false, initialSync: false)!;
+      expect([for (final a in r.actions) a.id], ['b1']);
     });
 
     test('an action on a desktop notification becomes notify-action', () {

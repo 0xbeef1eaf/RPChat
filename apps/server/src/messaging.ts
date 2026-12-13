@@ -7,7 +7,7 @@
  * On the phone the message is kept in the character's chat (the session, or its thread), which
  * the phone syncs at once and notifies for like any message from the character. Every button
  * (up to 8) is tappable under the message in the chat, and the notification carries the first
- * three; a tap on either raises `message-button` with the chat message's id. Without a chat to
+ * two, then a Reply the user types into (sent as a chat message); a tap on either raises `message-button` with the chat message's id. Without a chat to
  * keep it in, the phone gets a plain notification: up to three buttons tappable, more listed.
  *
  * `attach`: up to four pictures, sounds or short videos (`@rp/core` message-attachments.ts),
