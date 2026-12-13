@@ -92,6 +92,8 @@ export type StopReason = 'end' | 'tool_use' | 'max_tokens' | 'aborted' | 'refusa
 export interface LlmUsage {
   inputTokens: number;
   outputTokens: number;
+  /** The part of `outputTokens` the model spent thinking, when the provider reports it. */
+  reasoningTokens?: number;
 }
 
 export interface LlmChatResponse {
@@ -99,6 +101,12 @@ export interface LlmChatResponse {
   stopReason: StopReason;
   usage: LlmUsage;
   model: string;
+  /**
+   * What the model thought before answering, when the provider sends it apart from the answer
+   * (Ollama's `reasoning`, DeepSeek/vLLM's `reasoning_content`). Never shown to the user: it is
+   * kept so a caller can tell "it thought and then said nothing" from "it said nothing".
+   */
+  reasoning?: string;
 }
 
 export interface LlmStreamHandlers {

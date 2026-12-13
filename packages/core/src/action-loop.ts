@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { RUN_ACTION_TOOL, extractFencedActions, stripCodeComments, stripFencedActions } from '@rp/llm';
+import { RUN_ACTION_TOOL, extractFencedActions, stripCodeComments, stripFencedActions, stripThinking } from '@rp/llm';
 import type {
   ActionContext,
   ActionRecord,
@@ -12,6 +12,7 @@ import type {
   LlmChatResponse,
   LlmMessage,
   LlmProvider,
+  LlmReasoningEffort,
   RpErrorCode,
   RunLimits,
   SdkSurface,
@@ -79,6 +80,10 @@ export const ACTION_LIMIT_NOTICE = '[system] action limit reached, reply with te
 /** Sent with the results of a failed round that bought one more (`TurnInput.maxActionRepairs`). */
 export const ACTION_REPAIR_NOTICE =
   '[system] that action failed. You have one more action round: fix the cause the result names (read its `fix`) and run the corrected code — nothing new. If the result says rewriting cannot fix it, reply with text only and tell the user what is wrong, in your own voice.';
+
+/** What the user sees on a turn whose reply came back empty twice (`ChatMessage.error`). */
+export const EMPTY_REPLY_ERROR =
+  'The model returned an empty reply, even when asked again without thinking. If it is a thinking model, set its reasoning effort to "none" or raise the max tokens.';
 
 interface PendingAction {
   purpose: string;
@@ -307,8 +312,11 @@ export class ActionLoop {
     const usage = { inputTokens: 0, outputTokens: 0 };
     const conversation: LlmMessage[] = [...input.messages];
 
+    /** Set once a reply came back empty: the rest of the turn asks the model not to think. */
+    let effort: LlmReasoningEffort | undefined;
     const callProvider = async (withTools: boolean, round: number): Promise<LlmChatResponse> => {
       const request: LlmChatRequest = { model: input.model, system: input.system, messages: conversation };
+      if (effort) request.reasoningEffort = effort;
       if (input.systemStablePrefixChars) request.systemStablePrefixChars = input.systemStablePrefixChars;
       if (withTools) request.tools = [RUN_ACTION_TOOL];
       if (input.temperature !== undefined) request.temperature = input.temperature;
@@ -339,6 +347,14 @@ export class ActionLoop {
       return response;
     };
 
+    /**
+     * The turn has said nothing the user can see and done nothing: no text once thinking is
+     * stripped, and no action. A turn that acted and then said nothing is a turn that acted.
+     */
+    const saidNothing = (): boolean => actions.length === 0 && stripThinking(message.content).trim().length === 0;
+    /** The empty answers of this turn, for the warning when the retry is empty too. */
+    const empties: LlmChatResponse[] = [];
+
     /** Reconcile the message text with the full response (strip fences, fix non-streamed text). */
     const settleText = (before: string, response: LlmChatResponse, fenced: boolean): string => {
       const raw = textOf(response);
@@ -361,7 +377,16 @@ export class ActionLoop {
       for (;;) {
         this.throwIfAborted(input.signal);
         const before = message.content;
-        const response = await callProvider(input.useTools && round < budget, round);
+        let response: LlmChatResponse;
+        try {
+          response = await callProvider(input.useTools && round < budget, round);
+        } catch (err) {
+          // The retry of an empty reply asks for effort "none", which a server that has no such
+          // level may refuse. That is still an empty reply, not a new failure to show instead.
+          if (empties.length === 0 || RpError.from(err).code === 'LLM_ABORTED' || input.signal?.aborted) throw err;
+          this.logger.warn(`[action-loop] the retry of an empty reply failed in session ${sessionId}`, err);
+          break;
+        }
 
         const pending: PendingAction[] = [];
         if (input.useTools) {
@@ -376,7 +401,22 @@ export class ActionLoop {
         for (const f of fenced) pending.push({ purpose: f.purpose ?? '', code: f.code, source: 'fenced' });
         settleText(before, response, fenced.length > 0);
 
-        if (pending.length === 0) break;
+        if (pending.length === 0) {
+          if (empties.length === 0 && saidNothing()) {
+            // An empty reply — most often a thinking model that spent its whole max-tokens budget
+            // thinking (finish "length", content ""). Ask once more with thinking off, so the
+            // budget goes to the answer.
+            empties.push(response);
+            this.logger.info(
+              `[action-loop] empty reply in session ${sessionId} (${describeEmpty(response)}); retrying with reasoning effort "none"`,
+            );
+            effort = 'none';
+            this.clearText(message, sessionId);
+            continue;
+          }
+          if (empties.length > 0 && saidNothing()) empties.push(response);
+          break;
+        }
         if (round >= budget) {
           // The model asked for actions after its last allowed round: refuse them and ask for text.
           this.logger.warn(`[action-loop] action limit (${budget}) reached in session ${sessionId}`);
@@ -451,6 +491,24 @@ export class ActionLoop {
         const response = await callProvider(false, round);
         settleText(before, response, true);
       }
+
+      if (empties.length > 0 && saidNothing()) {
+        // Empty again (or the retry failed): say so on the message instead of leaving a blank.
+        const label = input.providerLabel ?? input.provider.config.label ?? input.provider.id;
+        this.logger.warn(
+          `[action-loop] empty reply in session ${sessionId} after a retry without reasoning: provider "${label}", model "${input.model}"; ` +
+            empties.map((r, i) => `attempt ${i + 1}: ${describeEmpty(r)}`).join('; '),
+        );
+        this.clearText(message, sessionId);
+        message.error = serializeError(
+          new RpError('LLM_PROVIDER', EMPTY_REPLY_ERROR, {
+            provider: label,
+            model: input.model,
+            attempts: empties.map((r) => ({ stopReason: r.stopReason, usage: r.usage, reasoningChars: r.reasoning?.length ?? 0 })),
+          }),
+        );
+        emit({ type: 'error', sessionId, error: message.error });
+      }
     } catch (err) {
       const rp = RpError.from(err);
       if (rp.code === 'LLM_ABORTED' || input.signal?.aborted) {
@@ -502,6 +560,13 @@ export class ActionLoop {
     }
   }
 
+  /** Blank a message whose text is only whitespace or thinking, so neither reaches the user. */
+  private clearText(message: ChatMessage, sessionId: string): void {
+    if (message.content.length === 0) return;
+    message.content = '';
+    this.emitter.emit('chat', { type: 'message-updated', sessionId, message });
+  }
+
   private refusedResults(pending: PendingAction[]): ContentPart[] {
     const payload = JSON.stringify({ ok: false, error: { code: 'INTERNAL', message: 'Action limit reached; this action was not run.' } });
     const parts: ContentPart[] = [];
@@ -517,4 +582,15 @@ export class ActionLoop {
   private throwIfAborted(signal?: AbortSignal): void {
     if (signal?.aborted) throw new RpError('LLM_ABORTED', 'Turn aborted');
   }
+}
+
+/** One empty answer, for the log: why it stopped, what it cost, and whether it thought. */
+function describeEmpty(response: LlmChatResponse): string {
+  const u = response.usage;
+  const reasoning = response.reasoning?.length ?? 0;
+  return (
+    `stop ${response.stopReason}, ${u.inputTokens} in / ${u.outputTokens} out` +
+    (u.reasoningTokens !== undefined ? ` (${u.reasoningTokens} reasoning)` : '') +
+    (reasoning > 0 ? `, ${reasoning} chars of reasoning` : ', no reasoning')
+  );
 }

@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import type OpenAI from 'openai';
 import { APIError, APIUserAbortError } from 'openai';
 import { RpError } from '@rp/shared';
@@ -389,5 +391,86 @@ describe('OpenAiCompatibleProvider.embed (fake client)', () => {
     expect(await provider.embed({ model: 'embed-1', texts: [] })).toEqual({ model: 'embed-1', vectors: [] });
     expect(received).toHaveLength(0);
     await expect(provider.embed({ model: 'embed-1', texts: ['a'] })).rejects.toMatchObject({ code: 'LLM_PROVIDER' });
+  });
+});
+
+describe('OpenAiCompatibleProvider against a streaming server', () => {
+  let server: http.Server | undefined;
+  afterEach(async () => {
+    await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
+    server = undefined;
+  });
+
+  /** An Ollama-like `/v1/chat/completions` that streams the given deltas as SSE and records each body. */
+  async function ollama(turns: Array<{ deltas: Array<Record<string, unknown>>; finish: string; usage: Record<string, unknown> }>): Promise<{
+    baseUrl: string;
+    bodies: Array<Record<string, unknown>>;
+  }> {
+    const bodies: Array<Record<string, unknown>> = [];
+    server = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c: Buffer) => (raw += c.toString()));
+      req.on('end', () => {
+        bodies.push(JSON.parse(raw) as Record<string, unknown>);
+        const turn = turns[Math.min(bodies.length - 1, turns.length - 1)]!;
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        const send = (chunk: unknown): void => void res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+        const base = { id: 'chatcmpl-1', object: 'chat.completion.chunk', created: 0, model: 'gemma4:e4b' };
+        for (const delta of turn.deltas) send({ ...base, choices: [{ index: 0, delta: { role: 'assistant', ...delta }, finish_reason: null }] });
+        send({ ...base, choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: turn.finish }] });
+        send({ ...base, choices: [], usage: turn.usage });
+        res.end('data: [DONE]\n\n');
+      });
+    });
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+    return { baseUrl: `http://127.0.0.1:${(server!.address() as AddressInfo).port}/v1`, bodies };
+  }
+
+  const ask: LlmChatRequest = { model: 'gemma4:e4b', system: 'be brief', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], maxTokens: 50 };
+
+  it('keeps reasoning apart from an empty answer cut off by the token cap, and sends think:false once it has seen it', async () => {
+    const { baseUrl, bodies } = await ollama([
+      {
+        // Gemma 4 on Ollama: the thoughts arrive as `reasoning`, `content` stays empty, the cap ends it.
+        deltas: [{ content: '', reasoning: 'The user said hi. ' }, { content: '', reasoning: 'I should greet them warmly and' }],
+        finish: 'length',
+        usage: { prompt_tokens: 12, completion_tokens: 50, total_tokens: 62 },
+      },
+      { deltas: [{ content: 'Hey!' }], finish: 'stop', usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 } },
+    ]);
+    const provider = new OpenAiCompatibleProvider({ ...config, baseUrl, model: 'gemma4:e4b' });
+    const deltas: string[] = [];
+
+    const first = await provider.chat(ask, { onTextDelta: (d) => deltas.push(d) });
+    expect(first.message.content).toEqual([]);
+    expect(first.stopReason).toBe('max_tokens');
+    expect(first.reasoning).toBe('The user said hi. I should greet them warmly and');
+    expect(first.usage).toEqual({ inputTokens: 12, outputTokens: 50 });
+    expect(deltas).toEqual([]); // the thinking is never streamed as text
+    expect(bodies[0]).not.toHaveProperty('think');
+    expect(bodies[0]).not.toHaveProperty('reasoning_effort');
+
+    const second = await provider.chat({ ...ask, reasoningEffort: 'none' }, { onTextDelta: (d) => deltas.push(d) });
+    expect(second.message.content).toEqual([{ type: 'text', text: 'Hey!' }]);
+    expect(second.reasoning).toBeUndefined();
+    // The SDK passes Ollama's own switch through, beside the OpenAI-style effort.
+    expect(bodies[1]).toMatchObject({ reasoning_effort: 'none', think: false, max_tokens: 50 });
+  });
+
+  it('reads reasoning_content and reported reasoning tokens, and never sends think to a server that did not speak Ollama', async () => {
+    const { baseUrl, bodies } = await ollama([
+      {
+        deltas: [{ reasoning_content: 'pondering' }, { content: 'Hello.' }],
+        finish: 'stop',
+        usage: { prompt_tokens: 5, completion_tokens: 20, total_tokens: 25, completion_tokens_details: { reasoning_tokens: 17 } },
+      },
+    ]);
+    const provider = new OpenAiCompatibleProvider({ ...config, baseUrl });
+    const response = await provider.chat(ask);
+    expect(response.reasoning).toBe('pondering');
+    expect(response.usage).toEqual({ inputTokens: 5, outputTokens: 20, reasoningTokens: 17 });
+    await provider.chat({ ...ask, reasoningEffort: 'none' });
+    expect(bodies[1]).toMatchObject({ reasoning_effort: 'none' });
+    expect(bodies[1]).not.toHaveProperty('think');
   });
 });
