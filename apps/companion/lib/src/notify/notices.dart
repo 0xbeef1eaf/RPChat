@@ -12,8 +12,12 @@ import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
 
 import '../core/ids.dart';
 
-/// Buttons Android shows on one notification. A message with more has them all in the chat.
-const messageNoticeActionsMax = 3;
+/// Buttons a message notification carries. Android shows three actions and the third is Reply; a
+/// message with more buttons has them all in the chat.
+const messageNoticeActionsMax = 2;
+
+/// The action id of a message notification's Reply (typed in the notification).
+const replyActionId = 'rpchat.reply';
 
 /// A new assistant message, shown while its conversation is not on screen.
 class MessageNotice {
@@ -42,7 +46,8 @@ class MessageNotice {
   final String? avatarPath;
 
   /// The message's first buttons (up to [messageNoticeActionsMax]), tappable on the notification.
-  /// A tap is the same `button` event as a tap in the chat, which has all of them.
+  /// A tap is the same `button` event as a tap in the chat, which has all of them. A Reply that
+  /// takes text comes after them.
   final List<NoticeAction> actions;
 
   /// One notification per conversation: a newer message replaces the older one.
@@ -154,7 +159,10 @@ MessageNotice? noticeFor(
     sender: characterName,
     body: body,
     avatarPath: avatarPath,
-    actions: [for (final b in (m.buttons ?? const <MessageButton>[]).take(messageNoticeActionsMax)) NoticeAction(b.id, b.label)],
+    actions: [
+      for (final b in (m.buttons ?? const <MessageButton>[]).where((b) => b.id != replyActionId).take(messageNoticeActionsMax))
+        NoticeAction(b.id, b.label),
+    ],
   );
 }
 
@@ -162,13 +170,25 @@ MessageNotice? noticeFor(
 sealed class NoticeTap {
   const NoticeTap();
 
-  static NoticeTap? parse(String? payload, String? actionId) {
+  /// [input]: the text typed into a message notification's Reply.
+  static NoticeTap? parse(String? payload, String? actionId, [String? input]) {
     if (payload == null) return null;
-    if (payload.startsWith('session:')) return OpenSession(payload.substring(8));
-    if (payload.startsWith('message:')) {
-      final ids = _messageIds(payload.substring(8));
-      if (ids == null) return null;
-      return (actionId == null || actionId.isEmpty) ? OpenSession(ids.$1) : MessageButtonTap(ids.$1, ids.$2, actionId);
+    if (payload.startsWith('session:') || payload.startsWith('message:')) {
+      final String session;
+      String? messageId;
+      if (payload.startsWith('session:')) {
+        session = payload.substring(8);
+      } else {
+        final ids = _messageIds(payload.substring(8));
+        if (ids == null) return null;
+        (session, messageId) = ids;
+      }
+      if (actionId == replyActionId) {
+        final text = input?.trim() ?? '';
+        return text.isEmpty ? OpenSession(session) : NoticeReply(session, text);
+      }
+      if (actionId == null || actionId.isEmpty || messageId == null) return OpenSession(session);
+      return MessageButtonTap(session, messageId, actionId);
     }
     if (payload.startsWith('desktop:')) {
       final id = payload.substring(8);
@@ -196,6 +216,14 @@ class MessageButtonTap extends NoticeTap {
   final String buttonId;
 
   EventData get event => ButtonEventData(messageId: messageId, buttonId: buttonId);
+}
+
+/// Text typed into a message notification's Reply: sent as a message in that conversation, as if
+/// typed in the chat.
+class NoticeReply extends NoticeTap {
+  const NoticeReply(this.sessionId, this.text);
+  final String sessionId;
+  final String text;
 }
 
 class OpenSession extends NoticeTap {
