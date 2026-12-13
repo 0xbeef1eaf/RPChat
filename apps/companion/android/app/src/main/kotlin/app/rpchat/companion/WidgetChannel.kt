@@ -23,7 +23,7 @@ object WidgetChannel {
 
     private val main = Handler(Looper.getMainLooper())
 
-    /** A click on the same widget this soon after the last is the same tap delivered again (launchers do). */
+    /** A click on the same button of the same widget this soon after the last is the same tap delivered again (launchers do). */
     private const val REPEAT_MS = 1000L
     private var lastTap: Pair<String, Long>? = null
 
@@ -58,6 +58,28 @@ object WidgetChannel {
                     }
                     "placed" -> result.success(CharacterWidgetProvider.ids(context).size)
                     "drainTaps" -> result.success(drainTaps(context))
+                    // Pack widgets ("Character widgets", PackWidgetProvider).
+                    "packUpdate" -> {
+                        val widgets = call.argument<List<Map<String, Any?>>>("widgets").orEmpty()
+                        val changed = call.argument<List<String>>("changed").orEmpty()
+                        PackWidgetProvider.save(context, widgets, call.argument<Boolean>("neutral") == true)
+                        PackWidgetProvider.changed(context, changed)
+                        result.success(null)
+                    }
+                    "packPlaced" -> result.success(PackWidgetProvider.placements(context))
+                    "storePicture" -> {
+                        val from = call.argument<String>("from")
+                        val to = call.argument<String>("to")
+                        if (from == null || to == null) {
+                            result.error("INVALID", "from and to are required", null)
+                        } else {
+                            // Decoding and scaling is slow: off the main thread.
+                            Thread {
+                                val ok = PackWidgetProvider.storePicture(from, to)
+                                main.post { if (ok) result.success(null) else result.error("FAILED", "the picture could not be read", null) }
+                            }.start()
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {
@@ -115,9 +137,10 @@ object WidgetChannel {
         val now = android.os.SystemClock.elapsedRealtime()
         synchronized(this) {
             val last = lastTap
-            lastTap = widgetId to now
+            val key = "$widgetId/$buttonId"
+            lastTap = key to now
             // Measured from the last click, so a burst of repeats stays one tap however long it runs.
-            if (last != null && last.first == widgetId && now - last.second < REPEAT_MS) return
+            if (last != null && last.first == key && now - last.second < REPEAT_MS) return
         }
         val tapId = java.util.UUID.randomUUID().toString()
         val ch = channel
