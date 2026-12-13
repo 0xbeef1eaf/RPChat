@@ -1,5 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { RUN_ACTION_TOOL, extractFencedActions, stripCodeComments, stripFencedActions, stripThinking } from '@rp/llm';
+import {
+  RUN_ACTION_TOOL,
+  extractFencedActions,
+  extractTextToolCalls,
+  stripCodeComments,
+  stripFencedActions,
+  stripThinking,
+  visibleWhileStreaming,
+} from '@rp/llm';
 import type {
   ActionContext,
   ActionRecord,
@@ -85,6 +93,18 @@ export const ACTION_REPAIR_NOTICE =
 export const EMPTY_REPLY_ERROR =
   'The model returned an empty reply, even when asked again without thinking. If it is a thinking model, set its reasoning effort to "none" or raise the max tokens.';
 
+/** Least output budget assumed for a reply that ran out of tokens with no max tokens configured (the server had its own). */
+export const EMPTY_RETRY_BASE_MAX_TOKENS = 4096;
+/** Most the retry of a reply that ran out of tokens may ask for (twice the budget it ran out of). */
+export const EMPTY_RETRY_MAX_TOKENS_CAP = 16384;
+
+/** The larger output budget for retrying a reply that thought until it ran out of tokens, if any. */
+export function retryMaxTokens(configured: number | undefined, used: number): number | undefined {
+  const base = configured ?? Math.max(used, EMPTY_RETRY_BASE_MAX_TOKENS);
+  const next = Math.min(base * 2, EMPTY_RETRY_MAX_TOKENS_CAP);
+  return next > base ? next : undefined;
+}
+
 interface PendingAction {
   purpose: string;
   code: string;
@@ -122,6 +142,25 @@ function withoutCodeComments(message: LlmMessage): LlmMessage {
       return { ...part, input: { ...(part.input as object), purpose: parsed.purpose, code: stripCodeComments(parsed.code) } };
     }),
   };
+}
+
+/**
+ * The assistant's message with its text replaced (tool-call markup taken out) and `uses` added
+ * after its own tool calls. Non-text parts keep their places.
+ */
+function withText(message: LlmMessage, text: string, uses: ContentPart[]): LlmMessage {
+  const content: ContentPart[] = [];
+  let placed = false;
+  for (const part of message.content) {
+    if (part.type !== 'text') content.push(part);
+    else if (!placed) {
+      placed = true;
+      if (text.length > 0) content.push({ type: 'text', text });
+    }
+  }
+  if (!placed && text.length > 0) content.unshift({ type: 'text', text });
+  content.push(...uses);
+  return { ...message, content };
 }
 
 /**
@@ -312,25 +351,33 @@ export class ActionLoop {
     const usage = { inputTokens: 0, outputTokens: 0 };
     const conversation: LlmMessage[] = [...input.messages];
 
-    /** Set once a reply came back empty: the rest of the turn asks the model not to think. */
+    /** Set once a reply came back empty twice (or once without running out of tokens): the rest of the turn asks the model not to think. */
     let effort: LlmReasoningEffort | undefined;
+    /** Set once a reply thought until it ran out of tokens: the rest of the turn gets a larger budget. */
+    let maxTokens = input.maxTokens;
     const callProvider = async (withTools: boolean, round: number): Promise<LlmChatResponse> => {
       const request: LlmChatRequest = { model: input.model, system: input.system, messages: conversation };
       if (effort) request.reasoningEffort = effort;
       if (input.systemStablePrefixChars) request.systemStablePrefixChars = input.systemStablePrefixChars;
       if (withTools) request.tools = [RUN_ACTION_TOOL];
       if (input.temperature !== undefined) request.temperature = input.temperature;
-      if (input.maxTokens !== undefined) request.maxTokens = input.maxTokens;
+      if (maxTokens !== undefined) request.maxTokens = maxTokens;
       if (input.signal) request.signal = input.signal;
 
       const before = message.content;
       let streamed = '';
+      /** What has been sent to clients: the streamed text minus tool-call markup, held back until resolved. */
+      let shown = '';
       const chat = (): Promise<LlmChatResponse> =>
         input.provider.chat(request, {
           onTextDelta: (delta) => {
             streamed += delta;
-            message.content = joinText(before, streamed);
-            emit({ type: 'text-delta', sessionId, messageId: message.id, delta });
+            const visible = visibleWhileStreaming(streamed);
+            if (visible.length <= shown.length || !visible.startsWith(shown)) return;
+            const out = visible.slice(shown.length);
+            shown = visible;
+            message.content = joinText(before, shown);
+            emit({ type: 'text-delta', sessionId, messageId: message.id, delta: out });
           },
         });
       const response = input.captureExchanges
@@ -355,16 +402,29 @@ export class ActionLoop {
     /** The empty answers of this turn, for the warning when the retry is empty too. */
     const empties: LlmChatResponse[] = [];
 
-    /** Reconcile the message text with the full response (strip fences, fix non-streamed text). */
-    const settleText = (before: string, response: LlmChatResponse, fenced: boolean): string => {
-      const raw = textOf(response);
-      const clean = fenced ? stripFencedActions(raw) : raw.trim();
+    /** Reconcile the message text with the full response (markup and fences stripped, non-streamed text filled in). */
+    const settleText = (before: string, clean: string): void => {
       const next = joinText(before, clean);
       if (next !== message.content) {
         message.content = next;
         emit({ type: 'message-updated', sessionId, message });
       }
-      return raw;
+    };
+
+    /**
+     * Split a reply's text into the tool calls it wrote as text (`extractTextToolCalls`) and the
+     * text without them, logging any markup that had to be dropped unparsed.
+     */
+    const readText = (response: LlmChatResponse): { calls: Array<{ purpose: string; code: string }>; text: string } => {
+      const raw = textOf(response);
+      const markup = extractTextToolCalls(raw);
+      for (const dropped of markup.dropped) {
+        this.logger.warn(`[action-loop] dropped tool-call markup that could not be parsed in session ${sessionId}: ${dropped}`);
+      }
+      if (markup.calls.length > 0) {
+        this.logger.info(`[action-loop] ${markup.calls.length} tool call(s) written as text in session ${sessionId}`);
+      }
+      return { calls: markup.calls, text: markup.text };
     };
 
     try {
@@ -381,10 +441,17 @@ export class ActionLoop {
         try {
           response = await callProvider(input.useTools && round < budget, round);
         } catch (err) {
-          // The retry of an empty reply asks for effort "none", which a server that has no such
-          // level may refuse. That is still an empty reply, not a new failure to show instead.
+          // A retry of an empty reply may be refused: effort "none" by a server that has no such
+          // level, a larger max tokens by one with a lower limit. That is still an empty reply, not
+          // a new failure to show instead; one that asked for more tokens still gets the retry
+          // without thinking.
           if (empties.length === 0 || RpError.from(err).code === 'LLM_ABORTED' || input.signal?.aborted) throw err;
           this.logger.warn(`[action-loop] the retry of an empty reply failed in session ${sessionId}`, err);
+          if (effort !== 'none') {
+            effort = 'none';
+            maxTokens = input.maxTokens;
+            continue;
+          }
           break;
         }
 
@@ -396,32 +463,49 @@ export class ActionLoop {
             if (parsed) pending.push({ ...parsed, source: 'tool', toolUseId: part.id });
           }
         }
-        const rawText = textOf(response);
-        const fenced = extractFencedActions(rawText);
+        // Calls the model wrote out as text (`<execute_tool>`, ```tool_code, a bare `run_action(…)`
+        // or `lib.x(…)` line) run like native ones; in tool mode they become real tool calls in
+        // the conversation, so the model sees its call answered by a tool result.
+        const { calls: textCalls, text: textWithoutMarkup } = readText(response);
+        let assistantMessage = response.message;
+        if (textCalls.length > 0) {
+          if (input.useTools) {
+            const uses: ContentPart[] = textCalls.map((c) => ({ type: 'tool_use', id: `text_call_${randomUUID()}`, name: RUN_ACTION_TOOL_NAME, input: { purpose: c.purpose, code: c.code } }));
+            for (const [i, c] of textCalls.entries()) pending.push({ ...c, source: 'tool', toolUseId: (uses[i] as { id: string }).id });
+            assistantMessage = withText(response.message, textWithoutMarkup, uses);
+          } else {
+            for (const c of textCalls) pending.push({ ...c, source: 'fenced' });
+          }
+        } else if (textWithoutMarkup !== textOf(response).trim()) {
+          assistantMessage = withText(response.message, textWithoutMarkup, []);
+        }
+        const fenced = extractFencedActions(textWithoutMarkup);
         for (const f of fenced) pending.push({ purpose: f.purpose ?? '', code: f.code, source: 'fenced' });
-        settleText(before, response, fenced.length > 0);
+        settleText(before, fenced.length > 0 ? stripFencedActions(textWithoutMarkup) : textWithoutMarkup);
 
         if (pending.length === 0) {
-          if (empties.length === 0 && saidNothing()) {
-            // An empty reply — most often a thinking model that spent its whole max-tokens budget
-            // thinking (finish "length", content ""). Ask once more with thinking off, so the
-            // budget goes to the answer.
+          if (saidNothing()) {
             empties.push(response);
-            this.logger.info(
-              `[action-loop] empty reply in session ${sessionId} (${describeEmpty(response)}); retrying with reasoning effort "none"`,
-            );
-            effort = 'none';
-            this.clearText(message, sessionId);
-            continue;
+            const retry = this.nextEmptyRetry(empties, effort, maxTokens);
+            if (retry) {
+              // An empty reply — most often a thinking model that spent its whole max-tokens
+              // budget thinking (finish "length", content ""). First let it think with a larger
+              // budget, so it keeps its tools; if that is empty too, ask with thinking off. Then
+              // the model may write its tool calls as text, which `readText` runs.
+              this.logger.info(`[action-loop] empty reply in session ${sessionId} (${describeEmpty(response)}); retrying ${retry.label}`);
+              effort = retry.effort;
+              maxTokens = retry.maxTokens;
+              this.clearText(message, sessionId);
+              continue;
+            }
           }
-          if (empties.length > 0 && saidNothing()) empties.push(response);
           break;
         }
         if (round >= budget) {
           // The model asked for actions after its last allowed round: refuse them and ask for text.
           this.logger.warn(`[action-loop] action limit (${budget}) reached in session ${sessionId}`);
           exhausted = true;
-          conversation.push(withoutCodeComments(response.message));
+          conversation.push(withoutCodeComments(assistantMessage));
           conversation.push({ role: 'user', content: this.refusedResults(pending) });
           round += 1; // the text-only call below is its own round in the exchange log
           break;
@@ -455,7 +539,7 @@ export class ActionLoop {
         }
 
         // Feed results back.
-        conversation.push(withoutCodeComments(response.message));
+        conversation.push(withoutCodeComments(assistantMessage));
         const resultParts: ContentPart[] = [];
         const fencedResults: string[] = [];
         for (const { action, pending: p } of ran) {
@@ -489,14 +573,15 @@ export class ActionLoop {
         conversation.push({ role: 'user', content: [{ type: 'text', text: ACTION_LIMIT_NOTICE }] });
         const before = message.content;
         const response = await callProvider(false, round);
-        settleText(before, response, true);
+        const { text } = readText(response);
+        settleText(before, stripFencedActions(text));
       }
 
       if (empties.length > 0 && saidNothing()) {
         // Empty again (or the retry failed): say so on the message instead of leaving a blank.
         const label = input.providerLabel ?? input.provider.config.label ?? input.provider.id;
         this.logger.warn(
-          `[action-loop] empty reply in session ${sessionId} after a retry without reasoning: provider "${label}", model "${input.model}"; ` +
+          `[action-loop] empty reply in session ${sessionId} after retrying (more tokens, then no reasoning): provider "${label}", model "${input.model}"; ` +
             empties.map((r, i) => `attempt ${i + 1}: ${describeEmpty(r)}`).join('; '),
         );
         this.clearText(message, sessionId);
@@ -565,6 +650,27 @@ export class ActionLoop {
     if (message.content.length === 0) return;
     message.content = '';
     this.emitter.emit('chat', { type: 'message-updated', sessionId, message });
+  }
+
+  /**
+   * How to ask again after the empty reply at the end of `empties`, or nothing when the turn has
+   * tried everything. A reply that ran out of tokens first gets twice the budget with thinking
+   * still on (thinking off often costs a local model its native tool calls); anything still empty,
+   * or empty for another reason, gets thinking off.
+   */
+  private nextEmptyRetry(
+    empties: LlmChatResponse[],
+    effort: LlmReasoningEffort | undefined,
+    maxTokens: number | undefined,
+  ): { effort: LlmReasoningEffort | undefined; maxTokens: number | undefined; label: string } | undefined {
+    if (effort === 'none') return undefined;
+    const last = empties.at(-1)!;
+    if (empties.length === 1 && last.stopReason === 'max_tokens') {
+      const more = retryMaxTokens(maxTokens, last.usage.outputTokens);
+      if (more !== undefined) return { effort, maxTokens: more, label: `with max tokens ${more}` };
+    }
+    // A larger budget already granted stays: a model that ignores the thinking switch still needs it.
+    return { effort: 'none', maxTokens, label: 'with reasoning effort "none"' };
   }
 
   private refusedResults(pending: PendingAction[]): ContentPart[] {
