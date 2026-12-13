@@ -7,6 +7,7 @@ import '../core/companion.dart';
 import 'call_screen.dart';
 import 'camera_screen.dart';
 import 'record_screen.dart';
+import 'widget_page_screen.dart';
 import 'common.dart';
 import 'home_screen.dart';
 import 'home_tabs.dart';
@@ -40,6 +41,9 @@ class _CompanionAppState extends State<CompanionApp> with WidgetsBindingObserver
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _open = core.openSessionRequests.listen(_openSession);
+    // A tap on a home-screen widget that has a page opens the page (after the app lock).
+    core.widgetPages?.openRequest.addListener(_openPageRequest);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _openPageRequest());
     // Trusted captures open the app's own camera screen on this navigator.
     core.captureUi ??= NavigatorCaptureUi(_nav, newPath: core.newMediaPath, characterName: (ref) => ref == null ? null : core.chat.character(ref)?.name);
     // Voice requests open the app's own record screen on the same navigator.
@@ -54,6 +58,7 @@ class _CompanionAppState extends State<CompanionApp> with WidgetsBindingObserver
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    core.widgetPages?.openRequest.removeListener(_openPageRequest);
     unawaited(_open?.cancel());
     super.dispose();
   }
@@ -81,13 +86,26 @@ class _CompanionAppState extends State<CompanionApp> with WidgetsBindingObserver
     openConversation(nav.context, sessionId);
   }
 
+  /// The page a home-screen widget asked for, once the app is unlocked and paired.
+  void _openPageRequest() {
+    final request = core.widgetPages?.openRequest;
+    final id = request?.value;
+    final nav = _nav.currentState;
+    if (id == null || nav == null || !core.paired || (core.settings.appLock && _locked)) return;
+    request!.value = null;
+    openWidgetPage(nav, id);
+  }
+
   Future<void> _unlock() async {
     if (_authing) return;
     _authing = true;
     try {
       final ok = await (widget.authenticate ??
           () => LocalAuthentication().authenticate(localizedReason: 'Unlock Companion', persistAcrossBackgrounding: true))();
-      if (ok && mounted) setState(() => _locked = false);
+      if (ok && mounted) {
+        setState(() => _locked = false);
+        WidgetsBinding.instance.addPostFrameCallback((_) => _openPageRequest());
+      }
     } on Object {
       // Stay locked.
     } finally {

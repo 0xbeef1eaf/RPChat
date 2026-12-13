@@ -50,6 +50,8 @@ import '../abilities/toys.dart';
 import '../abilities/vibrate.dart';
 import '../abilities/voice_call.dart';
 import '../abilities/widget.dart';
+import '../abilities/widget_pages.dart';
+import '../widget_page/page_server.dart';
 import '../audio/audio_cache.dart';
 import '../audio/audio_platform.dart';
 import 'calls.dart';
@@ -394,6 +396,12 @@ class Companion extends ChangeNotifier {
   /// Notification taps that ask for a screen ("open this conversation"). The UI listens.
   final _navigation = StreamController<String>.broadcast();
   Stream<String> get openSessionRequests => _navigation.stream;
+
+  /// Pack widgets' HTML pages (`sdk.widgets` `phone.page`), when the phone has the widget ability.
+  WidgetPages? get widgetPages => calls.find<WidgetAbility>()?.pages;
+
+  /// Serves an open widget page to its web view; its pictures and videos come through [blobs].
+  late final PageServer pageServer = PageServer(fetch: (id) => blobs.get(id, timeout: const Duration(minutes: 10)));
 
   bool get ready => _ready;
 
@@ -1907,6 +1915,7 @@ class Companion extends ChangeNotifier {
     unawaited(_conn?.stop());
     unawaited(tailnet.stop());
     unawaited(_navigation.close());
+    unawaited(pageServer.stop());
     location.dispose();
     unawaited(blobs.close());
     toys.dispose();

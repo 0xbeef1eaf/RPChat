@@ -98,11 +98,25 @@ abstract interface class HomeWidget implements PackHomeWidget {
 
   /// Called for each tap while Dart listens.
   set onTap(void Function(WidgetTap tap)? fn);
+
+  /// A tap on a placed pack widget that has a page opened the app to show it: called with the widget's id.
+  set onOpenPage(void Function(String id)? fn);
+
+  /// The page a tap asked for while Dart was not listening, if any.
+  Future<String?> drainOpenPage();
 }
 
 class PlatformHomeWidget implements HomeWidget {
   PlatformHomeWidget(this.dir) {
     _ch.setMethodCallHandler((call) async {
+      if (call.method == 'openPage') {
+        final fn = _onOpenPage;
+        final a = call.arguments;
+        // Not listening yet: Kotlin keeps it for drainOpenPage.
+        if (fn == null || a is! Map || a['id'] is! String) throw PlatformException(code: 'not-ready');
+        fn(a['id'] as String);
+        return true;
+      }
       if (call.method != 'tap') throw MissingPluginException();
       final fn = _onTap;
       final a = call.arguments;
@@ -118,9 +132,16 @@ class PlatformHomeWidget implements HomeWidget {
   @override
   final Directory dir;
   void Function(WidgetTap tap)? _onTap;
+  void Function(String id)? _onOpenPage;
 
   @override
   set onTap(void Function(WidgetTap tap)? fn) => _onTap = fn;
+
+  @override
+  set onOpenPage(void Function(String id)? fn) => _onOpenPage = fn;
+
+  @override
+  Future<String?> drainOpenPage() => _ch.invokeMethod<String>('drainOpenPage');
 
   @override
   Future<void> update(List<WidgetEntry> entries, {required bool neutral}) =>
@@ -178,6 +199,7 @@ class PackWidget {
     this.discreetLines = const [],
     this.imagePath,
     this.pictureSha,
+    this.page = false,
   });
 
   final String characterRef;
@@ -208,6 +230,9 @@ class PackWidget {
   final String? imagePath;
   final String? pictureSha;
 
+  /// It has an HTML page: a tap on the widget opens it in the app.
+  final bool page;
+
   String get slot => '$characterRef#$key';
 
   PackWidget copyWith({int? setAt}) => PackWidget(
@@ -226,6 +251,7 @@ class PackWidget {
         discreetLines: discreetLines,
         imagePath: imagePath,
         pictureSha: pictureSha,
+        page: page,
       );
 
   Map<String, Object?> toJson() => {
@@ -245,6 +271,7 @@ class PackWidget {
         if (discreetLines.isNotEmpty) 'discreetLines': discreetLines,
         if (imagePath != null) 'imagePath': imagePath,
         if (pictureSha != null) 'pictureSha': pictureSha,
+        if (page) 'page': true,
       };
 
   static PackWidget? fromJson(Object? j) {
@@ -279,6 +306,7 @@ class PackWidget {
       discreetLines: strings('discreetLines'),
       imagePath: s('imagePath'),
       pictureSha: s('pictureSha'),
+      page: j['page'] == true,
     );
   }
 }

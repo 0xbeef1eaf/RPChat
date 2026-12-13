@@ -113,6 +113,7 @@ PackWidget parsePackWidget(Map<String, Object?> args, {required int setAt, Strin
     discreetLines: discreetLines,
     imagePath: imagePath,
     pictureSha: pictureSha,
+    page: args['page'] == true,
   );
   if (w.title == null && w.lines.isEmpty && w.progress.isEmpty && imagePath == null) invalid('give a title, lines, a picture or a progress bar');
   return w;

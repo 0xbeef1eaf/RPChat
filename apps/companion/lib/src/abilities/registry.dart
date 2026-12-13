@@ -227,6 +227,8 @@ List<Ability> buildAbilities(AbilityContext ctx) => [
           allowed: (ref) => ctx.settings.abilityAllowedFor(ref, 'widget'),
           docs: ctx.docs,
           fetchBlob: ctx.fetchBlob,
+          // A page's pictures and videos, fetched ahead into the blob cache (videos can be large).
+          prefetchAsset: (id) => ctx.fetchBlob(id, const Duration(minutes: 10)),
           sendEvent: ctx.sendEvent,
           now: ctx.now,
         ),
