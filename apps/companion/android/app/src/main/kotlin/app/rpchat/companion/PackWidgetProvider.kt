@@ -38,7 +38,8 @@ import org.json.JSONObject
  * Sizes: Android 12+ gets a size map (small: title, picture, first line; medium: every line, the
  * bars and two buttons; large: everything); older launchers get the layout for the size they report.
  * A button tap goes the simple widget's way ([WidgetChannel.tap]: a tap id, debounced) as
- * `notify-action { notificationId: id, actionId: buttonId }`.
+ * `notify-action { notificationId: id, actionId: buttonId }`. A tap elsewhere on a widget that has an
+ * HTML page (`page`) opens the app on that page ([MainActivity] hands its id to Dart); else it opens the app.
  */
 class PackWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, appWidgetIds: IntArray) {
@@ -87,6 +88,7 @@ class PackWidgetProvider : AppWidgetProvider() {
         val discreetTitle: String?,
         val discreetLines: List<String>,
         val imagePath: String?,
+        val page: Boolean,
     )
 
     private enum class Size(val lines: Int, val bars: Int, val buttons: Int, val layout: Int) {
@@ -189,6 +191,7 @@ class PackWidgetProvider : AppWidgetProvider() {
                 discreetTitle = s("discreetTitle"),
                 discreetLines = strings("discreetLines"),
                 imagePath = s("imagePath"),
+                page = o.optBoolean("page", false),
             )
         }
 
@@ -341,7 +344,7 @@ class PackWidgetProvider : AppWidgetProvider() {
             }
             if (size.buttons > 0) views.setViewVisibility(R.id.pack_buttons, if (anyButton) View.VISIBLE else View.GONE)
             if (size.buttons > 2) views.setViewVisibility(R.id.pack_buttons_more, if (anyMore) View.VISIBLE else View.GONE)
-            views.setOnClickPendingIntent(R.id.pack_root, openIntent(context))
+            views.setOnClickPendingIntent(R.id.pack_root, if (pack.page) pageIntent(context, appWidgetId, pack.id) else openIntent(context))
             return views
         }
 
@@ -368,6 +371,16 @@ class PackWidgetProvider : AppWidgetProvider() {
                 ?: Intent(context, MainActivity::class.java)
             open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             return PendingIntent.getActivity(context, 4, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        }
+
+        /** Opens the app on the widget's page: one PendingIntent per placed widget (the data URI tells them apart). */
+        private fun pageIntent(context: Context, appWidgetId: Int, id: String): PendingIntent {
+            val open = context.packageManager.getLaunchIntentForPackage(context.packageName)
+                ?: Intent(context, MainActivity::class.java)
+            open.setData(Uri.parse("rpchat-pack-widget://$appWidgetId/page"))
+                .putExtra(MainActivity.EXTRA_OPEN_WIDGET_PAGE, id)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            return PendingIntent.getActivity(context, appWidgetId, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         }
 
         /** A kept picture (already at widget size); null when it cannot be read. */
