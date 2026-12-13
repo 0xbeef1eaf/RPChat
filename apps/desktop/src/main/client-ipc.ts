@@ -255,6 +255,7 @@ export function registerClientIpc(opts: RegisterClientIpcOptions): () => void {
         services.senses.activity.mark('button tapped');
         return rpc('chat:tapButton', requireString(sessionId, 'sessionId'), requireString(messageId, 'messageId'), requireString(buttonId, 'buttonId'));
       },
+      attachmentUrl: async (_e, blob) => services.attachmentUrl(requireString(blob, 'blob')),
     },
     permissions: {
       respond: async (_e, requestId, decision: PermissionDecision) => {

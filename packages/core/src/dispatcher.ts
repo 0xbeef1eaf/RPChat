@@ -63,9 +63,17 @@ const ASSET_LIST_ARG_METHODS: Record<string, { kinds: readonly AssetKind[]; home
  * Each item is normalised like a media asset, a plain path the pack lacks looked for in the home;
  * one that cannot be is an INVALID_ARGUMENT, so nothing is sent.
  */
-const ATTACH_OPTION_METHODS: Record<string, number> = { 'messaging.notify': 1, 'messaging.send': 2 };
+const ATTACH_OPTION_METHODS: Record<string, number> = { 'messaging.notify': 1, 'messaging.send': 2, 'chat.say': 1 };
 const ATTACH_WANTED = { kinds: ['image', 'audio', 'video'] as const, home: true, remote: false, homeFallback: true };
 const ATTACH_MAX = 4;
+
+/**
+ * Calls whose options (the argument at `at`) name an asset under `key`: normalised like a media
+ * asset (a pack path or `home:<path>`), a plain path the pack lacks looked for in the home.
+ */
+const ASSET_OPTION_METHODS: Record<string, { at: number; key: string; wanted: { kinds: readonly AssetKind[]; home: boolean; remote: boolean; homeFallback?: boolean } }> = {
+  'videos.generate': { at: 0, key: 'image', wanted: { kinds: ['image'], home: true, remote: false, homeFallback: true } },
+};
 
 /** "an image", "an image or video" — for the message naming what a method accepts. */
 function kindPhrase(kinds: readonly AssetKind[]): string {
@@ -314,6 +322,15 @@ export class CapabilityDispatcher implements CapabilityInvoker {
       });
       const out = [...args];
       out[attachAt] = { ...(opts as Record<string, Json>), attach: items };
+      return out;
+    }
+    const option = ASSET_OPTION_METHODS[key];
+    if (option) {
+      const opts = args[option.at];
+      const value = opts && typeof opts === 'object' && !Array.isArray(opts) ? (opts as Record<string, Json>)[option.key] : undefined;
+      if (value === undefined || value === null) return args;
+      const out = [...args];
+      out[option.at] = { ...(opts as Record<string, Json>), [option.key]: this.normaliseAsset(context, `${key} ${option.key}`, option.wanted, value) };
       return out;
     }
     const wanted = ASSET_ARG_METHODS[key];

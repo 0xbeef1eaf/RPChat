@@ -253,6 +253,26 @@ const imagesSchema = z.object({
   height: imageSizeSchema.optional(),
 });
 
+/** Width and height a character may give its text-to-video clips (`videos.width` / `videos.height`). */
+export const VIDEO_SIZE_MIN = 256;
+export const VIDEO_SIZE_MAX = 1280;
+
+const videoSizeSchema = z
+  .number()
+  .int()
+  .min(VIDEO_SIZE_MIN)
+  .max(VIDEO_SIZE_MAX)
+  .refine((n) => n % 32 === 0, 'video sizes must be multiples of 32');
+
+const videosSchema = z.object({
+  workflow: relativePathSchema.check((ctx) => {
+    if (extensionOf(ctx.value) !== 'json') ctx.issues.push({ code: 'custom', message: `videos.workflow "${ctx.value}" must be a ComfyUI API workflow (.json)`, input: ctx.value });
+  }),
+  prompt: z.string().trim().min(1).max(2000).optional(),
+  width: videoSizeSchema.optional(),
+  height: videoSizeSchema.optional(),
+});
+
 const exampleDialogueTurnSchema = z.object({
   user: z.string(),
   character: z.string(),
@@ -294,6 +314,7 @@ const characterDefinitionObject = z.object({
   mood: moodSchema.optional(),
   voice: voiceSchema.optional(),
   images: imagesSchema.optional(),
+  videos: videosSchema.optional(),
   [IGNORED_CAPABILITIES_KEY]: ignoredCapabilitiesSchema,
   modelHints: modelHintsSchema.optional(),
 });

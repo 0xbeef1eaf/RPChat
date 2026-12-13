@@ -65,4 +65,25 @@ void main() {
     await blobs.resume();
     expect(asked.length, lessThanOrEqualTo(1));
   });
+
+  test('a 5 MB clip arrives in many chunks by its wire id and is kept whole', () async {
+    const clip = 'home:com.example.pack%2Fnyx/videos/2026-12-13T12-00-00-000Z-ab12cd34.mp4';
+    final wire = blobWireId(clip);
+    final got = blobs.get(clip, timeout: const Duration(seconds: 10));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(asked, [wire]);
+    const total = 5 * 1024 * 1024;
+    const chunk = 48 * 1024;
+    final bytes = List<int>.generate(total, (i) => (i * 31) & 0xff);
+    var n = 0;
+    for (var offset = 0; offset < total; offset += chunk) {
+      final end = offset + chunk > total ? total : offset + chunk;
+      blobs.onChunk(BlobChunkFrame(seq: ++n, id: wire, offset: offset, total: total, data: base64.encode(bytes.sublist(offset, end)), last: end == total, mime: 'video/mp4'));
+    }
+    expect(n, greaterThan(100));
+    final f = await got;
+    expect(await f!.length(), total);
+    expect(await f.readAsBytes(), bytes);
+    expect(blobs.cached(clip)?.path, f.path);
+  });
 }
