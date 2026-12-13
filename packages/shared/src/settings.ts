@@ -226,6 +226,31 @@ export const DEFAULT_IMAGE_GEN_SETTINGS: ImageGenSettings = {
   timeoutMs: 600_000,
 };
 
+/**
+ * `sdk.videos`' daily limits. `dailyLimit` is each character's main count (calls without a
+ * `budget`); `budgetMaxPerDay` caps every named budget a character.json declares
+ * (`videos.budgets`): a budget may make min(its perDay, budgetMaxPerDay) clips a day.
+ */
+export interface VideoGenSettings {
+  /** Clips each character may make a day outside its budgets, 1..200. Default 20. */
+  dailyLimit: number;
+  /** The most any one budget may make a day, 0..200 (0 turns budgets off). Default 12. */
+  budgetMaxPerDay: number;
+}
+
+export const VIDEO_LIMIT_MAX = 200;
+export const DEFAULT_VIDEO_GEN_SETTINGS: VideoGenSettings = { dailyLimit: 20, budgetMaxPerDay: 12 };
+
+/** `settings.videos` as used: whole numbers in range, the defaults for anything else. */
+export function clampVideoGenSettings(value: unknown): VideoGenSettings {
+  const v = value && typeof value === 'object' ? (value as Partial<Record<keyof VideoGenSettings, unknown>>) : {};
+  const num = (x: unknown, min: number, fallback: number) => (typeof x === 'number' && Number.isFinite(x) ? Math.min(VIDEO_LIMIT_MAX, Math.max(min, Math.round(x))) : fallback);
+  return {
+    dailyLimit: num(v.dailyLimit, 1, DEFAULT_VIDEO_GEN_SETTINGS.dailyLimit),
+    budgetMaxPerDay: num(v.budgetMaxPerDay, 0, DEFAULT_VIDEO_GEN_SETTINGS.budgetMaxPerDay),
+  };
+}
+
 export const VISION_MAX_IMAGE_PX_MIN = 512;
 export const VISION_MAX_IMAGE_PX_MAX = 2048;
 export const DEFAULT_VISION_SETTINGS: VisionSettings = { localOnly: false, maxImagePx: 1024 };
@@ -396,6 +421,8 @@ export interface AppSettings {
   vision: VisionSettings;
   /** The ComfyUI that draws pictures for `sdk.images.generate`. */
   images: ImageGenSettings;
+  /** Daily limits of `sdk.videos` (made by the `images` ComfyUI). */
+  videos: VideoGenSettings;
   /** Max LLM ⇄ action rounds per user message. Default 4. */
   maxActionRounds: number;
   /**
@@ -589,6 +616,7 @@ export const DEFAULT_SETTINGS: Omit<AppSettings, 'runLimits'> & { runLimits?: Ru
   providers: [],
   vision: DEFAULT_VISION_SETTINGS,
   images: DEFAULT_IMAGE_GEN_SETTINGS,
+  videos: DEFAULT_VIDEO_GEN_SETTINGS,
   maxActionRounds: 4,
   maxActionRepairs: 2,
   contextTokenBudget: 64_000,

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { BehaviourHook, CharacterDefinition, PackManifest } from '@rp/shared';
-import { PACK_FORMAT_VERSION } from '@rp/shared';
+import { PACK_FORMAT_VERSION, VIDEO_BUDGETS_MAX, VIDEO_BUDGET_NAME_PATTERN, VIDEO_BUDGET_PER_DAY_MAX, VIDEO_BUDGET_QUEUED_MAX } from '@rp/shared';
 import { VOICE_PROFILE_EXTENSION, assetKindFor, extensionOf } from './assets.js';
 import { invalidError, relativePathSchema } from './zod-common.js';
 
@@ -271,6 +271,16 @@ const videosSchema = z.object({
   prompt: z.string().trim().min(1).max(2000).optional(),
   width: videoSizeSchema.optional(),
   height: videoSizeSchema.optional(),
+  budgets: z
+    .record(
+      z.string().regex(VIDEO_BUDGET_NAME_PATTERN, 'videos.budgets names are 1 to 32 lowercase letters, digits and dashes, starting with a letter'),
+      z.object({
+        perDay: z.number().int().min(1).max(VIDEO_BUDGET_PER_DAY_MAX),
+        queued: z.number().int().min(1).max(VIDEO_BUDGET_QUEUED_MAX).optional(),
+      }),
+    )
+    .refine((b) => Object.keys(b).length <= VIDEO_BUDGETS_MAX, `videos.budgets may declare at most ${VIDEO_BUDGETS_MAX} budgets`)
+    .optional(),
 });
 
 const exampleDialogueTurnSchema = z.object({

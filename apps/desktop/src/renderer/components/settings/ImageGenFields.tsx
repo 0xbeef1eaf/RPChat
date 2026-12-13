@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { DEFAULT_IMAGE_GEN_SETTINGS, type AppSettings, type ImageGenSettings } from '@rp/shared';
+import { DEFAULT_IMAGE_GEN_SETTINGS, VIDEO_LIMIT_MAX, clampVideoGenSettings, type AppSettings, type ImageGenSettings, type VideoGenSettings } from '@rp/shared';
 
 type TextKey = 'comfyUrl' | 'checkpoint' | 'sampler' | 'scheduler';
 type NumberKey = 'steps' | 'cfg';
@@ -81,6 +81,58 @@ export function ImageGenFields({ settings, patch }: { settings: AppSettings; pat
         {number('cfg', 'CFG', `How closely to follow the prompt (default ${DEFAULT_IMAGE_GEN_SETTINGS.cfg}).`)}
         {text('sampler', 'Sampler', DEFAULT_IMAGE_GEN_SETTINGS.sampler, 'A KSampler sampler name, e.g. dpmpp_2m, euler_ancestral.')}
         {text('scheduler', 'Scheduler', DEFAULT_IMAGE_GEN_SETTINGS.scheduler, 'A KSampler scheduler name, e.g. karras, normal.')}
+      </div>
+      <VideoLimitFields settings={settings} patch={patch} />
+    </>
+  );
+}
+
+type VideoKey = keyof VideoGenSettings;
+const VIDEO_MIN: Record<VideoKey, number> = { dailyLimit: 1, budgetMaxPerDay: 0 };
+
+/**
+ * `settings.videos`: how many clips `sdk.videos` may make a day per character (the main count),
+ * and the most any budget a character.json declares (`videos.budgets`, e.g. a feed) may make.
+ */
+function VideoLimitFields({ settings, patch }: { settings: AppSettings; patch: (p: Partial<AppSettings>) => Promise<boolean> | void }) {
+  const videos = clampVideoGenSettings(settings.videos);
+  const [draft, setDraft] = useState<Partial<Record<VideoKey, string>>>({});
+  const commit = (key: VideoKey) => {
+    const value = draft[key];
+    if (value === undefined) return;
+    setDraft((d) => ({ ...d, [key]: undefined }));
+    const n = Number(value);
+    if (!Number.isFinite(n) || value.trim() === '') return;
+    const next = clampVideoGenSettings({ ...videos, [key]: n });
+    if (next[key] !== videos[key]) void patch({ videos: next });
+  };
+  const number = (key: VideoKey, label: string, hint: string) => (
+    <div className="field">
+      <label htmlFor={`videos-${key}`}>{label}</label>
+      <input
+        id={`videos-${key}`}
+        type="number"
+        min={VIDEO_MIN[key]}
+        max={VIDEO_LIMIT_MAX}
+        step={1}
+        value={draft[key] ?? String(videos[key])}
+        onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.value }))}
+        onBlur={() => commit(key)}
+        onKeyDown={(e) => e.key === 'Enter' && commit(key)}
+      />
+      <span className="field-hint">{hint}</span>
+    </div>
+  );
+  return (
+    <>
+      <h3 style={{ marginTop: 18 }}>Videos</h3>
+      <p className="muted" style={{ marginTop: 0 }}>
+        Clips (<code>sdk.videos</code>) are made by the same ComfyUI, one at a time. Each character has a daily count; a character can also declare named
+        budgets (e.g. a feed) in its character.json, each with its own count, capped here.
+      </p>
+      <div className="field-grid">
+        {number('dailyLimit', 'Clips per character a day', 'Clips made outside any budget, counted per character on the server\'s date (default 20).')}
+        {number('budgetMaxPerDay', 'Most clips per budget a day', 'A budget makes the lower of what its character.json asks and this (default 12; 0 turns budgets off).')}
       </div>
     </>
   );
