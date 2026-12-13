@@ -1012,8 +1012,6 @@ export function buildServerHostHandlers(opts: {
   recordMessage?: ServerMessagingDeps['record'];
   /** Pack widgets on the phone's home screen (`sdk.widgets.show({ phone })`). Absent: `phone` reaches the desktop, which ignores it. */
   phoneWidgets?: PhoneWidgets;
-  /** Blurred / downsized copies of widget pictures (`WidgetVariants`). Absent: widgets ask for none. */
-  widgetVariants?: { canMake(mime: string): boolean };
   trayMenus?: ServerTrayMenus;
   cards?: RemoteDesktopHandlerOptions['cards'];
   threadOf?: RemoteDesktopHandlerOptions['threadOf'];
@@ -1087,7 +1085,6 @@ export function buildServerHostHandlers(opts: {
           phone: opts.phoneWidgets,
           pictureFile: (picture, context) => assetFile(picture, context, files),
           hasDesktop: () => opts.gateway()?.hasDesktopClient('widgets') === true,
-          ...(opts.widgetVariants ? { variants: opts.widgetVariants } : {}),
         }),
       );
     } else {

@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import type { ActionContext, CapabilityHandler, CharacterRef, Json, WidgetVariantSource } from '@rp/shared';
+import type { ActionContext, CapabilityHandler, CharacterRef, Json } from '@rp/shared';
 import { RpError, characterRef } from '@rp/shared';
 import { normalizeRelativePath, resolveAssetPath } from '@rp/pack';
 
@@ -17,20 +17,11 @@ export function characterHomeDir(userData: string, ref: string): string {
 
 /** Host prefix of the `rp-asset://` root a character home is served under (`home-<12 hex>`). */
 export const HOME_ASSET_HOST_PREFIX = 'home-';
-/** Host prefix of the `rp-asset://` root widget variants of one home or pack are served under (`wvar-<12 hex>`). */
-export const VARIANT_ASSET_HOST_PREFIX = 'wvar-';
 /** The file (beside the homes) that keeps which host is whose. */
 export const ASSET_HOSTS_FILENAME = 'asset-hosts.json';
 
 interface HostsFile {
   homes: Record<string, string>;
-  variants: Record<string, WidgetVariantSource>;
-}
-
-function isVariantSource(v: unknown): v is WidgetVariantSource {
-  if (!v || typeof v !== 'object') return false;
-  const o = v as Record<string, unknown>;
-  return (o.source === 'home' && typeof o.ref === 'string') || (o.source === 'pack' && typeof o.packId === 'string');
 }
 
 /**
@@ -39,10 +30,6 @@ function isVariantSource(v: unknown): v is WidgetVariantSource {
  * the way it shows a pack asset. Each home gets a random host the first time a call names a file in
  * it, and keeps it: the hosts are kept in `asset-hosts.json`, so a URL a widget page holds still
  * loads after a restart, and a page cannot reach another character's home by working out its host.
- *
- * `variantHost` does the same for the blurred / downsized copies of one home's (or one pack's)
- * pictures that widget pages load (`rp-asset://wvar-<key>/<b…-s…>/<path>.jpg`), fetched from the
- * server into `_variants/<host>` when first asked for.
  */
 export class HomeAssetRoots {
   private loaded: HostsFile | undefined;
@@ -61,34 +48,18 @@ export class HomeAssetRoots {
     const hosts = this.hosts();
     const known = Object.keys(hosts.homes).find((h) => hosts.homes[h] === ref);
     if (known) return known;
-    return this.add(HOME_ASSET_HOST_PREFIX, (host) => (hosts.homes[host] = ref));
+    return this.add((host) => (hosts.homes[host] = ref));
   }
 
-  /** The host serving widget variants of a home's or a pack's files. */
-  variantHost(src: WidgetVariantSource): string {
-    const hosts = this.hosts();
-    const same = (v: WidgetVariantSource): boolean => (v.source === 'home' ? src.source === 'home' && v.ref === src.ref : src.source === 'pack' && v.packId === src.packId);
-    const known = Object.keys(hosts.variants).find((h) => same(hosts.variants[h]!));
-    if (known) return known;
-    return this.add(VARIANT_ASSET_HOST_PREFIX, (host) => (hosts.variants[host] = src));
-  }
-
-  /** Root directory behind an `rp-asset://` host, or undefined when it is not a registered home or variant root. */
+  /** Root directory behind an `rp-asset://` host, or undefined when it is not a registered home. */
   rootFor(host: string): string | undefined {
-    const hosts = this.hosts();
-    const ref = hosts.homes[host];
-    if (ref !== undefined) return this.dirFor(ref);
-    return hosts.variants[host] ? path.join(this.userData, '_variants', host) : undefined;
+    const ref = this.hosts().homes[host];
+    return ref !== undefined ? this.dirFor(ref) : undefined;
   }
 
   /** The character whose home a host serves. */
   refFor(host: string): CharacterRef | undefined {
     return this.hosts().homes[host];
-  }
-
-  /** Whose files a variant host serves. */
-  variantSourceFor(host: string): WidgetVariantSource | undefined {
-    return this.hosts().variants[host];
   }
 
   private file(): string {
@@ -97,14 +68,13 @@ export class HomeAssetRoots {
 
   private hosts(): HostsFile {
     if (this.loaded) return this.loaded;
-    const out: HostsFile = { homes: {}, variants: {} };
+    const out: HostsFile = { homes: {} };
     if (this.opts.persist !== false) {
       try {
-        const raw = JSON.parse(fsSync.readFileSync(this.file(), 'utf8')) as { homes?: unknown; variants?: unknown };
+        // Only `homes` is read: other keys (such as an older build's `variants`) are ignored.
+        const raw = JSON.parse(fsSync.readFileSync(this.file(), 'utf8')) as { homes?: unknown };
         const homeRe = new RegExp(`^${HOME_ASSET_HOST_PREFIX}[a-f0-9]{12}$`);
-        const varRe = new RegExp(`^${VARIANT_ASSET_HOST_PREFIX}[a-f0-9]{12}$`);
         if (raw.homes && typeof raw.homes === 'object') for (const [h, r] of Object.entries(raw.homes)) if (homeRe.test(h) && typeof r === 'string') out.homes[h] = r;
-        if (raw.variants && typeof raw.variants === 'object') for (const [h, v] of Object.entries(raw.variants)) if (varRe.test(h) && isVariantSource(v)) out.variants[h] = v;
       } catch {
         /* none yet, or unreadable: start afresh */
       }
@@ -113,11 +83,11 @@ export class HomeAssetRoots {
     return out;
   }
 
-  private add(prefix: string, set: (host: string) => void): string {
+  private add(set: (host: string) => void): string {
     const hosts = this.hosts();
     let host: string;
-    do host = `${prefix}${randomBytes(6).toString('hex')}`;
-    while (hosts.homes[host] !== undefined || hosts.variants[host] !== undefined);
+    do host = `${HOME_ASSET_HOST_PREFIX}${randomBytes(6).toString('hex')}`;
+    while (hosts.homes[host] !== undefined);
     set(host);
     if (this.opts.persist !== false) {
       try {

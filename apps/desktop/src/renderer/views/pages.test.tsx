@@ -691,7 +691,8 @@ describe('Renderer page smoke tests', () => {
         expect(text, `settings tab "${tab}" (${mode}) rendered unexpected content`).toMatch(expectedText);
         expect(errorSpy, `settings tab "${tab}" (${mode}) logged console.error`).not.toHaveBeenCalled();
       }
-    });
+      // The first one renders every page cold (~4 s on a CI runner): the 5 s default is too tight.
+    }, 30_000);
   }
 
   it('catches render errors in ErrorBoundary instead of blanking the screen and resets on key change', async () => {
