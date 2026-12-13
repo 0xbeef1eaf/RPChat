@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/companion.dart';
 import '../lock/lock_model.dart';
 import 'common.dart';
+import 'widget_page_screen.dart';
 import 'lock_screen.dart';
 
 /// Per-character settings page opened from inside a character's conversation:
@@ -75,6 +76,15 @@ class CharacterSettingsScreen extends StatelessWidget {
                       child: const Text('Review'),
                     ),
                   ),
+                ),
+              if (core.widgetPages case final pages? when pages.visible.any((p) => p.characterRef == characterRef))
+                ListTile(
+                  key: const Key('open-character-widgets'),
+                  leading: const Icon(Icons.widgets_outlined),
+                  title: Text("$name's widgets"),
+                  subtitle: const Text('Pages to open full screen'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => WidgetPagesScreen(characterRef: characterRef))),
                 ),
               ListTile(
                 key: const Key('open-character-lock'),

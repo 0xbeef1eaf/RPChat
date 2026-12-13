@@ -147,6 +147,11 @@ export interface ClientGatewayDeps {
    * the character, its widget id and the message the tap raises; undefined when the widget or button is gone.
    */
   phoneWidgetTap?(notificationId: string, actionId: string): { characterRef: string; widgetId: string; message: Json } | undefined;
+  /**
+   * A message from a pack widget's page on the phone (`widget-page-message { id, message }`): the
+   * character, its widget id and the message; undefined when the page is gone or the message too big.
+   */
+  phoneWidgetPageMessage?(id: string, message: unknown): { characterRef: string; widgetId: string; message: Json } | undefined;
   todoAction?(action: { characterRef: string; id: string; action: 'done' | 'snooze' | 'decline' | 'open'; device: string; deviceId: string }): Promise<void>;
   /** The label and title behind a `calendar-answer` tap; undefined when the event or answer is gone (or hidden). */
   calendarAnswer?(characterRef: string, eventId: string, answerId: string): Promise<{ label: string; title: string } | undefined>;
@@ -1437,6 +1442,17 @@ export class ClientGateway {
     }
     if (name === 'button') {
       await this.handleButton(client, data, at);
+      return;
+    }
+    if (name === 'widget-page-message') {
+      // The page's parent.postMessage: the widget-message a desktop widget's page raises.
+      const id = typeof data.id === 'string' ? data.id : '';
+      const got = id ? this.deps.phoneWidgetPageMessage?.(id, data.message) : undefined;
+      if (!got) {
+        this.deps.logger.info(`[gateway] a message from ${client.name} for a phone widget page that is gone (or too big)`);
+        return;
+      }
+      this.deps.emit({ name: 'widget-message', data: { widgetId: got.widgetId, message: got.message, characterRef: got.characterRef, by: 'phone', device: client.name }, at });
       return;
     }
     if (name === 'notify-action') {
