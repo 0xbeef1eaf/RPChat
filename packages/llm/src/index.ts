@@ -64,3 +64,5 @@ export function createProvider(config: ProviderConfig): LlmProvider {
       throw new RpError('INVALID_ARGUMENT', `Unknown provider kind: ${String((config as { kind: unknown }).kind)}`);
   }
 }
+export { extractTextToolCalls, parseLooseLiteral, parseToolBody, visibleWhileStreaming } from './text-tool-calls.js';
+export type { TextToolCall, TextToolExtraction, TextToolRegion } from './text-tool-calls.js';
