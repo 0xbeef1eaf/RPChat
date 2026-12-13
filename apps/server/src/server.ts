@@ -339,6 +339,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     homeDir: (ref) => files.homeDir(ref),
     emit: (event) => engine.hostEvents.emit(event),
     stateFile: path.join(opts.dataDir, 'data', 'videos-today.json'),
+    limits: async () => (await engine.settings.get()).videos,
     logger,
   });
   const characterVoice = (ref: string): { voice?: CharacterVoice; dir: string } | undefined => {

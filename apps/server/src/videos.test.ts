@@ -92,6 +92,7 @@ describe('VideoGenService', () => {
     historyAfter?: number;
     failRun?: boolean;
     dailyLimit?: number;
+    budgetMaxPerDay?: number;
     stateFile?: string;
     queue?: GpuQueue;
     clock?: { t: number };
@@ -169,7 +170,10 @@ describe('VideoGenService', () => {
     const service = new VideoGenService({
       ...deps,
       character: () => ({ ...(opts.videos === null ? {} : { videos: opts.videos ?? { workflow: 'video.json' } }), dir }),
-      ...(opts.dailyLimit !== undefined ? { dailyLimit: opts.dailyLimit } : {}),
+      limits: () => ({
+        ...(opts.dailyLimit !== undefined ? { dailyLimit: opts.dailyLimit } : {}),
+        ...(opts.budgetMaxPerDay !== undefined ? { budgetMaxPerDay: opts.budgetMaxPerDay } : {}),
+      }),
       ...(opts.stateFile ? { stateFile: opts.stateFile } : {}),
     });
     return { service, deps, log, prompts, uploads, events, clock, polls: () => polls };
@@ -259,6 +263,121 @@ describe('VideoGenService', () => {
     await expect(again.service.generate({ prompt: 'p', seconds: 1 }, 'p/nyx')).resolves.toMatchObject({ usedToday: 1 });
   });
 
+  describe('budgets', () => {
+    const feed = (perDay = 3, queued?: number): CharacterVideos => ({ workflow: 'video.json', budgets: { feed: { perDay, ...(queued ? { queued } : {}) }, custom: { perDay: 1 } } });
+
+    it('counts a budget apart from the main count, and says so in the clip', async () => {
+      const { service } = setup({ videos: feed(3), dailyLimit: 1 });
+      const plain = await service.generate({ prompt: 'p', seconds: 1 }, 'p/nyx');
+      expect(plain).toMatchObject({ usedToday: 1, dailyLimit: 1 });
+      expect(plain).not.toHaveProperty('budget');
+      // The main count is spent; the feed is not.
+      await expect(service.generate({ prompt: 'p', seconds: 1 }, 'p/nyx')).rejects.toMatchObject({ details: { reason: 'daily-limit', used: 1, limit: 1 } });
+      const clip = await service.generate({ prompt: 'p', seconds: 1, budget: 'feed' }, 'p/nyx');
+      expect(clip).toMatchObject({ budget: 'feed', usedToday: 1, dailyLimit: 3 });
+      expect(service.usedToday('p/nyx')).toBe(1);
+      expect(service.usedToday('p/nyx', 'feed')).toBe(1);
+      expect(service.usedToday('p/nyx', 'custom')).toBe(0);
+    });
+
+    it('caps a budget at min(declared perDay, budgetMaxPerDay)', async () => {
+      const low = setup({ videos: feed(5), budgetMaxPerDay: 2 });
+      await low.service.generate({ prompt: 'p', seconds: 1, budget: 'feed' }, 'p/nyx');
+      await expect(low.service.generate({ prompt: 'p', seconds: 1, budget: 'feed' }, 'p/nyx')).resolves.toMatchObject({ usedToday: 2, dailyLimit: 2 });
+      await expect(low.service.generate({ prompt: 'p', seconds: 1, budget: 'feed' }, 'p/nyx')).rejects.toMatchObject({
+        details: { reason: 'daily-limit', used: 2, limit: 2, budget: 'feed' },
+        message: expect.stringContaining('budget "feed"'),
+      });
+      // The setting's default (12) is above the declared 5: the declaration wins.
+      expect(await setup({ videos: feed(5) }).service.status('p/nyx', 'feed')).toMatchObject({ dailyLimit: 5 });
+      // 0 turns budgets off.
+      const off = setup({ videos: feed(5), budgetMaxPerDay: 0 });
+      await expect(off.service.generate({ prompt: 'p', seconds: 1, budget: 'feed' }, 'p/nyx')).rejects.toThrow(/budgetMaxPerDay setting is 0/);
+    });
+
+    it('keeps each budget to its own line, beside the main one', async () => {
+      const { service } = setup({ videos: { workflow: 'video.json', budgets: { feed: { perDay: 10, queued: 2 }, custom: { perDay: 5 } } } });
+      const two = [1, 2].map(() => service.generate({ prompt: 'p', seconds: 1, budget: 'feed' }, 'p/nyx'));
+      await expect(service.generate({ prompt: 'p', seconds: 1, budget: 'feed' }, 'p/nyx')).rejects.toMatchObject({ details: { reason: 'busy' }, message: expect.stringContaining('budget "feed"') });
+      // "custom" (queued defaults to 1) and the main count still have room.
+      const custom = service.generate({ prompt: 'p', seconds: 1, budget: 'custom' }, 'p/nyx');
+      await expect(service.generate({ prompt: 'p', seconds: 1, budget: 'custom' }, 'p/nyx')).rejects.toMatchObject({ details: { reason: 'busy' } });
+      const main = service.generate({ prompt: 'p', seconds: 1 }, 'p/nyx');
+      expect((await service.status('p/nyx', 'feed')).reason).toMatch(/2 clips of budget "feed" are already in line/);
+      await Promise.all([...two, custom, main]);
+      // A refused call took no place in the count.
+      expect(service.usedToday('p/nyx', 'feed')).toBe(2);
+      expect(service.usedToday('p/nyx', 'custom')).toBe(1);
+    });
+
+    it('keeps the safety cap on all clips in line', async () => {
+      const { service } = setup();
+      const refs = ['a', 'b', 'c', 'd', 'e', 'f'].map((c) => service.generate({ prompt: 'p', seconds: 1 }, `p/${c}`));
+      await expect(service.generate({ prompt: 'p', seconds: 1 }, 'p/g')).rejects.toMatchObject({ details: { reason: 'busy' }, message: expect.stringMatching(/^6 clips are already in line/) });
+      await Promise.all(refs);
+    });
+
+    it('rejects a budget the character did not declare, naming the ones it did', async () => {
+      const { service } = setup({ videos: feed() });
+      await expect(service.generate({ prompt: 'p', seconds: 1, budget: 'stories' }, 'p/nyx')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('(feed, custom)') });
+      await expect(service.status('p/nyx', 'stories')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+      await expect(setup().service.submit({ prompt: 'p', seconds: 1, budget: 'feed' }, 'p/nyx', 'x')).rejects.toThrow(/declares no videos.budgets/);
+      // "constructor" is not a declared budget either.
+      await expect(service.generate({ prompt: 'p', seconds: 1, budget: 'constructor' }, 'p/nyx')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+      expect(service.usedToday('p/nyx')).toBe(0);
+    });
+
+    it('reports a budget, or the main count with every budget', async () => {
+      const { service } = setup({ videos: feed(4, 2), dailyLimit: 7 });
+      await service.generate({ prompt: 'p', seconds: 1, budget: 'feed' }, 'p/nyx');
+      expect(await service.status('p/nyx', 'feed')).toEqual({ available: true, queued: 0, inLine: 0, maxInLine: 2, usedToday: 1, dailyLimit: 4, budget: 'feed' });
+      expect(await service.status('p/nyx')).toEqual({
+        available: true,
+        queued: 0,
+        inLine: 0,
+        maxInLine: 3,
+        usedToday: 0,
+        dailyLimit: 7,
+        budgets: { feed: { usedToday: 1, dailyLimit: 4, queued: 0, maxQueued: 2 }, custom: { usedToday: 0, dailyLimit: 1, queued: 0, maxQueued: 1 } },
+      });
+      await service.generate({ prompt: 'p', seconds: 1, budget: 'custom' }, 'p/nyx');
+      expect(await service.status('p/nyx', 'custom')).toMatchObject({ available: false, reason: expect.stringContaining('1 of 1 clips of budget "custom"'), budget: 'custom' });
+      // No budgets declared: no budgets key.
+      expect(await setup().service.status('p/nyx')).not.toHaveProperty('budgets');
+    });
+
+    it('puts the budget and its count in video-ready and video-failed', async () => {
+      const ok = setup({ videos: feed(3) });
+      const r = await ok.service.submit({ prompt: 'p', seconds: 1, budget: 'feed' }, 'p/nyx', 'post');
+      expect(r).toMatchObject({ id: 'post', budget: 'feed', usedToday: 1, dailyLimit: 3 });
+      await flush(() => ok.events.length > 0);
+      expect(ok.events[0]).toMatchObject({ name: 'video-ready', data: { id: 'post', budget: 'feed', usedToday: 1, dailyLimit: 3 } });
+      const bad = setup({ videos: feed(3), failRun: true });
+      await bad.service.submit({ prompt: 'p', seconds: 1, budget: 'feed' }, 'p/nyx', 'post');
+      await flush(() => bad.events.length > 0);
+      expect(bad.events[0]).toMatchObject({ name: 'video-failed', data: { id: 'post', budget: 'feed', usedToday: 0, dailyLimit: 3, reason: 'failed' } });
+      expect(bad.service.usedToday('p/nyx', 'feed')).toBe(0);
+    });
+
+    it('keeps budget counts across restarts in the same file, until the next day', async () => {
+      const stateFile = path.join(dir, 'data', 'videos-today.json');
+      const clock = { t: Date.parse('2026-12-13T23:00:00') };
+      const first = setup({ videos: feed(2), stateFile, clock });
+      await first.service.generate({ prompt: 'p', seconds: 1, budget: 'feed' }, 'p/nyx');
+      await first.service.generate({ prompt: 'p', seconds: 1, budget: 'feed' }, 'p/nyx');
+      await first.service.generate({ prompt: 'p', seconds: 1 }, 'p/nyx');
+      expect(JSON.parse(fs.readFileSync(stateFile, 'utf8'))).toEqual({ 'p/nyx#feed': { day: '2026-12-13', n: 2 }, 'p/nyx': { day: '2026-12-13', n: 1 } });
+      const again = setup({ videos: feed(2), stateFile, clock });
+      expect(await again.service.status('p/nyx', 'feed')).toMatchObject({ available: false, usedToday: 2, dailyLimit: 2 });
+      expect(await again.service.status('p/nyx')).toMatchObject({ usedToday: 1, budgets: { feed: { usedToday: 2 } } });
+      // Past midnight on the server's clock, every count starts over.
+      clock.t = Date.parse('2026-12-14T00:30:00');
+      expect(await again.service.status('p/nyx', 'feed')).toMatchObject({ available: true, usedToday: 0 });
+      await expect(again.service.generate({ prompt: 'p', seconds: 1, budget: 'feed' }, 'p/nyx')).resolves.toMatchObject({ usedToday: 1 });
+      expect(JSON.parse(fs.readFileSync(stateFile, 'utf8'))).toEqual({ 'p/nyx#feed': { day: '2026-12-14', n: 1 } });
+    });
+  });
+
   it('makes one clip at a time and refuses a long line', async () => {
     const { service } = setup();
     const jobs = [1, 2, 3].map(() => service.generate({ prompt: 'p', seconds: 1 }, 'p/nyx'));
@@ -307,7 +426,10 @@ describe('sdk.videos handler', () => {
           calls.push(['submit', job, ref, id]);
           return { id, requestId: 'r', queued: 0, usedToday: 1, dailyLimit: 20 };
         },
-        status: async () => ({ available: true, queued: 0, usedToday: 0, dailyLimit: 20 }),
+        status: async (ref, budget) => {
+          calls.push(['status', ref, budget]);
+          return { available: true, queued: 0, inLine: 0, maxInLine: 3, usedToday: 0, dailyLimit: 20 };
+        },
       },
       { packRoot: () => path.join(dir, 'pack'), homeDir: () => path.join(dir, 'home') },
     );
@@ -315,11 +437,17 @@ describe('sdk.videos handler', () => {
     await h.invoke('generate', [{ prompt: 'a', image: 'home:images/selfie.png' }] as Json[], ctx);
     await h.invoke('generate', [{ prompt: 'b', image: 'media/still.jpg', wait: false, id: 'x' }] as Json[], ctx);
     await h.invoke('generate', [{ prompt: 'c', seconds: 2 }] as Json[], ctx);
+    await h.invoke('generate', [{ prompt: 'd', budget: 'feed', wait: false }] as Json[], ctx);
     expect(calls).toEqual([
       ['generate', { prompt: 'a', seconds: 4, imageFile: path.join(dir, 'home', 'images', 'selfie.png') }, 'p/nyx'],
       ['submit', { prompt: 'b', seconds: 4, imageFile: path.join(dir, 'pack', 'media', 'still.jpg') }, 'p/nyx', 'x'],
       ['generate', { prompt: 'c', seconds: 2 }, 'p/nyx'],
+      ['submit', { prompt: 'd', seconds: 4, budget: 'feed' }, 'p/nyx', 'video'],
     ]);
+    await expect(h.invoke('generate', [{ prompt: 'a', budget: 'Feed!' }] as Json[], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await h.invoke('status', [{ budget: 'feed' }] as Json[], ctx);
+    expect(calls.at(-1)).toEqual(['status', 'p/nyx', 'feed']);
+    await expect(h.invoke('status', [{ budget: 3 }] as Json[], ctx)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await expect(h.invoke('generate', [{ prompt: 'a', image: 'media/song.mp3' }] as Json[], ctx)).rejects.toThrow(/must be a picture/);
     await expect(h.invoke('generate', [{ prompt: 'a', image: 'home:images/none.png' }] as Json[], ctx)).rejects.toThrow(/not a file/);
     await expect(h.invoke('generate', [{ prompt: 'a', image: 'home:../../etc/passwd.png' }] as Json[], ctx)).rejects.toThrow(/leaves the character home/);

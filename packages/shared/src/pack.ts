@@ -89,6 +89,28 @@ export interface CharacterVideos {
   /** Default size for text to video, 256..1280 px, multiples of 32 (default 512 × 768, portrait). */
   width?: number;
   height?: number;
+  /**
+   * Named daily counts beside the character's main one, e.g. `{ "feed": { "perDay": 12 } }`:
+   * `sdk.videos.generate({ budget: "feed" })` counts against that bucket only. At most
+   * `VIDEO_BUDGETS_MAX` names matching `VIDEO_BUDGET_NAME_PATTERN`. The server setting
+   * `videos.budgetMaxPerDay` caps every `perDay`.
+   */
+  budgets?: Record<string, CharacterVideoBudget>;
+}
+
+/** Names a `videos.budgets` entry may have. */
+export const VIDEO_BUDGET_NAME_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
+/** The most budgets one character may declare. */
+export const VIDEO_BUDGETS_MAX = 4;
+export const VIDEO_BUDGET_PER_DAY_MAX = 50;
+export const VIDEO_BUDGET_QUEUED_MAX = 3;
+
+/** One `videos.budgets` bucket. */
+export interface CharacterVideoBudget {
+  /** Clips this bucket may make a day, 1..50 (the server setting `videos.budgetMaxPerDay` caps it). */
+  perDay: number;
+  /** Clips of this bucket that may be in line at once (the one being made included), 1..3. Default 1. */
+  queued?: number;
 }
 
 export interface CharacterVoice {
