@@ -10,13 +10,13 @@
  * Wire calls on the phone's `widget` ability (the phone gates each by the character's "Home screen
  * widget" permission, as it does `widget.set`):
  *
- * - `pack.set { characterRef, id, key, rev, who?, title?, lines?, progress?, buttons?, accent?, discreet?, picture? }`:
+ * - `packSet { characterRef, id, key, rev, who?, title?, lines?, progress?, buttons?, accent?, discreet?, picture? }`:
  *   add or replace one widget. `id` is the phone's id for it (the `notificationId` of its taps),
  *   `key` the pack's own widget id, `rev` grows with every change. `picture` is `{ sha, blob }`:
  *   the phone fetches the blob only when it does not have that picture yet.
- * - `pack.remove { id }`: take one away (no `characterRef`: the per-character switch never keeps one up).
- * - `pack.retain { keep: [{ id, rev }] }`: sent first on each connection; the phone drops every widget
- *   not named and answers `{ have }`, the ids it already has at that rev. The rest follow as `pack.set`.
+ * - `packRemove { id }`: take one away (no `characterRef`: the per-character switch never keeps one up).
+ * - `packRetain { keep: [{ id, rev }] }`: sent first on each connection; the phone drops every widget
+ *   not named and answers `{ have }`, the ids it already has at that rev. The rest follow as `packSet`.
  *
  * A button tap comes back as the phone's `notify-action { notificationId: id, actionId: buttonId }`
  * (the tap id and debounce path of the simple widget); [PhoneWidgets.tap] turns it into the
@@ -411,7 +411,7 @@ export class PhoneWidgets {
       const all = [...this.entries.values()].sort((a, b) => a.createdAt - b.createdAt);
       let have: string[] = [];
       try {
-        const answer = (await gw.call(deviceId, PHONE_WIDGET_ABILITY, 'pack.retain', { keep: all.map((e) => ({ id: e.phoneId, rev: e.rev })) })) as { have?: unknown } | null;
+        const answer = (await gw.call(deviceId, PHONE_WIDGET_ABILITY, 'packRetain', { keep: all.map((e) => ({ id: e.phoneId, rev: e.rev })) })) as { have?: unknown } | null;
         have = Array.isArray(answer?.have) ? answer.have.filter((v): v is string => typeof v === 'string') : [];
       } catch (err) {
         const reason = errorReason(err);
@@ -425,7 +425,7 @@ export class PhoneWidgets {
           this.deps.logger.info(`[phone-widgets] ${deviceId} reconnected during the widget sync; syncing on the new connection`);
           return;
         }
-        this.retrySync(deviceId, `pack.retain failed (${reason})`);
+        this.retrySync(deviceId, `packRetain failed (${reason})`);
         return;
       }
       let failed = 0;
@@ -505,7 +505,7 @@ export class PhoneWidgets {
       });
       args['picture'] = { sha: pic.sha256, blob };
     }
-    return gw.call(deviceId, PHONE_WIDGET_ABILITY, 'pack.set', args, pic ? PICTURE_CALL_TIMEOUT_MS : undefined);
+    return gw.call(deviceId, PHONE_WIDGET_ABILITY, 'packSet', args, pic ? PICTURE_CALL_TIMEOUT_MS : undefined);
   }
 
   private async removeEverywhere(gone: PhoneWidgetEntry[]): Promise<void> {
@@ -514,7 +514,7 @@ export class PhoneWidgets {
     for (const p of gw.livePhones(PHONE_WIDGET_ABILITY)) {
       for (const e of gone) {
         await gw
-          .call(p.id, PHONE_WIDGET_ABILITY, 'pack.remove', { id: e.phoneId })
+          .call(p.id, PHONE_WIDGET_ABILITY, 'packRemove', { id: e.phoneId })
           .catch((err: unknown) => this.deps.logger.debug(`[phone-widgets] could not take ${e.widgetId} off ${p.name}`, err));
       }
     }

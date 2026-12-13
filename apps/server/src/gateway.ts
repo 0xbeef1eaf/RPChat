@@ -223,6 +223,9 @@ export interface PhoneActivity {
   lastActiveAt: number | null;
 }
 
+/** `call.method` in the companion protocol schema (frames.json): a phone cannot read any other. */
+const CALL_METHOD = /^[a-zA-Z][a-zA-Z0-9]{0,63}$/;
+
 interface PendingCall {
   deviceId: string;
   /** The connection the call went out on: its answer can only come back there. */
@@ -683,6 +686,11 @@ export class ClientGateway {
           lastSeen: known?.lastSeen ?? null,
         }),
       );
+    }
+    // The phone drops a frame outside the protocol schema without answering: fail now, not at the
+    // timeout. (Desktop calls may name dotted methods, such as `tray.setMenu`.)
+    if (conn.client.clientKind === 'phone' && !CALL_METHOD.test(method)) {
+      return Promise.reject(new RpError('INTERNAL', `"${method}" is not a call method a phone can read (letters and digits only)`, { reason: 'invalid-method', deviceId }));
     }
     const id = randomUUID();
     const startedAt = this.now();

@@ -186,7 +186,7 @@ class PackWidget {
   /// The pack's own id for the widget.
   final String key;
 
-  /// The server's version: a `pack.set` with an older or equal one changes nothing.
+  /// The server's version: a `packSet` with an older or equal one changes nothing.
   final int rev;
 
   /// When this phone first got it: the newest is the one an unpinned widget shows.
