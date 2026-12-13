@@ -10,8 +10,8 @@ import { Readable } from 'node:stream';
 import { mimeFor, normalizeRelativePath, resolveAssetPath } from '@rp/pack';
 import { ASSET_PROTOCOL, RpError } from '@rp/shared';
 
-/** Installed pack ids (reverse-DNS), editor project roots (`editor-<12 hex>`) and character homes (`home-<12 hex>`). */
-const PACK_ID = /^([a-z0-9]+(\.[a-z0-9-]+)+|(editor|home)-[a-f0-9]{12})$/;
+/** Installed pack ids (reverse-DNS), editor project roots (`editor-<12 hex>`), character homes (`home-<12 hex>`) and widget variant roots (`wvar-<12 hex>`). */
+const PACK_ID = /^([a-z0-9]+(\.[a-z0-9-]+)+|(editor|home|wvar)-[a-f0-9]{12})$/;
 
 export interface ParsedAssetUrl {
   packId: string;

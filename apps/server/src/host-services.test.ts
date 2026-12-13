@@ -7,6 +7,7 @@ import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PNG } from 'pngjs';
 import WebSocket from 'ws';
 import { PROTOCOL_VERSION, blobWireId, validateFrame } from '@rp/companion-protocol';
 import { createStandardRegistry } from '@rp/sdk';
@@ -36,7 +37,7 @@ class Client {
   private readonly waiters: Array<{ pred: (f: WireMsg) => boolean; resolve: (f: WireMsg) => void }> = [];
 
   constructor(
-    readonly o: { deviceId: string; name: string; clientKind: 'desktop' | 'phone'; abilities: string[] },
+    readonly o: { deviceId: string; name: string; clientKind: 'desktop' | 'phone'; abilities: string[]; validate?: boolean },
     private readonly onCall: (call: WireMsg) => unknown = () => ({ ok: true }),
   ) {}
 
@@ -99,7 +100,7 @@ class Client {
     }
     if (frame.t === 'call') {
       // Like the real phone: a call frame outside the protocol schema is dropped unanswered.
-      if (this.o.clientKind === 'phone') {
+      if (this.o.clientKind === 'phone' || this.o.validate) {
         const v = validateFrame(frame);
         if (!v.ok) {
           this.dropped.push(frame);
@@ -166,7 +167,7 @@ describe('server host services (todo, calendar, location)', () => {
 
   async function start(
     seed?: (dataDir: string) => void,
-    desk: { abilities: string[]; onCall?: (call: WireMsg) => unknown } = { abilities: ['ui'] },
+    desk: { abilities: string[]; onCall?: (call: WireMsg) => unknown; validate?: boolean } = { abilities: ['ui'] },
   ): Promise<{ server: RpServer; events: HostEvent[]; desktop: Client; sessionId: string; run: (code: string) => Promise<{ ok: boolean; returnValue?: unknown; error?: unknown }> }> {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-host-services-'));
     const dataDir = path.join(tmpDir, 'server');
@@ -184,7 +185,7 @@ describe('server host services (todo, calendar, location)', () => {
       emit(e);
     };
     const pair = parseServerPairPayload(server.pair({ grantAdmin: true }).qr);
-    const desktop = new Client({ deviceId: 'desk', name: 'Desk', clientKind: 'desktop', abilities: desk.abilities }, desk.onCall);
+    const desktop = new Client({ deviceId: 'desk', name: 'Desk', clientKind: 'desktop', abilities: desk.abilities, ...(desk.validate ? { validate: true } : {}) }, desk.onCall);
     cleanups.push(() => desktop.close());
     await desktop.connect(pair.endpoints[0]!, pair.code);
     const session = await desktop.rpc<{ id: string }>('sessions:create', { characterRef: REF });
@@ -634,6 +635,123 @@ describe('server host services (todo, calendar, location)', () => {
       });
       const r = await run(`return await sdk.widgets.show({ id: 'w', phone: { title: 'W' } });`);
       expect(r.returnValue).toEqual({ id: 'w', title: 'W', phone: { shown: false, placed: false, reason: 'ability-off', device: 'Pixel' } });
+    });
+  });
+
+  describe('widget pictures from the character home (sdk.widgets assetUrl, {{asset:home:…}})', () => {
+    const homeOf = (server: RpServer, ref = REF) => serverCharacterHomeDir(path.join(server.dataDir, 'characters'), ref);
+    /** A 64 × 32 PNG: what sdk.images leaves in the home. */
+    const png = (): Buffer => {
+      const img = new PNG({ width: 64, height: 32 });
+      img.data.fill(180);
+      return PNG.sync.write(img);
+    };
+    const seedHome = (server: RpServer) => {
+      fs.mkdirSync(path.join(homeOf(server), 'images'), { recursive: true });
+      fs.writeFileSync(path.join(homeOf(server), 'images', 'a.png'), png());
+      fs.writeFileSync(path.join(homeOf(server), 'images', 'b.gif'), 'GIF89a');
+      // Another character's picture, which aria may not name.
+      fs.mkdirSync(path.join(homeOf(server, 'com.test.sample/other'), 'images'), { recursive: true });
+      fs.writeFileSync(path.join(homeOf(server, 'com.test.sample/other'), 'images', 'secret.png'), png());
+    };
+    const desk = (calls: WireMsg[]) => ({
+      abilities: ['ui', 'widgets'],
+      validate: true,
+      onCall: (call: WireMsg) => {
+        calls.push(call);
+        const args = (call as { args?: { args?: unknown[] } }).args?.args ?? [];
+        if (call.method === 'assetUrl') return `rp-asset://home-0123456789ab/${String(args[0]).replace(/^home:/, '')}`;
+        if (call.method === 'show') return { id: 'feed' };
+        return null;
+      },
+    });
+
+    it('asks the desktop for the URL of a file in the calling character home, and only that', async () => {
+      const calls: WireMsg[] = [];
+      const { server, run, desktop } = await start(undefined, desk(calls));
+      seedHome(server);
+      const ok = await run(`return [
+        await sdk.widgets.assetUrl({ source: 'home', path: 'images/a.png', kind: 'image', mime: 'image/png', bytes: 1 }),
+        await sdk.widgets.assetUrl('home:images/a.png', { blur: 24, maxSize: 256 }),
+        await sdk.widgets.assetUrl('home:images/missing.png'),
+        await sdk.widgets.assetUrl('home:images/b.gif', { blur: 4 }),
+      ];`);
+      expect(ok.ok).toBe(true);
+      expect(ok.returnValue).toEqual(['rp-asset://home-0123456789ab/images/a.png', 'rp-asset://home-0123456789ab/images/a.png', null, null]);
+      // The desktop got the normalised ref, the options and the caller; nothing for a missing file or an impossible variant.
+      expect(desktop.dropped).toEqual([]);
+      const asked = calls.filter((c) => c.method === 'assetUrl') as unknown as Array<{ ability: string; args: { args: unknown[]; context: { characterId: string } } }>;
+      expect(asked.map((c) => [c.ability, c.args.args, c.args.context.characterId])).toEqual([
+        ['widgets', ['home:images/a.png', null], 'aria'],
+        ['widgets', ['home:images/a.png', { blur: 24, maxSize: 256 }], 'aria'],
+      ]);
+      for (const bad of ["'home:../../com.test.sample%2Fother/home/images/secret.png'", "'home:images/../../x.png'", "'home:a.png', { blur: 0 }", "'home:a.png', { tint: 3 }"]) {
+        const r = await run(`return await sdk.widgets.assetUrl(${bad});`);
+        expect(r.ok, bad).toBe(false);
+        expect(JSON.stringify(r.error), bad).toMatch(/PATH_ESCAPE|INVALID_ARGUMENT|Unsafe|unsafe|1–64|not an option/);
+      }
+      expect(calls.filter((c) => c.method === 'assetUrl')).toHaveLength(2);
+    });
+
+    it('is null with no desktop that draws widgets', async () => {
+      const { server, run } = await start();
+      seedHome(server);
+      expect((await run(`return await sdk.widgets.assetUrl('home:images/a.png');`)).returnValue).toBeNull();
+    });
+
+    it('checks {{asset:home:…}} placeholders before the desktop gets the widget', async () => {
+      const calls: WireMsg[] = [];
+      const { server, run, desktop } = await start(undefined, desk(calls));
+      seedHome(server);
+      const missing = await run(`return await sdk.widgets.show({ id: 'feed', html: '<img src="{{asset:home:images/nope.png}}">' });`);
+      expect(missing.ok).toBe(false);
+      expect((missing.error as { message: string }).message).toMatch(/nope\.png.*no such file/);
+      const gif = await run(`return await sdk.widgets.show({ id: 'feed', html: '<img src="{{asset:home:images/b.gif?blur=8}}">' });`);
+      expect((gif.error as { message: string }).message).toMatch(/only PNG and JPEG/);
+      const up = await run(`await sdk.widgets.update('feed', { html: '<img src="{{asset:home:../x.png}}">' });`);
+      expect(JSON.stringify(up.error)).toMatch(/PATH_ESCAPE|unsafe path/);
+      expect(calls.filter((c) => c.method === 'show' || c.method === 'update')).toEqual([]);
+      const html = '<img src="{{asset:home:images/a.png?blur=24&maxSize=256}}"><video src="{{asset:home:images/a.png}}">';
+      expect((await run(`return await sdk.widgets.show({ id: 'feed', html: ${JSON.stringify(html)} });`)).ok).toBe(true);
+      // The desktop resolves the placeholders itself (its own hosts): it gets them as written.
+      expect((calls.find((c) => c.method === 'show') as unknown as { args: { args: Array<{ html: string }> } }).args.args[0]!.html).toBe(html);
+      expect(desktop.dropped).toEqual([]);
+    });
+
+    it('streams a home file and a blurred, downsized variant of it to the desktop as blobs', async () => {
+      const { server, desktop } = await start(undefined, desk([]));
+      seedHome(server);
+      const fetchBlob = async (id: string): Promise<Buffer | undefined> => {
+        const parts: Buffer[] = [];
+        const done = new Promise<void>((resolve, reject) => {
+          const step = (): void => {
+            void desktop.waitFor((f) => f.t === 'blob.chunk' && f.id === id).then((f) => {
+              // A variant's id is inside the protocol's blob id pattern, so its chunks are valid frames.
+              if (id.startsWith('wvar:')) expect(validateFrame(f).ok).toBe(true);
+              if (f.error) return resolve();
+              parts.push(Buffer.from(String(f.data), 'base64'));
+              if (f.last) resolve();
+              else step();
+            }, reject);
+          };
+          step();
+        });
+        desktop.send({ t: 'blob.request', id, offset: 0 });
+        await done;
+        return parts.length ? Buffer.concat(parts) : undefined;
+      };
+      const enc = encodeURIComponent(REF);
+      expect(await fetchBlob(`home:${enc}/images/a.png`)).toEqual(fs.readFileSync(path.join(homeOf(server), 'images', 'a.png')));
+      const variant = await fetchBlob(`wvar:b4-s32:home:${REF}/images/a.png`);
+      const { default: jpeg } = await import('jpeg-js');
+      const decoded = jpeg.decode(variant!);
+      expect([decoded.width, decoded.height]).toEqual([32, 16]);
+      const cache = path.join(server.dataDir, 'cache', 'widget-variants');
+      expect(fs.readdirSync(cache)).toHaveLength(1);
+      expect(await fetchBlob(`wvar:b4-s32:home:${REF}/images/a.png`)).toEqual(variant);
+      expect(fs.readdirSync(cache)).toHaveLength(1);
+      expect(await fetchBlob(`wvar:b4-s32:home:${REF}/../../x.png`)).toBeUndefined();
+      expect(await fetchBlob(`wvar:b4-s32:home:${REF}/images/b.gif`)).toBeUndefined();
     });
   });
 

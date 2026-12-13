@@ -147,6 +147,44 @@ describe('HomeAssetRoots', () => {
   });
 });
 
+describe('widget media over rp-asset', () => {
+  it("plays a home video with Range requests and serves a variant as a JPEG, under the hosts the widget got", async () => {
+    const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-widget-media-'));
+    try {
+      const homes = new HomeAssetRoots(userData);
+      const host = homes.host('com.test.pack/nyx');
+      const vhost = homes.variantHost({ source: 'home', ref: 'com.test.pack/nyx' });
+      const video = Buffer.from(Array.from({ length: 1000 }, (_, i) => i % 256));
+      fs.mkdirSync(path.join(homes.dirFor('com.test.pack/nyx'), 'videos'), { recursive: true });
+      fs.writeFileSync(path.join(homes.dirFor('com.test.pack/nyx'), 'videos', 'clip.mp4'), video);
+      fs.mkdirSync(path.join(homes.rootFor(vhost)!, 'b24-s256', 'videos'), { recursive: true });
+      fs.writeFileSync(path.join(homes.rootFor(vhost)!, 'b24-s256', 'videos', 'clip.mp4.jpg'), 'jpeg');
+      const packRootFor = (id: string): string | undefined => homes.rootFor(id);
+
+      const head = await handleAssetRequest(req(`rp-asset://${host}/videos/clip.mp4`, {}, 'HEAD'), { packRootFor });
+      expect(head.status).toBe(200);
+      expect(head.headers.get('accept-ranges')).toBe('bytes');
+      expect(head.headers.get('content-type')).toBe('video/mp4');
+      expect(head.headers.get('content-length')).toBe('1000');
+      const part = await handleAssetRequest(req(`rp-asset://${host}/videos/clip.mp4`, { range: 'bytes=100-199' }), { packRootFor });
+      expect(part.status).toBe(206);
+      expect(part.headers.get('content-range')).toBe('bytes 100-199/1000');
+      expect(Buffer.from(await part.arrayBuffer())).toEqual(video.subarray(100, 200));
+      const tail = await handleAssetRequest(req(`rp-asset://${host}/videos/clip.mp4`, { range: 'bytes=900-' }), { packRootFor });
+      expect(tail.headers.get('content-range')).toBe('bytes 900-999/1000');
+      expect((await handleAssetRequest(req(`rp-asset://${host}/videos/clip.mp4`, { range: 'bytes=5000-' }), { packRootFor })).status).toBe(416);
+
+      const still = await handleAssetRequest(req(`rp-asset://${vhost}/b24-s256/videos/clip.mp4.jpg`), { packRootFor });
+      expect(still.status).toBe(200);
+      expect(still.headers.get('content-type')).toBe('image/jpeg');
+      // The variant root does not reach into the home it was made from.
+      expect((await handleAssetRequest(req(`rp-asset://${vhost}/../videos/clip.mp4`), { packRootFor })).status).toBe(404);
+    } finally {
+      fs.rmSync(userData, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('loopback helpers', () => {
   it('rewrites rp-asset URLs and round-trips the command hash', () => {
     expect(rewriteAssetUrl('rp-asset://com.x.p/media/a%20b.png', 'http://127.0.0.1:5/t/tok')).toBe('http://127.0.0.1:5/t/tok/asset/com.x.p/media/a%20b.png');
