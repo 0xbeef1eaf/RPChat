@@ -26,7 +26,7 @@ import type {
   Storage,
   TailnetAdminStatus,
 } from '@rp/shared';
-import { HOME_ASSET_PREFIX, IPC_EVENT_CHANNELS, RpError, parseCharacterRef } from '@rp/shared';
+import { HOME_ASSET_PREFIX, IPC_EVENT_CHANNELS, RpError, parseCharacterRef, parseWidgetVariantBlobId } from '@rp/shared';
 import { ControlServer, controlSocketPath } from './control.js';
 import { ClientGateway, DEFAULT_SERVER_PORT } from './gateway.js';
 import { migrateLegacyHostData } from './host-data.js';
@@ -51,6 +51,7 @@ import { TailnetAdminClient, tailnetAdminConfigFromEnv, type TailnetAdminConfig 
 import { loadOrCreateTls, type TlsMaterial } from './tls.js';
 import { ServerTrayMenus } from './tray-menus.js';
 import { PHONE_WIDGET_ABILITY, PhoneWidgets } from './phone-widgets.js';
+import { WidgetVariants } from './widget-variants.js';
 import {
   readServerPackageVersion,
   ServerUpdateManager,
@@ -400,8 +401,12 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     logger,
   });
 
+  // Blurred / downsized pictures (and video stills) for widget pages, cached by source sha and options.
+  const widgetVariants = new WidgetVariants({ cacheDir: path.join(opts.dataDir, 'cache', 'widget-variants'), logger });
+
   const hostHandlers = buildServerHostHandlers({
     phoneWidgets,
+    widgetVariants,
     cards: notificationCards,
     threadOf: async (sessionId, threadId) => {
       const thread = (await engine.threads.resolve(sessionId, threadId)).thread;
@@ -636,6 +641,36 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
    * disk: pack videos run to gigabytes, far past what `resolveBlob` can hold in memory.
    */
   const resolveBlobFile = async (blobId: string): Promise<{ file: string; size: number; mime?: string } | undefined> => {
+    // A widget picture's variant (`wvar:<b…-s…>:home:<ref>/<path>` or `…:pack:<packId>/<path>`), made on first ask.
+    const variant = parseWidgetVariantBlobId(blobId);
+    if (variant) {
+      let source: string | undefined;
+      if (variant.src.source === 'home') source = (await files.homeFile(variant.src.ref, variant.rel))?.file;
+      else {
+        const packDir = packRoot(variant.src.packId);
+        try {
+          source = packDir ? resolveAssetPath(packDir, variant.rel) : undefined;
+        } catch {
+          source = undefined;
+        }
+      }
+      return source ? widgetVariants.file(source, mimeFor(variant.rel), variant.variant) : undefined;
+    }
+    // A home file streams from disk too: a character's videos can be far past a blob's in-memory cap.
+    if (blobId.startsWith('home:')) {
+      const rest = blobId.slice('home:'.length);
+      const slash = rest.indexOf('/');
+      if (slash <= 0) return undefined;
+      let ref: string;
+      try {
+        ref = decodeURIComponent(rest.slice(0, slash));
+      } catch {
+        return undefined;
+      }
+      const relPath = rest.slice(slash + 1);
+      const found = await files.homeFile(ref, relPath);
+      return found ? { ...found, mime: mimeFor(relPath) } : undefined;
+    }
     let root: string | undefined;
     let relPath: string | undefined;
     if (blobId.startsWith('pack:')) {

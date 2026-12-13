@@ -616,6 +616,17 @@ export class ServerFilesStore {
     return serverCharacterHomeDir(this.dir, ref);
   }
 
+  /** The file at `relPath` in `ref`'s home, path-checked; undefined when it is not a regular file. */
+  async homeFile(ref: string, relPath: string): Promise<{ file: string; size: number } | undefined> {
+    try {
+      const { absolute } = resolveServerHomePath(this.homeDir(ref), relPath);
+      const stat = await fs.promises.stat(absolute);
+      return stat.isFile() ? { file: absolute, size: stat.size } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async readBinary(ref: string, relPath: string): Promise<Uint8Array | undefined> {
     try {
       const { absolute } = resolveServerHomePath(this.homeDir(ref), relPath);
@@ -1001,6 +1012,8 @@ export function buildServerHostHandlers(opts: {
   recordMessage?: ServerMessagingDeps['record'];
   /** Pack widgets on the phone's home screen (`sdk.widgets.show({ phone })`). Absent: `phone` reaches the desktop, which ignores it. */
   phoneWidgets?: PhoneWidgets;
+  /** Blurred / downsized copies of widget pictures (`WidgetVariants`). Absent: widgets ask for none. */
+  widgetVariants?: { canMake(mime: string): boolean };
   trayMenus?: ServerTrayMenus;
   cards?: RemoteDesktopHandlerOptions['cards'];
   threadOf?: RemoteDesktopHandlerOptions['threadOf'];
@@ -1074,6 +1087,7 @@ export function buildServerHostHandlers(opts: {
           phone: opts.phoneWidgets,
           pictureFile: (picture, context) => assetFile(picture, context, files),
           hasDesktop: () => opts.gateway()?.hasDesktopClient('widgets') === true,
+          ...(opts.widgetVariants ? { variants: opts.widgetVariants } : {}),
         }),
       );
     } else {

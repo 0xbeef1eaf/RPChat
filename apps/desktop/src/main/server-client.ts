@@ -593,13 +593,8 @@ export class DesktopServerClient {
     const root = path.resolve(targetRoot);
     const target = path.resolve(root, cleanRel);
     if (!target.startsWith(root + path.sep) && target !== root) return undefined;
-    const blob = await this.fetchBlob(`home:${encodeURIComponent(characterRef)}/${cleanRel}`).catch(() => undefined);
-    if (!blob) return undefined;
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    const tmp = `${target}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, blob.data);
-    fs.renameSync(tmp, target);
-    return target;
+    // Streamed to disk: a character's videos can be far bigger than a blob held in memory.
+    return this.downloadBlobToFile(`home:${encodeURIComponent(characterRef)}/${cleanRel}`, target).catch(() => undefined);
   }
 
   async uploadFile(filePath: string, purpose: UploadPurpose, mime = 'application/octet-stream'): Promise<string> {

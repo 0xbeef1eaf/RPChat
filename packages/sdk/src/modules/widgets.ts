@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const widgetsModule: CapabilityModuleSpec = {
   id: 'widgets',
-  version: '1.5.0',
+  version: '1.6.0',
   title: 'Widgets',
   summary: "Put small self-made HTML windows or transparent overlays on the desktop (timers, notes, mini games, screen effects), talk to them, ask the user to fill in an HTML form, and put a native version of a widget on the companion phone's home screen.",
   permission: 'pack',
@@ -73,8 +73,11 @@ interface PhoneWidgetResult {
  * (scripts allowed; no network, no access to the app). Inside the widget, window.parent.postMessage(msg, "*")
  * raises the 'widget-message' event with data { widgetId, message } so your subscriptions can react;
  * messages you send with update({ postMessage }) arrive as a "message" event in the widget.
- * Pack images inside the HTML: write {{asset:media/images/x.png}} wherever a URL goes (img src, CSS url(…));
- * the host replaces every placeholder with a URL the widget can load. A path that is not a pack asset fails the call.
+ * Pictures and videos inside the HTML: write {{asset:media/images/x.png}} (a pack file) or {{asset:home:images/a.png}}
+ * (a file in your own home, e.g. "home:" + the file.path sdk.images.generate / sdk.videos.generate returned) wherever
+ * a URL goes (img/video src, CSS url(…)); the host replaces it with a URL the widget can load (videos play inline, seeking works).
+ * Add ?blur=24&maxSize=256 for a blurred and/or downsized JPEG copy instead (blur 1–64 px, maxSize 32–2048 px; blur alone
+ * means maxSize 512): the widget never gets the full file. A video's copy is a still of it. A file that is not there fails the call.
  *
  * window: false makes the widget an overlay instead of a window: a frameless, transparent surface on
  * top of the desktop (like sdk.media images) with no title bar and no backing colour, so a page with a
@@ -143,6 +146,18 @@ interface WidgetsApi {
    * @example await sdk.widgets.navigate("wizard", { html: step2Html, transition: "slide", title: "Step 2 of 3" });
    */
   navigate(id: string, page: { html: string; transition?: "fade" | "slide" | "none"; title?: string }): Promise<void>;
+  /**
+   * The URL a widget page loads a picture or video from: what {{asset:…}} becomes, for HTML you build in the
+   * page's script or send with postMessage. It stays valid while the widget is up (and after an app restart).
+   * @param ref A pack path, "home:<path>", or an AssetRef (a pack file, or a file in your home such as sdk.images' file).
+   * @param opts blur (1–64 px) and/or maxSize (32–2048 px, longest side): a blurred / downsized JPEG copy instead.
+   * @returns The URL, or null when the file is not there, no copy of it can be made, or no desktop is connected.
+   * @example const img = await sdk.images.generate({ prompt: "sunset selfie" });
+   * const full = await sdk.widgets.assetUrl(img.file);
+   * const teaser = await sdk.widgets.assetUrl(img.file, { blur: 24, maxSize: 256 });
+   * await sdk.widgets.update("feed", { postMessage: { post: { id: "p7", teaser, full } } });
+   */
+  assetUrl(ref: AssetRef | string, opts?: { blur?: number; maxSize?: number }): Promise<string | null>;
   /** Close one widget, on the desktop and the phone. No error if it is already closed. */
   close(id: string): Promise<void>;
   /** Close all widgets of this character, on the desktop and the phone. */
@@ -153,7 +168,7 @@ interface WidgetsApi {
   docs: `Build tiny tools on the desktop: a countdown, a shared note, a mood board, a two-button poll. Requires the \`widgets\` capability.
 
 - Write compact self-contained HTML with inline CSS/JS; there is no network inside the widget. Keep it readable at 300 px.
-- Pack images: \`{{asset:<pack-relative path>}}\` in the HTML (\`<img src="{{asset:media/images/a.png}}">\`, \`url({{asset:…}})\` in CSS) becomes a loadable URL; the path must exist in the pack (INVALID_ARGUMENT names a bad one). Nothing else can be loaded.
+- Pictures and videos: \`{{asset:<pack path>}}\` or \`{{asset:home:<path>}}\` (your own home: \`"home:" + file.path\` from \`sdk.images\`/\`sdk.videos\`) in the HTML becomes a loadable URL (\`<img src>\`, \`<video src>\` plays inline, CSS \`url(…)\`); a missing file is an INVALID_ARGUMENT. \`?blur=24&maxSize=256\` gives a blurred / downsized JPEG copy (a video: a still), so a locked post never ships the real file. For script-built HTML or postMessage payloads, \`await sdk.widgets.assetUrl(ref, { blur?, maxSize? })\` gives the same URL (or null). Nothing else can be loaded.
 - Two-way talk: in the widget, \`parent.postMessage({ choice: "tea" }, "*")\` → subscribe with \`sdk.events.on("widget-message", async (input) => { ... }, { filter: { widgetId: "poll" } })\`. From you: \`update(id, { postMessage })\`.
 - Use stable ids and \`closeAll()\` when the play is over; do not leave stale windows around.
 - Multi-page flows (a wizard, a deck, a course): keep one widget and \`navigate(id, { html, transition: "slide" })\` from page to page instead of closing and opening windows. A page button sends \`parent.postMessage({ next: 2 }, "*")\`; your subscription answers with the next page.
@@ -164,17 +179,18 @@ interface WidgetsApi {
 \`\`\`ts
 await sdk.widgets.show({ id: "poll", title: "Tea or coffee?", width: 240, height: 120, position: "bottom-left",
   html: '<button onclick="parent.postMessage({c:\\'tea\\'},\\'*\\')">Tea</button> <button onclick="parent.postMessage({c:\\'coffee\\'},\\'*\\')">Coffee</button>' });
-await sdk.events.on("widget-message", async (input) => {
-  await sdk.llm.wake({ reason: "poll answer: " + JSON.stringify(input.data) });
-}, { filter: { widgetId: "poll" }, once: true });
-const r = await sdk.widgets.show({ id: "water", phone: { title: "Water", lines: ["2 more glasses today"], progress: [{ value: 6, max: 8, label: "6 of 8" }],
-  picture: "media/images/luna-small.png", buttons: [{ id: "drank", label: "Drank one" }], discreet: { title: "Reminder" } } }); // r.phone: { shown, placed }
+await sdk.events.on("widget-message", async (input) => { await sdk.llm.wake({ reason: "poll answer: " + JSON.stringify(input.data) }); }, { filter: { widgetId: "poll" }, once: true });
+const f = (await sdk.images.generate({ prompt: "beach selfie" })).file; // a feed post, blurred until unlocked:
+await sdk.widgets.show({ id: "feed", width: 300, height: 420, html: \`<img id="p1" src="{{asset:home:\${f.path}?blur=24&maxSize=256}}" width="100%" onclick="parent.postMessage({ unlock: this.id }, '*')"><script>addEventListener("message", (e) => { document.getElementById(e.data.id).src = e.data.url; });</script>\` });
+// on { unlock: "p1" }: await sdk.widgets.update("feed", { postMessage: { id: "p1", url: await sdk.widgets.assetUrl(f) } }); (a video's URL goes in a <video src>)
+const r = await sdk.widgets.show({ id: "water", phone: { title: "Water", lines: ["2 more glasses today"], progress: [{ value: 6, max: 8, label: "6 of 8" }], picture: "media/images/luna-small.png", buttons: [{ id: "drank", label: "Drank one" }], discreet: { title: "Reminder" } } }); // r.phone: { shown, placed }
 \`\`\``,
   methods: {
     show: { description: "Open or replace a widget window or overlay, or its native version, or both, on the phone's home screen." },
     ask: { description: 'Show an HTML form widget and wait for its submitted answer.' },
     update: { description: 'Update a widget (size, html, title, postMessage or its phone version).' },
     navigate: { description: 'Replace a widget page with a new one, with a transition.' },
+    assetUrl: { description: "URL a widget page loads a pack or home picture/video from, optionally blurred or downsized." },
     close: { description: 'Close a widget.' },
     closeAll: { description: 'Close all widgets of the character.' },
     list: { description: 'List open widgets.' },
