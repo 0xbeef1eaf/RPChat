@@ -15,6 +15,9 @@ class MainActivity : FlutterFragmentActivity() {
         CompanionEngine.ensure(this)
         super.onCreate(savedInstanceState)
         SensorsChannel.activity = WeakReference(this)
+        // Out of the app switcher while the app lock is on, from the first frame.
+        PrivacyChannel.activity = WeakReference(this)
+        PrivacyChannel.applySaved(this)
         // A recreated activity keeps its intent: the page was opened already.
         if (savedInstanceState == null) openWidgetPage(intent)
     }
@@ -34,6 +37,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onDestroy() {
         if (SensorsChannel.activity?.get() === this) SensorsChannel.activity = null
+        if (PrivacyChannel.activity?.get() === this) PrivacyChannel.activity = null
         super.onDestroy()
     }
 
