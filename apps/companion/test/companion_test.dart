@@ -341,6 +341,13 @@ void main() {
       expect(n.avatarPath, isNotNull);
     });
 
+    test('a reply typed in a message notification is sent like a typed message', () async {
+      final sent = h.desktop.next<SendFrame>();
+      h.notifier.onTap!(const NoticeReply('s-1', 'on my way'));
+      final f = await sent;
+      expect((f.sessionId, f.text), ('s-1', 'on my way'));
+    });
+
     test('a tap on an action sends notify-action', () async {
       final ev = h.desktop.next<EventFrame>();
       h.notifier.onTap!(const DesktopAction('n-1', 'ok'));

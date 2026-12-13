@@ -1065,6 +1065,8 @@ class Companion extends ChangeNotifier {
         unawaited(sendEvent(t.event));
       case MessageButtonTap():
         unawaited(sendEvent(t.event));
+      case NoticeReply(:final sessionId, :final text):
+        unawaited(sendText(sessionId, text));
       case OpenDesktopNotice():
         break;
     }
