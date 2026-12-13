@@ -31,7 +31,8 @@ type ChatTool = OpenAI.Chat.Completions.ChatCompletionTool;
 type ChatChunk = OpenAI.Chat.Completions.ChatCompletionChunk;
 type ChatMessage = OpenAI.Chat.Completions.ChatCompletionMessage;
 type FinishReason = OpenAI.Chat.Completions.ChatCompletionChunk.Choice['finish_reason'];
-type StreamParams = OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming;
+/** Ollama also reads `think`, which the SDK does not know; it passes unknown body fields through as is. */
+type StreamParams = OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming & { think?: boolean };
 type ToolCallParam = OpenAI.Chat.Completions.ChatCompletionMessageToolCall;
 type UserContentPart = OpenAI.Chat.Completions.ChatCompletionContentPart;
 
@@ -237,8 +238,11 @@ export function toOpenAiResponseFormat(format: LlmResponseFormat): StreamParams[
 /**
  * Build the streaming request body.
  * Images are replaced by `[image omitted: model has no vision]` when `supportsVision` is false.
+ * `ollamaThink`: the server is known to speak Ollama's thinking dialect (it sent a `reasoning`
+ * field), so effort `none` also sends Ollama's own `think: false`. It is not sent otherwise:
+ * OpenAI itself rejects a request with a field it does not know.
  */
-export function toOpenAiParams(request: LlmChatRequest, supportsTools: boolean, supportsVision = false): StreamParams {
+export function toOpenAiParams(request: LlmChatRequest, supportsTools: boolean, supportsVision = false, ollamaThink = false): StreamParams {
   const params: StreamParams = {
     model: request.model,
     messages: toOpenAiMessages(request.system, stripImages(request.messages, supportsVision)),
@@ -250,6 +254,7 @@ export function toOpenAiParams(request: LlmChatRequest, supportsTools: boolean, 
   if (request.responseFormat) params.response_format = toOpenAiResponseFormat(request.responseFormat);
   // "none" and "max" are Ollama's own levels, outside the SDK's union but accepted on the wire.
   if (request.reasoningEffort) params.reasoning_effort = request.reasoningEffort as StreamParams['reasoning_effort'];
+  if (ollamaThink && request.reasoningEffort === 'none') params.think = false;
   if (supportsTools && request.tools && request.tools.length > 0) params.tools = toOpenAiTools(request.tools);
   return params;
 }
@@ -257,6 +262,12 @@ export function toOpenAiParams(request: LlmChatRequest, supportsTools: boolean, 
 // ---------------------------------------------------------------------------
 // Stream reducer: chunks → handler calls + accumulated response
 // ---------------------------------------------------------------------------
+
+/**
+ * The thinking fields servers add to a delta beside `content`: Ollama's `reasoning`, and the
+ * `reasoning_content` of DeepSeek, vLLM and llama.cpp. Not part of the SDK's types.
+ */
+type ReasoningDelta = { reasoning?: unknown; reasoning_content?: unknown };
 
 interface PendingToolCall {
   index: number;
@@ -274,9 +285,12 @@ interface PendingToolCall {
  */
 export class OpenAiStreamReducer {
   private text = '';
+  private reasoning = '';
+  /** The server sent Ollama's `reasoning` field (even an empty one). */
+  sawOllamaReasoning = false;
   private readonly toolCalls: PendingToolCall[] = [];
   private finishReason: FinishReason | undefined;
-  private usage: { inputTokens: number; outputTokens: number } | undefined;
+  private usage: LlmChatResponse['usage'] | undefined;
   private model = '';
   private nextSyntheticId = 0;
 
@@ -286,10 +300,17 @@ export class OpenAiStreamReducer {
     if (chunk.model) this.model = chunk.model;
     if (chunk.usage) {
       this.usage = { inputTokens: chunk.usage.prompt_tokens ?? 0, outputTokens: chunk.usage.completion_tokens ?? 0 };
+      const reasoningTokens = chunk.usage.completion_tokens_details?.reasoning_tokens;
+      if (typeof reasoningTokens === 'number' && reasoningTokens > 0) this.usage.reasoningTokens = reasoningTokens;
     }
     const choice = chunk.choices[0];
     if (!choice) return;
     const delta = choice.delta;
+    // Thinking is kept apart and never streamed as text: the user sees only the answer.
+    const thought = delta as ReasoningDelta | undefined;
+    if (thought && 'reasoning' in thought) this.sawOllamaReasoning = true;
+    if (typeof thought?.reasoning === 'string') this.reasoning += thought.reasoning;
+    if (typeof thought?.reasoning_content === 'string') this.reasoning += thought.reasoning_content;
     if (delta?.content) {
       this.text += delta.content;
       this.handlers.onTextDelta?.(delta.content);
@@ -335,12 +356,14 @@ export class OpenAiStreamReducer {
     for (const call of calls) {
       content.push({ type: 'tool_use', id: call.id, name: call.name, input: parseToolInput(call.args) });
     }
-    return {
+    const response: LlmChatResponse = {
       message: { role: 'assistant', content },
       stopReason: fromOpenAiFinishReason(this.finishReason, calls.length > 0),
       usage: this.usage ?? { inputTokens: 0, outputTokens: 0 },
       model: this.model || fallbackModel,
     };
+    if (this.reasoning.length > 0) response.reasoning = this.reasoning;
+    return response;
   }
 }
 
@@ -370,6 +393,8 @@ export class OpenAiCompatibleProvider implements LlmProvider {
   readonly id: ProviderId;
   readonly config: ProviderConfig;
   private readonly client: OpenAI;
+  /** This server answered with Ollama's `reasoning` field before; see `toOpenAiParams`. */
+  private speaksOllamaThinking = false;
 
   constructor(config: ProviderConfig, client?: OpenAI) {
     this.config = config;
@@ -382,11 +407,13 @@ export class OpenAiCompatibleProvider implements LlmProvider {
       withConfiguredEffort(request, this.config),
       this.config.supportsTools !== false,
       resolveSupportsVision(this.config),
+      this.speaksOllamaThinking,
     );
     const reducer = new OpenAiStreamReducer(handlers);
     try {
       const stream = await this.client.chat.completions.create(params, { signal: request.signal ?? null });
       for await (const chunk of stream) reducer.push(chunk);
+      if (reducer.sawOllamaReasoning) this.speaksOllamaThinking = true;
       if (request.signal?.aborted) throw new APIUserAbortError();
       return reducer.finish(request.model);
     } catch (err) {
