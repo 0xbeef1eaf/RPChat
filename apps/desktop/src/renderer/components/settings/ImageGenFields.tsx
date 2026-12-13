@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { DEFAULT_IMAGE_GEN_SETTINGS, VIDEO_LIMIT_MAX, clampVideoGenSettings, type AppSettings, type ImageGenSettings, type VideoGenSettings } from '@rp/shared';
+import { DEFAULT_IMAGE_GEN_SETTINGS, VIDEO_LIMIT_MAX, VIDEO_TIMEOUT_MINUTES_MAX, clampVideoGenSettings, type AppSettings, type ImageGenSettings, type VideoGenSettings } from '@rp/shared';
 
 type TextKey = 'comfyUrl' | 'checkpoint' | 'sampler' | 'scheduler';
 type NumberKey = 'steps' | 'cfg';
@@ -88,7 +88,8 @@ export function ImageGenFields({ settings, patch }: { settings: AppSettings; pat
 }
 
 type VideoKey = keyof VideoGenSettings;
-const VIDEO_MIN: Record<VideoKey, number> = { dailyLimit: 1, budgetMaxPerDay: 0 };
+const VIDEO_MIN: Record<VideoKey, number> = { dailyLimit: 1, budgetMaxPerDay: 0, timeoutMinutes: 1 };
+const VIDEO_MAX: Record<VideoKey, number> = { dailyLimit: VIDEO_LIMIT_MAX, budgetMaxPerDay: VIDEO_LIMIT_MAX, timeoutMinutes: VIDEO_TIMEOUT_MINUTES_MAX };
 
 /**
  * `settings.videos`: how many clips `sdk.videos` may make a day per character (the main count),
@@ -113,7 +114,7 @@ function VideoLimitFields({ settings, patch }: { settings: AppSettings; patch: (
         id={`videos-${key}`}
         type="number"
         min={VIDEO_MIN[key]}
-        max={VIDEO_LIMIT_MAX}
+        max={VIDEO_MAX[key]}
         step={1}
         value={draft[key] ?? String(videos[key])}
         onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.value }))}
@@ -133,6 +134,7 @@ function VideoLimitFields({ settings, patch }: { settings: AppSettings; patch: (
       <div className="field-grid">
         {number('dailyLimit', 'Clips per character a day', 'Clips made outside any budget, counted per character on the server\'s date (default 20).')}
         {number('budgetMaxPerDay', 'Most clips per budget a day', 'A budget makes the lower of what its character.json asks and this (default 12; 0 turns budgets off).')}
+        {number('timeoutMinutes', 'Longest a clip may take, minutes', 'Counted from when ComfyUI starts on it; a clip that runs longer fails (default 15).')}
       </div>
     </>
   );

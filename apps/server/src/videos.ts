@@ -7,7 +7,7 @@
  *
  * - Clips and pictures share one queue (`GpuQueue`): a clip never runs beside a picture, and only
  *   one clip runs at a time; a few may wait.
- * - A clip may take up to six minutes once it starts; each character may make `videos.dailyLimit`
+ * - A clip may take `videos.timeoutMinutes` (a server setting, default 15) once it starts; each character may make `videos.dailyLimit`
  *   clips a day (a server setting, default 20), counted on the server's local date and kept across
  *   restarts; a failed clip does not count.
  * - A character.json may declare named budgets (`videos.budgets`, e.g. a feed): a call with
@@ -22,13 +22,14 @@ import * as path from 'node:path';
 import type { ActionContext, CapabilityHandler, CharacterVideos, HostEvent, ImageGenSettings, Json, VideoGenSettings } from '@rp/shared';
 import { DEFAULT_VIDEO_GEN_SETTINGS, HOME_ASSET_PREFIX, RpError, VIDEO_BUDGET_NAME_PATTERN, clampVideoGenSettings } from '@rp/shared';
 import { ComfyClient, GpuQueue, comfyFailed, type ComfyNodeOutputs, type ComfyOutput, type Fetch, type JobWords } from './comfy.js';
-import { fillWorkflow, prune, readsAsMinor } from './images.js';
+import { IMAGES_DIR, KEEP_IMAGES, fillWorkflow, prune, readsAsMinor } from './images.js';
 import { assetFile, type AssetFiles } from './routing.js';
+import type { VideoJoinService } from './video-join.js';
 
 /** The folder in a character's home that clips are saved in. */
 export const VIDEOS_DIR = 'videos';
 /** Clips kept per character; the oldest go first. */
-const KEEP_VIDEOS = 60;
+export const KEEP_VIDEOS = 60;
 /** Clips of one character's main bucket that may be in line at once (the one being made included). */
 export const MAX_VIDEOS_IN_LINE = 3;
 /** Clips of a budget that may be in line at once when its character.json gives no `queued`. */
@@ -37,8 +38,8 @@ export const DEFAULT_BUDGET_IN_LINE = 1;
 export const MAX_VIDEOS_WAITING = 6;
 /** Clips each character may make a day when the settings say nothing (`videos.dailyLimit`). */
 export const VIDEOS_PER_DAY = DEFAULT_VIDEO_GEN_SETTINGS.dailyLimit;
-/** The longest one clip may take once ComfyUI starts on it. */
-export const VIDEO_TIMEOUT_MS = 6 * 60 * 1000;
+/** The longest one clip may take once ComfyUI starts on it, when the settings say nothing (`videos.timeoutMinutes`). */
+export const VIDEO_TIMEOUT_MS = DEFAULT_VIDEO_GEN_SETTINGS.timeoutMinutes * 60 * 1000;
 export const SECONDS_MIN = 1;
 export const SECONDS_MAX = 10;
 const DEFAULT_SECONDS = 4;
@@ -54,7 +55,10 @@ const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
 const MAX_START_IMAGE_BYTES = 20 * 1024 * 1024;
 /** The node title the workflow's MP4 output is looked for under first. */
 const SAVE_NODE_TITLE = 'Save MP4';
+/** The title of the workflow's optional SaveImage node that saves the clip's last frame (for chaining clips). */
+export const LAST_FRAME_NODE_TITLE = 'Last frame';
 const VIDEO: JobWords = { noun: 'video', verb: 'make' };
+const LAST_FRAME: JobWords = { noun: 'last frame', verb: 'save' };
 /** What the start image is uploaded as in ComfyUI's input folder (jobs run one at a time, so one name will do). */
 const START_IMAGE_NAME = 'rpchat-video-start';
 const BLANK_IMAGE_NAME = 'rpchat-video-blank.png';
@@ -93,6 +97,8 @@ export interface GeneratedVideo {
   dailyLimit: number;
   /** The budget it counted against, when one was named. */
   budget?: string;
+  /** The clip's last frame as a PNG in the home's images/, when the workflow has a "Last frame" SaveImage node. */
+  lastFrame?: { source: 'home'; path: string; kind: 'image'; mime: 'image/png'; bytes: number };
 }
 
 /** One bucket's state: the main count (no `budget`) or a named budget's. */
@@ -202,6 +208,19 @@ export function pickVideo(outputs: ComfyNodeOutputs, saveNodeIds: readonly strin
   return undefined;
 }
 
+/** The PNG the workflow's "Last frame" node saved, if it has one. */
+export function pickLastFrame(outputs: ComfyNodeOutputs, graph: unknown): ComfyOutput | undefined {
+  if (!graph || typeof graph !== 'object') return undefined;
+  const ids = Object.entries(graph as Record<string, { _meta?: { title?: unknown } }>)
+    .filter(([, n]) => n?._meta?.title === LAST_FRAME_NODE_TITLE)
+    .map(([id]) => id);
+  for (const id of ids) {
+    const found = (outputs[id]?.images ?? []).find((f) => typeof f.filename === 'string' && /\.png$/i.test(f.filename));
+    if (found) return { filename: found.filename as string, subfolder: typeof found.subfolder === 'string' ? found.subfolder : '', type: typeof found.type === 'string' ? found.type : 'output' };
+  }
+  return undefined;
+}
+
 /** Node ids of a workflow's MP4 savers: the one titled "Save MP4", then other SaveVideo nodes. */
 function saveNodes(graph: unknown): string[] {
   if (!graph || typeof graph !== 'object') return [];
@@ -235,7 +254,7 @@ export interface VideoGenDeps {
   stateFile?: string;
   /** The `videos` settings: the main daily limit and the cap on budgets. Default `DEFAULT_VIDEO_GEN_SETTINGS`. */
   limits?(): Partial<VideoGenSettings> | Promise<Partial<VideoGenSettings>>;
-  /** How long one clip may take once it starts (default `VIDEO_TIMEOUT_MS`). */
+  /** How long one clip may take once it starts. Default: the `videos.timeoutMinutes` setting. */
   timeoutMs?: number;
   fetch?: Fetch;
   now?: () => number;
@@ -472,12 +491,16 @@ export class VideoGenService {
 
     const promptId = await this.comfy.queue(base, graph, VIDEO);
     const savers = saveNodes(raw);
+    let finished: ComfyNodeOutputs = {};
     const out = await this.comfy.waitForOutput(base, promptId, {
-      timeoutMs: this.deps.timeoutMs ?? VIDEO_TIMEOUT_MS,
+      timeoutMs: this.deps.timeoutMs ?? (await this.limits()).timeoutMinutes * 60_000,
       pollMs: POLL_MS,
       words: VIDEO,
       missing: `The workflow finished without saving an MP4 (it needs a SaveVideo node titled "${SAVE_NODE_TITLE}" with format mp4)`,
-      pick: (outputs) => pickVideo(outputs, savers),
+      pick: (outputs) => {
+        finished = outputs;
+        return pickVideo(outputs, savers);
+      },
     });
     const bytes = await this.comfy.fetchOutput(base, out, MAX_VIDEO_BYTES, VIDEO);
 
@@ -487,6 +510,7 @@ export class VideoGenService {
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
     await fs.promises.writeFile(file, bytes);
     void prune(path.dirname(file), KEEP_VIDEOS, '.mp4');
+    const lastFrame = await this.saveLastFrame(base, pickLastFrame(finished, raw), characterRef, rel);
     const meta = out.metadata ?? {};
     const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
     const w = num(meta.width) ?? (fromImage ? undefined : width);
@@ -501,7 +525,25 @@ export class VideoGenService {
       ...(h !== undefined ? { height: h } : {}),
       fromImage,
       durationMs: this.comfy.now() - started,
+      ...(lastFrame ? { lastFrame } : {}),
     };
+  }
+
+  /** The "Last frame" PNG, saved beside the character's pictures; a missing or broken one only logs. */
+  private async saveLastFrame(base: string, out: ComfyOutput | undefined, characterRef: string, clip: string): Promise<GeneratedVideo['lastFrame']> {
+    if (!out) return undefined;
+    try {
+      const bytes = await this.comfy.fetchOutput(base, out, MAX_START_IMAGE_BYTES, LAST_FRAME);
+      const rel = `${IMAGES_DIR}/${path.basename(clip, '.mp4')}-last.png`;
+      const file = path.join(this.deps.homeDir(characterRef), ...rel.split('/'));
+      await fs.promises.mkdir(path.dirname(file), { recursive: true });
+      await fs.promises.writeFile(file, bytes);
+      void prune(path.dirname(file), KEEP_IMAGES);
+      return { source: 'home', path: rel, kind: 'image', mime: 'image/png', bytes: bytes.length };
+    } catch (err) {
+      this.deps.logger.warn(`[videos] the clip's last frame could not be saved: ${(err as Error).message}`);
+      return undefined;
+    }
   }
 }
 
@@ -512,6 +554,8 @@ export class ServerVideosHandler implements CapabilityHandler {
   constructor(
     private readonly service: Pick<VideoGenService, 'generate' | 'submit' | 'status'>,
     private readonly files: AssetFiles,
+    /** `join`: absent, the method fails as not configured. */
+    private readonly joiner?: Pick<VideoJoinService, 'request'>,
   ) {}
 
   async invoke(method: string, args: Json[] = [], context: ActionContext): Promise<Json | void> {
@@ -522,6 +566,10 @@ export class ServerVideosHandler implements CapabilityHandler {
         const job: VideoJob = { ...rest, ...(image ? { imageFile: await this.startImage(image, context) } : {}) };
         if (!wait) return (await this.service.submit(job, ref, id)) as unknown as Json;
         return (await this.service.generate(job, ref)) as unknown as Json;
+      }
+      case 'join': {
+        if (!this.joiner) throw new RpError('CAPABILITY_FAILED', 'sdk.videos.join is not available on this server', { reason: 'not-configured' });
+        return (await this.joiner.request(args[0], args[1], ref)) as unknown as Json;
       }
       case 'status': {
         const o = args[0];

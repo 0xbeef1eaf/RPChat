@@ -35,6 +35,13 @@ interface GeneratedVideo {
   dailyLimit: number;
   /** The budget it counted against, when you named one. */
   budget?: string;
+  /**
+   * The clip's last frame, a PNG in your home ("images/…-last.png"), when your video workflow has a
+   * SaveImage node titled "Last frame" (e.g. ImageFromBatch of the decoded frames, batch_index 4095,
+   * length 1). Chain clips by passing it as the next clip's image: generate({ image: clip.lastFrame, … }).
+   * Absent when the workflow has no such node (or it could not be fetched).
+   */
+  lastFrame?: AssetRef;
 }
 
 /** One daily count's state: your main one, or a budget's. */
@@ -77,14 +84,15 @@ interface VideosApi {
    *   sdk.images.generate made, e.g. its .file, or a pack image). seed: repeat a clip (default random).
    *   width/height: text to video only, 256..1280, multiples of 32 (default from your character, else
    *   512 × 768). wait: false returns { id, requestId } at once and the clip arrives as a
-   *   'video-ready' event { id, requestId, file, seconds, … } (or 'video-failed' { id, requestId,
+   *   'video-ready' event { id, requestId, file, seconds, lastFrame?, … } (or 'video-failed' { id, requestId,
    *   error, reason }); id is your own name for it (default "video"). budget: one of your
    *   character.json videos.budgets to count against instead of your main daily count.
    * @returns The clip (with wait: false, { id, requestId, queued, usedToday, dailyLimit, budget? }:
    *   queued is how many jobs (pictures or clips) run before it).
    * @throws CAPABILITY_FAILED { reason: 'not-configured' } when no generator is set up or your
    *   character.json has no videos.workflow, { reason: 'unreachable' } when it cannot be reached,
-   *   { reason: 'failed' } when it could not make the clip (or took longer than 6 minutes),
+   *   { reason: 'failed' } when it could not make the clip (or took longer than the server's
+   *   videos.timeoutMinutes setting, default 15, once it started),
    *   { reason: 'busy' } when this count's clips are already in line, { reason: 'daily-limit', used,
    *   limit, budget? } when you made its clips for today. INVALID_ARGUMENT when budget is not one
    *   your character.json declares (the message lists them).
@@ -95,6 +103,23 @@ interface VideosApi {
    *   await sdk.chat.say("and moving ♡", { attach: [event.data.file] });
    */
   generate(req: { prompt: string; seconds?: number; image?: AssetRef | string; seed?: number; width?: number; height?: number; wait?: boolean; id?: string; budget?: string }): Promise<GeneratedVideo | { id: string; requestId: string; queued: number; usedToday: number; dailyLimit: number; budget?: string }>;
+  /**
+   * Put clips you made end to end as one MP4 in your home (videos/), sound included: chained parts
+   * (each started on the last one's lastFrame) reach the user as one video. Lossless when the parts
+   * match (they do when one workflow made them), else re-encoded at the first part's size. Takes
+   * seconds, runs beside the GPU, and counts against no daily limit or budget.
+   * @param parts 2..12 clips: their GeneratedVideo.file (or "videos/….mp4" paths in your home), in order.
+   * @param opts id: a word for the file name (default "joined").
+   * @returns The joined clip: send it with sdk.chat.say(text, { attach: [file] }).
+   * @throws INVALID_ARGUMENT when a part is not a clip in your home's videos/ (or was pruned).
+   *   CAPABILITY_FAILED { reason: 'no-ffmpeg' } when the server has no ffmpeg, { reason: 'failed' }
+   *   when ffmpeg could not join them, { reason: 'too-large' } past 50 MB.
+   * @example const a = (await sdk.videos.generate({ image: still, seconds: 7, prompt: "…part 1…" })) as GeneratedVideo;
+   *   const b = (await sdk.videos.generate({ image: a.lastFrame!, seconds: 7, prompt: "…part 2…" })) as GeneratedVideo;
+   *   const whole = await sdk.videos.join([a.file, b.file], { id: "beach-walk" });
+   *   await sdk.chat.say("the whole thing ♡", { attach: [whole] });
+   */
+  join(parts: Array<AssetRef | string>, opts?: { id?: string }): Promise<AssetRef>;
   /**
    * Whether a clip can be made now (and why not), how many jobs wait, and the day's count: of
    * budget when given, else of your main count plus budgets, each declared budget's
@@ -110,6 +135,7 @@ interface VideosApi {
 - It is slow: about 2 minutes for 4 seconds. Start it with \`wait: false\` and send the clip from your \`video-ready\` handler with \`sdk.chat.say(text, { attach: [event.data.file] })\` (it plays inline in the app and on the phone). One clip is made at a time and pictures wait behind it.
 - There is a daily limit per character (\`usedToday\` / \`dailyLimit\` in every answer); a call past it throws CAPABILITY_FAILED with \`reason: 'daily-limit'\`. Keep clips for moments that matter.
 - Regular work (a feed) can get its own count: declare \`"budgets": { "feed": { "perDay": 12 } }\` under \`videos\` in character.json and pass \`budget: "feed"\`; \`status({ budget })\` reports it.
+- Longer scenes: make ~7 s parts and chain them. Give your workflow a SaveImage node titled "Last frame" and every clip (and \`video-ready\`) carries \`lastFrame\`, a PNG in your home; pass it as the next part's \`image\`. Then \`join([a.file, b.file, …])\` puts the parts together as one clip to send.
 - A CAPABILITY_FAILED names what is missing or went wrong. Tell the user rather than retrying in a loop.
 
 \`\`\`ts
@@ -118,6 +144,7 @@ await sdk.videos.generate({ image: pic.file, seconds: 4, wait: false, id: "wave"
 \`\`\``,
   methods: {
     generate: { description: 'Make a short video clip with the video generator.' },
+    join: { description: 'Join clips you made into one MP4, sound included (ffmpeg on the server).' },
     status: { description: 'Whether clips can be made now, and the daily count (of a budget, or the main one and every budget).' },
   },
 };
