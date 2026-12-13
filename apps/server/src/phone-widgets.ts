@@ -10,13 +10,13 @@
  * Wire calls on the phone's `widget` ability (the phone gates each by the character's "Home screen
  * widget" permission, as it does `widget.set`):
  *
- * - `pack.set { characterRef, id, key, rev, who?, title?, lines?, progress?, buttons?, accent?, discreet?, picture? }`:
+ * - `packSet { characterRef, id, key, rev, who?, title?, lines?, progress?, buttons?, accent?, discreet?, picture? }`:
  *   add or replace one widget. `id` is the phone's id for it (the `notificationId` of its taps),
  *   `key` the pack's own widget id, `rev` grows with every change. `picture` is `{ sha, blob }`:
  *   the phone fetches the blob only when it does not have that picture yet.
- * - `pack.remove { id }`: take one away (no `characterRef`: the per-character switch never keeps one up).
- * - `pack.retain { keep: [{ id, rev }] }`: sent first on each connection; the phone drops every widget
- *   not named and answers `{ have }`, the ids it already has at that rev. The rest follow as `pack.set`.
+ * - `packRemove { id }`: take one away (no `characterRef`: the per-character switch never keeps one up).
+ * - `packRetain { keep: [{ id, rev }] }`: sent first on each connection; the phone drops every widget
+ *   not named and answers `{ have }`, the ids it already has at that rev. The rest follow as `packSet`.
  *
  * A button tap comes back as the phone's `notify-action { notificationId: id, actionId: buttonId }`
  * (the tap id and debounce path of the simple widget); [PhoneWidgets.tap] turns it into the
@@ -29,6 +29,9 @@ import { RpError, characterRef, parseCharacterRef } from '@rp/shared';
 import { readJsonFile, writeJsonFile } from './store.js';
 
 export const PHONE_WIDGET_ABILITY = 'widget';
+/** A failed connection sync goes again this many times, this far apart. */
+const SYNC_RETRIES = 3;
+const SYNC_RETRY_MS = 10_000;
 /** The phone ids of pack widgets start with this, so a tap on one is told apart from a notification's. */
 export const PHONE_WIDGET_ID_PREFIX = 'pw:';
 export const PHONE_WIDGET_TITLE_MAX = 60;
@@ -264,6 +267,8 @@ export class PhoneWidgets {
   private readonly entries = new Map<string, PhoneWidgetEntry>();
   private chain: Promise<unknown> = Promise.resolve();
   private lastRev = 0;
+  /** Sync retries per phone after a sync that failed while it stayed connected. */
+  private readonly syncRetries = new Map<string, number>();
 
   constructor(private readonly deps: PhoneWidgetsDeps) {
     const saved = readJsonFile<PhoneWidgetEntry[]>(deps.file);
@@ -406,18 +411,48 @@ export class PhoneWidgets {
       const all = [...this.entries.values()].sort((a, b) => a.createdAt - b.createdAt);
       let have: string[] = [];
       try {
-        const answer = (await gw.call(deviceId, PHONE_WIDGET_ABILITY, 'pack.retain', { keep: all.map((e) => ({ id: e.phoneId, rev: e.rev })) })) as { have?: unknown } | null;
+        const answer = (await gw.call(deviceId, PHONE_WIDGET_ABILITY, 'packRetain', { keep: all.map((e) => ({ id: e.phoneId, rev: e.rev })) })) as { have?: unknown } | null;
         have = Array.isArray(answer?.have) ? answer.have.filter((v): v is string => typeof v === 'string') : [];
       } catch (err) {
-        // An app from before pack widgets: nothing to sync.
-        this.deps.logger.debug(`[phone-widgets] ${deviceId} did not take pack.retain`, err);
+        const reason = errorReason(err);
+        if (reason === 'CAPABILITY_UNKNOWN') {
+          // An app from before pack widgets: nothing to sync.
+          this.deps.logger.debug(`[phone-widgets] ${deviceId} has no pack widgets (an older app)`);
+          return;
+        }
+        if (reason === 'replaced' || reason === 'device-offline') {
+          // The phone's next connection syncs again.
+          this.deps.logger.info(`[phone-widgets] ${deviceId} reconnected during the widget sync; syncing on the new connection`);
+          return;
+        }
+        this.retrySync(deviceId, `packRetain failed (${reason})`);
         return;
       }
+      let failed = 0;
       for (const e of all) {
         if (have.includes(e.phoneId)) continue;
-        await this.push(gw, deviceId, e).catch((err: unknown) => this.deps.logger.debug(`[phone-widgets] could not send ${e.widgetId} of ${e.characterRef} to ${deviceId}`, err));
+        await this.push(gw, deviceId, e).catch((err: unknown) => {
+          failed++;
+          this.deps.logger.info(`[phone-widgets] could not send ${e.widgetId} of ${e.characterRef} to ${deviceId}: ${errorReason(err)}`);
+        });
       }
+      if (all.length > 0) this.deps.logger.info(`[phone-widgets] synced ${deviceId}: ${all.length} widget(s), ${have.length} already there, ${all.length - have.length - failed} sent${failed ? `, ${failed} failed` : ''}`);
+      if (failed === 0) this.syncRetries.delete(deviceId);
     });
+  }
+
+  /** A sync that failed while the phone stayed connected goes again a little later, a few times. */
+  private retrySync(deviceId: string, why: string): void {
+    const n = (this.syncRetries.get(deviceId) ?? 0) + 1;
+    if (n > SYNC_RETRIES) {
+      this.syncRetries.delete(deviceId);
+      this.deps.logger.info(`[phone-widgets] ${deviceId}: ${why}; gave up after ${SYNC_RETRIES} retries (the next connection syncs again)`);
+      return;
+    }
+    this.syncRetries.set(deviceId, n);
+    this.deps.logger.info(`[phone-widgets] ${deviceId}: ${why}; trying again in ${SYNC_RETRY_MS / 1000}s`);
+    const t = setTimeout(() => void this.deviceReady(deviceId), SYNC_RETRY_MS);
+    t.unref?.();
   }
 
   /**
@@ -470,7 +505,7 @@ export class PhoneWidgets {
       });
       args['picture'] = { sha: pic.sha256, blob };
     }
-    return gw.call(deviceId, PHONE_WIDGET_ABILITY, 'pack.set', args, pic ? PICTURE_CALL_TIMEOUT_MS : undefined);
+    return gw.call(deviceId, PHONE_WIDGET_ABILITY, 'packSet', args, pic ? PICTURE_CALL_TIMEOUT_MS : undefined);
   }
 
   private async removeEverywhere(gone: PhoneWidgetEntry[]): Promise<void> {
@@ -479,7 +514,7 @@ export class PhoneWidgets {
     for (const p of gw.livePhones(PHONE_WIDGET_ABILITY)) {
       for (const e of gone) {
         await gw
-          .call(p.id, PHONE_WIDGET_ABILITY, 'pack.remove', { id: e.phoneId })
+          .call(p.id, PHONE_WIDGET_ABILITY, 'packRemove', { id: e.phoneId })
           .catch((err: unknown) => this.deps.logger.debug(`[phone-widgets] could not take ${e.widgetId} off ${p.name}`, err));
       }
     }

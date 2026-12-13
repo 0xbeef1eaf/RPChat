@@ -8,7 +8,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
-import { PROTOCOL_VERSION, blobWireId } from '@rp/companion-protocol';
+import { PROTOCOL_VERSION, blobWireId, validateFrame } from '@rp/companion-protocol';
 import { createStandardRegistry } from '@rp/sdk';
 import type { ActionContext, ChatMessage, HostEvent, Json, LlmProvider, ProviderConfig } from '@rp/shared';
 import { parseServerPairPayload } from '@rp/shared';
@@ -28,6 +28,8 @@ const silent = { debug: () => undefined, info: () => undefined, warn: () => unde
 class Client {
   token: string | undefined;
   readonly calls: WireMsg[] = [];
+  /** Call frames a real phone could not read. */
+  readonly dropped: WireMsg[] = [];
   private ws: WebSocket | undefined;
   private seq = 0;
   private readonly rpcs = new Map<string, (r: WireMsg) => void>();
@@ -96,6 +98,14 @@ class Client {
       this.rpcs.delete(String(frame.id));
     }
     if (frame.t === 'call') {
+      // Like the real phone: a call frame outside the protocol schema is dropped unanswered.
+      if (this.o.clientKind === 'phone') {
+        const v = validateFrame(frame);
+        if (!v.ok) {
+          this.dropped.push(frame);
+          return;
+        }
+      }
       this.calls.push(frame);
       void Promise.resolve()
         .then(() => this.onCall(frame))
@@ -445,11 +455,11 @@ describe('server host services (todo, calendar, location)', () => {
 
   describe('pack widgets on the phone (sdk.widgets phone)', () => {
     type Call = { ability: string; method: string; args: Record<string, unknown> };
-    const packCalls = (c: Client): Call[] => (c.calls as unknown as Call[]).filter((x) => x.ability === 'widget' && x.method.startsWith('pack.'));
+    const packCalls = (c: Client): Call[] => (c.calls as unknown as Call[]).filter((x) => x.ability === 'widget' && x.method.startsWith('pack'));
     /** A phone that keeps nothing between connections and shows what it gets on a placed widget. */
     const phoneAnswers = (call: WireMsg): unknown => {
-      if (call.method === 'pack.retain') return { have: [] };
-      if (call.method === 'pack.set') return { shown: true, placed: true };
+      if (call.method === 'packRetain') return { have: [] };
+      if (call.method === 'packSet') return { shown: true, placed: true };
       return { removed: true };
     };
 
@@ -466,7 +476,7 @@ describe('server host services (todo, calendar, location)', () => {
       expect(shown.returnValue).toEqual({ id: 'water', title: 'Water', phone: { shown: true, placed: true, device: 'Pixel' } });
       // No desktop window for a widget without html.
       expect(desktop.calls.filter((c) => c.ability === 'widgets')).toEqual([]);
-      const set = packCalls(phone).find((c) => c.method === 'pack.set')!;
+      const set = packCalls(phone).find((c) => c.method === 'packSet')!;
       expect(set.args).toMatchObject({
         characterRef: REF,
         key: 'water',
@@ -485,7 +495,7 @@ describe('server host services (todo, calendar, location)', () => {
 
       const updated = await run(`return await sdk.widgets.update('water', { phone: { lines: ['One more'], progress: null } });`);
       expect(updated.returnValue).toEqual({ phone: { shown: true, placed: true, device: 'Pixel' } });
-      const sets = packCalls(phone).filter((c) => c.method === 'pack.set');
+      const sets = packCalls(phone).filter((c) => c.method === 'packSet');
       expect(sets).toHaveLength(2);
       expect(sets[1]!.args).toMatchObject({ id: set.args['id'], title: 'Water', lines: ['One more'] });
       expect(sets[1]!.args['progress']).toBeUndefined();
@@ -495,7 +505,7 @@ describe('server host services (todo, calendar, location)', () => {
 
       expect((await run(`return await sdk.widgets.list();`)).returnValue).toEqual([{ id: 'water', title: 'Water', phone: true }]);
       await run(`await sdk.widgets.close('water');`);
-      expect(packCalls(phone).at(-1)).toMatchObject({ method: 'pack.remove', args: { id: set.args['id'] } });
+      expect(packCalls(phone).at(-1)).toMatchObject({ method: 'packRemove', args: { id: set.args['id'] } });
       expect(desktop.calls.filter((c) => c.ability === 'widgets').map((c) => c.method)).toEqual(['list']);
       expect((await run(`return await sdk.widgets.list();`)).returnValue).toEqual([]);
     });
@@ -513,7 +523,7 @@ describe('server host services (todo, calendar, location)', () => {
       const show = desktop.calls.find((c) => c.ability === 'widgets' && c.method === 'show')!;
       // The desktop gets the window only, under the id the phone has too.
       expect((show.args as { args: Array<Record<string, unknown>> }).args[0]).toEqual({ id, title: 'Timer', html: '<p>5:00</p>' });
-      expect(packCalls(phone).find((c) => c.method === 'pack.set')!.args).toMatchObject({ key: id, lines: ['5 minutes'] });
+      expect(packCalls(phone).find((c) => c.method === 'packSet')!.args).toMatchObject({ key: id, lines: ['5 minutes'] });
 
       await run(`await sdk.widgets.update(${JSON.stringify(id)}, { postMessage: { left: 240 }, phone: { lines: ['4 minutes'] } });`);
       const update = desktop.calls.filter((c) => c.ability === 'widgets' && c.method === 'update').at(-1)!;
@@ -521,19 +531,19 @@ describe('server host services (todo, calendar, location)', () => {
       expect(packCalls(phone).at(-1)!.args).toMatchObject({ lines: ['4 minutes'] });
       // phone: null takes it off the phone only.
       await run(`await sdk.widgets.update(${JSON.stringify(id)}, { phone: null });`);
-      expect(packCalls(phone).at(-1)!.method).toBe('pack.remove');
+      expect(packCalls(phone).at(-1)!.method).toBe('packRemove');
       expect(desktop.calls.filter((c) => c.ability === 'widgets' && c.method === 'update')).toHaveLength(1);
       // A desktop widget gains a phone version by update, and close takes both down.
       await run(`await sdk.widgets.update(${JSON.stringify(id)}, { phone: { title: 'Again' } });`);
       expect(packCalls(phone).at(-1)!.args).toMatchObject({ key: id, title: 'Again' });
       await run(`await sdk.widgets.closeAll();`);
-      expect(packCalls(phone).at(-1)!.method).toBe('pack.remove');
+      expect(packCalls(phone).at(-1)!.method).toBe('packRemove');
       expect(desktop.calls.filter((c) => c.ability === 'widgets').at(-1)!.method).toBe('closeAll');
       // Showing the id again without phone takes the old phone version away.
       await run(`await sdk.widgets.show({ id: 'n', html: '<p>', phone: { title: 'N' } });`);
-      const removes = packCalls(phone).filter((c) => c.method === 'pack.remove').length;
+      const removes = packCalls(phone).filter((c) => c.method === 'packRemove').length;
       await run(`await sdk.widgets.show({ id: 'n', html: '<p>2' });`);
-      expect(packCalls(phone).filter((c) => c.method === 'pack.remove')).toHaveLength(removes + 1);
+      expect(packCalls(phone).filter((c) => c.method === 'packRemove')).toHaveLength(removes + 1);
     });
 
     it('checks the phone version against its limits', async () => {
@@ -563,31 +573,43 @@ describe('server host services (todo, calendar, location)', () => {
       const { server, run } = await start();
       await run(`await sdk.widgets.show({ id: 'a', phone: { title: 'A' } }); await sdk.widgets.show({ id: 'b', phone: { title: 'B' } });`);
       const phone = await pairPhone(server, ['widget'], phoneAnswers);
-      await vi.waitFor(() => expect(packCalls(phone).filter((c) => c.method === 'pack.set')).toHaveLength(2));
+      await vi.waitFor(() => expect(packCalls(phone).filter((c) => c.method === 'packSet')).toHaveLength(2));
       const [retain, ...sets] = packCalls(phone);
-      expect(retain!.method).toBe('pack.retain');
+      expect(retain!.method).toBe('packRetain');
       const keep = retain!.args['keep'] as Array<{ id: string; rev: number }>;
       expect(keep).toHaveLength(2);
       expect(sets.map((c) => c.args['key'])).toEqual(['a', 'b']);
 
       // A phone that already has both at these versions gets nothing more.
-      const second = await pairPhone(server, ['widget'], (call) => (call.method === 'pack.retain' ? { have: (call.args as { keep: Array<{ id: string }> }).keep.map((k) => k.id) } : phoneAnswers(call)), 'phone-2', 'Tablet');
-      await vi.waitFor(() => expect(packCalls(second).map((c) => c.method)).toEqual(['pack.retain']));
+      const second = await pairPhone(server, ['widget'], (call) => (call.method === 'packRetain' ? { have: (call.args as { keep: Array<{ id: string }> }).keep.map((k) => k.id) } : phoneAnswers(call)), 'phone-2', 'Tablet');
+      await vi.waitFor(() => expect(packCalls(second).map((c) => c.method)).toEqual(['packRetain']));
       await new Promise((r) => setTimeout(r, 200));
-      expect(packCalls(second).map((c) => c.method)).toEqual(['pack.retain']);
+      expect(packCalls(second).map((c) => c.method)).toEqual(['packRetain']);
 
       phone.event('safe-stop', { source: 'app' });
       await vi.waitFor(async () => expect((await run(`return await sdk.widgets.list().catch(() => 'none');`)).returnValue).toBe('none'));
       const third = await pairPhone(server, ['widget'], phoneAnswers, 'phone-3', 'Old');
-      await vi.waitFor(() => expect(packCalls(third).map((c) => c.method)).toEqual(['pack.retain']));
+      await vi.waitFor(() => expect(packCalls(third).map((c) => c.method)).toEqual(['packRetain']));
       expect(packCalls(third)[0]!.args).toEqual({ keep: [] });
+    });
+
+    it('syncs on the new connection when the phone reconnects in the middle of a sync', async () => {
+      const { server, run } = await start();
+      await run(`await sdk.widgets.show({ id: 'today', phone: { title: 'Today' } });`);
+      // The first connection gets packRetain and is replaced before it answers (the phone connected twice).
+      const first = await pairPhone(server, ['widget'], (call) => (call.method === 'packRetain' ? new Promise(() => undefined) : phoneAnswers(call)));
+      await vi.waitFor(() => expect(packCalls(first).map((c) => c.method)).toEqual(['packRetain']));
+      const again = await pairPhone(server, ['widget'], phoneAnswers);
+      // Well inside the 30 s call timeout: the old connection's call fails at once and the new one syncs.
+      await vi.waitFor(() => expect(packCalls(again).map((c) => c.method)).toEqual(['packRetain', 'packSet']), { timeout: 3000 });
+      expect(packCalls(again)[1]!.args['key']).toBe('today');
     });
 
     it("turns a tap on a phone widget's button into widget-message for that character, once per tap", async () => {
       const { server, run, events } = await start();
       const phone = await pairPhone(server, ['widget'], phoneAnswers);
       await run(`await sdk.widgets.show({ id: 'water', phone: { title: 'Water', buttons: [{ id: 'drank', label: 'Drank' }, { id: 'skip', label: 'Skip', message: { skip: true } }] } });`);
-      const id = String(packCalls(phone).find((c) => c.method === 'pack.set')!.args['id']);
+      const id = String(packCalls(phone).find((c) => c.method === 'packSet')!.args['id']);
       phone.event('notify-action', { notificationId: id, actionId: 'drank' });
       phone.event('notify-action', { notificationId: id, actionId: 'drank' });
       phone.event('notify-action', { notificationId: id, actionId: 'skip' });
@@ -607,7 +629,7 @@ describe('server host services (todo, calendar, location)', () => {
     it('reports a phone that refuses the widget for this character (its "Home screen widget" switch)', async () => {
       const { server, run } = await start();
       await pairPhone(server, ['widget'], (call) => {
-        if (call.method === 'pack.set') throw Object.assign(new Error('widget is switched off for this character'), { code: 'PERMISSION_DENIED', details: { reason: 'ability-off' } });
+        if (call.method === 'packSet') throw Object.assign(new Error('widget is switched off for this character'), { code: 'PERMISSION_DENIED', details: { reason: 'ability-off' } });
         return phoneAnswers(call);
       });
       const r = await run(`return await sdk.widgets.show({ id: 'w', phone: { title: 'W' } });`);

@@ -286,7 +286,7 @@ void main() {
       final w = ability();
       await w.start();
       home.changes.clear();
-      final r = await w.call('pack.set', {
+      final r = await w.call('packSet', {
         ...water(),
         'picture': {'sha': sha, 'blob': 'pic'},
       });
@@ -296,39 +296,39 @@ void main() {
       expect(home.stored, 1);
       // A newer version with the same picture: no fetch (the blob is gone now anyway).
       blobs.remove('pic');
-      await w.call('pack.set', {
+      await w.call('packSet', {
         ...water(rev: 2, extra: {'title': 'Water!'}),
         'picture': {'sha': sha, 'blob': 'pic'},
       });
       expect(home.stored, 1);
       expect(home.packs.single.title, 'Water!');
       // A resend of an older version changes nothing.
-      await w.call('pack.set', water(rev: 1));
+      await w.call('packSet', water(rev: 1));
       expect(home.packs.single.rev, 2);
       // A second character's widget is newer: the unpinned placed widget shows it now.
       now += 5;
-      expect(await w.call('pack.set', water(id: 'pw:2', ref: 'p/aria', key: 'mood')), {'placed': true, 'shown': true});
-      expect(await w.call('pack.set', water(rev: 3)), {'placed': true, 'shown': false});
+      expect(await w.call('packSet', water(id: 'pw:2', ref: 'p/aria', key: 'mood')), {'placed': true, 'shown': true});
+      expect(await w.call('packSet', water(rev: 3)), {'placed': true, 'shown': false});
       home.placements = [(appWidgetId: 1, pin: 'p/luna#water')];
-      expect(await w.call('pack.set', water(rev: 4)), {'placed': true, 'shown': true});
-      expect(await w.call('pack.remove', {'id': 'pw:1'}), {'removed': true});
+      expect(await w.call('packSet', water(rev: 4)), {'placed': true, 'shown': true});
+      expect(await w.call('packRemove', {'id': 'pw:1'}), {'removed': true});
       expect(home.changes.last, ['pw:1']);
       expect(home.packs.map((p) => p.id), ['pw:2']);
       // Its picture had no other user: gone.
       expect(File('${home.dir.path}/pack-$sha.img').existsSync(), isFalse);
       home.placements = [];
-      expect(await w.call('pack.set', water(id: 'pw:3', key: 'x')), {'placed': false, 'shown': false});
+      expect(await w.call('packSet', water(id: 'pw:3', key: 'x')), {'placed': false, 'shown': false});
     });
 
     test('retain keeps what the server still has, answers what is current, and the state survives a restart', () async {
       final w = ability();
-      await w.call('pack.set', water());
-      await w.call('pack.set', water(id: 'pw:2', key: 'b'));
-      await w.call('pack.set', water(id: 'pw:3', key: 'c'));
+      await w.call('packSet', water());
+      await w.call('packSet', water(id: 'pw:2', key: 'b'));
+      await w.call('packSet', water(id: 'pw:3', key: 'c'));
       final again = ability();
       await again.start();
       expect(home.packs.map((p) => p.id), ['pw:1', 'pw:2', 'pw:3']);
-      final r = await again.call('pack.retain', {
+      final r = await again.call('packRetain', {
         'keep': [
           {'id': 'pw:1', 'rev': 1},
           {'id': 'pw:2', 'rev': 9},
@@ -343,23 +343,23 @@ void main() {
 
     test('Stop clears them and a sync does not bring them back; a newer version does', () async {
       final w = ability();
-      await w.call('pack.set', water(rev: 3));
+      await w.call('packSet', water(rev: 3));
       await w.onSafeStop();
       expect(home.packs, isEmpty);
-      expect(await w.call('pack.retain', {
+      expect(await w.call('packRetain', {
         'keep': [
           {'id': 'pw:1', 'rev': 3}
         ]
       }), {
         'have': ['pw:1']
       });
-      await w.call('pack.set', water(rev: 3));
+      await w.call('packSet', water(rev: 3));
       expect(home.packs, isEmpty);
-      await w.call('pack.set', water(rev: 4));
+      await w.call('packSet', water(rev: 4));
       expect(home.packs.single.rev, 4);
       // The switch turned off forgets nothing: the next sync brings it back.
       await w.turnedOff();
-      expect((await w.call('pack.retain', {
+      expect((await w.call('packRetain', {
         'keep': [
           {'id': 'pw:1', 'rev': 4}
         ]
@@ -368,15 +368,15 @@ void main() {
 
     test("a character switched off is not drawn, and set is refused while the widget is off", () async {
       final w = ability();
-      await w.call('pack.set', water());
-      await w.call('pack.set', water(id: 'pw:2', ref: 'p/aria', key: 'b'));
+      await w.call('packSet', water());
+      await w.call('packSet', water(id: 'pw:2', ref: 'p/aria', key: 'b'));
       allowed.remove('p/aria');
       await w.refresh();
       expect(home.packs.map((p) => p.id), ['pw:1']);
       on = false;
-      await expectLater(w.call('pack.set', water(rev: 2)), code(ErrorCodes.permissionDenied));
+      await expectLater(w.call('packSet', water(rev: 2)), code(ErrorCodes.permissionDenied));
       // Taking one away still works.
-      expect(await w.call('pack.remove', {'id': 'pw:1'}), {'removed': true});
+      expect(await w.call('packRemove', {'id': 'pw:1'}), {'removed': true});
     });
 
     test('a tap on a pack widget button is a notify-action on its id, kept while the app was away', () async {
