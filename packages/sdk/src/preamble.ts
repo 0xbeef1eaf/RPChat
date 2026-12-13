@@ -478,8 +478,9 @@ interface CalendarEvent {
  * sdk.images.generate({ wait: false }) asked for is drawn; file is in your home) and 'image-failed' { characterRef, id,
  * requestId, error }; only the asking character gets them, filter { id? };
  * 'video-ready' { characterRef, id, requestId, file, seconds, prompt, seed, width?, height?, fromImage, durationMs,
- * usedToday, dailyLimit } (a clip sdk.videos.generate({ wait: false }) asked for is made; file is the MP4 in your home:
- * send it with sdk.chat.say(text, { attach: [file] })) and 'video-failed' { characterRef, id, requestId, error, reason };
+ * usedToday, dailyLimit, budget? } (a clip sdk.videos.generate({ wait: false }) asked for is made; file is the MP4 in your
+ * home: send it with sdk.chat.say(text, { attach: [file] })) and 'video-failed' { characterRef, id, requestId, error,
+ * reason, usedToday, dailyLimit, budget? } (the counts are those of the clip's budget, or of your main count);
  * only the asking character gets them, filter { id? };
  * 'voice-recorded' { characterRef, id, requestId, asset, durationMs, device, text, language?, transcribeError?, capture?,
  * recordedAt } (they recorded what your sdk.voice.ask asked for; text is the server's transcript, '' with

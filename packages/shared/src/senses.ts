@@ -214,8 +214,8 @@ export type HostEventName =
   | 'voice-recorded'     // data: { characterRef, id, requestId, asset, durationMs, device, text, language?, transcribeError?, capture?: { takenAt, location?, device, verified }, recordedAt }  the user recorded what sdk.voice.ask asked for (text: the server's transcript, '' with transcribeError when it could not be made); only that character gets it
   | 'image-ready'        // data: { characterRef, id, requestId, image: { file, prompt, seed, width, height, durationMs } }  a picture sdk.images.generate({ wait: false }) asked for is ready; only that character gets it
   | 'image-failed'       // data: { characterRef, id, requestId, error }  that picture could not be made
-  | 'video-ready'        // data: { characterRef, id, requestId, file, seconds, prompt, seed, width?, height?, fromImage, durationMs, usedToday, dailyLimit }  a clip sdk.videos.generate({ wait: false }) asked for is ready; only that character gets it
-  | 'video-failed'       // data: { characterRef, id, requestId, error, reason }  that clip could not be made
+  | 'video-ready'        // data: { characterRef, id, requestId, file, seconds, prompt, seed, width?, height?, fromImage, durationMs, usedToday, dailyLimit, budget? }  a clip sdk.videos.generate({ wait: false }) asked for is ready; only that character gets it
+  | 'video-failed'       // data: { characterRef, id, requestId, error, reason, usedToday, dailyLimit, budget? }  that clip could not be made (it does not count)
   | 'voice-declined'     // data: { characterRef, id, requestId, device }  the user said not now to an sdk.voice.ask; only that character gets it
   | 'voice-expired'      // data: { characterRef, id, requestId }  an sdk.voice.ask was not answered in time; only that character gets it
   | 'voice-call-answered'  // data: { characterRef, callId, device }  the user answered sdk.voice.call; only that character gets it

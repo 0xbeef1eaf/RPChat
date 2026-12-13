@@ -103,6 +103,27 @@ describe('characterDefinitionSchema', () => {
     expect(ok({ prompt: 'x', workflow: '../escape.json' })).toBe(false);
   });
 
+  it('validates videos.budgets: names, at most four, perDay 1..50, queued 1..3', () => {
+    const parse = (budgets: unknown) => characterDefinitionSchema.safeParse({ ...goodCharacter(), videos: { workflow: 'video.json', budgets } });
+    const ok = (budgets: unknown) => parse(budgets).success;
+    const good = parse({ feed: { perDay: 12, queued: 2 }, 'paid-custom': { perDay: 1 } });
+    expect(good.success).toBe(true);
+    expect(good.data?.videos?.budgets).toEqual({ feed: { perDay: 12, queued: 2 }, 'paid-custom': { perDay: 1 } });
+    expect(ok({})).toBe(true);
+    expect(ok({ Feed: { perDay: 1 } })).toBe(false);
+    expect(ok({ '1feed': { perDay: 1 } })).toBe(false);
+    expect(ok({ ['a'.repeat(33)]: { perDay: 1 } })).toBe(false);
+    expect(ok({ ['a'.repeat(32)]: { perDay: 1 } })).toBe(true);
+    expect(ok({ a: { perDay: 1 }, b: { perDay: 1 }, c: { perDay: 1 }, d: { perDay: 1 } })).toBe(true);
+    expect(ok({ a: { perDay: 1 }, b: { perDay: 1 }, c: { perDay: 1 }, d: { perDay: 1 }, e: { perDay: 1 } })).toBe(false);
+    expect(ok({ feed: { perDay: 0 } })).toBe(false);
+    expect(ok({ feed: { perDay: 51 } })).toBe(false);
+    expect(ok({ feed: { perDay: 2.5 } })).toBe(false);
+    expect(ok({ feed: {} })).toBe(false);
+    expect(ok({ feed: { perDay: 5, queued: 0 } })).toBe(false);
+    expect(ok({ feed: { perDay: 5, queued: 4 } })).toBe(false);
+  });
+
   it('accepts the example characters', async () => {
     for (const file of [
       path.join(LUNA_DIR, 'characters/luna/character.json'),
