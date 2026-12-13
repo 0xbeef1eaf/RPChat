@@ -100,7 +100,10 @@ class Client {
       void Promise.resolve()
         .then(() => this.onCall(frame))
         .then((value) => this.send({ t: 'result', id: frame.id, ok: true, value }))
-        .catch((err: unknown) => this.send({ t: 'result', id: frame.id, ok: false, error: { code: 'CAPABILITY_FAILED', message: (err as Error).message } }));
+        .catch((err: unknown) => {
+          const e = err as { message: string; code?: string; details?: unknown };
+          this.send({ t: 'result', id: frame.id, ok: false, error: { code: e.code ?? 'CAPABILITY_FAILED', message: e.message, ...(e.details ? { details: e.details } : {}) } });
+        });
     }
     for (let i = this.waiters.length - 1; i >= 0; i--) {
       if (this.waiters[i]!.pred(frame)) this.waiters.splice(i, 1)[0]!.resolve(frame);
@@ -151,7 +154,10 @@ describe('server host services (todo, calendar, location)', () => {
     while (cleanups.length > 0) await cleanups.pop()!();
   });
 
-  async function start(seed?: (dataDir: string) => void): Promise<{ server: RpServer; events: HostEvent[]; desktop: Client; sessionId: string; run: (code: string) => Promise<{ ok: boolean; returnValue?: unknown; error?: unknown }> }> {
+  async function start(
+    seed?: (dataDir: string) => void,
+    desk: { abilities: string[]; onCall?: (call: WireMsg) => unknown } = { abilities: ['ui'] },
+  ): Promise<{ server: RpServer; events: HostEvent[]; desktop: Client; sessionId: string; run: (code: string) => Promise<{ ok: boolean; returnValue?: unknown; error?: unknown }> }> {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-host-services-'));
     const dataDir = path.join(tmpDir, 'server');
     seed?.(dataDir);
@@ -168,7 +174,7 @@ describe('server host services (todo, calendar, location)', () => {
       emit(e);
     };
     const pair = parseServerPairPayload(server.pair({ grantAdmin: true }).qr);
-    const desktop = new Client({ deviceId: 'desk', name: 'Desk', clientKind: 'desktop', abilities: ['ui'] });
+    const desktop = new Client({ deviceId: 'desk', name: 'Desk', clientKind: 'desktop', abilities: desk.abilities }, desk.onCall);
     cleanups.push(() => desktop.close());
     await desktop.connect(pair.endpoints[0]!, pair.code);
     const session = await desktop.rpc<{ id: string }>('sessions:create', { characterRef: REF });
@@ -177,9 +183,9 @@ describe('server host services (todo, calendar, location)', () => {
     return { server, events, desktop, sessionId: session.id, run };
   }
 
-  async function pairPhone(server: RpServer, abilities: string[], onCall?: (call: WireMsg) => unknown): Promise<Client> {
+  async function pairPhone(server: RpServer, abilities: string[], onCall?: (call: WireMsg) => unknown, id = 'phone-1', name = 'Pixel'): Promise<Client> {
     const pair = parseServerPairPayload(server.pair().qr);
-    const phone = new Client({ deviceId: 'phone-1', name: 'Pixel', clientKind: 'phone', abilities }, onCall);
+    const phone = new Client({ deviceId: id, name, clientKind: 'phone', abilities }, onCall);
     cleanups.push(() => phone.close());
     await phone.connect(pair.endpoints[0]!, pair.code);
     return phone;
@@ -435,6 +441,178 @@ describe('server host services (todo, calendar, location)', () => {
     expect((await run(`return await sdk.phone.widget.clear();`)).returnValue).toMatchObject({ cleared: true });
     const bad = await run(`try { await sdk.phone.widget.set({ tapAction: { buttonId: 'x' } }); } catch (e) { return e.code; }`);
     expect(bad.returnValue).toBe('INVALID_ARGUMENT');
+  });
+
+  describe('pack widgets on the phone (sdk.widgets phone)', () => {
+    type Call = { ability: string; method: string; args: Record<string, unknown> };
+    const packCalls = (c: Client): Call[] => (c.calls as unknown as Call[]).filter((x) => x.ability === 'widget' && x.method.startsWith('pack.'));
+    /** A phone that keeps nothing between connections and shows what it gets on a placed widget. */
+    const phoneAnswers = (call: WireMsg): unknown => {
+      if (call.method === 'pack.retain') return { have: [] };
+      if (call.method === 'pack.set') return { shown: true, placed: true };
+      return { removed: true };
+    };
+
+    it('shows a phone-only widget on the phone alone, updates it in part, lists and closes it', async () => {
+      const { server, run, desktop } = await start(undefined, { abilities: ['ui', 'widgets'] });
+      const phone = await pairPhone(server, ['widget'], phoneAnswers);
+      fs.writeFileSync(path.join(server.engine.packs.getLoaded('com.test.sample').root, 'water.png'), Buffer.alloc(64, 1));
+      const shown = await run(`return await sdk.widgets.show({ id: 'water', phone: {
+        title: 'Water', picture: 'water.png', lines: ['Two more today', ''], accent: '#0af',
+        progress: [{ value: 12, max: 8, label: '6 of 8' }],
+        buttons: [{ id: 'drank', label: 'Drank one' }, { id: 'skip', label: 'Not now', message: { skip: true } }],
+        discreet: { title: 'Reminder' } } });`);
+      expect(shown.ok, JSON.stringify(shown.error)).toBe(true);
+      expect(shown.returnValue).toEqual({ id: 'water', title: 'Water', phone: { shown: true, placed: true, device: 'Pixel' } });
+      // No desktop window for a widget without html.
+      expect(desktop.calls.filter((c) => c.ability === 'widgets')).toEqual([]);
+      const set = packCalls(phone).find((c) => c.method === 'pack.set')!;
+      expect(set.args).toMatchObject({
+        characterRef: REF,
+        key: 'water',
+        title: 'Water',
+        lines: ['Two more today'],
+        accent: '#00AAFF',
+        progress: [{ permille: 1000, label: '6 of 8' }],
+        buttons: [{ id: 'drank', label: 'Drank one' }, { id: 'skip', label: 'Not now' }],
+        discreet: { title: 'Reminder' },
+      });
+      expect(String(set.args['id'])).toMatch(/^pw:/);
+      // The picture goes by blob, with its hash so a phone that has it does not fetch it again.
+      expect(set.args['picture']).toMatchObject({ sha: expect.stringMatching(/^[0-9a-f]{64}$/), blob: expect.stringMatching(/^asset:/) });
+      // A button's message stays on the server.
+      expect(JSON.stringify(set.args)).not.toContain('skip":true');
+
+      const updated = await run(`return await sdk.widgets.update('water', { phone: { lines: ['One more'], progress: null } });`);
+      expect(updated.returnValue).toEqual({ phone: { shown: true, placed: true, device: 'Pixel' } });
+      const sets = packCalls(phone).filter((c) => c.method === 'pack.set');
+      expect(sets).toHaveLength(2);
+      expect(sets[1]!.args).toMatchObject({ id: set.args['id'], title: 'Water', lines: ['One more'] });
+      expect(sets[1]!.args['progress']).toBeUndefined();
+      expect(Number(sets[1]!.args['rev'])).toBeGreaterThan(Number(set.args['rev']));
+      // A phone-only widget has no window to change.
+      expect((await run(`try { await sdk.widgets.update('water', { title: 'x', phone: { title: 'y' } }); } catch (e) { return e.code; }`)).returnValue).toBe('INVALID_ARGUMENT');
+
+      expect((await run(`return await sdk.widgets.list();`)).returnValue).toEqual([{ id: 'water', title: 'Water', phone: true }]);
+      await run(`await sdk.widgets.close('water');`);
+      expect(packCalls(phone).at(-1)).toMatchObject({ method: 'pack.remove', args: { id: set.args['id'] } });
+      expect(desktop.calls.filter((c) => c.ability === 'widgets').map((c) => c.method)).toEqual(['list']);
+      expect((await run(`return await sdk.widgets.list();`)).returnValue).toEqual([]);
+    });
+
+    it('keeps the window on the desktop and the phone version on the phone', async () => {
+      const desk = (call: WireMsg): unknown => {
+        const [spec] = (call.args as { args: Array<Record<string, unknown>> }).args;
+        return call.method === 'show' ? { id: spec!['id'], title: spec!['title'] } : null;
+      };
+      const { server, run, desktop } = await start(undefined, { abilities: ['ui', 'widgets'], onCall: desk });
+      const phone = await pairPhone(server, ['widget'], phoneAnswers);
+      const shown = await run(`return await sdk.widgets.show({ title: 'Timer', html: '<p>5:00</p>', phone: { title: 'Timer', lines: ['5 minutes'] } });`);
+      const id = (shown.returnValue as { id: string }).id;
+      expect(shown.returnValue).toMatchObject({ id: expect.any(String), title: 'Timer', phone: { shown: true, placed: true } });
+      const show = desktop.calls.find((c) => c.ability === 'widgets' && c.method === 'show')!;
+      // The desktop gets the window only, under the id the phone has too.
+      expect((show.args as { args: Array<Record<string, unknown>> }).args[0]).toEqual({ id, title: 'Timer', html: '<p>5:00</p>' });
+      expect(packCalls(phone).find((c) => c.method === 'pack.set')!.args).toMatchObject({ key: id, lines: ['5 minutes'] });
+
+      await run(`await sdk.widgets.update(${JSON.stringify(id)}, { postMessage: { left: 240 }, phone: { lines: ['4 minutes'] } });`);
+      const update = desktop.calls.filter((c) => c.ability === 'widgets' && c.method === 'update').at(-1)!;
+      expect((update.args as { args: unknown[] }).args).toEqual([id, { postMessage: { left: 240 } }]);
+      expect(packCalls(phone).at(-1)!.args).toMatchObject({ lines: ['4 minutes'] });
+      // phone: null takes it off the phone only.
+      await run(`await sdk.widgets.update(${JSON.stringify(id)}, { phone: null });`);
+      expect(packCalls(phone).at(-1)!.method).toBe('pack.remove');
+      expect(desktop.calls.filter((c) => c.ability === 'widgets' && c.method === 'update')).toHaveLength(1);
+      // A desktop widget gains a phone version by update, and close takes both down.
+      await run(`await sdk.widgets.update(${JSON.stringify(id)}, { phone: { title: 'Again' } });`);
+      expect(packCalls(phone).at(-1)!.args).toMatchObject({ key: id, title: 'Again' });
+      await run(`await sdk.widgets.closeAll();`);
+      expect(packCalls(phone).at(-1)!.method).toBe('pack.remove');
+      expect(desktop.calls.filter((c) => c.ability === 'widgets').at(-1)!.method).toBe('closeAll');
+      // Showing the id again without phone takes the old phone version away.
+      await run(`await sdk.widgets.show({ id: 'n', html: '<p>', phone: { title: 'N' } });`);
+      const removes = packCalls(phone).filter((c) => c.method === 'pack.remove').length;
+      await run(`await sdk.widgets.show({ id: 'n', html: '<p>2' });`);
+      expect(packCalls(phone).filter((c) => c.method === 'pack.remove')).toHaveLength(removes + 1);
+    });
+
+    it('checks the phone version against its limits', async () => {
+      const { run } = await start();
+      const code = async (phone: string): Promise<unknown> => (await run(`try { await sdk.widgets.show({ id: 'x', phone: ${phone} }); return 'ok'; } catch (e) { return e.code; }`)).returnValue;
+      expect(await code(`{ lines: ['a', 'b', 'c', 'd', 'e'] }`)).toBe('INVALID_ARGUMENT');
+      expect(await code(`{ title: 'x'.repeat(61) }`)).toBe('INVALID_ARGUMENT');
+      expect(await code(`{ lines: ['x'.repeat(121)] }`)).toBe('INVALID_ARGUMENT');
+      expect(await code(`{ title: 'a', buttons: [{ id: 'has space', label: 'x' }] }`)).toBe('INVALID_ARGUMENT');
+      expect(await code(`{ title: 'a', buttons: [1, 2, 3, 4, 5].map((i) => ({ id: 'b' + i, label: 'B' })) }`)).toBe('INVALID_ARGUMENT');
+      expect(await code(`{ progress: [1, 2, 3, 4].map((v) => ({ value: v })) }`)).toBe('INVALID_ARGUMENT');
+      expect(await code(`{ title: 'a', accent: 'pink' }`)).toBe('INVALID_ARGUMENT');
+      expect(await code(`{ title: 'a', colour: '#fff' }`)).toBe('INVALID_ARGUMENT');
+      expect(await code(`{ discreet: { title: 'only' } }`)).toBe('INVALID_ARGUMENT');
+      expect(await code(`{ title: 'a', picture: 'missing.png' }`)).toBe('NOT_FOUND');
+      // No phone connected: kept, and pending until one is.
+      expect((await run(`return (await sdk.widgets.show({ id: 'ok', phone: { title: 'a' } })).phone;`)).returnValue).toEqual({ shown: false, placed: false, pending: true });
+      expect((await run(`try { await sdk.widgets.update('ok', { postMessage: 1 }); } catch (e) { return e.code; }`)).returnValue).toBe('INVALID_ARGUMENT');
+      // At most 8 per character; showing one again is no new one.
+      const cap = await run(`for (let i = 1; i < 8; i++) await sdk.widgets.show({ id: 'w' + i, phone: { title: 'a' } });
+        await sdk.widgets.show({ id: 'ok', phone: { title: 'b' } });
+        try { await sdk.widgets.show({ id: 'w8', phone: { title: 'a' } }); return 'ok'; } catch (e) { return e.code; }`);
+      expect(cap.returnValue).toBe('INVALID_ARGUMENT');
+    });
+
+    it('brings a phone that was offline up to date, skips what it has, and forgets everything at Stop', async () => {
+      const { server, run } = await start();
+      await run(`await sdk.widgets.show({ id: 'a', phone: { title: 'A' } }); await sdk.widgets.show({ id: 'b', phone: { title: 'B' } });`);
+      const phone = await pairPhone(server, ['widget'], phoneAnswers);
+      await vi.waitFor(() => expect(packCalls(phone).filter((c) => c.method === 'pack.set')).toHaveLength(2));
+      const [retain, ...sets] = packCalls(phone);
+      expect(retain!.method).toBe('pack.retain');
+      const keep = retain!.args['keep'] as Array<{ id: string; rev: number }>;
+      expect(keep).toHaveLength(2);
+      expect(sets.map((c) => c.args['key'])).toEqual(['a', 'b']);
+
+      // A phone that already has both at these versions gets nothing more.
+      const second = await pairPhone(server, ['widget'], (call) => (call.method === 'pack.retain' ? { have: (call.args as { keep: Array<{ id: string }> }).keep.map((k) => k.id) } : phoneAnswers(call)), 'phone-2', 'Tablet');
+      await vi.waitFor(() => expect(packCalls(second).map((c) => c.method)).toEqual(['pack.retain']));
+      await new Promise((r) => setTimeout(r, 200));
+      expect(packCalls(second).map((c) => c.method)).toEqual(['pack.retain']);
+
+      phone.event('safe-stop', { source: 'app' });
+      await vi.waitFor(async () => expect((await run(`return await sdk.widgets.list().catch(() => 'none');`)).returnValue).toBe('none'));
+      const third = await pairPhone(server, ['widget'], phoneAnswers, 'phone-3', 'Old');
+      await vi.waitFor(() => expect(packCalls(third).map((c) => c.method)).toEqual(['pack.retain']));
+      expect(packCalls(third)[0]!.args).toEqual({ keep: [] });
+    });
+
+    it("turns a tap on a phone widget's button into widget-message for that character, once per tap", async () => {
+      const { server, run, events } = await start();
+      const phone = await pairPhone(server, ['widget'], phoneAnswers);
+      await run(`await sdk.widgets.show({ id: 'water', phone: { title: 'Water', buttons: [{ id: 'drank', label: 'Drank' }, { id: 'skip', label: 'Skip', message: { skip: true } }] } });`);
+      const id = String(packCalls(phone).find((c) => c.method === 'pack.set')!.args['id']);
+      phone.event('notify-action', { notificationId: id, actionId: 'drank' });
+      phone.event('notify-action', { notificationId: id, actionId: 'drank' });
+      phone.event('notify-action', { notificationId: id, actionId: 'skip' });
+      phone.event('notify-action', { notificationId: id, actionId: 'gone' });
+      phone.event('notify-action', { notificationId: 'pw:nope', actionId: 'drank' });
+      await vi.waitFor(() => expect(events.filter((e) => e.name === 'widget-message')).toHaveLength(2));
+      await new Promise((r) => setTimeout(r, 300));
+      const got = events.filter((e) => e.name === 'widget-message').map((e) => e.data);
+      expect(got).toEqual([
+        { widgetId: 'water', message: { button: 'drank' }, characterRef: REF, by: 'phone', device: 'Pixel' },
+        { widgetId: 'water', message: { skip: true }, characterRef: REF, by: 'phone', device: 'Pixel' },
+      ]);
+      // Taps on a phone widget are never notify-action.
+      expect(events.some((e) => e.name === 'notify-action')).toBe(false);
+    });
+
+    it('reports a phone that refuses the widget for this character (its "Home screen widget" switch)', async () => {
+      const { server, run } = await start();
+      await pairPhone(server, ['widget'], (call) => {
+        if (call.method === 'pack.set') throw Object.assign(new Error('widget is switched off for this character'), { code: 'PERMISSION_DENIED', details: { reason: 'ability-off' } });
+        return phoneAnswers(call);
+      });
+      const r = await run(`return await sdk.widgets.show({ id: 'w', phone: { title: 'W' } });`);
+      expect(r.returnValue).toEqual({ id: 'w', title: 'W', phone: { shown: false, placed: false, reason: 'ability-off', device: 'Pixel' } });
+    });
   });
 
   it("controls the phone's media player with device: 'phone' and opens only media links there", async () => {

@@ -2,12 +2,70 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const widgetsModule: CapabilityModuleSpec = {
   id: 'widgets',
-  version: '1.4.0',
+  version: '1.5.0',
   title: 'Widgets',
-  summary: 'Put small self-made HTML windows or transparent overlays on the desktop (timers, notes, mini games, screen effects), talk to them, and ask the user to fill in an HTML form.',
+  summary: "Put small self-made HTML windows or transparent overlays on the desktop (timers, notes, mini games, screen effects), talk to them, ask the user to fill in an HTML form, and put a native version of a widget on the companion phone's home screen.",
   permission: 'pack',
   apiTypeName: 'WidgetsApi',
-  typings: `/**
+  typings: `/** One progress bar of a phone widget. */
+interface PhoneWidgetProgress {
+  /** Clamped to 0..max. */
+  value: number;
+  /** Default 100. */
+  max?: number;
+  /** At most 40 characters, shown above the bar. */
+  label?: string;
+}
+
+/** One button of a phone widget. */
+interface PhoneWidgetButton {
+  /** 1-48 letters, digits, "_", ".", ":" or "-"; unique in the widget. */
+  id: string;
+  /** At most 24 characters. */
+  label: string;
+  /** What a tap raises as the widget-message's message (at most 4 KB of JSON). Default { button: id }. It stays on the host: the phone never sees it. */
+  message?: Json;
+}
+
+/**
+ * The phone version of a widget: data the companion app draws as a native home-screen widget
+ * ("Character widgets"; a home-screen widget cannot run HTML). It needs a title, a line, a picture
+ * or a progress bar. The phone shows as much as the size the user gave the widget allows: small
+ * shows the title, the picture and the first line; medium adds every line, the bars and the first
+ * two buttons; large shows everything.
+ */
+interface PhoneWidget {
+  /** At most 60 characters. */
+  title?: string;
+  /** A pack image path or an AssetRef (a pack file, or a picture from sdk.images in your home): what sdk.phone.widget.set takes. */
+  picture?: AssetRef | string;
+  /** Up to 4 lines of at most 120 characters. */
+  lines?: string[];
+  /** Up to 3 bars. */
+  progress?: PhoneWidgetProgress[];
+  /** Up to 4. A tap raises 'widget-message' { widgetId, message, by: "phone", device }. */
+  buttons?: PhoneWidgetButton[];
+  /** A hex colour ("#e91e63", "#rgb" or "#aarrggbb") for the widget's edge and bars. */
+  accent?: string;
+  /** What the widget says instead when the user turned on "Neutral widget": no picture, bars or buttons then. Default: the app's name alone. */
+  discreet?: { title?: string; lines?: string[] };
+}
+
+/** What show() and update() report about the phone version. */
+interface PhoneWidgetResult {
+  /** A phone has it now (on a placed widget when placed is true). */
+  shown: boolean;
+  /** The user has a "Character widgets" widget on the home screen. */
+  placed: boolean;
+  /** No phone took it now (offline, or no phone offers widgets): it gets it when it connects. */
+  pending?: true;
+  /** Why the phone refused it: "ability-off" when the user switched the home screen widget off for you. */
+  reason?: string;
+  /** The phone's name. */
+  device?: string;
+}
+
+/**
  * Small floating windows whose content is HTML you write. On Hyprland a widget is a floating window
  * shown on every workspace that the user can move but not close: only you (close/closeAll) remove it.
  * It opens where the placement options put it (monitor, position, x, y); resizing keeps a widget
@@ -24,22 +82,31 @@ export const widgetsModule: CapabilityModuleSpec = {
  * the user cannot move or close it, and fullscreen: true (or width/height "fill") stretches it over the
  * whole monitor. Use it for screen effects (a colour wash, a spinning spiral, a flash); keep windows for
  * anything the user types into or plays with.
+ *
+ * phone: a widget can also show on the companion phone's home screen, drawn natively from data you give
+ * (PhoneWidget), in the "Character widgets" the user placed there. phone without html is a phone-only widget:
+ * no desktop window opens. A button tap on the phone raises the same 'widget-message' a desktop widget's
+ * postMessage does, with by: "phone" and the phone's name as device (a desktop one has by: "desktop").
+ * The phone version needs the server and the user's "Home screen widget" switch for you; Stop clears it.
  */
 interface WidgetsApi {
   /**
    * Open a widget (or replace one with the same id).
    * @param spec id: your own stable id (default generated); title: title bar text; html: full HTML document or fragment;
+   *   phone: the phone version (PhoneWidget), shown on the companion's home screen too; with phone, html may be left out for a phone-only widget;
    *   width/height in px (default 320 x 240); plus overlay placement (monitor, position, x, y, layer, opacity, clickThrough).
    *   window: false for a transparent overlay instead of a window (default true); fullscreen: true (window: false only)
    *   to cover the whole monitor, same as width/height "fill". Showing an id again with a different window/fullscreen
    *   replaces the widget instead of updating it.
-   * @returns The widget's id and title.
+   * @returns The widget's id and title; with phone, phone: whether the phone shows it (pending when no phone is connected: it gets it later).
    * @example await sdk.widgets.show({ id: "note", title: "Today", html: "<h2>Plan</h2><ul><li>walk</li></ul>", position: "top-right", width: 260, height: 180 });
    * @example await sdk.widgets.show({ id: "pic", html: '<img src="{{asset:media/images/smile.png}}" style="width:100%">', width: 200, height: 200 });
    * @example await sdk.widgets.show({ id: "wash", window: false, fullscreen: true, layer: "overlay", clickThrough: true, opacity: 0.35,
    *   html: '<body style="margin:0;background:transparent"><div style="position:fixed;inset:0;background:#ff69b4"></div></body>' });
+   * @example await sdk.widgets.show({ id: "water", phone: { title: "Water", lines: ["Two more glasses today"], progress: [{ value: 6, max: 8, label: "6 of 8" }],
+   *   buttons: [{ id: "drank", label: "Drank one" }], picture: "media/images/luna-small.png", accent: "#4fc3f7", discreet: { title: "Reminder" } } });
    */
-  show(spec: { id?: string; title?: string; html: string; width?: number | "fill"; height?: number | "fill"; window?: boolean; fullscreen?: boolean } & Omit<OverlayOptions, "width" | "height">): Promise<WidgetInfo>;
+  show(spec: ({ id?: string; title?: string; html: string; phone?: PhoneWidget; width?: number | "fill"; height?: number | "fill"; window?: boolean; fullscreen?: boolean } & Omit<OverlayOptions, "width" | "height">) | { id?: string; phone: PhoneWidget }): Promise<WidgetInfo & { phone?: PhoneWidgetResult }>;
   /**
    * Show an HTML form as a widget window and wait for the user's answer. The form answers with
    * parent.postMessage({ kind: "submit", ...fields }, "*"); that whole message is returned and the widget closes.
@@ -59,10 +126,14 @@ interface WidgetsApi {
    * Change an open widget: resize it, replace its HTML, retitle it, or post a message to its script.
    * @param id Widget id.
    * @param patch width/height: new size in px (64–4096); html: new content (state inside the old page is lost); title; postMessage: Json delivered to the widget's "message" event.
+   *   phone: changes the phone version: each field given replaces the old one, a field set to null goes; phone: null takes the
+   *   widget off the phone only. On a desktop widget without one, phone adds it. A phone-only widget takes phone alone.
+   * @returns With phone, what the phone did (see show).
    * @example await sdk.widgets.update("timer", { postMessage: { secondsLeft: 90 } });
    * @example await sdk.widgets.update("deck", { width: 480, height: 720 });
+   * @example await sdk.widgets.update("water", { phone: { progress: [{ value: 7, max: 8, label: "7 of 8" }] } });
    */
-  update(id: string, patch: { width?: number; height?: number; html?: string; title?: string; postMessage?: Json }): Promise<void>;
+  update(id: string, patch: { width?: number; height?: number; html?: string; title?: string; postMessage?: Json; phone?: Partial<{ [K in keyof PhoneWidget]: PhoneWidget[K] | null }> | null }): Promise<void | { phone: PhoneWidgetResult }>;
   /**
    * Go to another page in the same widget: the window (or overlay) stays where it is, at its size, with its id
    * and your 'widget-message' subscriptions. The new page comes in with a transition: "fade" (default), "slide"
@@ -72,12 +143,12 @@ interface WidgetsApi {
    * @example await sdk.widgets.navigate("wizard", { html: step2Html, transition: "slide", title: "Step 2 of 3" });
    */
   navigate(id: string, page: { html: string; transition?: "fade" | "slide" | "none"; title?: string }): Promise<void>;
-  /** Close one widget. No error if it is already closed. */
+  /** Close one widget, on the desktop and the phone. No error if it is already closed. */
   close(id: string): Promise<void>;
-  /** Close all widgets of this character. */
+  /** Close all widgets of this character, on the desktop and the phone. */
   closeAll(): Promise<void>;
-  /** Open widgets of this character. */
-  list(): Promise<WidgetInfo[]>;
+  /** Open widgets of this character; phone: true marks one that has a phone version. */
+  list(): Promise<Array<WidgetInfo & { phone?: true }>>;
 }`,
   docs: `Build tiny tools on the desktop: a countdown, a shared note, a mood board, a two-button poll. Requires the \`widgets\` capability.
 
@@ -88,6 +159,7 @@ interface WidgetsApi {
 - Multi-page flows (a wizard, a deck, a course): keep one widget and \`navigate(id, { html, transition: "slide" })\` from page to page instead of closing and opening windows. A page button sends \`parent.postMessage({ next: 2 }, "*")\`; your subscription answers with the next page.
 - \`window: false\` turns a widget into a see-through overlay with no frame (screen washes, spirals, flashes); add \`fullscreen: true\` to cover the monitor and \`clickThrough: true\` so the user can keep working under it. Close it yourself: the user cannot.
 - Need several answers at once (checkboxes, dropdowns, validation)? \`await sdk.widgets.ask({ html })\` shows a form and returns its \`parent.postMessage({ kind: "submit", ... }, "*")\` message (or null on timeout). It works from \`onInstall\` too, and the wait does not eat your action's time.
+- **Phone home screen**: add \`phone\` (data, not HTML: \`title\`, a \`picture\` from the pack or \`sdk.images\`, up to 4 \`lines\`, 3 \`progress\` bars and 4 \`buttons\`, an \`accent\`, \`discreet\` words for the user's "Neutral widget") and the companion draws it natively in the "Character widgets" the user places on the home screen (each shows the widget the user picked there, else the newest). \`phone\` without \`html\` is phone-only: no desktop window. \`update(id, { phone: { progress } })\` changes the fields given (\`null\` drops one; \`phone: null\` takes it off the phone). A phone that was offline catches up when it connects; it redraws a widget at most every 2 s, so update on real changes only. A button tap raises \`widget-message\` \`{ widgetId, message, by: "phone", device }\` (\`message\`: the button's, default \`{ button: id }\`; desktop ones say \`by: "desktop"\`). It needs the user's per-character "Home screen widget" switch (\`phone.reason: "ability-off"\`), and Stop clears it.
 
 \`\`\`ts
 await sdk.widgets.show({ id: "poll", title: "Tea or coffee?", width: 240, height: 120, position: "bottom-left",
@@ -95,11 +167,13 @@ await sdk.widgets.show({ id: "poll", title: "Tea or coffee?", width: 240, height
 await sdk.events.on("widget-message", async (input) => {
   await sdk.llm.wake({ reason: "poll answer: " + JSON.stringify(input.data) });
 }, { filter: { widgetId: "poll" }, once: true });
+const r = await sdk.widgets.show({ id: "water", phone: { title: "Water", lines: ["2 more glasses today"], progress: [{ value: 6, max: 8, label: "6 of 8" }],
+  picture: "media/images/luna-small.png", buttons: [{ id: "drank", label: "Drank one" }], discreet: { title: "Reminder" } } }); // r.phone: { shown, placed }
 \`\`\``,
   methods: {
-    show: { description: 'Open or replace a widget window or overlay.' },
+    show: { description: "Open or replace a widget window or overlay, or its native version, or both, on the phone's home screen." },
     ask: { description: 'Show an HTML form widget and wait for its submitted answer.' },
-    update: { description: 'Update a widget (size, html, title or postMessage).' },
+    update: { description: 'Update a widget (size, html, title, postMessage or its phone version).' },
     navigate: { description: 'Replace a widget page with a new one, with a transition.' },
     close: { description: 'Close a widget.' },
     closeAll: { description: 'Close all widgets of the character.' },

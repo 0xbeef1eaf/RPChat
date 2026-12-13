@@ -56,6 +56,7 @@ import type {
   Session,
 } from '@rp/shared';
 import { RpError } from '@rp/shared';
+import { PHONE_WIDGET_ID_PREFIX } from './phone-widgets.js';
 import { chatButtonEvent, parseWireFenceId, tokenFromCalendarPath } from '@rp/core';
 import {
   ChangeJournal,
@@ -141,6 +142,11 @@ export interface ClientGatewayDeps {
   onRpc(method: string, args: unknown[], client: PairedClient): Promise<unknown>;
   confirmPairing?(client: { name: string; platform: string; clientKind: ClientKind; abilities: string[] }): Promise<boolean>;
   safeStop?(info: { at: string; source: string; device: string }): Promise<void>;
+  /**
+   * A tap on a button of a pack widget on the phone (`notify-action` on a `pw:` id, `phone-widgets.ts`):
+   * the character, its widget id and the message the tap raises; undefined when the widget or button is gone.
+   */
+  phoneWidgetTap?(notificationId: string, actionId: string): { characterRef: string; widgetId: string; message: Json } | undefined;
   todoAction?(action: { characterRef: string; id: string; action: 'done' | 'snooze' | 'decline' | 'open'; device: string; deviceId: string }): Promise<void>;
   /** The label and title behind a `calendar-answer` tap; undefined when the event or answer is gone (or hidden). */
   calendarAnswer?(characterRef: string, eventId: string, answerId: string): Promise<{ label: string; title: string } | undefined>;
@@ -1422,6 +1428,19 @@ export class ClientGateway {
     if (name === 'notify-action') {
       const notifId = typeof data.notificationId === 'string' ? data.notificationId : '';
       const actionId = typeof data.actionId === 'string' ? data.actionId : '';
+      if (notifId.startsWith(PHONE_WIDGET_ID_PREFIX)) {
+        // A button on a pack widget of the home screen: the widget-message a desktop widget's postMessage raises.
+        const tap = this.deps.phoneWidgetTap?.(notifId, actionId);
+        if (!tap) {
+          this.deps.logger.info(`[gateway] a tap from ${client.name} on a phone widget or button that is gone`);
+          return;
+        }
+        this.emitOnce(
+          { name: 'widget-message', data: { widgetId: tap.widgetId, message: tap.message, characterRef: tap.characterRef, by: 'phone', device: client.name }, at },
+          `${tap.characterRef}\u0000widget:${notifId}\u0000${actionId}`,
+        );
+        return;
+      }
       const shown = notifId ? this.stateStore.notification(client.id, notifId) : undefined;
       const action = shown?.actions.find((a) => a.id === actionId);
       if (shown?.message) {
@@ -1583,12 +1602,16 @@ export class ClientGateway {
    */
   private emitButton(event: HostEvent): void {
     const d = event.data as Record<string, unknown>;
-    const key = `${String(d['characterRef'])}\u0000${String(d['messageId'])}\u0000${String(d['id'])}`;
+    this.emitOnce(event, `${String(d['characterRef'])}\u0000${String(d['messageId'])}\u0000${String(d['id'])}`);
+  }
+
+  /** One tap once: the same [key] again within [BUTTON_REPEAT_MS] is dropped (`message-button`, a phone widget's `widget-message`). */
+  private emitOnce(event: HostEvent, key: string): void {
     const now = this.now();
     for (const [k, t] of this.recentButtons) if (now - t >= BUTTON_REPEAT_MS) this.recentButtons.delete(k);
     const last = this.recentButtons.get(key);
     if (last !== undefined && now - last < BUTTON_REPEAT_MS) {
-      this.deps.logger.info(`[gateway] dropped a repeat of button ${String(d['id'])} on ${String(d['messageId'])} (${now - last} ms after the first)`);
+      this.deps.logger.info(`[gateway] dropped a repeat of the tap ${key.split('\u0000').slice(1).join(' / ')} (${now - last} ms after the first)`);
       return;
     }
     this.recentButtons.set(key, now);

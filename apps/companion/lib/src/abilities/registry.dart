@@ -224,6 +224,7 @@ List<Ability> buildAbilities(AbilityContext ctx) => [
           home: home,
           on: () => ctx.settings.anyAllowedFor('widget'),
           neutral: () => ctx.settings.neutralWidget,
+          allowed: (ref) => ctx.settings.abilityAllowedFor(ref, 'widget'),
           docs: ctx.docs,
           fetchBlob: ctx.fetchBlob,
           sendEvent: ctx.sendEvent,
