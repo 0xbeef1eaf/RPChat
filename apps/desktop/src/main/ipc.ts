@@ -29,7 +29,8 @@ import type {
   UiPromptAnswer,
   UiSnapshot,
 } from '@rp/shared';
-import { IPC_EVENT_CHANNELS, RpError, formatQuestionContent, parseCharacterRef } from '@rp/shared';
+import { IPC_EVENT_CHANNELS, RpError, assetUrl, formatQuestionContent, parseCharacterRef } from '@rp/shared';
+import { parseAttachmentBlob } from './chat-attachments.js';
 import { PINNED_MESSAGE } from './browser/bridge.js';
 import type { Engine, Logger } from '@rp/core';
 import { webcalUrl } from '@rp/core';
@@ -417,6 +418,11 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         if (!event) throw new RpError('NOT_FOUND', 'That button is no longer there', { sessionId: id, messageId, buttonId });
         services.senses.activity.mark('button tapped');
         engine.hostEvents.emit(event);
+      },
+      // The local engine keeps no server homes: only a pack's files can be shown here.
+      attachmentUrl: async (_e, blob) => {
+        const where = parseAttachmentBlob(requireString(blob, 'blob'));
+        return where?.source === 'pack' ? assetUrl(where.packId, where.rel) : null;
       },
     },
     permissions: {

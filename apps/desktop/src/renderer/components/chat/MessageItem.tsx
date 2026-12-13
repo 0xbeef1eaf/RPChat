@@ -4,6 +4,7 @@ import { formatTime } from '../../lib/format';
 import { Avatar } from '../common/Avatar';
 import { Markdown } from '../common/Markdown';
 import { ActionCard } from './ActionCard';
+import { MessageAttachments } from './MessageAttachments';
 import { TypingDots } from './TypingDots';
 
 interface MessageItemProps {
@@ -40,6 +41,7 @@ function originLabel(origin: ChatMessage['origin']): string | null {
 export function isMessageTyping(message: ChatMessage, streaming: boolean): boolean {
   if (!streaming || message.role !== 'assistant' || message.question || message.notification) return false;
   if (message.content.trim().length > 0) return false;
+  if (message.attachments?.length) return false;
   return !(message.actions ?? []).some((a) => !a.result);
 }
 
@@ -131,6 +133,7 @@ export const MessageItem = memo(function MessageItem({ message, characterName, a
             <TypingDots />
           </div>
         ) : null}
+        {message.attachments?.length ? <MessageAttachments attachments={message.attachments} /> : null}
         {message.buttons?.length && message.role === 'assistant' ? (
           <div className="msg-buttons" role="group" aria-label="Answer with a button">
             {message.buttons.map((b) => (

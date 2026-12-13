@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Character } from '@rp/companion-protocol';
-import { CALENDAR_ABILITY, CalendarSync, Engine, FileStorage, NotificationCards, OWN_CALENDAR_ROUTE, OwnCalendarStore, TODO_ABILITY, TodoPhoneSync, TodoStore } from '@rp/core';
+import { CALENDAR_ABILITY, CalendarSync, chatAttachment, resolveAttachments, Engine, FileStorage, NotificationCards, OWN_CALENDAR_ROUTE, OwnCalendarStore, TODO_ABILITY, TodoPhoneSync, TodoStore } from '@rp/core';
 import type { Logger, ProviderFactory } from '@rp/core';
 import { createProvider } from '@rp/llm';
 import { mimeFor, resolveAssetPath } from '@rp/pack';
@@ -26,7 +26,7 @@ import type {
   Storage,
   TailnetAdminStatus,
 } from '@rp/shared';
-import { IPC_EVENT_CHANNELS, RpError, parseCharacterRef } from '@rp/shared';
+import { HOME_ASSET_PREFIX, IPC_EVENT_CHANNELS, RpError, parseCharacterRef } from '@rp/shared';
 import { ControlServer, controlSocketPath } from './control.js';
 import { ClientGateway, DEFAULT_SERVER_PORT } from './gateway.js';
 import { migrateLegacyHostData } from './host-data.js';
@@ -37,7 +37,10 @@ import { CameraService } from './camera.js';
 import { VoiceAskService } from './voice-ask.js';
 import { VoiceCallService } from './voice-call.js';
 import { callHostDeps } from './voice-call-host.js';
+import { GpuQueue } from './comfy.js';
 import { ImageGenService } from './images.js';
+import { VideoGenService } from './videos.js';
+import { assetFile } from './routing.js';
 import { handleSendMedia } from './phone-media.js';
 import { SpeechService, type SpeechServiceOptions } from './speech.js';
 import { ServerFilesStore, ServerPresenceProvider, buildServerHostHandlers, serverCalendarHandler } from './remote-handlers.js';
@@ -303,8 +306,11 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     characterName,
     logger,
   });
-  // `sdk.images`: pictures drawn by the ComfyUI in Settings → Images, saved in the character home.
+  // `sdk.images` and `sdk.videos`: pictures and clips made by the ComfyUI in Settings → Images, saved
+  // in the character home. One queue for both: the GPU runs one job of ours at a time.
+  const gpu = new GpuQueue();
   const images = new ImageGenService({
+    queue: gpu,
     settings: async () => (await engine.settings.get()).images,
     character: (ref) => {
       try {
@@ -316,6 +322,22 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     },
     homeDir: (ref) => files.homeDir(ref),
     emit: (event) => engine.hostEvents.emit(event),
+    logger,
+  });
+  const videos = new VideoGenService({
+    queue: gpu,
+    settings: async () => (await engine.settings.get()).images,
+    character: (ref) => {
+      try {
+        const { pack, character } = engine.packs.getCharacter(ref);
+        return { ...(character.definition.videos ? { videos: character.definition.videos } : {}), dir: path.join(pack.root, character.dir) };
+      } catch {
+        return undefined;
+      }
+    },
+    homeDir: (ref) => files.homeDir(ref),
+    emit: (event) => engine.hostEvents.emit(event),
+    stateFile: path.join(opts.dataDir, 'data', 'videos-today.json'),
     logger,
   });
   const characterVoice = (ref: string): { voice?: CharacterVoice; dir: string } | undefined => {
@@ -390,6 +412,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     voiceAsk,
     voiceCall,
     images,
+    videos,
     // sdk.messaging attach on the phone: the message and its files are kept in the chat the phone syncs.
     recordMessage: async (sessionId, threadId, m) => {
       const target = await engine.threads.resolve(sessionId, threadId);
@@ -433,6 +456,15 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     appVersion,
     logger,
     senses: presence,
+    // sdk.chat.say attach: files from the pack or the character's home, kept with the message.
+    chatAttachments: async (attach, context) => {
+      const ref = `${context.packId}/${context.characterId}`;
+      const found = await resolveAttachments(attach, (asset) => {
+        const home = asset.startsWith(HOME_ASSET_PREFIX);
+        return assetFile(home ? { source: 'home', path: asset.slice(HOME_ASSET_PREFIX.length) } : asset, context, { packRoot, homeDir: (r) => files.homeDir(r) }).file;
+      });
+      return found.map((a) => chatAttachment(a, context.packId, ref));
+    },
   });
 
   // Which character a phone's chat on screen belongs to (presence chatOpen): sessions are cached and

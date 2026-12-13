@@ -1,0 +1,401 @@
+/**
+ * `sdk.videos` on the server: short clips with sound made by the ComfyUI of Settings → Images (the
+ * one that draws pictures) from the character's own API-format video workflow (`character.json`
+ * `videos.workflow`; there is no built-in graph). The server fills the workflow's placeholders,
+ * uploads the start image (or a blank one for text to video: the graph's image loader must always
+ * name a file), waits for the MP4 and saves it in the character's home under `videos/`.
+ *
+ * - Clips and pictures share one queue (`GpuQueue`): a clip never runs beside a picture, and only
+ *   one clip runs at a time; a few may wait.
+ * - A clip may take up to six minutes once it starts; each character may make `VIDEOS_PER_DAY` a
+ *   day (counted on the server's local date, kept across restarts; a failed clip does not count).
+ * - Like pictures, clips are adult only: a prompt that asks for a minor is refused.
+ */
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { ActionContext, CapabilityHandler, CharacterVideos, HostEvent, ImageGenSettings, Json } from '@rp/shared';
+import { HOME_ASSET_PREFIX, RpError } from '@rp/shared';
+import { ComfyClient, GpuQueue, comfyFailed, type ComfyNodeOutputs, type ComfyOutput, type Fetch, type JobWords } from './comfy.js';
+import { fillWorkflow, prune, readsAsMinor } from './images.js';
+import { assetFile, type AssetFiles } from './routing.js';
+
+/** The folder in a character's home that clips are saved in. */
+export const VIDEOS_DIR = 'videos';
+/** Clips kept per character; the oldest go first. */
+const KEEP_VIDEOS = 60;
+/** Clips that may be in line at once (the one being made included). */
+export const MAX_VIDEOS_IN_LINE = 3;
+/** Clips each character may make a day. */
+export const VIDEOS_PER_DAY = 20;
+/** The longest one clip may take once ComfyUI starts on it. */
+export const VIDEO_TIMEOUT_MS = 6 * 60 * 1000;
+export const SECONDS_MIN = 1;
+export const SECONDS_MAX = 10;
+const DEFAULT_SECONDS = 4;
+export const MAX_VIDEO_PROMPT_CHARS = 1500;
+const DEFAULT_WIDTH = 512;
+const DEFAULT_HEIGHT = 768;
+const SIZE_MIN = 256;
+const SIZE_MAX = 1280;
+const POLL_MS = 2000;
+/** The most a clip from ComfyUI may weigh (what a message may attach). */
+const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+/** The most a start image may weigh. */
+const MAX_START_IMAGE_BYTES = 20 * 1024 * 1024;
+/** The node title the workflow's MP4 output is looked for under first. */
+const SAVE_NODE_TITLE = 'Save MP4';
+const VIDEO: JobWords = { noun: 'video', verb: 'make' };
+/** What the start image is uploaded as in ComfyUI's input folder (jobs run one at a time, so one name will do). */
+const START_IMAGE_NAME = 'rpchat-video-start';
+const BLANK_IMAGE_NAME = 'rpchat-video-blank.png';
+/** A 64 × 64 grey PNG for "{{image}}" in text to video: the loader needs a file, the graph does not read it. */
+const BLANK_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAATElEQVR42u3PMQ0AAAwDoEqrf1WVsHsJOCB9LgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIClwEnvwC1NyQtkwAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+export interface VideoRequest {
+  prompt: string;
+  seconds: number;
+  /** The start image as the dispatcher normalised it: a pack path or `home:<path>`. */
+  image?: string;
+  seed?: number;
+  width?: number;
+  height?: number;
+}
+
+/** What the service needs of a request: the start image found on disk. */
+export type VideoJob = Omit<VideoRequest, 'image'> & { imageFile?: string };
+
+export interface GeneratedVideo {
+  file: { source: 'home'; path: string; kind: 'video'; mime: 'video/mp4'; bytes: number };
+  seconds: number;
+  prompt: string;
+  seed: number;
+  width?: number;
+  height?: number;
+  fromImage: boolean;
+  durationMs: number;
+  usedToday: number;
+  dailyLimit: number;
+}
+
+/** Validates `generate(req)`. `seconds` is clamped to 1..10. */
+export function parseVideoRequest(arg: unknown): VideoRequest & { wait: boolean; id: string } {
+  if (!arg || typeof arg !== 'object' || Array.isArray(arg)) throw new RpError('INVALID_ARGUMENT', 'generate expects { prompt, seconds?, image?, seed?, width?, height?, wait?, id? }');
+  const o = arg as Record<string, unknown>;
+  if (typeof o.prompt !== 'string' || o.prompt.trim().length === 0) throw new RpError('INVALID_ARGUMENT', 'prompt is required');
+  const prompt = o.prompt.trim();
+  if (prompt.length > MAX_VIDEO_PROMPT_CHARS) throw new RpError('INVALID_ARGUMENT', `prompt may be at most ${MAX_VIDEO_PROMPT_CHARS} characters`);
+  if (readsAsMinor(prompt)) throw new RpError('INVALID_ARGUMENT', 'videos may only show adults; rewrite the prompt without anything that reads as a minor');
+  let seconds = DEFAULT_SECONDS;
+  if (o.seconds !== undefined && o.seconds !== null) {
+    if (typeof o.seconds !== 'number' || !Number.isFinite(o.seconds)) throw new RpError('INVALID_ARGUMENT', 'seconds must be a number');
+    seconds = Math.min(SECONDS_MAX, Math.max(SECONDS_MIN, o.seconds));
+  }
+  const size = (key: string): number | undefined => {
+    const v = o[key];
+    if (v === undefined || v === null) return undefined;
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < SIZE_MIN || v > SIZE_MAX || v % 32 !== 0) {
+      throw new RpError('INVALID_ARGUMENT', `${key} must be a whole number from ${SIZE_MIN} to ${SIZE_MAX}, a multiple of 32`);
+    }
+    return v;
+  };
+  const seed = o.seed;
+  if (seed !== undefined && seed !== null && (typeof seed !== 'number' || !Number.isInteger(seed) || seed < 0 || seed > 2 ** 48)) {
+    throw new RpError('INVALID_ARGUMENT', 'seed must be a whole number from 0');
+  }
+  let image: string | undefined;
+  if (o.image !== undefined && o.image !== null) {
+    if (typeof o.image === 'string' && o.image.length > 0) image = o.image;
+    else if (typeof o.image === 'object' && typeof (o.image as { path?: unknown }).path === 'string') {
+      const ref = o.image as { path: string; source?: unknown };
+      image = ref.source === 'home' && !ref.path.startsWith(HOME_ASSET_PREFIX) ? `${HOME_ASSET_PREFIX}${ref.path}` : ref.path;
+    } else throw new RpError('INVALID_ARGUMENT', 'image must be an AssetRef or a path');
+  }
+  if (o.wait !== undefined && o.wait !== null && typeof o.wait !== 'boolean') throw new RpError('INVALID_ARGUMENT', 'wait must be a boolean');
+  let id = 'video';
+  if (o.id !== undefined && o.id !== null) {
+    if (typeof o.id !== 'string' || o.id.trim().length === 0 || o.id.trim().length > 64) throw new RpError('INVALID_ARGUMENT', 'id must be a string of 1 to 64 characters');
+    id = o.id.trim();
+  }
+  const w = size('width');
+  const h = size('height');
+  return {
+    prompt,
+    seconds,
+    ...(image ? { image } : {}),
+    ...(typeof seed === 'number' ? { seed } : {}),
+    ...(w !== undefined ? { width: w } : {}),
+    ...(h !== undefined ? { height: h } : {}),
+    wait: o.wait !== false,
+    id,
+  };
+}
+
+/** The MP4 a video job saved: the node titled "Save MP4" first, else any `.mp4` output. */
+export function pickVideo(outputs: ComfyNodeOutputs, saveNodeIds: readonly string[] = []): ComfyOutput | undefined {
+  const files = (node: ComfyNodeOutputs[string] | undefined) => [...(node?.images ?? []), ...(node?.videos ?? []), ...(node?.gifs ?? [])];
+  const asOutput = (f: Record<string, unknown>): ComfyOutput => ({
+    filename: f.filename as string,
+    subfolder: typeof f.subfolder === 'string' ? f.subfolder : '',
+    type: typeof f.type === 'string' ? f.type : 'output',
+    ...(f.metadata && typeof f.metadata === 'object' ? { metadata: f.metadata as Record<string, unknown> } : {}),
+  });
+  const isMp4 = (f: Record<string, unknown>) => typeof f.filename === 'string' && /\.mp4$/i.test(f.filename);
+  const ordered = [...saveNodeIds.filter((id) => outputs[id]), ...Object.keys(outputs).filter((id) => !saveNodeIds.includes(id))];
+  for (const id of ordered) {
+    const found = files(outputs[id]).find(isMp4);
+    if (found) return asOutput(found);
+  }
+  return undefined;
+}
+
+/** Node ids of a workflow's MP4 savers: the one titled "Save MP4", then other SaveVideo nodes. */
+function saveNodes(graph: unknown): string[] {
+  if (!graph || typeof graph !== 'object') return [];
+  const entries = Object.entries(graph as Record<string, { class_type?: unknown; _meta?: { title?: unknown } }>);
+  const titled = entries.filter(([, n]) => n?._meta?.title === SAVE_NODE_TITLE).map(([id]) => id);
+  const savers = entries.filter(([id, n]) => !titled.includes(id) && typeof n?.class_type === 'string' && /^Save(Video|Animated)/.test(n.class_type)).map(([id]) => id);
+  return [...titled, ...savers];
+}
+
+/** The server's local date, "2026-12-13": the day the daily limit counts in. */
+function localDay(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export interface VideoGenDeps {
+  settings(): ImageGenSettings | Promise<ImageGenSettings>;
+  /** The character's `videos` block and its folder on disk, or undefined when unknown. */
+  character(ref: string): { videos?: CharacterVideos; dir: string } | undefined;
+  homeDir(ref: string): string;
+  emit(event: HostEvent): void;
+  logger: { info(m: string, ...r: unknown[]): void; warn(m: string, ...r: unknown[]): void };
+  /** The queue shared with `sdk.images`. Default: its own. */
+  queue?: GpuQueue;
+  /** Where the daily counts are kept across restarts. Absent: in memory only. */
+  stateFile?: string;
+  /** Clips per character a day (default `VIDEOS_PER_DAY`). */
+  dailyLimit?: number;
+  /** How long one clip may take once it starts (default `VIDEO_TIMEOUT_MS`). */
+  timeoutMs?: number;
+  fetch?: Fetch;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** Makes clips on ComfyUI, one at a time and never beside a picture. */
+export class VideoGenService {
+  private readonly comfy: ComfyClient;
+  private readonly queue: GpuQueue;
+  private readonly limit: number;
+  private waiting = 0;
+  /** Clips counted today per character (made, or in line). */
+  private counts: Record<string, { day: string; n: number }> = {};
+
+  constructor(private readonly deps: VideoGenDeps) {
+    this.comfy = new ComfyClient(deps);
+    this.queue = deps.queue ?? new GpuQueue();
+    this.limit = deps.dailyLimit ?? VIDEOS_PER_DAY;
+    if (deps.stateFile) {
+      try {
+        const saved = JSON.parse(fs.readFileSync(deps.stateFile, 'utf8')) as unknown;
+        if (saved && typeof saved === 'object') this.counts = saved as typeof this.counts;
+      } catch {
+        /* none yet */
+      }
+    }
+  }
+
+  /** Clips `ref` made (or has in line) today. */
+  usedToday(ref: string): number {
+    const c = this.counts[ref];
+    return c && c.day === localDay(this.comfy.now()) ? c.n : 0;
+  }
+
+  private count(ref: string, delta: number): void {
+    const day = localDay(this.comfy.now());
+    const n = Math.max(0, this.usedToday(ref) + delta);
+    this.counts = Object.fromEntries(Object.entries(this.counts).filter(([, c]) => c.day === day));
+    this.counts[ref] = { day, n };
+    if (this.deps.stateFile) {
+      try {
+        fs.mkdirSync(path.dirname(this.deps.stateFile), { recursive: true });
+        fs.writeFileSync(this.deps.stateFile, JSON.stringify(this.counts));
+      } catch (err) {
+        this.deps.logger.warn(`[videos] could not save the daily counts: ${(err as Error).message}`);
+      }
+    }
+  }
+
+  /** Whether clips can be made now, how many jobs wait, and `ref`'s count today. */
+  async status(ref: string): Promise<{ available: boolean; reason?: string; queued: number; usedToday: number; dailyLimit: number }> {
+    const counts = { queued: this.queue.size, usedToday: this.usedToday(ref), dailyLimit: this.limit };
+    if (!this.deps.character(ref)?.videos?.workflow) return { available: false, reason: 'character.json has no videos.workflow', ...counts };
+    if (this.usedToday(ref) >= this.limit) return { available: false, reason: `the ${this.limit} clips of today are made`, ...counts };
+    return { ...(await this.comfy.reachable()), ...counts };
+  }
+
+  /** Checks a clip may be made now and takes its place in line and in the day's count. */
+  private async admit(ref: string): Promise<void> {
+    await this.comfy.baseUrl();
+    if (!this.deps.character(ref)?.videos?.workflow) {
+      throw comfyFailed('not-configured', 'This character has no video workflow: its character.json needs videos.workflow (a ComfyUI API-format video graph)');
+    }
+    const used = this.usedToday(ref);
+    if (used >= this.limit) {
+      throw comfyFailed('daily-limit', `${used} of ${this.limit} clips today are made: the next can be made tomorrow`, { used, limit: this.limit });
+    }
+    if (this.waiting >= MAX_VIDEOS_IN_LINE) throw comfyFailed('busy', `${this.waiting} clips are already in line; try again when they are done`);
+    this.waiting++;
+    this.count(ref, 1);
+  }
+
+  /** Make one clip for a character; resolves when it is saved. */
+  async generate(job: VideoJob, characterRef: string): Promise<GeneratedVideo> {
+    await this.admit(characterRef);
+    return this.run(job, characterRef);
+  }
+
+  private run(job: VideoJob, characterRef: string): Promise<GeneratedVideo> {
+    return this.queue
+      .run(() => this.make(job, characterRef))
+      .then(
+        (video) => video,
+        (err: unknown) => {
+          // A clip that was not made does not count.
+          this.count(characterRef, -1);
+          throw err;
+        },
+      )
+      .finally(() => {
+        this.waiting--;
+      });
+  }
+
+  /** `wait: false`: put it in line and raise `video-ready` / `video-failed` for the character later. */
+  async submit(job: VideoJob, characterRef: string, id: string): Promise<{ id: string; requestId: string; queued: number; usedToday: number; dailyLimit: number }> {
+    await this.admit(characterRef);
+    const requestId = randomUUID();
+    const queued = this.queue.size;
+    const at = () => new Date(this.comfy.now()).toISOString();
+    this.run(job, characterRef).then(
+      (video) => this.deps.emit({ name: 'video-ready', data: { characterRef, id, requestId, ...(video as unknown as Record<string, Json>) }, at: at() }),
+      (err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        this.deps.logger.warn(`[videos] ${characterRef} "${id}" failed: ${message}`);
+        const reason = err instanceof RpError && err.details && typeof err.details === 'object' ? (err.details as { reason?: unknown }).reason : undefined;
+        this.deps.emit({ name: 'video-failed', data: { characterRef, id, requestId, error: message, reason: typeof reason === 'string' ? reason : 'failed' }, at: at() });
+      },
+    );
+    return { id, requestId, queued, usedToday: this.usedToday(characterRef), dailyLimit: this.limit };
+  }
+
+  private async make(job: VideoJob, characterRef: string): Promise<GeneratedVideo> {
+    const started = this.comfy.now();
+    const base = await this.comfy.baseUrl();
+    const char = this.deps.character(characterRef);
+    const videos = char?.videos;
+    if (!char || !videos?.workflow) throw comfyFailed('not-configured', 'This character has no video workflow: its character.json needs videos.workflow');
+    let raw: unknown;
+    try {
+      raw = JSON.parse(await fs.promises.readFile(path.join(char.dir, ...videos.workflow.split('/')), 'utf8'));
+    } catch (err) {
+      throw comfyFailed('failed', `The character's video workflow ${videos.workflow} could not be read: ${(err as Error).message}`);
+    }
+    const fromImage = job.imageFile !== undefined;
+    let image: string;
+    if (job.imageFile) {
+      let data: Buffer;
+      try {
+        data = await fs.promises.readFile(job.imageFile);
+      } catch (err) {
+        throw comfyFailed('failed', `The start image could not be read: ${(err as Error).message}`);
+      }
+      if (data.length > MAX_START_IMAGE_BYTES) throw comfyFailed('failed', 'The start image is over 20 MB');
+      image = await this.comfy.upload(base, data, `${START_IMAGE_NAME}${path.extname(job.imageFile).toLowerCase() || '.png'}`, 'start image');
+    } else {
+      image = await this.comfy.upload(base, BLANK_PNG, BLANK_IMAGE_NAME, 'blank start image');
+    }
+    const look = videos.prompt?.trim();
+    const prompt = look ? `${look.replace(/[.\s]+$/, '')}. ${job.prompt}` : job.prompt;
+    const seed = job.seed ?? randomInt(0, 2 ** 47);
+    const width = job.width ?? videos.width ?? DEFAULT_WIDTH;
+    const height = job.height ?? videos.height ?? DEFAULT_HEIGHT;
+    const graph = fillWorkflow(raw, { prompt, seed, seconds: job.seconds, fromImage, image, width, height });
+
+    const promptId = await this.comfy.queue(base, graph, VIDEO);
+    const savers = saveNodes(raw);
+    const out = await this.comfy.waitForOutput(base, promptId, {
+      timeoutMs: this.deps.timeoutMs ?? VIDEO_TIMEOUT_MS,
+      pollMs: POLL_MS,
+      words: VIDEO,
+      missing: `The workflow finished without saving an MP4 (it needs a SaveVideo node titled "${SAVE_NODE_TITLE}" with format mp4)`,
+      pick: (outputs) => pickVideo(outputs, savers),
+    });
+    const bytes = await this.comfy.fetchOutput(base, out, MAX_VIDEO_BYTES, VIDEO);
+
+    const stamp = new Date(this.comfy.now()).toISOString().replace(/[:.]/g, '-');
+    const rel = `${VIDEOS_DIR}/${stamp}-${randomBytes(4).toString('hex')}.mp4`;
+    const file = path.join(this.deps.homeDir(characterRef), ...rel.split('/'));
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    await fs.promises.writeFile(file, bytes);
+    void prune(path.dirname(file), KEEP_VIDEOS, '.mp4');
+    const meta = out.metadata ?? {};
+    const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
+    const w = num(meta.width) ?? (fromImage ? undefined : width);
+    const h = num(meta.height) ?? (fromImage ? undefined : height);
+    const seconds = num(meta.duration);
+    return {
+      file: { source: 'home', path: rel, kind: 'video', mime: 'video/mp4', bytes: bytes.length },
+      seconds: seconds !== undefined ? Math.round(seconds * 100) / 100 : job.seconds,
+      prompt,
+      seed,
+      ...(w !== undefined ? { width: w } : {}),
+      ...(h !== undefined ? { height: h } : {}),
+      fromImage,
+      durationMs: this.comfy.now() - started,
+      usedToday: this.usedToday(characterRef),
+      dailyLimit: this.limit,
+    };
+  }
+}
+
+/** `sdk.videos`. */
+export class ServerVideosHandler implements CapabilityHandler {
+  readonly moduleId = 'videos';
+
+  constructor(
+    private readonly service: Pick<VideoGenService, 'generate' | 'submit' | 'status'>,
+    private readonly files: AssetFiles,
+  ) {}
+
+  async invoke(method: string, args: Json[] = [], context: ActionContext): Promise<Json | void> {
+    const ref = `${context.packId}/${context.characterId}`;
+    switch (method) {
+      case 'generate': {
+        const { wait, id, image, ...rest } = parseVideoRequest(args[0]);
+        const job: VideoJob = { ...rest, ...(image ? { imageFile: await this.startImage(image, context) } : {}) };
+        if (!wait) return (await this.service.submit(job, ref, id)) as unknown as Json;
+        return (await this.service.generate(job, ref)) as unknown as Json;
+      }
+      case 'status':
+        return (await this.service.status(ref)) as unknown as Json;
+      default:
+        throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.videos.${method}`);
+    }
+  }
+
+  /** The start image's file: a picture in the pack or the character's home. */
+  private async startImage(image: string, context: ActionContext): Promise<string> {
+    const home = image.startsWith(HOME_ASSET_PREFIX);
+    const { file, mime } = assetFile(home ? { source: 'home', path: image.slice(HOME_ASSET_PREFIX.length) } : image, context, this.files);
+    if (!mime.startsWith('image/') || mime === 'image/svg+xml') throw new RpError('INVALID_ARGUMENT', `image must be a picture (png, jpg or webp); "${image}" is ${mime}`);
+    const stat = await fs.promises.stat(file).catch(() => undefined);
+    if (!stat?.isFile()) throw new RpError('INVALID_ARGUMENT', `image "${image}" is not a file ${home ? 'in your home' : 'in the pack'}`);
+    return file;
+  }
+}

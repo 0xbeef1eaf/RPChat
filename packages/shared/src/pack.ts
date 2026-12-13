@@ -70,6 +70,27 @@ export interface CharacterImages {
   height?: number;
 }
 
+/**
+ * `character.json` `videos`: what `sdk.videos.generate()` needs to make short clips of this
+ * character on the server's ComfyUI (the same one that draws pictures). There is no built-in video
+ * graph: without `workflow` the call fails.
+ */
+export interface CharacterVideos {
+  /**
+   * A ComfyUI video workflow in API format (.json). String values that are exactly "{{prompt}}",
+   * "{{seed}}", "{{seconds}}", "{{fromImage}}", "{{image}}", "{{width}}" or "{{height}}" are filled in
+   * (numbers and booleans as such; "{{prompt}}" inside a longer string as text). "{{image}}" is the
+   * start image uploaded to ComfyUI's input folder (a blank picture for text to video, so it always
+   * names a file). Its MP4 output (a SaveVideo node, ideally titled "Save MP4") is the video.
+   */
+  workflow: string;
+  /** The character's look as a sentence, put in front of every prompt. Optional: leave it out when the prompts restate it. */
+  prompt?: string;
+  /** Default size for text to video, 256..1280 px, multiples of 32 (default 512 × 768, portrait). */
+  width?: number;
+  height?: number;
+}
+
 export interface CharacterVoice {
   /** @deprecated Ignored: a model of the removed desktop voice engine. Still accepted so older packs load. */
   model?: string;
@@ -168,6 +189,8 @@ export interface CharacterDefinition {
   voice?: CharacterVoice;
   /** How the character looks in pictures made with `sdk.images.generate()`. Paths are relative to the character directory. */
   images?: CharacterImages;
+  /** The video workflow `sdk.videos.generate()` runs. Paths are relative to the character directory. */
+  videos?: CharacterVideos;
   modelHints?: ModelHints;
 }
 

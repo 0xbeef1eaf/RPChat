@@ -44,7 +44,7 @@ export const INVOKE_METHODS: { [K in Namespaces]: ReadonlyArray<keyof IpcApi[K] 
   todo: ['list', 'act', 'remove'],
   calendar: ['list', 'create', 'update', 'remove', 'answer'],
   sessions: ['list', 'create', 'get', 'update', 'remove', 'messages', 'removeMessage', 'clearMessages', 'resetState', 'setThreadMuted', 'closeThread'],
-  chat: ['send', 'retry', 'abort', 'queued', 'unqueue', 'tapButton'],
+  chat: ['send', 'retry', 'abort', 'queued', 'unqueue', 'tapButton', 'attachmentUrl'],
   permissions: ['respond'],
   settings: ['get', 'managed', 'update', 'testProvider', 'listModels', 'testCommand', 'defaultCommands', 'webCallbacks', 'revokeWebCallback'],
   audit: ['list'],

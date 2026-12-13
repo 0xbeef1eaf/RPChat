@@ -291,6 +291,32 @@ describe('sdk.chat.say', () => {
     expect(await invoke(ctxFor(main.id), 'chat', 'say', 'x', { buttons: [{ id: 'a b', label: 'A' }] })).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } });
   });
 
+  it('attaches files the host finds (a clip from the home), and a message may be only its files', async () => {
+    const seen: unknown[] = [];
+    t = await createTestEngine({
+      chatAttachments: async (attach) => {
+        seen.push(attach);
+        return [{ kind: 'video', blob: 'home:p%2Fecho/videos/a.mp4', mime: 'video/mp4', size: 5_000_000, name: 'a.mp4' }];
+      },
+    });
+    await t.engine.packs.install(MINIMAL_DIR);
+    const main = await t.engine.sessions.create({ characterRef: ECHO_REF });
+    const said = await value<{ messageId: string; attached: number }>(invoke(ctxFor(main.id), 'chat', 'say', '', { attach: [{ source: 'home', path: 'videos/a.mp4' }] }));
+    expect(said.attached).toBe(1);
+    // The dispatcher hands the host a home file as `home:<path>`.
+    expect(seen).toEqual([['home:videos/a.mp4']]);
+    expect((await t.engine.sessions.messages(main.id)).at(-1)).toMatchObject({ id: said.messageId, content: '', attachments: [{ kind: 'video', mime: 'video/mp4' }] });
+    // Without files the text is still required.
+    expect(await invoke(ctxFor(main.id), 'chat', 'say', '')).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } });
+  });
+
+  it('fails attach on a host that cannot send files', async () => {
+    t = await createTestEngine();
+    await t.engine.packs.install(MINIMAL_DIR);
+    const main = await t.engine.sessions.create({ characterRef: ECHO_REF });
+    expect(await invoke(ctxFor(main.id), 'chat', 'say', 'look', { attach: [{ source: 'home', path: 'videos/a.mp4' }] })).toMatchObject({ ok: false, error: { code: 'CAPABILITY_FAILED' } });
+  });
+
   it('parseChatButtons checks ids, duplicates, count and labels', () => {
     expect(parseChatButtons(undefined)).toBeUndefined();
     expect(parseChatButtons([])).toBeUndefined();
