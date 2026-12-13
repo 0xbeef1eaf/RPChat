@@ -4,8 +4,8 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ActionContext, LoadedPack, MonitorInfo } from '@rp/shared';
 import type { DisplayBackend, OverlayHandle, OverlaySpec } from '../display/backend.js';
-import { HomeAssetRoots } from './files.js';
-import { WidgetsHandler, ensureHomeAsset, parseVariantAssetPath, variantAssetPath } from './widgets.js';
+import { ASSET_HOSTS_FILENAME, HomeAssetRoots } from './files.js';
+import { WidgetsHandler, ensureHomeAsset } from './widgets.js';
 
 const MONITOR: MonitorInfo = { id: 'm0', name: 'Main', index: 0, primary: true, x: 0, y: 0, width: 1920, height: 1080, scale: 1, hasCursor: true };
 
@@ -73,17 +73,15 @@ describe('widget pictures from the character home', () => {
     expect(backend.specs).toHaveLength(0);
   });
 
-  it('gives variant URLs for blur / maxSize, for home files and pack files alike, and checks the options', async () => {
-    const { backend, handler, homes } = make();
-    await handler.invoke('show', [{ id: 'feed', html: '<img src="{{asset:home:images/a.png?blur=24&maxSize=256}}"><img src="{{asset:media/images/a.png?maxSize=64}}">' }], ctx('nyx'));
-    const hv = homes.variantHost({ source: 'home', ref: 'com.x.p/nyx' });
-    const pv = homes.variantHost({ source: 'pack', packId: 'com.x.p' });
-    expect(backend.specs[0]!.widget!.html).toBe(`<img src="rp-asset://${hv}/b24-s256/images/a.png.jpg"><img src="rp-asset://${pv}/b0-s64/media/images/a.png.jpg">`);
-    expect(await handler.invoke('assetUrl', [{ source: 'home', path: 'images/a.png' }, { blur: 8 }], ctx('nyx'))).toBe(`rp-asset://${hv}/b8-s512/images/a.png.jpg`);
-    await expect(handler.invoke('assetUrl', ['home:images/a.png', { blur: 0 }], ctx('nyx'))).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    await expect(handler.invoke('assetUrl', ['home:images/a.png', { maxSize: 4096 }], ctx('nyx'))).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    await expect(handler.invoke('show', [{ id: 'y', html: '{{asset:home:a.png?size=3}}' }], ctx('nyx'))).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    expect(parseVariantAssetPath(variantAssetPath('images/a.png', { blur: 24 }))).toEqual({ key: 'b24-s512', rel: 'images/a.png' });
+  it('refuses the old blur / maxSize options with a pointer to CSS blur', async () => {
+    const { backend, handler } = make();
+    for (const html of ['<img src="{{asset:home:images/a.png?blur=24&maxSize=256}}">', '<img src="{{asset:media/images/a.png?maxSize=64}}">']) {
+      await expect(handler.invoke('show', [{ id: 'feed', html }], ctx('nyx'))).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(/filter: blur/) });
+    }
+    for (const opts of [{ blur: 8 }, { maxSize: 256 }]) {
+      await expect(handler.invoke('assetUrl', ['home:images/a.png', opts], ctx('nyx'))).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(/filter: blur/) });
+    }
+    expect(backend.specs).toHaveLength(0);
   });
 
   it('passes URLs through the backend page URL (native helper views)', async () => {
@@ -95,45 +93,46 @@ describe('widget pictures from the character home', () => {
   it('keeps hosts across a restart, so a URL a page holds still resolves', () => {
     const { homes, userData } = make();
     const h = homes.host('com.x.p/nyx');
-    const v = homes.variantHost({ source: 'pack', packId: 'com.x.p' });
     const again = new HomeAssetRoots(userData);
     expect(again.refFor(h)).toBe('com.x.p/nyx');
     expect(again.host('com.x.p/nyx')).toBe(h);
-    expect(again.variantSourceFor(v)).toEqual({ source: 'pack', packId: 'com.x.p' });
     expect(again.rootFor(h)).toBe(again.dirFor('com.x.p/nyx'));
     // Random, not derived from the character: a page cannot work out another character's host.
     expect(new HomeAssetRoots(fs.mkdtempSync(path.join(os.tmpdir(), 'rp-widget-home-')), { persist: false }).host('com.x.p/nyx')).not.toBe(h);
   });
+
+  it('loads an asset-hosts.json an older build wrote with variant hosts, ignoring them', () => {
+    const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-widget-home-'));
+    dirs.push(userData);
+    fs.writeFileSync(
+      path.join(userData, ASSET_HOSTS_FILENAME),
+      JSON.stringify({ homes: { 'home-0123456789ab': 'com.x.p/nyx' }, variants: { 'wvar-0123456789ab': { source: 'pack', packId: 'com.x.p' } } }),
+    );
+    const homes = new HomeAssetRoots(userData);
+    expect(homes.host('com.x.p/nyx')).toBe('home-0123456789ab');
+    expect(homes.rootFor('home-0123456789ab')).toBe(homes.dirFor('com.x.p/nyx'));
+    expect(homes.rootFor('wvar-0123456789ab')).toBeUndefined();
+    expect(homes.refFor('wvar-0123456789ab')).toBeUndefined();
+  });
 });
 
 describe('ensureHomeAsset', () => {
-  it('fetches a home file or a variant on first ask only, and leaves other hosts alone', async () => {
+  it('fetches a home file on first ask only, and leaves other hosts alone', async () => {
     const { homes } = make();
     const host = homes.host('com.x.p/nyx');
-    const vhost = homes.variantHost({ source: 'home', ref: 'com.x.p/nyx' });
     const asked: string[] = [];
-    const fetch = {
-      home: async (ref: string, rel: string, root: string) => {
-        asked.push(`home ${ref} ${rel}`);
-        const file = path.join(root, rel);
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file, 'x');
-        return file;
-      },
-      blob: async (id: string, target: string) => {
-        asked.push(`blob ${id}`);
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.writeFileSync(target, 'j');
-        return target;
-      },
+    const fetchHome = async (ref: string, rel: string, root: string) => {
+      asked.push(`home ${ref} ${rel}`);
+      const file = path.join(root, rel);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, 'x');
+      return file;
     };
-    expect(await ensureHomeAsset(homes, 'com.x.p', 'media/a.png', fetch)).toBeNull();
-    const got = await ensureHomeAsset(homes, host, 'videos/v.mp4', fetch);
+    expect(await ensureHomeAsset(homes, 'com.x.p', 'media/a.png', fetchHome)).toBeNull();
+    expect(await ensureHomeAsset(homes, 'home-000000000000', 'videos/v.mp4', fetchHome)).toBeNull();
+    const got = await ensureHomeAsset(homes, host, 'videos/v.mp4', fetchHome);
     expect(got).toBe(path.join(homes.dirFor('com.x.p/nyx'), 'videos', 'v.mp4'));
-    await ensureHomeAsset(homes, host, 'videos/v.mp4', fetch); // a Range request later: cached
-    const v = await ensureHomeAsset(homes, vhost, 'b24-s256/images/a.png.jpg', fetch);
-    expect(v).toBe(path.join(homes.rootFor(vhost)!, 'b24-s256', 'images', 'a.png.jpg'));
-    expect(await ensureHomeAsset(homes, vhost, 'nonsense/images/a.png.jpg', fetch)).toBeUndefined();
-    expect(asked).toEqual(['home com.x.p/nyx videos/v.mp4', 'blob wvar:b24-s256:home:com.x.p/nyx/images/a.png']);
+    await ensureHomeAsset(homes, host, 'videos/v.mp4', fetchHome); // a Range request later: cached
+    expect(asked).toEqual(['home com.x.p/nyx videos/v.mp4']);
   });
 });

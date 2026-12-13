@@ -1,33 +1,28 @@
 /**
  * `sdk.widgets`: character-authored HTML in sandboxed iframes, one overlay per widget. The HTML
  * may embed pictures and videos as `{{asset:<pack path>}}` or `{{asset:home:<path>}}` placeholders
- * (a file of the character's own home: what `sdk.images`/`sdk.videos` make), optionally with
- * `?blur=<px>&maxSize=<px>` for a blurred / downsized copy the server makes. The host validates each
+ * (a file of the character's own home: what `sdk.images`/`sdk.videos` make). The host validates each
  * against the pack, or the character's own home, and swaps in the URL the media page can load
  * (`rp-asset://…` for Electron windows, the loopback URL for native helper views) — the sandboxed
  * iframe has no other way to reach a file. `assetUrl` hands out the same URLs for a page's script.
  *
- * Home files and variants are fetched from the server when the page first asks for them (the
- * asset protocol's ensure hook), so a widget can show a picture generated a moment ago.
+ * Home files are fetched from the server when the page first asks for them (the asset protocol's
+ * ensure hook), so a widget can show a picture generated a moment ago.
  */
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { ActionContext, CapabilityHandler, HostEvent, Json, LoadedPack, OverlayOptions, WidgetAssetOptions, WidgetSpec, WidgetTransition, WidgetVariantSource } from '@rp/shared';
+import type { ActionContext, CapabilityHandler, HostEvent, Json, LoadedPack, OverlayOptions, WidgetSpec, WidgetTransition } from '@rp/shared';
 import {
   RpError,
   WIDGET_ASSET_PLACEHOLDER_RE,
   WIDGET_TRANSITIONS,
   assetUrl,
   characterRef,
-  checkWidgetAssetOptions,
   parseCharacterRef,
-  parseWidgetVariantKey,
-  splitWidgetAssetPlaceholder,
+  rejectWidgetAssetOptions,
   widgetAssetSource,
-  widgetVariant,
-  widgetVariantBlobId,
-  widgetVariantKey,
+  widgetPlaceholderAsset,
 } from '@rp/shared';
 import { resolvePackAsset } from '@rp/core';
 import { mimeFor, normalizeRelativePath } from '@rp/pack';
@@ -102,29 +97,13 @@ export interface WidgetsHandlerDeps {
   defaultLayer(): Promise<'top' | 'bottom'>;
   /** Installed packs, for `{{asset:…}}` placeholders. Without it placeholders are an error. */
   packs?: { getLoaded(packId: string): LoadedPack };
-  /**
-   * The asset-protocol hosts of character homes and of widget variants (`HomeAssetRoots`). Without
-   * it `{{asset:home:…}}` and variants are an error.
-   */
-  homes?: { host(ref: string): string; variantHost(src: WidgetVariantSource): string };
+  /** The asset-protocol hosts of character homes (`HomeAssetRoots`). Without it `{{asset:home:…}}` is an error. */
+  homes?: { host(ref: string): string };
   logger?: Pick<Logger, 'warn'>;
 }
 
-/** `{{asset:media/images/x.png}}`, `{{asset:home:images/a.png?blur=24}}` (whitespace around the inside tolerated). */
+/** `{{asset:media/images/x.png}}`, `{{asset:home:images/a.png}}` (whitespace around the inside tolerated). */
 export const ASSET_PLACEHOLDER_RE = WIDGET_ASSET_PLACEHOLDER_RE;
-
-/** The served path of a variant: `<b…-s…>/<source path>.jpg` (always a JPEG). */
-export function variantAssetPath(rel: string, options: WidgetAssetOptions): string {
-  return `${widgetVariantKey(widgetVariant(options)!)}/${rel}.jpg`;
-}
-
-/** The source path and variant key of a served variant path; undefined when it is not one. */
-export function parseVariantAssetPath(rel: string): { key: string; rel: string } | undefined {
-  const slash = rel.indexOf('/');
-  if (slash <= 0 || !rel.endsWith('.jpg')) return undefined;
-  const source = rel.slice(slash + 1, -'.jpg'.length);
-  return source ? { key: rel.slice(0, slash), rel: source } : undefined;
-}
 
 /**
  * Replace every `{{asset:<path>}}` in widget HTML with `resolve(path)`. Pure: `resolve` validates
@@ -160,30 +139,24 @@ export function parseNavigateArgs(raw: unknown): { html: string; transition: Wid
 }
 
 /**
- * Put the file behind `rp-asset://<host>/<rel>` on disk when `host` is a character home or a
- * widget variant root, fetching it from the server the first time (`fetch.home` for a home file,
- * `fetch.blob` for a variant the server makes). Resolves the local path, undefined when it cannot
- * be had, and null when `host` is neither (a pack: someone else's to fetch). A file already cached
- * is not fetched again, so the Range requests of a playing video stay local.
+ * Put the file behind `rp-asset://<host>/<rel>` on disk when `host` is a character home, fetching
+ * it from the server the first time. Resolves the local path, undefined when it cannot be had, and
+ * null when `host` is not a home (a pack: someone else's to fetch). A file already cached is not
+ * fetched again, so the Range requests of a playing video stay local.
  */
 export async function ensureHomeAsset(
-  homes: { refFor(host: string): string | undefined; variantSourceFor(host: string): WidgetVariantSource | undefined; rootFor(host: string): string | undefined },
+  homes: { refFor(host: string): string | undefined; rootFor(host: string): string | undefined },
   host: string,
   rel: string,
-  fetch: { home(ref: string, rel: string, root: string): Promise<string | undefined>; blob(blobId: string, target: string): Promise<string | undefined> },
+  fetchHome: (ref: string, rel: string, root: string) => Promise<string | undefined>,
 ): Promise<string | undefined | null> {
   const ref = homes.refFor(host);
-  const variantOf = ref === undefined ? homes.variantSourceFor(host) : undefined;
-  if (ref === undefined && !variantOf) return null;
+  if (ref === undefined) return null;
   const root = homes.rootFor(host);
   if (!root) return undefined;
   const local = path.join(root, ...rel.split('/'));
   if (fs.existsSync(local)) return local;
-  if (ref !== undefined) return fetch.home(ref, rel, root).catch(() => undefined);
-  const parsed = parseVariantAssetPath(rel);
-  const variant = parsed ? parseWidgetVariantKey(parsed.key) : undefined;
-  if (!parsed || !variant) return undefined;
-  return fetch.blob(widgetVariantBlobId(variant, variantOf!, parsed.rel), local).catch(() => undefined);
+  return fetchHome(ref, rel, root).catch(() => undefined);
 }
 
 /** `width`/`height` value that asks for the whole monitor (`window: false` widgets). */
@@ -212,17 +185,14 @@ export class WidgetsHandler implements CapabilityHandler {
    * Throws INVALID_ARGUMENT naming the placeholder when a path is not an asset of the pack.
    */
   renderHtml(html: string, packId: string, owner: string): string {
-    return substituteAssetPlaceholders(html, (inner) => {
-      const { asset, options } = splitWidgetAssetPlaceholder(inner);
-      return this.resolveAsset(asset, options, packId, owner, `Widget placeholder {{asset:${inner}}}`);
-    });
+    return substituteAssetPlaceholders(html, (inner) => this.resolveAsset(widgetPlaceholderAsset(inner), packId, owner, `Widget placeholder {{asset:${inner}}}`));
   }
 
   /**
    * The page URL of one asset of `owner` (a character of `packId`): a pack path, or `home:<path>` in
-   * that character's own home and nowhere else. With options, the URL of the server-made variant.
+   * that character's own home and nowhere else.
    */
-  resolveAsset(asset: string, options: WidgetAssetOptions | undefined, packId: string, owner: string, what: string): string {
+  resolveAsset(asset: string, packId: string, owner: string, what: string): string {
     const { source, path: raw } = widgetAssetSource(asset.trim());
     let url: string;
     if (source === 'home') {
@@ -232,7 +202,7 @@ export class WidgetsHandler implements CapabilityHandler {
       if (!n.ok) throw new RpError('PATH_ESCAPE', `${what}: unsafe path "${raw}": ${n.reason}`, { path: raw });
       const mime = mimeFor(n.path);
       if (!mime.startsWith('image/') && !mime.startsWith('video/')) throw new RpError('INVALID_ARGUMENT', `${what}: "${raw}" is not a picture or a video`, { path: raw });
-      url = options ? assetUrl(homes.variantHost({ source: 'home', ref: owner }), variantAssetPath(n.path, options)) : assetUrl(homes.host(owner), n.path);
+      url = assetUrl(homes.host(owner), n.path);
     } else {
       const packs = this.deps.packs;
       if (!packs) throw new RpError('INVALID_ARGUMENT', `${what}: pack assets are not available here`);
@@ -243,10 +213,7 @@ export class WidgetsHandler implements CapabilityHandler {
         const reason = err instanceof Error ? err.message : String(err);
         throw new RpError('INVALID_ARGUMENT', `${what} is not a pack asset: ${reason}`, { path: raw });
       }
-      if (options) {
-        if (!this.deps.homes) throw new RpError('INVALID_ARGUMENT', `${what}: blurred or downsized pictures are not available here`);
-        url = assetUrl(this.deps.homes.variantHost({ source: 'pack', packId }), variantAssetPath(ref.path, options));
-      } else url = assetUrl(packId, ref.path);
+      url = assetUrl(packId, ref.path);
     }
     const backend = this.deps.backend();
     return backend.pageAssetUrl ? backend.pageAssetUrl(url) : url;
@@ -276,7 +243,8 @@ export class WidgetsHandler implements CapabilityHandler {
         const a = args[0];
         const asset = typeof a === 'string' ? a : a && typeof a === 'object' && !Array.isArray(a) && typeof (a as { path?: unknown }).path === 'string' ? ((a as { source?: unknown }).source === 'home' ? `home:${(a as { path: string }).path}` : (a as { path: string }).path) : undefined;
         if (asset === undefined || !asset.trim()) throw new RpError('INVALID_ARGUMENT', 'assetUrl takes a pack path, "home:<path>" or an AssetRef');
-        return this.resolveAsset(asset, checkWidgetAssetOptions(args[1], 'opts'), context.packId, owner, 'assetUrl');
+        rejectWidgetAssetOptions(args[1]);
+        return this.resolveAsset(asset, context.packId, owner, 'assetUrl');
       }
       case 'list':
         return [...this.live.values()].filter((w) => w.owner === owner).map((w) => ({ id: w.spec.id, ...(w.spec.title !== undefined ? { title: w.spec.title } : {}) }));

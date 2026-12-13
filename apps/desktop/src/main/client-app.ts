@@ -205,14 +205,11 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
 
   /**
    * Make sure the file behind `rp-asset://<packId>/<relPath>` is on disk before it is served: a
-   * server pack's file, a character home's file, or a widget variant, each fetched from the server
-   * the first time it is asked for (so a widget page can show what a character made a moment ago).
+   * server pack's file or a character home's file, each fetched from the server the first time it
+   * is asked for (so a widget page can show what a character made a moment ago).
    */
   const ensurePackAsset = async (packId: string, relPath: string): Promise<string | undefined> => {
-    const home = await ensureHomeAsset(homes, packId, relPath, {
-      home: (ref, rel, root) => server.ensureCachedHomeAsset(ref, rel, root),
-      blob: (blobId, target) => server.downloadBlobToFile(blobId, target),
-    });
+    const home = await ensureHomeAsset(homes, packId, relPath, (ref, rel, root) => server.ensureCachedHomeAsset(ref, rel, root));
     if (home !== null) return home;
     if (!isServerPack(packId)) return undefined;
     return server.ensureCachedPackAsset(packId, relPath);
@@ -566,7 +563,7 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
       if (handler.moduleId === 'files' && method === 'open' && typeof args[0] === 'string') {
         await server.ensureCachedHomeAsset(charRef, args[0], homes.dirFor(charRef)).catch(() => undefined);
       } else if (handler.moduleId === 'media' || handler.moduleId === 'wallpaper' || handler.moduleId === 'avatar' || (handler.moduleId === 'widgets' && method !== 'assetUrl')) {
-        // (A widget's `assetUrl` file, or its variant, is fetched when the page asks for it.)
+        // (A widget's `assetUrl` file is fetched when the page asks for it.)
         const first = args[0];
         const firstPath = typeof first === 'string' ? first : first && typeof first === 'object' ? (first as { path?: unknown }).path : undefined;
         const firstSource = first && typeof first === 'object' ? (first as { source?: unknown }).source : undefined;
