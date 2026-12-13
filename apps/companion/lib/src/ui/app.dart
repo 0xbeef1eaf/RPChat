@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -16,11 +17,15 @@ import 'pair_screen.dart';
 const relockAfter = Duration(seconds: 30);
 
 class CompanionApp extends StatefulWidget {
-  const CompanionApp({super.key, required this.core, this.authenticate});
+  const CompanionApp({super.key, required this.core, this.authenticate, this.hideFromRecents});
   final Companion core;
 
   /// Unlocks the app lock. Defaults to local_auth (biometrics or the phone's PIN).
   final Future<bool> Function()? authenticate;
+
+  /// Keeps the app out of the app switcher (true) or lets Android show it (false). Defaults to
+  /// the platform (PrivacyChannel.kt); tests pass a fake.
+  final Future<void> Function(bool hidden)? hideFromRecents;
 
   @override
   State<CompanionApp> createState() => _CompanionAppState();
@@ -32,6 +37,9 @@ class _CompanionAppState extends State<CompanionApp> with WidgetsBindingObserver
   bool _locked = true;
   bool _authing = false;
   DateTime? _backgroundSince;
+  bool? _hiddenFromRecents;
+
+  static const _privacy = MethodChannel('app.rpchat.companion/privacy');
 
   Companion get core => widget.core;
 
@@ -49,11 +57,23 @@ class _CompanionAppState extends State<CompanionApp> with WidgetsBindingObserver
     // Voice calls (`sdk.voice.call`) ring on the call screen, on the same navigator.
     core.callUi ??= NavigatorCallUi(_nav);
     core.setForeground(WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed);
+    core.settings.addListener(_followAppLock);
+    _followAppLock();
+  }
+
+  /// With the app lock on, the app switcher shows no picture of the app.
+  void _followAppLock() {
+    final hidden = core.settings.appLock;
+    if (_hiddenFromRecents == hidden) return;
+    _hiddenFromRecents = hidden;
+    final set = widget.hideFromRecents ?? (h) => _privacy.invokeMethod<void>('setHidden', {'hidden': h});
+    unawaited(set(hidden).catchError((Object _) {}));
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    core.settings.removeListener(_followAppLock);
     unawaited(_open?.cancel());
     super.dispose();
   }
@@ -105,11 +125,26 @@ class _CompanionAppState extends State<CompanionApp> with WidgetsBindingObserver
         debugShowCheckedModeBanner: false,
         theme: ThemeData(colorSchemeSeed: Colors.blueGrey, useMaterial3: true),
         darkTheme: ThemeData(colorSchemeSeed: Colors.blueGrey, brightness: Brightness.dark, useMaterial3: true),
+        // The lock covers the whole navigator: a conversation, call or camera screen opened on
+        // top of home is hidden too (kept alive underneath, out of sight and out of semantics).
+        builder: (context, child) => ListenableBuilder(
+          listenable: Listenable.merge([core, core.settings]),
+          builder: (context, _) {
+            final locked = core.ready && core.settings.appLock && _locked;
+            return Stack(children: [
+              Offstage(offstage: locked, child: TickerMode(enabled: !locked, child: child ?? const SizedBox.shrink())),
+              if (locked)
+                // Its own navigator, for the overlay that buttons and tooltips need.
+                HeroControllerScope.none(
+                  child: Navigator(onGenerateRoute: (_) => MaterialPageRoute<void>(builder: (_) => LockScreen(onUnlock: _unlock))),
+                ),
+            ]);
+          },
+        ),
         home: ListenableBuilder(
           listenable: Listenable.merge([core, core.settings]),
           builder: (context, _) {
             if (!core.ready) return const Scaffold(body: Center(child: CircularProgressIndicator()));
-            if (core.settings.appLock && _locked) return LockScreen(onUnlock: _unlock);
             return core.paired ? const HomeTabs() : const PairScreen();
           },
         ),
