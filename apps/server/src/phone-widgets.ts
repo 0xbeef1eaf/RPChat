@@ -25,9 +25,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import type { ActionContext, CapabilityHandler, Json } from '@rp/shared';
-import { HOME_ASSET_PREFIX, RpError, WIDGET_ASSET_PLACEHOLDER_RE, characterRef, checkWidgetAssetOptions, parseCharacterRef, splitWidgetAssetPlaceholder, widgetAssetSource } from '@rp/shared';
-import type { WidgetAssetOptions } from '@rp/shared';
-import { mimeFor, normalizeRelativePath } from '@rp/pack';
+import { HOME_ASSET_PREFIX, RpError, WIDGET_ASSET_PLACEHOLDER_RE, characterRef, parseCharacterRef, rejectWidgetAssetOptions, widgetAssetSource, widgetPlaceholderAsset } from '@rp/shared';
+import { normalizeRelativePath } from '@rp/pack';
 import { readJsonFile, writeJsonFile } from './store.js';
 
 export const PHONE_WIDGET_ABILITY = 'widget';
@@ -536,8 +535,6 @@ export interface ServerWidgetsDeps {
   pictureFile(picture: Json, context: ActionContext): PictureFile;
   /** Whether a desktop that draws widgets is connected. */
   hasDesktop(): boolean;
-  /** What blurred / downsized variants can be made of (`WidgetVariants`). Without it no variant can. */
-  variants?: { canMake(mime: string): boolean };
 }
 
 /** The HTML a widget call carries: `show`/`ask` spec.html, `update`/`navigate` patch.html. */
@@ -605,10 +602,10 @@ export class ServerWidgetsHandler implements CapabilityHandler {
 
   /**
    * The file behind a widget asset (`home:<path>` in the caller's own home, or a path in its own
-   * pack), checked: a safe relative path, a picture or a video, and when a variant is asked for, one
-   * that can be made. Undefined when there is no such file. Throws for anything a pack may not ask for.
+   * pack), checked: a safe relative path, a picture or a video. Undefined when there is no such file.
+   * Throws for anything a pack may not ask for.
    */
-  private widgetAsset(asset: string, options: WidgetAssetOptions | undefined, context: ActionContext, what: string): { file: string; mime: string } | undefined {
+  private widgetAsset(asset: string, context: ActionContext, what: string): { file: string; mime: string } | undefined {
     const { source, path: raw } = widgetAssetSource(asset.trim());
     const n = normalizeRelativePath(raw);
     if (!n.ok) throw new RpError('PATH_ESCAPE', `${what}: unsafe path "${raw}": ${n.reason}`, { path: raw });
@@ -621,54 +618,38 @@ export class ServerWidgetsHandler implements CapabilityHandler {
     }
     if (!found.mime.startsWith('image/') && !found.mime.startsWith('video/')) throw new RpError('INVALID_ARGUMENT', `${what}: "${raw}" is not a picture or a video`, { path: raw });
     if (!fs.existsSync(found.file) || !fs.statSync(found.file).isFile()) return undefined;
-    if (options && !this.deps.variants?.canMake(found.mime)) {
-      throw new RpError('INVALID_ARGUMENT', `${what}: no blurred or downsized version can be made of "${raw}" here (${found.mime.startsWith('video/') ? 'a video needs ffmpeg on the server' : 'only PNG and JPEG pictures have one'})`, { path: raw, reason: 'no-variant' });
-    }
     return found;
   }
 
   /**
    * Every `{{asset:home:…}}` in widget HTML must be a picture or video in the caller's own home, and
-   * every placeholder with options one a variant can be made of. Whether a pack path is in the pack is
+   * no placeholder may carry a `?…` query (blur is CSS's job). Whether a pack path is in the pack is
    * the desktop's to check (it resolves media-root-relative paths against the pack's file list).
    * Throws INVALID_ARGUMENT naming the placeholder.
    */
   private checkHtmlAssets(html: string, context: ActionContext): void {
     for (const m of html.matchAll(WIDGET_ASSET_PLACEHOLDER_RE)) {
       const inner = (m[1] ?? '').trim();
-      const { asset, options } = splitWidgetAssetPlaceholder(inner);
+      const asset = widgetPlaceholderAsset(inner);
       const what = `Widget placeholder {{asset:${inner}}}`;
-      if (!asset.startsWith(HOME_ASSET_PREFIX)) {
-        const mime = mimeFor(asset);
-        if (options && !this.deps.variants?.canMake(mime)) {
-          throw new RpError('INVALID_ARGUMENT', `${what}: no blurred or downsized version can be made of it here (${mime.startsWith('video/') ? 'a video needs ffmpeg on the server' : 'only PNG and JPEG pictures have one'})`, { path: asset });
-        }
-        continue;
-      }
-      if (!this.widgetAsset(asset, options, context, what)) {
+      if (!asset.startsWith(HOME_ASSET_PREFIX)) continue;
+      if (!this.widgetAsset(asset, context, what)) {
         throw new RpError('INVALID_ARGUMENT', `${what}: there is no such file in your home (sdk.files.list shows what is there)`, { path: asset });
       }
     }
   }
 
   /**
-   * `assetUrl(ref, opts?)`: the URL a widget page loads the file from, made by the desktop that
-   * draws widgets (it serves the file). Null when the file is not there, no variant of it can be
-   * made, or no desktop is connected.
+   * `assetUrl(ref)`: the URL a widget page loads the file from, made by the desktop that draws
+   * widgets (it serves the file). Null when the file is not there or no desktop is connected.
    */
   private async assetUrl(args: Json[], context: ActionContext): Promise<Json> {
     const asset = args[0];
     if (typeof asset !== 'string' || !asset.trim()) throw new RpError('INVALID_ARGUMENT', 'assetUrl takes a pack path, "home:<path>" or an AssetRef');
-    const options = checkWidgetAssetOptions(args[1], 'opts');
-    let found: { file: string; mime: string } | undefined;
-    try {
-      found = this.widgetAsset(asset, options, context, 'assetUrl');
-    } catch (err) {
-      if (err instanceof RpError && (err.details as { reason?: string } | undefined)?.reason === 'no-variant') return null;
-      throw err;
-    }
+    rejectWidgetAssetOptions(args[1]);
+    const found = this.widgetAsset(asset, context, 'assetUrl');
     if (!found || !this.deps.hasDesktop()) return null;
-    const url = await this.deps.desktop.invoke('assetUrl', [asset, (options ?? null) as Json], context);
+    const url = await this.deps.desktop.invoke('assetUrl', [asset], context);
     return typeof url === 'string' ? url : null;
   }
 
