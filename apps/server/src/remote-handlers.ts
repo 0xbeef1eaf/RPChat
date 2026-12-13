@@ -40,6 +40,7 @@ import type { VoiceAskService } from './voice-ask.js';
 import type { VoiceCallService } from './voice-call.js';
 import { ServerWidgetsHandler, type PhoneWidgets } from './phone-widgets.js';
 import { ServerImagesHandler, type ImageGenService } from './images.js';
+import type { VideoJoinService } from './video-join.js';
 import { ServerVideosHandler, type VideoGenService } from './videos.js';
 import { ServerMessagingHandler, type ServerMessagingDeps } from './messaging.js';
 import type { ServerSecretStore } from './secrets.js';
@@ -1008,6 +1009,8 @@ export function buildServerHostHandlers(opts: {
   images?: ImageGenService;
   /** `sdk.videos`: clips made by the same ComfyUI from the character's video workflow. Absent: not registered. */
   videos?: VideoGenService;
+  /** `sdk.videos.join` (ffmpeg on the server). */
+  videoJoin?: VideoJoinService;
   /** Keeps a message sent to the phone with files in the character's chat (`sdk.messaging` attach). */
   recordMessage?: ServerMessagingDeps['record'];
   /** Pack widgets on the phone's home screen (`sdk.widgets.show({ phone })`). Absent: `phone` reaches the desktop, which ignores it. */
@@ -1043,7 +1046,7 @@ export function buildServerHostHandlers(opts: {
     new ServerScreenHandler(opts.gateway, opts.describeImage),
     new ServerVisionHandler(opts.packRoot, opts.files, opts.look),
     ...(opts.images ? [new ServerImagesHandler(opts.images)] : []),
-    ...(opts.videos ? [new ServerVideosHandler(opts.videos, { packRoot: opts.packRoot, homeDir: (ref) => opts.files.homeDir(ref) })] : []),
+    ...(opts.videos ? [new ServerVideosHandler(opts.videos, { packRoot: opts.packRoot, homeDir: (ref) => opts.files.homeDir(ref) }, opts.videoJoin)] : []),
   ];
 
   const speech = opts.speech?.service;
