@@ -403,26 +403,24 @@ Caveats:
 ### Load unpacked (developers, Windows/macOS Chrome)
 
 `chrome://extensions` → *Developer mode* → *Load unpacked* → pick the folder shown under
-**Settings → Browser → Developers** (`<resources>/extension`, a copy of
-`apps/browser-extension/dist`; a *Copy* button is next to it). An unpacked extension gets an
-id derived from its path, not from the key, so it differs from the policy id — that is fine:
-the first time it connects rpchat asks you to allow it. Set the port in the extension's
-popup when it is not the default.
+**Settings → Browser → Developers** (`<userData>/extension-unpacked`, a copy of the bundled
+`<resources>/extension` whose `manifest.json` carries this user's public key as `key`; a *Copy*
+button is next to it). Because of that key the browser gives the unpacked copy the same id as the
+policy-installed CRX, so it is let in like the installed one. The copy is rewritten when the bundled
+version or the key changes. Set the port in the extension's popup when it is not the default.
 
 ### The first connection
 
-When an extension whose id is not yet in **Settings → Browser → Allowed extensions** says
-hello, rpchat opens a question window: *"Browser extension `<id>` (`<browser>`) wants to
-connect to rpchat — Allow?"*. *Yes* stores the id in `settings.browser.trustedExtensionIds`
-and the extension is connected from then on, across restarts. *No* (or closing the window)
-refuses it for the rest of this app run without asking again; Settings → Browser lists such
-refused ids and lets you allow them, or add any id by hand. *Remove* forgets an id and drops
-its live connection. One connection per id is kept — a newer one replaces the old — and
-requests go to the most recently connected extension.
+Only the extension rpchat supplies may connect: the id derived from this user's key
+(`<userData>/extension-key.pem`), which is both the policy-installed CRX and the keyed unpacked copy.
+It connects without a question. Any other extension that says hello is closed with code 4003, logged
+once, and listed under Settings → Browser as turned away this session; there is no list of allowed
+extensions to edit and nothing to approve. One connection is kept — a newer one replaces the old.
 
-A policy that sets `settings.browser.trustedExtensionIds` makes that list exact: an id not on it is
-turned away without a question, and Settings → Browser shows the list as managed, with no Allow or
-Remove.
+In client mode (a desktop connected to an rpchat server) the same holds on each desktop: the bridge
+runs there, and each desktop lets in the extension it supplies. The old
+`settings.browser.trustedExtensionIds` setting and policy key are no longer read; a policy that
+still names ids loads as before.
 
 ### Starting the browser
 

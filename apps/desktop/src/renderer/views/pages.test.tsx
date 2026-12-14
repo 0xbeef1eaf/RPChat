@@ -282,11 +282,10 @@ function makeFakeApi(mode: FixtureMode): IpcApi {
     connected: populated,
     port: 47831,
     requestedPort: 47831,
-    trusted: populated ? ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'] : [],
-    denied: [],
+    refused: [],
     updateUrl: 'http://127.0.0.1:47831/extension/updates.xml',
     homePage: '',
-    ...(populated ? { browser: 'Chromium', extensionId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', connectedVersion: '0.4.0', extensionVersion: '0.4.0' } : {}),
+    ...(populated ? { browser: 'Chromium', extensionId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', installedExtensionId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', connectedVersion: '0.4.0', extensionVersion: '0.4.0' } : {}),
   };
 
   const updateStatus: UpdateStatus = {
@@ -550,8 +549,6 @@ function makeFakeApi(mode: FixtureMode): IpcApi {
     browser: {
       status: async () => browserStatus,
       setPort: async () => browserStatus,
-      trust: async () => browserStatus,
-      untrust: async () => browserStatus,
       updateExtension: async () => ({ status: 'current' }) as never,
       installPolicy: async () => ({ ok: true, output: '' }),
       removePolicy: async () => ({ ok: true, output: '' }),

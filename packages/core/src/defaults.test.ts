@@ -52,10 +52,11 @@ describe('mergeSettings commandTemplates', () => {
 
 describe('mergeSettings nested defaults', () => {
   it('fills the browser toggles and caps from the defaults and keeps stored values', () => {
-    expect(mergeSettings({}).browser).toEqual({ bridgePort: 47821, trustedExtensionIds: [], allowBlocking: true, allowEval: true, allowHistory: true, autoLaunch: true, homePage: '', extraPolicyDirs: [], fetchOrigins: [] });
-    // A settings file from before these keys existed keeps its port and ids and gains the defaults.
+    expect(mergeSettings({}).browser).toEqual({ bridgePort: 47821, allowBlocking: true, allowEval: true, allowHistory: true, autoLaunch: true, homePage: '', extraPolicyDirs: [], fetchOrigins: [] });
+    // A settings file from before these keys existed keeps its port, gains the defaults, and drops
+    // the old extension list (the app only talks to the extension it supplies).
     const older = mergeSettings({ browser: { bridgePort: 5000, trustedExtensionIds: ['abcdefghijklmnopabcdefghijklmnop'] } as AppSettings['browser'] }).browser;
-    expect(older).toEqual({ bridgePort: 5000, trustedExtensionIds: ['abcdefghijklmnopabcdefghijklmnop'], allowBlocking: true, allowEval: true, allowHistory: true, autoLaunch: true, homePage: '', extraPolicyDirs: [], fetchOrigins: [] });
+    expect(older).toEqual({ bridgePort: 5000, allowBlocking: true, allowEval: true, allowHistory: true, autoLaunch: true, homePage: '', extraPolicyDirs: [], fetchOrigins: [] });
     expect(mergeSettings({ browser: { allowEval: false, homePage: 'https://home.test/' } as AppSettings['browser'] }).browser).toMatchObject({ allowEval: false, homePage: 'https://home.test/', allowBlocking: true });
   });
 

@@ -524,10 +524,6 @@ export interface IpcApi {
     status(): Promise<BrowserBridgeStatus>;
     /** Save `settings.browser.bridgePort` and rebind the loopback server; resolves with the new status. */
     setPort(port: number): Promise<BrowserBridgeStatus>;
-    /** Allow an extension id to connect (also lets a refused one retry). */
-    trust(id: string): Promise<BrowserBridgeStatus>;
-    /** Forget an extension id; its live connection, if any, is closed. */
-    untrust(id: string): Promise<BrowserBridgeStatus>;
     /** Have the connected extension update itself from the app's update URL now (it reloads onto the new version). */
     updateExtension(): Promise<BrowserExtensionUpdate>;
     /** Write the Chromium policy (force-install + port) through the installer with pkexec (Linux). */

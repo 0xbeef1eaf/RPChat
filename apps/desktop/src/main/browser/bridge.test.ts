@@ -10,7 +10,7 @@ import { RpError } from '@rp/shared';
 import type { BrowserBridgeEvent, BrowserBridgeStatus } from '@rp/shared';
 import { BrowserBridge, CLOSE_CODES, NOT_CONNECTED_MESSAGE, compareVersions, extensionIdFromOrigin, rpChatFor } from './bridge.js';
 import type { BridgeSocket, BrowserBridgeDeps } from './bridge.js';
-import { parseCrxHeader } from './crx.js';
+import { extensionIdFromPublicKey, parseCrxHeader } from './crx.js';
 import { ExtensionService, START_PAGE_HTML } from './extension.js';
 import { BROWSER_POLICY_DIRS, LEGACY_BROWSER_POLICY_FILENAME, browserPolicy, browserPolicyFilename, browserPolicyText, classifyInstalledBrowserPolicy, startUrlFor, updateXml } from './policy.js';
 
@@ -46,22 +46,12 @@ class FakeSocket implements BridgeSocket {
   }
 }
 
+/** The app supplies ID_A (its key-derived id); ID_B is some other extension. */
 function setup(overrides: Partial<BrowserBridgeDeps> = {}) {
-  const trusted: string[] = [];
-  const asked: string[] = [];
-  let answer = true;
   const statuses: BrowserBridgeStatus[] = [];
   const deps: BrowserBridgeDeps = {
-    trusted: async () => [...trusted],
-    remember: async (id) => {
-      trusted.push(id);
-    },
-    confirm: async (id) => {
-      asked.push(id);
-      return answer;
-    },
     ports: () => ({ port: 47821, requested: 47821 }),
-    extension: { id: async () => ID_B, version: async () => '0.1.0', dir: () => '/res/extension', updateUrl: () => 'http://127.0.0.1:47821/extension/update.xml' },
+    extension: { id: async () => ID_A, version: async () => '0.1.0', dir: async () => '/data/extension-unpacked', updateUrl: () => 'http://127.0.0.1:47821/extension/update.xml' },
     logger,
     requestTimeoutMs: 60,
     helloTimeoutMs: 40,
@@ -76,7 +66,7 @@ function setup(overrides: Partial<BrowserBridgeDeps> = {}) {
     await tick();
     return socket;
   };
-  return { bridge, deps, trusted, asked, statuses, connect, setAnswer: (v: boolean) => (answer = v) };
+  return { bridge, deps, statuses, connect };
 }
 
 const tick = (ms = 5): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -106,7 +96,7 @@ describe('extension updates', () => {
   });
 
   it('asks an older extension to update as soon as it connects, and leaves a current one alone', async () => {
-    const { bridge, connect } = setup({ autoTrust: true, extension: { id: async () => ID_B, version: async () => '0.4.0', dir: () => undefined, updateUrl: () => 'u' } });
+    const { bridge, connect } = setup({ extension: { id: async () => ID_A, version: async () => '0.4.0', dir: async () => undefined, updateUrl: () => 'u' } });
     const current = await connect(ID_A, { version: '0.4.0', browser: 'Chromium', extensionId: ID_A });
     expect(current.sent.some((f) => f['op'] === 'extension.update')).toBe(false);
     expect(await bridge.updateExtension({ onlyIfOlder: true })).toEqual({ status: 'current', from: '0.4.0', to: '0.4.0' });
@@ -157,59 +147,41 @@ describe('BrowserBridge', () => {
     expect(garbage.closed?.code).toBe(CLOSE_CODES.badHello);
   });
 
-  it('asks the user once for an unknown id, remembers it, and refuses when declined', async () => {
-    const { bridge, asked, trusted, connect, setAnswer, statuses } = setup();
-    const socket = await connect();
-    expect(asked).toEqual([ID_A]);
-    expect(trusted).toEqual([ID_A]);
+  it('lets only the extension the app supplies connect, without asking', async () => {
+    const { bridge, connect, statuses } = setup();
+    const socket = await connect(ID_A);
     expect(bridge.connected).toBe(true);
     expect(socket.closed).toBeUndefined();
     const status = await bridge.status();
-    expect(status).toMatchObject({ connected: true, extensionId: ID_A, browser: 'Chromium 141', port: 47821, trusted: [ID_A], installedExtensionId: ID_B, extensionVersion: '0.1.0', extensionDir: '/res/extension', denied: [] });
+    expect(status).toMatchObject({ connected: true, extensionId: ID_A, browser: 'Chromium 141', port: 47821, installedExtensionId: ID_A, extensionVersion: '0.1.0', extensionDir: '/data/extension-unpacked', refused: [] });
+    expect(status).not.toHaveProperty('trusted');
     expect(status.updateUrl).toBe('http://127.0.0.1:47821/extension/update.xml');
     expect(statuses.length).toBeGreaterThan(0);
-    // A second connection of a trusted id is not asked again.
-    const again = await connect();
-    expect(asked).toEqual([ID_A]);
-    expect(socket.closed?.code).toBe(CLOSE_CODES.replaced); // newest wins
+    // A second connection of the same extension replaces the first: newest wins.
+    const again = await connect(ID_A);
+    expect(socket.closed?.code).toBe(CLOSE_CODES.replaced);
     expect(again.closed).toBeUndefined();
-    // Another id, declined: refused now and on every retry until trusted from Settings.
-    setAnswer(false);
+    // Any other extension is turned away, every time, and listed as refused.
     const other = await connect(ID_B);
     expect(other.closed?.code).toBe(CLOSE_CODES.refused);
-    expect(asked).toEqual([ID_A, ID_B]);
     const retry = await connect(ID_B);
     expect(retry.closed?.code).toBe(CLOSE_CODES.refused);
-    expect(asked).toEqual([ID_A, ID_B]);
-    expect((await bridge.status()).denied).toEqual([ID_B]);
-    await bridge.trust(ID_B);
-    expect(trusted).toContain(ID_B);
-    const allowed = await connect(ID_B);
-    expect(allowed.closed).toBeUndefined();
-    expect((await bridge.status()).extensionId).toBe(ID_B);
-    await expect(bridge.trust('nope')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect((await bridge.status())).toMatchObject({ extensionId: ID_A, refused: [ID_B] });
+    expect(again.closed).toBeUndefined();
   });
 
-  it('with the list pinned by policy, turns an unlisted id away without asking and refuses trust', async () => {
-    const { bridge, asked, trusted, connect } = setup({ pinned: async () => true });
-    trusted.push(ID_A);
-    const listed = await connect(ID_A);
-    expect(listed.closed).toBeUndefined();
-    const unlisted = await connect(ID_B);
-    expect(unlisted.closed?.code).toBe(CLOSE_CODES.refused);
-    expect(asked).toEqual([]);
-    // Not a refusal by the user, so Settings does not offer to allow it.
-    expect((await bridge.status()).denied).toEqual([]);
-    await expect(bridge.trust(ID_B)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
-    expect(trusted).toEqual([ID_A]);
+  it('turns everything away when the supplied id cannot be worked out', async () => {
+    const { bridge, connect } = setup({ extension: { id: async () => { throw new Error('no key'); }, version: async () => undefined, dir: async () => undefined, updateUrl: () => 'u' } });
+    const socket = await connect(ID_A);
+    expect(socket.closed?.code).toBe(CLOSE_CODES.refused);
+    expect(bridge.connected).toBe(false);
   });
 
-  it('auto-trusts in smoke mode without asking', async () => {
-    const { bridge, asked, trusted, connect } = setup({ autoTrust: true });
-    await connect();
-    expect(asked).toEqual([]);
-    expect(trusted).toEqual([ID_A]);
+  it('lets any extension connect in smoke mode', async () => {
+    const { bridge, connect } = setup({ autoTrust: true });
+    await connect(ID_B);
     expect(bridge.connected).toBe(true);
+    expect((await bridge.status()).extensionId).toBe(ID_B);
   });
 
   it('request/response, error mapping, timeout and disconnect', async () => {
@@ -271,12 +243,8 @@ describe('BrowserBridge', () => {
     expect(await bridge.waitForConnection(1000)).toBe(true);
   });
 
-  it('untrust closes the live connection and close() drops everything', async () => {
+  it('close() drops everything', async () => {
     const { bridge, connect } = setup();
-    const a = await connect();
-    bridge.untrust(ID_A);
-    expect(a.closed?.code).toBe(CLOSE_CODES.untrusted);
-    expect(bridge.connected).toBe(false);
     const b = await connect();
     bridge.close();
     expect(b.closed?.code).toBe(CLOSE_CODES.shutdown);
@@ -397,6 +365,34 @@ describe('the start page', () => {
       const second = await service.crx();
       expect(second).not.toBe(first);
       expect(unzipManifest(second.crx)['update_url']).toBe('http://127.0.0.1:50000/extension/update.xml');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps an unpacked copy keyed to the installed id, rewritten when the version changes', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-ext-unpacked-'));
+    try {
+      const extDir = path.join(tmp, 'extension');
+      fs.mkdirSync(path.join(extDir, 'icons'), { recursive: true });
+      fs.writeFileSync(path.join(extDir, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'test', version: '0.4.0' }));
+      fs.writeFileSync(path.join(extDir, 'icons', 'i.png'), 'png');
+      const unpackedDir = path.join(tmp, 'user', 'extension-unpacked');
+      const service = new ExtensionService({ resourcesDirs: [tmp], keyFile: path.join(tmp, 'user', 'extension-key.pem'), unpackedDir, port: () => 47821, logger });
+      expect(await service.unpackedDir()).toBe(unpackedDir);
+      const manifest = JSON.parse(fs.readFileSync(path.join(unpackedDir, 'manifest.json'), 'utf8')) as { key: string; version: string };
+      // Chrome derives an unpacked extension's id from its manifest key: the same as the CRX's.
+      expect(extensionIdFromPublicKey(Buffer.from(manifest.key, 'base64'))).toBe(await service.id());
+      expect(fs.readFileSync(path.join(unpackedDir, 'icons', 'i.png'), 'utf8')).toBe('png');
+      // The bundled folder itself is not touched.
+      expect(JSON.parse(fs.readFileSync(path.join(extDir, 'manifest.json'), 'utf8'))).not.toHaveProperty('key');
+      // A new bundled version rewrites the copy (another service: a later app start).
+      fs.writeFileSync(path.join(extDir, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'test', version: '0.5.0' }));
+      const later = new ExtensionService({ resourcesDirs: [tmp], keyFile: path.join(tmp, 'user', 'extension-key.pem'), unpackedDir, port: () => 47821, logger });
+      await later.unpackedDir();
+      expect(JSON.parse(fs.readFileSync(path.join(unpackedDir, 'manifest.json'), 'utf8'))).toMatchObject({ version: '0.5.0', key: manifest.key });
+      // Without a place for the copy, the bundled folder is offered as it is.
+      expect(await new ExtensionService({ resourcesDirs: [tmp], keyFile: path.join(tmp, 'user', 'extension-key.pem'), port: () => 47821, logger }).unpackedDir()).toBe(extDir);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

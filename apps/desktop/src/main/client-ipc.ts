@@ -440,27 +440,14 @@ export function registerClientIpc(opts: RegisterClientIpcOptions): () => void {
         await services.setBridgePort(Number(port));
         return services.browser.status();
       },
-      trust: async (_e, id) => {
-        await services.browser.trust(requireString(id, 'id'));
-        return services.browser.status();
-      },
       updateExtension: () => services.browser.updateExtension(),
-      untrust: async (_e, id) => {
-        const wanted = requireString(id, 'id');
-        const current = server.settings().browser;
-        if (server.isConnected()) {
-          await rpc('settings:update', { browser: { ...current, trustedExtensionIds: current.trustedExtensionIds.filter((x) => x !== wanted) } });
-        }
-        services.browser.untrust(wanted);
-        return services.browser.status();
-      },
       installPolicy: async () => {
         throw new RpError('CAPABILITY_FAILED', 'Browser enterprise policy install is not available in thin-client mode');
       },
       removePolicy: async () => {
         throw new RpError('CAPABILITY_FAILED', 'Browser enterprise policy removal is not available in thin-client mode');
       },
-      extensionDir: async () => services.extension.dir() ?? null,
+      extensionDir: async () => (await services.extension.unpackedDir().catch(() => undefined)) ?? null,
       blocks: async () => (services.browser.connected ? ((await services.browser.request('rules.list')) as unknown as BrowserBlock[]) : []),
       clearBlocks: async () => (services.browser.connected ? ((await services.browser.request('rules.clear')) as unknown as { removed: number }) : { removed: 0 }),
     },
