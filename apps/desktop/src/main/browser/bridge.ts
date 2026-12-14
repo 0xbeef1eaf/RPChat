@@ -1,7 +1,9 @@
 /**
  * The app side of the browser-extension bridge (docs/browser-extension.md): accepts WebSocket
  * connections on the loopback server's `/bridge` path from `chrome-extension://<id>` origins,
- * asks the user once per extension id, keeps one live connection per id (newest wins), and turns
+ * lets only the extension this app supplies through (the id derived from this user's key: the one
+ * the browser policy installs, or the keyed unpacked copy), keeps one live connection (newest
+ * wins), and turns
  * `request(op, args)` into `{ id, op, args }` frames answered by `{ id, ok, value | error }`.
  * Events the extension pushes (`{ event, data }`) reach `onEvent` listeners. The connection
  * handling works over `BridgeSocket`, a minimal interface both `ws` and a test fake satisfy.
@@ -12,12 +14,11 @@ import type { Duplex } from 'node:stream';
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 import type { BrowserBridgeEvent, BrowserBridgeStatus, BrowserExtensionUpdate, Json } from '@rp/shared';
-import { EXTENSION_ID_RE, RpError } from '@rp/shared';
+import { RpError } from '@rp/shared';
 
 export const BRIDGE_PATH = '/bridge';
 export const REQUEST_TIMEOUT_MS = 15_000;
 export const HELLO_TIMEOUT_MS = 5_000;
-export const PINNED_MESSAGE = 'The allowed browser extensions are set by the system policy';
 export const NOT_CONNECTED_MESSAGE = 'The browser extension is not connected (Settings → Browser: install the extension policy or load it unpacked)';
 
 /** Close codes the bridge uses (4000–4999 are application-defined). */
@@ -40,29 +41,20 @@ export interface BridgeSocket {
 }
 
 export interface BrowserBridgeDeps {
-  /** Currently trusted extension ids (settings). */
-  trusted(): Promise<string[]>;
-  /** Persist a newly allowed id. */
-  remember(id: string): Promise<void>;
-  /**
-   * Whether the system policy pins the trusted ids (`browser.trustedExtensionIds`): then an id not
-   * on the list is turned away without asking, and `trust` refuses.
-   */
-  pinned?(): Promise<boolean>;
-  /** Ask the user; resolves false when they decline or the question could not be shown. */
-  confirm(id: string, browser: string): Promise<boolean>;
   /** Loopback port facts for `status()`. */
   ports(): { port: number; requested: number };
   extension: {
+    /** The id of the extension this app supplies: the only one allowed to connect. */
     id(): Promise<string | undefined>;
     version(): Promise<string | undefined>;
-    dir(): string | undefined;
+    /** The unpacked copy for "Load unpacked" (keyed, so it gets the same id), when bundled. */
+    dir(): Promise<string | undefined>;
     updateUrl(): string;
   };
   logger: Pick<Console, 'info' | 'warn' | 'debug'>;
   /** `settings.browser.homePage`, reported in `status()`. */
   homePage?: () => Promise<string>;
-  /** Smoke/dev: trust every extension that says hello without asking. */
+  /** Smoke/dev: let any extension that says hello connect. */
   autoTrust?: boolean;
   requestTimeoutMs?: number;
   helloTimeoutMs?: number;
@@ -111,10 +103,8 @@ export class BrowserBridge {
   private readonly pending = new Map<string, Pending>();
   private readonly eventListeners = new Set<(event: BrowserBridgeEvent) => void>();
   private readonly statusListeners = new Set<(status: BrowserBridgeStatus) => void>();
-  private readonly denied = new Set<string>();
-  /** Ids turned away because the policy's list leaves them out (logged once each). */
-  private readonly policyRefused = new Set<string>();
-  private readonly asking = new Map<string, Promise<boolean>>();
+  /** Ids turned away because they are not the supplied extension (logged once each). */
+  private readonly refused = new Set<string>();
   private wss: WebSocketServer | undefined;
   private closed = false;
 
@@ -209,40 +199,16 @@ export class BrowserBridge {
 
   private async authorise(conn: Connection): Promise<void> {
     try {
-      const trusted = await this.deps.trusted();
-      let allowed = trusted.includes(conn.id);
-      if (!allowed && this.deps.autoTrust) {
-        await this.deps.remember(conn.id);
-        this.deps.logger.info(`[browser] auto-trusted extension ${conn.id} (${conn.browser})`);
-        allowed = true;
-      }
-      if (!allowed && (await this.deps.pinned?.())) {
-        if (!this.policyRefused.has(conn.id)) this.deps.logger.info(`[browser] extension ${conn.id} (${conn.browser}) is not on the system policy's list of allowed extensions`);
-        this.policyRefused.add(conn.id);
-        this.drop(conn, CLOSE_CODES.refused, 'not allowed by the system policy');
-        return;
-      }
-      if (!allowed && this.denied.has(conn.id)) {
-        this.drop(conn, CLOSE_CODES.refused, 'refused by the user');
-        return;
-      }
+      const supplied = await this.deps.extension.id().catch(() => undefined);
+      const allowed = conn.id === supplied || this.deps.autoTrust === true;
+      if (conn.state !== 'authorising') return; // closed meanwhile
       if (!allowed) {
-        let ask = this.asking.get(conn.id);
-        if (!ask) {
-          this.deps.logger.info(`[browser] extension ${conn.id} (${conn.browser}) asks to connect`);
-          ask = this.deps.confirm(conn.id, conn.browser).catch(() => false);
-          this.asking.set(conn.id, ask);
-          ask.finally(() => this.asking.delete(conn.id)).catch(() => undefined);
+        if (!this.refused.has(conn.id)) {
+          this.deps.logger.info(`[browser] extension ${conn.id} (${conn.browser}) is not the extension rpchat supplies${supplied ? ` (${supplied})` : ''}; turned away`);
+          this.refused.add(conn.id);
+          this.emitStatus();
         }
-        allowed = await ask;
-        if (allowed && !(await this.deps.trusted()).includes(conn.id)) await this.deps.remember(conn.id);
-      }
-      if (conn.state !== 'authorising') return; // closed while we asked
-      if (!allowed) {
-        this.denied.add(conn.id);
-        this.deps.logger.info(`[browser] extension ${conn.id} refused`);
-        this.drop(conn, CLOSE_CODES.refused, 'refused by the user');
-        this.emitStatus();
+        this.drop(conn, CLOSE_CODES.refused, 'only the extension rpchat supplies may connect');
         return;
       }
       this.activate(conn);
@@ -258,7 +224,6 @@ export class BrowserBridge {
     conn.state = 'active';
     this.live.set(conn.id, conn);
     this.current = conn;
-    this.denied.delete(conn.id);
     this.deps.logger.info(`[browser] extension ${conn.id} connected (${conn.browser}, extension ${conn.version || '?'})`);
     this.emitStatus();
     // An older copy than the one the app serves: have it fetch the new one now instead of
@@ -408,19 +373,18 @@ export class BrowserBridge {
 
   async status(): Promise<BrowserBridgeStatus> {
     const { port, requested } = this.deps.ports();
-    const [trusted, installedExtensionId, extensionVersion] = await Promise.all([
-      this.deps.trusted(),
+    const [installedExtensionId, extensionVersion, dir] = await Promise.all([
       this.deps.extension.id().catch(() => undefined),
       this.deps.extension.version().catch(() => undefined),
+      this.deps.extension.dir().catch(() => undefined),
     ]);
     const conn = this.current;
     const status: BrowserBridgeStatus = {
       connected: Boolean(conn && conn.state === 'active'),
       port,
       requestedPort: requested,
-      trusted: [...trusted],
       updateUrl: this.deps.extension.updateUrl(),
-      denied: [...this.denied],
+      refused: [...this.refused],
       homePage: (await this.deps.homePage?.().catch(() => '')) ?? '',
     };
     if (conn && conn.state === 'active') {
@@ -430,25 +394,8 @@ export class BrowserBridge {
     }
     if (installedExtensionId) status.installedExtensionId = installedExtensionId;
     if (extensionVersion) status.extensionVersion = extensionVersion;
-    const dir = this.deps.extension.dir();
     if (dir) status.extensionDir = dir;
     return status;
-  }
-
-  /** Allow an id (also clears a refusal so the extension's next retry connects). */
-  async trust(id: string): Promise<void> {
-    if (!EXTENSION_ID_RE.test(id)) throw new RpError('INVALID_ARGUMENT', 'an extension id is 32 letters a–p');
-    if (await this.deps.pinned?.()) throw new RpError('PERMISSION_DENIED', PINNED_MESSAGE);
-    this.denied.delete(id);
-    if (!(await this.deps.trusted()).includes(id)) await this.deps.remember(id);
-    this.emitStatus();
-  }
-
-  /** Forget an id and close its live connection (the caller removes it from settings). */
-  untrust(id: string): void {
-    const conn = this.live.get(id);
-    if (conn) this.drop(conn, CLOSE_CODES.untrusted, 'no longer trusted');
-    this.emitStatus();
   }
 
   /** Close every connection (shutdown / port change); the extension reconnects on its own. */

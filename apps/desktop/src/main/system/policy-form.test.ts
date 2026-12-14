@@ -69,8 +69,6 @@ function drafts(): Array<[string, PolicyDraft]> {
   nothing.guard = { ...nothing.guard, shell: [], loginHelpers: [] };
 
   const browserLists = policyDraftFrom(POLICY_TEMPLATE);
-  browserLists.forced['browser.trustedExtensionIds'] = true;
-  browserLists.values['browser.trustedExtensionIds'] = ['abcdefghijklmnopabcdefghijklmnop'];
   browserLists.forced['browser.fetchOrigins'] = true;
   browserLists.values['browser.fetchOrigins'] = [
     { packId: '*', origin: 'https://example.com' },

@@ -511,8 +511,6 @@ export interface AppSettings {
   browser: {
     /** Port of the loopback server the extension connects to. Default 47821; needs the extension policy to match. */
     bridgePort: number;
-    /** Extension ids the user allowed to connect (asked once per id when it first says hello). */
-    trustedExtensionIds: string[];
     /** Let characters block pages (`sdk.browser.block`). Default true. */
     allowBlocking: boolean;
     /** Longest a single block may last, ms (`durationMs` is capped to this). Default 4 h. */
@@ -651,7 +649,7 @@ export const DEFAULT_SETTINGS: Omit<AppSettings, 'runLimits'> & { runLimits?: Ru
   senses: { includeInPrompt: true, pollMs: 5000, idleThresholdMs: 120_000, appIdleThresholdMs: 300_000, calendarSources: [], watchDirs: [], liveSnapshotAutoRefresh: false },
   web: { allowlist: [], maxBytes: 512 * 1024, callbackBaseUrl: '', callbackPort: 47831 },
   desktop: { launchAllowlist: [] },
-  browser: { bridgePort: 47821, trustedExtensionIds: [], allowBlocking: true, allowEval: true, allowHistory: true, autoLaunch: true, homePage: '', extraPolicyDirs: [], fetchOrigins: [] },
+  browser: { bridgePort: 47821, allowBlocking: true, allowEval: true, allowHistory: true, autoLaunch: true, homePage: '', extraPolicyDirs: [], fetchOrigins: [] },
   permissions: { functionAllow: {} },
   maxInputLockMs: 5 * 60_000,
   wallpaperRestoreFile: '',

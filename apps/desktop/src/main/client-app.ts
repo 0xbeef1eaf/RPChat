@@ -34,7 +34,7 @@ import type {
 import { IPC_EVENT_CHANNELS, RpError, SYSTEM_INSTALL_DIR, assetUrl, clampVisionMaxImagePx } from '@rp/shared';
 import { BrowserBridge } from './browser/bridge.js';
 import { watchNetworkChanges } from './network-watch.js';
-import { EXTENSION_KEY_FILENAME, EXTENSION_ROUTE_PREFIX, ExtensionService } from './browser/extension.js';
+import { EXTENSION_KEY_FILENAME, EXTENSION_ROUTE_PREFIX, EXTENSION_UNPACKED_DIRNAME, ExtensionService } from './browser/extension.js';
 import { startUrlFor } from './browser/policy.js';
 import { AvatarHandler } from './capabilities/avatar.js';
 import { AVATAR_STATE_FILENAME, AvatarFileStore } from './capabilities/avatar-store.js';
@@ -389,29 +389,17 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
     logger,
   });
 
-  const extension = new ExtensionService({ resourcesDirs, keyFile: path.join(opts.userData, EXTENSION_KEY_FILENAME), port: () => loopback.listeningPort, logger });
+  const extension = new ExtensionService({
+    resourcesDirs,
+    keyFile: path.join(opts.userData, EXTENSION_KEY_FILENAME),
+    unpackedDir: path.join(opts.userData, EXTENSION_UNPACKED_DIRNAME),
+    port: () => loopback.listeningPort,
+    logger,
+  });
   loopback.route(EXTENSION_ROUTE_PREFIX, (req, res, url) => extension.handle(req, res, url));
   const browser = new BrowserBridge({
-    trusted: async () => (await settingsOf()).browser.trustedExtensionIds,
-    remember: async (id) => {
-      const current = (await settingsOf()).browser;
-      if (!current.trustedExtensionIds.includes(id) && server.isConnected()) {
-        await server.rpc('settings:update', { browser: { ...current, trustedExtensionIds: [...current.trustedExtensionIds, id] } }).catch(() => undefined);
-      }
-    },
-    confirm: (id, browserName) => {
-      const promptId = `browser-trust:${id}:${Date.now()}`;
-      const request: UiPromptRequest = {
-        promptId,
-        sessionId: '',
-        characterName: 'rpchat',
-        kind: 'confirm',
-        question: `Browser extension ${id} (${browserName}) wants to connect to rpchat — Allow?`,
-      };
-      return uiPrompts.ask(promptId, () => windows.openPromptWindow({ kind: 'ui', prompt: request }) || windows.sendToMain(IPC_EVENT_CHANNELS.uiPrompt, request)).then((a) => a === true);
-    },
     ports: () => ({ port: loopback.listeningPort, requested: loopback.requestedPort }),
-    extension: { id: () => extension.id(), version: () => extension.version(), dir: () => extension.dir(), updateUrl: () => extension.updateUrl() },
+    extension: { id: () => extension.id(), version: () => extension.version(), dir: () => extension.unpackedDir(), updateUrl: () => extension.updateUrl() },
     homePage: async () => (await settingsOf()).browser.homePage,
     logger,
   });
