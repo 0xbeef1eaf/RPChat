@@ -11,6 +11,7 @@ import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
 import '../calendar/calendar_model.dart';
 import '../calendar/phone_calendar.dart';
 import '../chat/blob_cache.dart';
+import '../chat/blob_streams.dart';
 import '../chat/chat_model.dart';
 import '../device/app_updater.dart';
 import '../device/device_bridge.dart';
@@ -400,8 +401,24 @@ class Companion extends ChangeNotifier {
   /// Pack widgets' HTML pages (`sdk.widgets` `phone.page`), when the phone has the widget ability.
   WidgetPages? get widgetPages => calls.find<WidgetAbility>()?.pages;
 
-  /// Serves an open widget page to its web view; its pictures and videos come through [blobs].
-  late final PageServer pageServer = PageServer(fetch: (id) => blobs.get(id, timeout: const Duration(minutes: 10)));
+  /// Ranged reads of videos for widget pages ([pageServer]), without fetching whole files.
+  late final BlobStreams blobStreams = BlobStreams()
+    ..send = (frame) async {
+      try {
+        await _sendQuiet(frame, rethrowOffline: true);
+        return true;
+      } on NotOnlineException {
+        return false;
+      }
+    };
+
+  /// Serves an open widget page to its web view: its pictures come through [blobs], its videos
+  /// stream through [blobStreams] (unless already cached whole).
+  late final PageServer pageServer = PageServer(
+    fetch: (id) => blobs.get(id, timeout: const Duration(minutes: 10)),
+    stream: blobStreams.read,
+    cached: blobs.cached,
+  );
 
   bool get ready => _ready;
 
@@ -778,6 +795,7 @@ class Companion extends ChangeNotifier {
       _tailnetAuthUrl = null;
     } else {
       uploads.failAll();
+      blobStreams.failAll();
       chat.clearStreams();
       chat.clearTyping();
       _sentPresence = null;
@@ -835,7 +853,12 @@ class Companion extends ChangeNotifier {
         final r = await calls.handle(f);
         await _sendQuiet(r);
       case BlobChunkFrame():
-        blobs.onChunk(f);
+        // A chunk of a ranged read (a page's video) carries its stream; the cache's do not.
+        if (f.stream != null) {
+          blobStreams.onChunk(f);
+        } else {
+          blobs.onChunk(f);
+        }
       case UploadAckFrame() || UploadErrorFrame():
         uploads.onFrame(f);
       case ConfigSyncFrame():

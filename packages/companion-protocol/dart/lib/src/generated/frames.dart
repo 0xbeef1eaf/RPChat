@@ -2833,9 +2833,9 @@ final class AckFrame extends Frame {
       };
 }
 
-/// Asks for a blob, from offset on.
+/// Asks for a blob, from offset on. With stream: only the bytes [offset, end) of a file blob (any size), sent as chunks carrying the same stream; the phone plays video this way without fetching the whole file.
 final class BlobRequestFrame extends Frame {
-  const BlobRequestFrame({required this.seq, this.ack, required this.id, this.offset});
+  const BlobRequestFrame({required this.seq, this.ack, required this.id, this.offset, this.end, this.stream});
 
   static const type = 'blob.request';
 
@@ -2852,11 +2852,17 @@ final class BlobRequestFrame extends Frame {
 
   final int? offset;
 
+  /// With stream: the byte after the last one wanted (clamped to the blob's size).
+  final int? end;
+
+  /// A token the phone picks for one ranged read; echoed on its chunks. Without it the whole blob (at most 64 MiB) is sent from offset.
+  final String? stream;
+
   @override
   BlobRequestFrame withHeader({required int seq, int? ack}) =>
-      BlobRequestFrame(seq: seq, ack: ack, id: id, offset: offset);
+      BlobRequestFrame(seq: seq, ack: ack, id: id, offset: offset, end: end, stream: stream);
 
-  static const _keys = <String>{'t', 'seq', 'ack', 'id', 'offset'};
+  static const _keys = <String>{'t', 'seq', 'ack', 'id', 'offset', 'end', 'stream'};
   static const _required = <String>{'t', 'seq', 'id'};
 
   factory BlobRequestFrame.fromJson(Object? json, [String path = r'$']) {
@@ -2866,7 +2872,9 @@ final class BlobRequestFrame extends Frame {
       seq: checkInt(m['seq'], '$path.seq', minimum: 1, maximum: 9007199254740991),
       ack: m.containsKey('ack') ? checkInt(m['ack'], '$path.ack', minimum: 0, maximum: 9007199254740991) : null,
       id: checkString(m['id'], '$path.id', pattern: r'^[A-Za-z0-9_.:/-]{1,1400}$'),
-      offset: m.containsKey('offset') ? checkInt(m['offset'], '$path.offset', minimum: 0, maximum: 67108864) : null,
+      offset: m.containsKey('offset') ? checkInt(m['offset'], '$path.offset', minimum: 0, maximum: 17179869184) : null,
+      end: m.containsKey('end') ? checkInt(m['end'], '$path.end', minimum: 1, maximum: 17179869184) : null,
+      stream: m.containsKey('stream') ? checkString(m['stream'], '$path.stream', pattern: r'^[A-Za-z0-9_-]{1,64}$') : null,
     );
   }
 
@@ -2877,12 +2885,14 @@ final class BlobRequestFrame extends Frame {
         if (ack != null) 'ack': ack!,
         'id': id,
         if (offset != null) 'offset': offset!,
+        if (end != null) 'end': end!,
+        if (stream != null) 'stream': stream!,
       };
 }
 
 /// Up to 32768 bytes of a blob. On failure: error set, data empty.
 final class BlobChunkFrame extends Frame {
-  const BlobChunkFrame({required this.seq, this.ack, required this.id, required this.offset, required this.total, this.mime, required this.data, required this.last, this.error});
+  const BlobChunkFrame({required this.seq, this.ack, required this.id, required this.offset, required this.total, this.mime, required this.data, required this.last, this.error, this.stream});
 
   static const type = 'blob.chunk';
 
@@ -2911,11 +2921,14 @@ final class BlobChunkFrame extends Frame {
 
   final ErrorInfo? error;
 
+  /// The stream of the blob.request this answers, when it named one. last: the end of that range.
+  final String? stream;
+
   @override
   BlobChunkFrame withHeader({required int seq, int? ack}) =>
-      BlobChunkFrame(seq: seq, ack: ack, id: id, offset: offset, total: total, mime: mime, data: data, last: last, error: error);
+      BlobChunkFrame(seq: seq, ack: ack, id: id, offset: offset, total: total, mime: mime, data: data, last: last, error: error, stream: stream);
 
-  static const _keys = <String>{'t', 'seq', 'ack', 'id', 'offset', 'total', 'mime', 'data', 'last', 'error'};
+  static const _keys = <String>{'t', 'seq', 'ack', 'id', 'offset', 'total', 'mime', 'data', 'last', 'error', 'stream'};
   static const _required = <String>{'t', 'seq', 'id', 'offset', 'total', 'data', 'last'};
 
   factory BlobChunkFrame.fromJson(Object? json, [String path = r'$']) {
@@ -2925,12 +2938,13 @@ final class BlobChunkFrame extends Frame {
       seq: checkInt(m['seq'], '$path.seq', minimum: 1, maximum: 9007199254740991),
       ack: m.containsKey('ack') ? checkInt(m['ack'], '$path.ack', minimum: 0, maximum: 9007199254740991) : null,
       id: checkString(m['id'], '$path.id', pattern: r'^[A-Za-z0-9_.:/-]{1,1400}$'),
-      offset: checkInt(m['offset'], '$path.offset', minimum: 0, maximum: 67108864),
-      total: checkInt(m['total'], '$path.total', minimum: 0, maximum: 67108864),
+      offset: checkInt(m['offset'], '$path.offset', minimum: 0, maximum: 17179869184),
+      total: checkInt(m['total'], '$path.total', minimum: 0, maximum: 17179869184),
       mime: m.containsKey('mime') ? checkString(m['mime'], '$path.mime', pattern: r'^[a-z]+/[a-zA-Z0-9.+-]{1,100}$') : null,
       data: checkString(m['data'], '$path.data', maxLength: 43692, pattern: r'^[A-Za-z0-9+/]*={0,2}$'),
       last: checkBool(m['last'], '$path.last'),
       error: m.containsKey('error') ? ErrorInfo.fromJson(m['error'], '$path.error') : null,
+      stream: m.containsKey('stream') ? checkString(m['stream'], '$path.stream', pattern: r'^[A-Za-z0-9_-]{1,64}$') : null,
     );
   }
 
@@ -2946,6 +2960,7 @@ final class BlobChunkFrame extends Frame {
         'data': data,
         'last': last,
         if (error != null) 'error': error!.toJson(),
+        if (stream != null) 'stream': stream!,
       };
 }
 

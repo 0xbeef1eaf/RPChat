@@ -671,13 +671,17 @@ export interface AckFrame {
   ack: Ack;
 }
 
-/** Asks for a blob, from offset on. */
+/** Asks for a blob, from offset on. With stream: only the bytes [offset, end) of a file blob (any size), sent as chunks carrying the same stream; the phone plays video this way without fetching the whole file. */
 export interface BlobRequestFrame {
   t: 'blob.request';
   seq: Seq;
   ack?: Ack;
   id: BlobId;
   offset?: number;
+  /** With stream: the byte after the last one wanted (clamped to the blob's size). */
+  end?: number;
+  /** A token the phone picks for one ranged read; echoed on its chunks. Without it the whole blob (at most 64 MiB) is sent from offset. */
+  stream?: string;
 }
 
 /** Up to 32768 bytes of a blob. On failure: error set, data empty. */
@@ -694,6 +698,8 @@ export interface BlobChunkFrame {
   data: string;
   last: boolean;
   error?: ErrorInfo;
+  /** The stream of the blob.request this answers, when it named one. last: the end of that range. */
+  stream?: string;
 }
 
 /** Keep-alive. Answer with pong. */
@@ -3066,7 +3072,7 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
         }
       },
       BlobRequestFrame: {
-        description: "Asks for a blob, from offset on.",
+        description: "Asks for a blob, from offset on. With stream: only the bytes [offset, end) of a file blob (any size), sent as chunks carrying the same stream; the phone plays video this way without fetching the whole file.",
         "x-direction": "phone-to-desktop",
         "x-reliable": false,
         type: "object",
@@ -3092,7 +3098,18 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           offset: {
             type: "integer",
             minimum: 0,
-            maximum: 67108864
+            maximum: 17179869184
+          },
+          end: {
+            description: "With stream: the byte after the last one wanted (clamped to the blob's size).",
+            type: "integer",
+            minimum: 1,
+            maximum: 17179869184
+          },
+          stream: {
+            description: "A token the phone picks for one ranged read; echoed on its chunks. Without it the whole blob (at most 64 MiB) is sent from offset.",
+            type: "string",
+            pattern: "^[A-Za-z0-9_-]{1,64}$"
           }
         }
       },
@@ -3127,13 +3144,13 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           offset: {
             type: "integer",
             minimum: 0,
-            maximum: 67108864
+            maximum: 17179869184
           },
           total: {
             description: "The blob's full size in bytes.",
             type: "integer",
             minimum: 0,
-            maximum: 67108864
+            maximum: 17179869184
           },
           mime: {
             type: "string",
@@ -3150,6 +3167,11 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           },
           error: {
             $ref: "defs.json#/$defs/ErrorInfo"
+          },
+          stream: {
+            description: "The stream of the blob.request this answers, when it named one. last: the end of that range.",
+            type: "string",
+            pattern: "^[A-Za-z0-9_-]{1,64}$"
           }
         }
       },
