@@ -1,11 +1,14 @@
 // Pack widget pages (sdk.widgets phone.page): kept by the widget ability, served from the app's
 // loopback page server, and talked to through the bridge.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:companion/src/abilities/ability.dart';
 import 'package:companion/src/abilities/widget.dart';
 import 'package:companion/src/abilities/widget_pages.dart';
+import 'package:companion/src/chat/blob_streams.dart';
 import 'package:companion/src/store/store.dart';
 import 'package:companion/src/widget_page/page_assets.dart';
 import 'package:companion/src/widget_page/page_host.dart';
@@ -76,7 +79,8 @@ void main() {
       expect(await p.call('pageSet', pageArgs(html: '<img src="rpchat-asset://home/images/a%20b.png"><img src="rpchat-asset://pack/media/x.mp4">', width: 400)), {'kept': true});
       expect(p.page('pw:1')!.width, 400);
       // Its pictures and videos are fetched ahead, for this character only.
-      expect(prefetched, ['home:p%2Fluna/images/a b.png', 'pack:p/media/x.mp4']);
+      // Pictures only: videos stream when the page plays them.
+      expect(prefetched, ['home:p%2Fluna/images/a b.png']);
       await p.call('pageSet', pageArgs(rev: 4, html: '<p>older</p>'));
       expect(p.page('pw:1')!.html, contains('images'));
 
@@ -311,6 +315,106 @@ void main() {
       expect(asked, ['home:p%2Fluna/missing.png']);
       await server.close(s);
       expect(server.port, isNull);
+    });
+
+    group('streaming a video', () {
+      // A video the cache does not have, as the server would send it: ranged reads in 32 KiB chunks.
+      final video = List<int>.generate(5 * 1024 * 1024 + 123, (i) => (i * 7) % 251);
+      late BlobStreams streams;
+      late List<(String, int, int)> reads;
+      late PageServer streaming;
+      String? failWith;
+
+      setUp(() {
+        reads = [];
+        failWith = null;
+        streams = BlobStreams(idleTimeout: const Duration(seconds: 5));
+        streams.send = (f) async {
+          reads.add((f.id, f.offset ?? 0, f.end!));
+          scheduleMicrotask(() {
+            if (failWith != null) {
+              streams.onChunk(BlobChunkFrame(seq: 1, id: f.id, offset: 0, total: 0, stream: f.stream, data: '', last: true, error: ErrorInfo(code: failWith!, message: 'no')));
+              return;
+            }
+            final end = min(f.end!, video.length);
+            var at = min(f.offset ?? 0, end);
+            do {
+              final stop = min(at + 32 * 1024, end);
+              streams.onChunk(BlobChunkFrame(seq: 1, id: f.id, offset: at, total: video.length, stream: f.stream, data: base64.encode(video.sublist(at, stop)), last: stop >= end));
+              at = stop;
+            } while (at < end);
+          });
+          return true;
+        };
+        streaming = PageServer(fetch: (id) async => files[id], stream: streams.read, cached: (id) => id.endsWith('cached.mp4') ? files['home:p%2Fluna/videos/clip.mp4'] : null);
+      });
+      tearDown(() => streaming.stop());
+
+      Future<List<int>> body(HttpClientResponse r) => r.fold<List<int>>([], (a, b) => a..addAll(b));
+
+      test('plays from the first window, whatever the size, and reads the rest window by window', () async {
+        final s = await streaming.open('p/luna', (_) => '<p>');
+        final url = Uri.parse('${s.base}pack/media/video/long.mp4');
+        final whole = await get(url);
+        expect(whole.statusCode, 200);
+        expect(whole.headers.contentType?.mimeType, 'video/mp4');
+        expect(whole.headers.value('accept-ranges'), 'bytes');
+        expect(whole.headers.contentLength, video.length);
+        expect(await body(whole), video);
+        expect(reads.every((r) => r.$1 == 'pack:p/media/video/long.mp4'), isTrue);
+        // Never more than a window at a time.
+        expect(reads.every((r) => r.$3 - r.$2 <= videoReadWindow), isTrue);
+        expect(reads.length, greaterThanOrEqualTo(3));
+
+        reads.clear();
+        final part = await get(url, headers: {'range': 'bytes=3000000-3000099'});
+        expect(part.statusCode, 206);
+        expect(part.headers.value('content-range'), 'bytes 3000000-3000099/${video.length}');
+        expect(await body(part), video.sublist(3000000, 3000100));
+        // A seek reads from where it lands, only what was asked.
+        expect(reads, [('pack:p/media/video/long.mp4', 3000000, 3000100)]);
+
+        final open = await get(url, headers: {'range': 'bytes=4000000-'});
+        expect(open.statusCode, 206);
+        expect(open.headers.value('content-range'), 'bytes 4000000-${video.length - 1}/${video.length}');
+        expect(await body(open), video.sublist(4000000));
+
+        final tail = await get(url, headers: {'range': 'bytes=-10'});
+        expect(tail.headers.value('content-range'), 'bytes ${video.length - 10}-${video.length - 1}/${video.length}');
+        expect(await body(tail), video.sublist(video.length - 10));
+
+        final head = await get(url, method: 'HEAD');
+        expect(head.headers.contentLength, video.length);
+        await head.drain<void>();
+
+        final past = await get(url, headers: {'range': 'bytes=${video.length}-'});
+        expect(past.statusCode, 416);
+        expect(past.headers.value('content-range'), 'bytes */${video.length}');
+        await past.drain<void>();
+      });
+
+      test('serves a video already cached whole from disk, and a missing one as not found', () async {
+        final s = await streaming.open('p/luna', (_) => '<p>');
+        final cached = await get(Uri.parse('${s.base}home/videos/cached.mp4'), headers: {'range': 'bytes=10-19'});
+        expect(cached.statusCode, 206);
+        expect(await body(cached), List<int>.generate(10, (i) => 10 + i));
+        expect(reads, isEmpty);
+        failWith = 'NOT_FOUND';
+        final missing = await get(Uri.parse('${s.base}pack/media/video/gone.mp4'));
+        expect(missing.statusCode, 404);
+        await missing.drain<void>();
+      });
+
+      test('a read fails when the connection drops or nothing comes', () async {
+        final quiet = BlobStreams(idleTimeout: const Duration(milliseconds: 50))..send = (_) async => true;
+        final r = await quiet.read('pack:p/x.mp4', 0, 10);
+        await expectLater(r.total, throwsA(isA<TimeoutException>()));
+        final dropped = await quiet.read('pack:p/x.mp4', 0, 10);
+        quiet.failAll();
+        await expectLater(dropped.total, throwsA(isA<StateError>()));
+        final offline = BlobStreams()..send = (_) async => false;
+        await expectLater((await offline.read('pack:p/x.mp4', 0, 10)).total, throwsA(isA<StateError>()));
+      });
     });
 
     test('parses byte ranges', () {

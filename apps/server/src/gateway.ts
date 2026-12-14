@@ -80,11 +80,13 @@ export const CALL_TIMEOUT_MS = 30_000;
 export const MAX_BUSY_CALL_MS = 30 * 60_000;
 /** Raw bytes per `blob.chunk` when streaming a file to a desktop (larger than phones' chunks). */
 const FILE_BLOB_CHUNK_BYTES = 256 * 1024;
+/** Raw bytes per `blob.chunk` to a phone (what its frame schema allows). */
+const PHONE_BLOB_CHUNK_BYTES = 32 * 1024;
 /** A `message-button` for the same button of the same message within this long is one tap. */
 const BUTTON_REPEAT_MS = 2000;
 /** Socket backlog above which file streaming waits. */
 const FILE_BLOB_MAX_BUFFERED = 4 * 1024 * 1024;
-/** The largest file streamed to a desktop. */
+/** The largest file streamed (to a desktop whole, to a phone by ranges). */
 const MAX_FILE_BLOB_BYTES = 16 * 1024 * 1024 * 1024;
 export const REACHABLE_GRACE_MS = 2 * 60_000;
 export const SHARED_BLOB_TTL_MS = 5 * 60_000;
@@ -1204,7 +1206,13 @@ export class ClientGateway {
         return;
 
       case 'blob.request':
-        void this.handleBlobRequest(conn, client, String(msg.id ?? ''), typeof msg.offset === 'number' ? msg.offset : 0);
+        void this.handleBlobRequest(
+          conn,
+          client,
+          String(msg.id ?? ''),
+          typeof msg.offset === 'number' ? msg.offset : 0,
+          typeof msg.stream === 'string' ? { stream: msg.stream, ...(typeof msg.end === 'number' ? { end: msg.end } : {}) } : undefined,
+        );
         return;
 
       case 'upload.start': {
@@ -1648,7 +1656,13 @@ export class ClientGateway {
     this.deps.emit(event);
   }
 
-  private async handleBlobRequest(conn: ClientConnection, client: PairedClient, blobId: string, offset: number): Promise<void> {
+  /**
+   * `blob.request`. A file on disk (a pack or home file, an avatar) is read from disk a chunk at a
+   * time: whole to a desktop (any size) or a phone (up to MAX_BLOB_BYTES); with `range` (a phone
+   * playing a video) only the bytes [offset, end), of a file of any size, each chunk carrying the
+   * request's stream. Anything else (an attachment shared for a while) is sent from memory.
+   */
+  private async handleBlobRequest(conn: ClientConnection, client: PairedClient, blobId: string, offset: number, range?: { stream: string; end?: number }): Promise<void> {
     // Phone apps before blob wire ids drop the whole session on a blob.chunk whose id they cannot
     // parse, then ask again after reconnecting: a loop. Such a request (an attachment id with `%`,
     // a space, or over 128 characters, from a message synced before wire ids) gets no answer; the
@@ -1661,12 +1675,18 @@ export class ClientGateway {
     const wireId = blobId;
     blobId = blobIdFromWire(blobId);
     this.pruneSharedBlobs();
-    if (client.clientKind === 'desktop' && !this.sharedBlobs.has(blobId) && this.deps.blobFile) {
+    const phone = client.clientKind === 'phone';
+    const streamTag = range ? { stream: range.stream } : {};
+    if (!this.sharedBlobs.has(blobId) && this.deps.blobFile) {
       const file = await this.deps.blobFile(blobId).catch(() => undefined);
       if (file) {
-        await this.streamBlobFile(conn, wireId, file, offset).catch((err: unknown) => {
+        if (phone && !range && file.size > MAX_BLOB_BYTES) {
+          conn.send({ t: 'blob.chunk', id: wireId, offset: 0, total: 0, data: '', last: true, error: { code: 'TOO_LARGE', message: 'blob too large' } });
+          return;
+        }
+        await this.streamBlobFile(conn, wireId, file, offset, { chunkBytes: phone ? PHONE_BLOB_CHUNK_BYTES : FILE_BLOB_CHUNK_BYTES, ...(range ? range : {}) }).catch((err: unknown) => {
           this.deps.logger.warn(`[gateway] streaming ${blobId} to ${client.id} failed: ${(err as Error).message}`);
-          conn.send({ t: 'blob.chunk', id: wireId, offset, total: file.size, data: '', last: true, error: { code: 'READ_FAILED', message: (err as Error).message } });
+          conn.send({ t: 'blob.chunk', id: wireId, offset, total: file.size, ...streamTag, data: '', last: true, error: { code: 'READ_FAILED', message: (err as Error).message } });
         });
         return;
       }
@@ -1684,10 +1704,24 @@ export class ClientGateway {
         id: wireId,
         offset: 0,
         total: 0,
+        ...streamTag,
         data: '',
         last: true,
         error: { code: blob ? 'TOO_LARGE' : 'NOT_FOUND', message: blob ? 'blob too large' : 'not found' },
       });
+      return;
+    }
+    if (range) {
+      // A ranged read of a blob held in memory: [offset, end) in phone-sized chunks.
+      const total = blob.data.byteLength;
+      const end = Math.min(range.end ?? total, total);
+      let at = Math.min(Math.max(0, Math.floor(offset)), end);
+      do {
+        const stop = Math.min(at + PHONE_BLOB_CHUNK_BYTES, end);
+        const data = Buffer.from(blob.data.buffer, blob.data.byteOffset + at, stop - at).toString('base64');
+        conn.send({ t: 'blob.chunk', id: wireId, offset: at, total, ...(blob.mime ? { mime: blob.mime } : {}), ...streamTag, data, last: stop >= end });
+        at = stop;
+      } while (at < end);
       return;
     }
     const chunks = blobChunks(wireId, blob.data, blob.mime, offset);
@@ -1700,23 +1734,32 @@ export class ClientGateway {
    * Send a file as `blob.chunk` frames read from disk one range at a time, waiting while the socket
    * has a backlog, so a multi-gigabyte video neither sits in memory nor starves other frames.
    */
-  private async streamBlobFile(conn: ClientConnection, blobId: string, file: { file: string; size: number; mime?: string }, offset: number): Promise<void> {
+  private async streamBlobFile(
+    conn: ClientConnection,
+    blobId: string,
+    file: { file: string; size: number; mime?: string },
+    offset: number,
+    opts: { chunkBytes: number; stream?: string; end?: number },
+  ): Promise<void> {
+    const streamTag = opts.stream ? { stream: opts.stream } : {};
     if (file.size > MAX_FILE_BLOB_BYTES) {
-      conn.send({ t: 'blob.chunk', id: blobId, offset: 0, total: 0, data: '', last: true, error: { code: 'TOO_LARGE', message: 'blob too large' } });
+      conn.send({ t: 'blob.chunk', id: blobId, offset: 0, total: 0, ...streamTag, data: '', last: true, error: { code: 'TOO_LARGE', message: 'blob too large' } });
       return;
     }
     const total = file.size;
-    let at = Math.min(Math.max(0, Math.floor(offset)), total);
+    // Without a stream the whole blob from offset; with one, only up to its end.
+    const stop = opts.stream ? Math.min(Math.max(0, Math.floor(opts.end ?? total)), total) : total;
+    let at = Math.min(Math.max(0, Math.floor(offset)), stop);
     const handle = await fs.promises.open(file.file, 'r');
     try {
-      const buf = Buffer.alloc(FILE_BLOB_CHUNK_BYTES);
+      const buf = Buffer.alloc(opts.chunkBytes);
       do {
         while (conn.ws.bufferedAmount > FILE_BLOB_MAX_BUFFERED) {
           if (conn.state === 'closed') return;
           await new Promise((r) => setTimeout(r, 5));
         }
         if (conn.state === 'closed') return;
-        const want = Math.min(FILE_BLOB_CHUNK_BYTES, total - at);
+        const want = Math.min(opts.chunkBytes, stop - at);
         const { bytesRead } = want > 0 ? await handle.read(buf, 0, want, at) : { bytesRead: 0 };
         if (want > 0 && bytesRead === 0) throw new Error('file shrank while it was being sent');
         const end = at + bytesRead;
@@ -1726,11 +1769,12 @@ export class ClientGateway {
           offset: at,
           total,
           ...(file.mime ? { mime: file.mime } : {}),
+          ...streamTag,
           data: buf.subarray(0, bytesRead).toString('base64'),
-          last: end >= total,
+          last: end >= stop,
         });
         at = end;
-      } while (at < total);
+      } while (at < stop);
     } finally {
       await handle.close().catch(() => undefined);
     }

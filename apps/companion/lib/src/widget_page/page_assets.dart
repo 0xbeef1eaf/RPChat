@@ -71,11 +71,13 @@ String? pageAssetBlobId(String characterRef, String source, String path) {
   };
 }
 
-/// The blob ids of every asset a page's HTML names (each once), for fetching ahead.
-List<String> pageAssetBlobIds(String html, String characterRef) {
+/// The blob ids of every asset a page's HTML names (each once), for fetching ahead; with
+/// [picturesOnly], its pictures only (videos stream when played).
+List<String> pageAssetBlobIds(String html, String characterRef, {bool picturesOnly = false}) {
   final out = <String>{};
   for (final m in _neutralUrl.allMatches(html)) {
     final path = decodeAssetPath(m.group(2)!);
+    if (picturesOnly && path != null && !pageAssetMime(path)!.startsWith('image/')) continue;
     final id = path == null ? null : pageAssetBlobId(characterRef, m.group(1)!, path);
     if (id != null) out.add(id);
   }
