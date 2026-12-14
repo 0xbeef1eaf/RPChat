@@ -8,7 +8,7 @@
  * `inputLock`, `vtLock` and `guard` blocks have meaningful defaults of their own and are always written.
  */
 import type { AppRestrictions, CompanionDeviceOwnerPolicy, CompanionPolicy, CompanionPolicySettingKey, DevRules, GuardCompositorIpc, GuardIpcGuard, GuardMode, GuardShell, PackSource, PolicyFetchOrigin, PolicyFile } from '@rp/shared';
-import { ANY_PACK, EXTENSION_ID_RE, normaliseFetchPattern, COMPANION_POLICY_SETTINGS, DEFAULT_APP_RESTRICTIONS, DEFAULT_COMPANION_DEVICE_OWNER, DEFAULT_DEV_RULES, companionPolicyActive, RESTART_COUNTDOWN_MAX_SECONDS, RESTART_COUNTDOWN_MIN_SECONDS, UNLIMITED } from '@rp/shared';
+import { ANY_PACK, normaliseFetchPattern, COMPANION_POLICY_SETTINGS, DEFAULT_APP_RESTRICTIONS, DEFAULT_COMPANION_DEVICE_OWNER, DEFAULT_DEV_RULES, companionPolicyActive, RESTART_COUNTDOWN_MAX_SECONDS, RESTART_COUNTDOWN_MIN_SECONDS, UNLIMITED } from '@rp/shared';
 
 export type PolicyValue = number | boolean | string | string[] | Record<string, boolean> | PolicyFetchOrigin[];
 export type PolicyEmergencyKey = NonNullable<NonNullable<PolicyFile['inputLock']>['emergencyKey']>;
@@ -97,16 +97,6 @@ export const POLICY_SETTINGS: readonly PolicySettingSpec[] = [
   { path: 'browser.allowEval', group: 'browser', kind: 'boolean', label: 'Run JavaScript in pages', hint: 'sdk.browser.eval runs code in the open tab.', fallback: true },
   { path: 'browser.allowHistory', group: 'browser', kind: 'boolean', label: 'Read browsing history', hint: 'sdk.browser.history reads what the user visited.', fallback: true },
   { path: 'browser.autoLaunch', group: 'browser', kind: 'boolean', label: 'Start the browser when a character needs it', hint: 'With no browser running, rpchat runs the browser command and waits for the extension. Off, those calls fail instead.', fallback: true },
-  {
-    path: 'browser.trustedExtensionIds',
-    group: 'browser',
-    kind: 'list',
-    label: 'Allowed extensions',
-    hint: 'Browser extension ids that may connect to rpchat. Any other is turned away without asking the user. An empty list allows none.',
-    fallback: [],
-    placeholder: 'extension id (32 letters a–p)',
-    validate: extensionIdProblem,
-  },
   {
     path: 'browser.fetchOrigins',
     group: 'browser',
@@ -321,11 +311,6 @@ function assignAt(target: Record<string, unknown>, path: string, value: PolicyVa
     node = (next && typeof next === 'object' ? next : (node[key] = {})) as Record<string, unknown>;
   }
   node[leaf] = value;
-}
-
-/** Why a string is not a browser extension id. */
-export function extensionIdProblem(id: string): string | null {
-  return EXTENSION_ID_RE.test(id) ? null : 'An extension id is 32 letters a–p.';
 }
 
 /**

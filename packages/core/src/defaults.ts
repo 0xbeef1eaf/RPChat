@@ -63,7 +63,11 @@ export function mergeSettings(stored: Partial<AppSettings> | undefined, base: Ap
   if (stored.senses && typeof stored.senses === 'object') merged.senses = { ...base.senses, ...stored.senses };
   if (stored.web && typeof stored.web === 'object') merged.web = { ...base.web, ...stored.web };
   if (stored.desktop && typeof stored.desktop === 'object') merged.desktop = { ...base.desktop, ...stored.desktop };
-  if (stored.browser && typeof stored.browser === 'object') merged.browser = { ...base.browser, ...stored.browser };
+  if (stored.browser && typeof stored.browser === 'object') {
+    // `trustedExtensionIds` is gone: the app only talks to the extension it supplies.
+    const { trustedExtensionIds: _gone, ...browser } = stored.browser as AppSettings['browser'] & { trustedExtensionIds?: unknown };
+    merged.browser = { ...base.browser, ...browser };
+  }
   // Two levels deep, so a patch of one kind's cap keeps the other five numbers.
   if (stored.media && typeof stored.media === 'object') {
     merged.media = {

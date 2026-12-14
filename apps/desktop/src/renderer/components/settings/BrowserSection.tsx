@@ -14,12 +14,11 @@ interface BrowserSectionProps {
   onPatch: (patch: Partial<AppSettings>) => Promise<boolean>;
 }
 
-/** Settings → Browser: bridge status, port, trusted extensions, what characters may do, active blocks, policy install, load-unpacked help. */
+/** Settings → Browser: bridge status, port, what characters may do, active blocks, policy install, load-unpacked help. */
 export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
   const [status, setStatus] = useState<BrowserBridgeStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [portText, setPortText] = useState<string | null>(null);
-  const [trustText, setTrustText] = useState('');
   const [extraDirsText, setExtraDirsText] = useState<string | null>(null);
   const [blocks, setBlocks] = useState<BrowserBlock[]>([]);
   const [busy, setBusy] = useState(false);
@@ -37,7 +36,6 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
   const evalManaged = useManaged('browser.allowEval');
   const historyManaged = useManaged('browser.allowHistory');
   const autoLaunchManaged = useManaged('browser.autoLaunch');
-  const extensionsManaged = useManaged('browser.trustedExtensionIds');
   const sitesManaged = useManaged('browser.fetchOrigins');
 
   const loadBlocks = useCallback(async () => {
@@ -173,33 +171,6 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
     }
   };
 
-  const trust = async (id: string) => {
-    const clean = id.trim().toLowerCase();
-    if (!clean) return;
-    setBusy(true);
-    try {
-      setStatus(await api().browser.trust(clean));
-      setTrustText('');
-      toast('success', `Extension ${clean} allowed`);
-    } catch (err) {
-      reportError('Could not allow the extension', err);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const untrust = async (id: string) => {
-    setBusy(true);
-    try {
-      setStatus(await api().browser.untrust(id));
-      toast('success', `Extension ${id} removed`);
-    } catch (err) {
-      reportError('Could not remove the extension', err);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const runInstaller = async (what: 'install' | 'remove') => {
     setInstallDialog(false);
     setRemoveDialog(false);
@@ -316,58 +287,24 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
               extension&apos;s popup), or stop whatever is using {status.requestedPort} and restart rpchat.
             </div>
           ) : null}
-        </div>
-
-        <div className="card">
-          <div className="row" style={{ marginBottom: 6 }}>
-            <h3 className="grow">Allowed extensions</h3>
-            <ManagedBadge show={extensionsManaged} />
-            <span className="badge">{status.trusted.length}</span>
-          </div>
-          {extensionsManaged ? <p className="muted small">The system policy sets this list. Any other extension is turned away without asking.</p> : null}
-          {status.trusted.length === 0 ? (
-            <p className="muted small">{extensionsManaged ? 'The policy allows no extension.' : 'None yet. The first time an extension connects, rpchat asks you whether to allow it.'}</p>
-          ) : (
-            <ul className="plain-list" style={{ margin: 0, padding: 0, listStyle: 'none' }}>
-              {status.trusted.map((id) => (
-                <li key={id} className="row" style={{ gap: 8, padding: '3px 0' }}>
-                  <code className="grow" style={{ overflowWrap: 'anywhere' }}>
-                    {id}
-                  </code>
-                  {status.extensionId === id ? <span className="badge badge-success">connected</span> : null}
-                  {extensionsManaged ? null : (
-                    <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={() => untrust(id)}>
-                      Remove
-                    </button>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-          {status.denied.length > 0 ? (
+          <p className="muted small" style={{ margin: '8px 0 0' }}>
+            Only the extension rpchat supplies may connect
+            {status.installedExtensionId ? (
+              <>
+                {' '}
+                (<code>{status.installedExtensionId}</code>)
+              </>
+            ) : null}
+            : the one the browser policy installs, or the folder under Developers loaded unpacked. Any other extension is turned away.
+          </p>
+          {status.refused.length > 0 ? (
             <div className="callout callout-warning small" style={{ marginTop: 8 }}>
-              Refused this session: {status.denied.map((id) => <code key={id}>{id}</code>)}. Allow one below to let it connect.
+              Turned away this session: {status.refused.map((id) => <code key={id}>{id}</code>)}. Remove that extension from the browser and
+              install rpchat&apos;s instead.
             </div>
           ) : null}
-          {extensionsManaged ? null : (
-            <div className="row" style={{ gap: 6, marginTop: 8 }}>
-              <input
-                type="text"
-                className="mono grow"
-                placeholder="extension id (32 letters a–p)"
-                value={trustText}
-                spellCheck={false}
-                disabled={busy}
-                onChange={(e) => setTrustText(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && trust(trustText)}
-                aria-label="Extension id to allow"
-              />
-              <button type="button" className="btn btn-sm" disabled={busy || trustText.trim().length !== 32} onClick={() => trust(trustText)}>
-                Allow
-              </button>
-            </div>
-          )}
         </div>
+
       </div>
 
       <div className="cap-cards">
@@ -609,8 +546,8 @@ export function BrowserSection({ settings, onPatch }: BrowserSectionProps) {
       <div className="card">
         <h3 style={{ margin: 0 }}>Developers: load the extension unpacked</h3>
         <p className="muted small" style={{ margin: '4px 0 0' }}>
-          Open <code>chrome://extensions</code>, switch on <em>Developer mode</em>, choose <em>Load unpacked</em> and pick this folder. An unpacked copy
-          gets its own id; rpchat asks you to allow it when it first connects.
+          Open <code>chrome://extensions</code>, switch on <em>Developer mode</em>, choose <em>Load unpacked</em> and pick this folder. This copy
+          carries your key, so it gets the same id as the installed extension, the only one rpchat lets connect.
         </p>
         {status.extensionDir ? (
           <div className="row" style={{ marginTop: 8 }}>

@@ -87,7 +87,7 @@ import { findHelperBinary, findMediaHelperBinary } from './display/helper-proces
 import { ensureExamplePack, ensureMockProvider, isMockLlm, isSmokeRun, mockProviderFactory } from './dev-mode.js';
 import { LoopbackServer } from './loopback.js';
 import { BrowserBridge } from './browser/bridge.js';
-import { EXTENSION_KEY_FILENAME, EXTENSION_ROUTE_PREFIX, ExtensionService } from './browser/extension.js';
+import { EXTENSION_KEY_FILENAME, EXTENSION_ROUTE_PREFIX, EXTENSION_UNPACKED_DIRNAME, ExtensionService } from './browser/extension.js';
 import { startUrlFor, updateUrlFor } from './browser/policy.js';
 import { PendingPrompts } from './prompts.js';
 import type { WindowManager } from './windows.js';
@@ -391,22 +391,17 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
     logger,
   });
   // ---- browser extension bridge -----------------------------------------------------------
-  const extension = new ExtensionService({ resourcesDirs, keyFile: path.join(opts.userData, EXTENSION_KEY_FILENAME), port: () => loopback.listeningPort, logger });
+  const extension = new ExtensionService({
+    resourcesDirs,
+    keyFile: path.join(opts.userData, EXTENSION_KEY_FILENAME),
+    unpackedDir: path.join(opts.userData, EXTENSION_UNPACKED_DIRNAME),
+    port: () => loopback.listeningPort,
+    logger,
+  });
   loopback.route(EXTENSION_ROUTE_PREFIX, (req, res, url) => extension.handle(req, res, url));
   const browser = new BrowserBridge({
-    trusted: async () => (await settingsOf()).browser.trustedExtensionIds,
-    remember: async (id) => {
-      const current = (await settingsOf()).browser;
-      if (!current.trustedExtensionIds.includes(id)) await engine.settings.update({ browser: { ...current, trustedExtensionIds: [...current.trustedExtensionIds, id] } });
-    },
-    pinned: async () => (await policy.current()).managed.includes('browser.trustedExtensionIds'),
-    confirm: (id, browserName) => {
-      const promptId = `browser-trust:${id}:${Date.now()}`;
-      const request: UiPromptRequest = { promptId, sessionId: '', characterName: 'rpchat', kind: 'confirm', question: `Browser extension ${id} (${browserName}) wants to connect to rpchat — Allow?` };
-      return uiPrompts.ask(promptId, () => windows.openPromptWindow({ kind: 'ui', prompt: request }) || windows.sendToMain(IPC_EVENT_CHANNELS.uiPrompt, request)).then((answer) => answer === true);
-    },
     ports: () => ({ port: loopback.listeningPort, requested: loopback.requestedPort }),
-    extension: { id: () => extension.id(), version: () => extension.version(), dir: () => extension.dir(), updateUrl: () => extension.updateUrl() },
+    extension: { id: () => extension.id(), version: () => extension.version(), dir: () => extension.unpackedDir(), updateUrl: () => extension.updateUrl() },
     homePage: async () => (await settingsOf()).browser.homePage,
     logger,
     ...(isSmokeRun(env) ? { autoTrust: true } : {}),
