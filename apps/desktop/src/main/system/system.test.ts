@@ -576,26 +576,26 @@ describe('policy', () => {
     expect(stripManagedPatch({ browser: { ...base.browser, allowEval: true, homePage: 'https://x.test/' } }, ['browser.allowEval'])).toEqual({ browser: { ...rest, homePage: 'https://x.test/' } });
   });
 
-  it('pins the allowed extensions and the sites read with the user sign-in as whole lists', () => {
+  it('pins the sites read with the user sign-in as a whole list, and ignores the old extension list', () => {
     const id = 'abcdefghijklmnopabcdefghijklmnop';
     const policy = parsePolicy({
       version: 1,
       settings: { browser: { autoLaunch: false, trustedExtensionIds: [id, id], fetchOrigins: [{ packId: '*', origin: 'Example.com' }, { packId: 'my-pack', origin: 'https://*.example.org', approvedAt: '2026-12-10T00:00:00Z' }, { packId: '*', origin: 'example.com/' }] } },
     });
-    // Deduplicated, and the sites normalised as Settings → Browser stores them.
+    // Sites normalised as Settings → Browser stores them; trustedExtensionIds is no longer read (the
+    // app only talks to the extension it supplies), so an old policy that names ids still loads.
     expect(policy.settings?.browser).toEqual({
       autoLaunch: false,
-      trustedExtensionIds: [id],
       fetchOrigins: [
         { packId: '*', origin: 'https://example.com' },
         { packId: 'my-pack', origin: 'https://*.example.org', approvedAt: '2026-12-10T00:00:00Z' },
       ],
     });
-    expect(managedPaths(policy)).toEqual(['browser.autoLaunch', 'browser.fetchOrigins', 'browser.trustedExtensionIds']);
-    const user = { ...base, browser: { ...base.browser, trustedExtensionIds: ['ppppppppppppppppaaaaaaaaaaaaaaaa'], fetchOrigins: [{ packId: 'x', origin: 'https://x.test', approvedAt: 'then' }] } };
+    expect(managedPaths(policy)).toEqual(['browser.autoLaunch', 'browser.fetchOrigins']);
+    const user = { ...base, browser: { ...base.browser, fetchOrigins: [{ packId: 'x', origin: 'https://x.test', approvedAt: 'then' }] } };
     const applied = applyPolicy(user, policy).settings.browser;
-    // The policy's lists replace the user's outright; nothing of theirs is merged in.
-    expect(applied.trustedExtensionIds).toEqual([id]);
+    // The policy's list replaces the user's outright; nothing of theirs is merged in.
+    expect(applied).not.toHaveProperty('trustedExtensionIds');
     expect(applied.fetchOrigins).toEqual([
       { packId: '*', origin: 'https://example.com', approvedAt: '' },
       { packId: 'my-pack', origin: 'https://*.example.org', approvedAt: '2026-12-10T00:00:00Z' },
@@ -604,10 +604,7 @@ describe('policy', () => {
     expect(applied.allowEval).toBe(base.browser.allowEval);
     // An empty list is a real pin: nothing allowed.
     expect(applyPolicy(user, parsePolicy({ version: 1, settings: { browser: { fetchOrigins: [] } } })).settings.browser.fetchOrigins).toEqual([]);
-    expect(stripManagedPatch({ browser: { ...user.browser, trustedExtensionIds: [] } }, ['browser.trustedExtensionIds']).browser).not.toHaveProperty('trustedExtensionIds');
-
-    expect(() => parsePolicy({ version: 1, settings: { browser: { trustedExtensionIds: ['nope'] } } })).toThrow(/"nope" is not an extension id/);
-    expect(() => parsePolicy({ version: 1, settings: { browser: { trustedExtensionIds: id } } })).toThrow(/trustedExtensionIds must be an array of strings/);
+    expect(() => parsePolicy({ version: 1, settings: { browser: { trustedExtensionIds: ['nope'] } } })).not.toThrow();
     expect(() => parsePolicy({ version: 1, settings: { browser: { fetchOrigins: 'example.com' } } })).toThrow(/fetchOrigins must be an array/);
     expect(() => parsePolicy({ version: 1, settings: { browser: { fetchOrigins: [{ packId: 'My Pack', origin: 'example.com' }] } } })).toThrow(/fetchOrigins\[0\]\.packId/);
     for (const origin of ['https://example.com/path', 'localhost', '*.com', '', 7]) {

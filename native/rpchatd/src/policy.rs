@@ -673,11 +673,6 @@ const SENSES_TIMINGS: [(&str, f64); 3] = [
     ("appIdleThresholdMs", 10_000.0),
 ];
 
-/// A Chromium extension id: 32 letters a–p.
-fn is_extension_id(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b))
-}
-
 /// `settings.browser.fetchOrigins`: `{ packId, origin }` entries. The app normalises and checks the
 /// site pattern itself (`normaliseFetchPattern`); here the shape, the pack id and an origin with no
 /// path, whitespace or quoting.
@@ -824,18 +819,9 @@ impl PolicyFile {
                                 return Err(format!("settings.browser.{key} must be a boolean"));
                             }
                         }
-                        "trustedExtensionIds" => {
-                            let ids = value.as_array().ok_or(
-                                "settings.browser.trustedExtensionIds must be an array of extension ids",
-                            )?;
-                            for id in ids {
-                                if !id.as_str().is_some_and(is_extension_id) {
-                                    return Err(format!(
-                                        "settings.browser.trustedExtensionIds: {id} is not an extension id (32 letters a–p)"
-                                    ));
-                                }
-                            }
-                        }
+                        // No longer read: the app only talks to the extension it supplies itself.
+                        // Still accepted, so a policy written before keeps loading.
+                        "trustedExtensionIds" => {}
                         "fetchOrigins" => validate_fetch_origins(value)?,
                         // Was managed until the home page became a character's to set: say so,
                         // rather than leaving an administrator with a policy file that used to load.
@@ -1586,9 +1572,6 @@ mod tests {
             // The home page is a character's to set (sdk.browser.setHomePage), never the policy's.
             json!({"version": 1, "settings": {"browser": {"homePage": "https://example.com/"}}}),
             json!({"version": 1, "settings": {"browser": {"bridgePort": 1}}}),
-            json!({"version": 1, "settings": {"browser": {"trustedExtensionIds": "abcdefghijklmnopabcdefghijklmnop"}}}),
-            json!({"version": 1, "settings": {"browser": {"trustedExtensionIds": ["abcdefghijklmnopabcdefghijklmnoz"]}}}),
-            json!({"version": 1, "settings": {"browser": {"trustedExtensionIds": ["short"]}}}),
             json!({"version": 1, "settings": {"browser": {"fetchOrigins": ["example.com"]}}}),
             json!({"version": 1, "settings": {"browser": {"fetchOrigins": [{"origin": "example.com"}]}}}),
             json!({"version": 1, "settings": {"browser": {"fetchOrigins": [{"packId": "My Pack", "origin": "example.com"}]}}}),

@@ -1,6 +1,6 @@
 import type { PolicyFile } from '@rp/shared';
 import { describe, expect, it } from 'vitest';
-import { POLICY_DEV, POLICY_RESTRICTIONS, POLICY_SETTINGS, extensionIdProblem, fetchOriginEntry, guardPathProblem, policyDraftFrom, policyDraftProblems, policyDraftToFile, policyEffects, policyRefusals, toggleShell, userNameProblem } from './policy';
+import { POLICY_DEV, POLICY_RESTRICTIONS, POLICY_SETTINGS, fetchOriginEntry, guardPathProblem, policyDraftFrom, policyDraftProblems, policyDraftToFile, policyEffects, policyRefusals, toggleShell, userNameProblem } from './policy';
 
 /**
  * A stand-in for the daemon's template: every settings key present, every block a no-op. That the
@@ -35,10 +35,10 @@ const POLICY_TEMPLATE: PolicyFile = {
 describe('policyDraftFrom', () => {
   it('switches on exactly the settings keys the seed policy forces', () => {
     const draft = policyDraftFrom(POLICY_TEMPLATE);
-    // The POLICY_TEMPLATE omits `updates.allowDowngrade` and the browser's two allow-lists, so they start off at their fallbacks.
+    // The POLICY_TEMPLATE omits `updates.allowDowngrade` and the browser's fetchOrigins list, so they start off at their fallbacks.
     expect(draft.forced['updates.allowDowngrade']).toBe(false);
     expect(draft.values['updates.allowDowngrade']).toBe(false);
-    expect(POLICY_SETTINGS.filter((s) => !draft.forced[s.path]).map((s) => s.path)).toEqual(['browser.trustedExtensionIds', 'browser.fetchOrigins', 'updates.allowDowngrade']);
+    expect(POLICY_SETTINGS.filter((s) => !draft.forced[s.path]).map((s) => s.path)).toEqual(['browser.fetchOrigins', 'updates.allowDowngrade']);
     expect(draft.values['browser.fetchOrigins']).toEqual([]);
     expect(draft.values['web.allowlist']).toEqual(['example.com']);
     expect(draft.values['permissions.functionAllow']).toEqual({ 'web.fetch': true, desktop: false });
@@ -284,7 +284,7 @@ describe('policyEffects', () => {
     draft.vtLock.enabled = false;
     draft.guard.mode = 'enforce';
     expect(policyEffects(draft)).toEqual([
-      { text: `${POLICY_SETTINGS.length - 3} settings forced`, strict: true },
+      { text: `${POLICY_SETTINGS.length - 2} settings forced`, strict: true },
       { text: 'cannot be quit, relaunched for alice', strict: true },
       { text: '2 app restrictions', strict: true },
       { text: 'input locking refused', strict: true },
@@ -339,18 +339,14 @@ describe('the browser lists in the form', () => {
     expect(fetchOriginEntry('*.example.org', 'my-pack')).toEqual({ entry: { packId: 'my-pack', origin: 'https://*.example.org' } });
     expect(fetchOriginEntry('example.com/path', '*')).toMatchObject({ problem: expect.stringContaining('not a site') });
     expect(fetchOriginEntry('example.com', 'My Pack')).toMatchObject({ problem: expect.stringContaining('not a pack id') });
-    expect(extensionIdProblem('abcdefghijklmnopabcdefghijklmnop')).toBeNull();
-    expect(extensionIdProblem('abcdefghijklmnopabcdefghijklmnoz')).toMatch(/32 letters/);
   });
 
   it('reports a bad entry only on a list that is switched on', () => {
     const draft = policyDraftFrom(POLICY_TEMPLATE);
-    draft.values['browser.trustedExtensionIds'] = ['bad'];
     draft.values['browser.fetchOrigins'] = [{ packId: '*', origin: 'localhost' }];
     expect(policyDraftProblems(draft)).toEqual([]);
-    draft.forced['browser.trustedExtensionIds'] = true;
     draft.forced['browser.fetchOrigins'] = true;
-    expect(policyDraftProblems(draft)).toEqual([expect.stringContaining('Allowed extensions'), expect.stringContaining('Sites read with your sign-in')]);
+    expect(policyDraftProblems(draft)).toEqual([expect.stringContaining('Sites read with your sign-in')]);
   });
 
   it('round-trips the lists and keeps the seed policy’s entries unshared', () => {

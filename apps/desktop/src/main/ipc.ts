@@ -31,7 +31,6 @@ import type {
 } from '@rp/shared';
 import { IPC_EVENT_CHANNELS, RpError, assetUrl, formatQuestionContent, parseCharacterRef } from '@rp/shared';
 import { parseAttachmentBlob } from './chat-attachments.js';
-import { PINNED_MESSAGE } from './browser/bridge.js';
 import type { Engine, Logger } from '@rp/core';
 import { webcalUrl } from '@rp/core';
 import { chatButtonEvent } from '@rp/core';
@@ -600,19 +599,7 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         await services.setBridgePort(Number(port));
         return services.browser.status();
       },
-      trust: async (_e, id) => {
-        await services.browser.trust(requireString(id, 'id'));
-        return services.browser.status();
-      },
       updateExtension: () => services.browser.updateExtension(),
-      untrust: async (_e, id) => {
-        const wanted = requireString(id, 'id');
-        if ((await services.policy.current()).managed.includes('browser.trustedExtensionIds')) throw new RpError('PERMISSION_DENIED', PINNED_MESSAGE);
-        const current = (await engine.settings.get()).browser;
-        await engine.settings.update({ browser: { ...current, trustedExtensionIds: current.trustedExtensionIds.filter((x) => x !== wanted) } });
-        services.browser.untrust(wanted);
-        return services.browser.status();
-      },
       installPolicy: async () => {
         const [id, status, settings] = await Promise.all([services.extension.id(), services.browser.status(), engine.settings.get()]);
         return services.system.installBrowserPolicy({
@@ -623,7 +610,7 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         });
       },
       removePolicy: async () => services.system.removeBrowserPolicy((await engine.settings.get()).browser.extraPolicyDirs),
-      extensionDir: async () => services.extension.dir() ?? null,
+      extensionDir: async () => (await services.extension.unpackedDir().catch(() => undefined)) ?? null,
       blocks: async () => (services.browser.connected ? ((await services.browser.request('rules.list')) as unknown as BrowserBlock[]) : []),
       clearBlocks: async () => (services.browser.connected ? ((await services.browser.request('rules.clear')) as unknown as { removed: number }) : { removed: 0 }),
     },

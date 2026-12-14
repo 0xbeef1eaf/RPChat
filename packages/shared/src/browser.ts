@@ -62,9 +62,10 @@ export interface BrowserBridgeStatus {
   port: number;
   /** `settings.browser.bridgePort`; differs from `port` when that port was taken at start. */
   requestedPort: number;
-  /** Extension ids the user has allowed (`settings.browser.trustedExtensionIds`). */
-  trusted: string[];
-  /** Id the bundled extension gets when installed through the policy (derived from this user's key). */
+  /**
+   * Id of the extension this app supplies (derived from this user's key): the only one allowed to
+   * connect, whether installed through the policy or loaded unpacked from `extensionDir`.
+   */
   installedExtensionId?: string;
   /** Version of the bundled extension (its manifest). */
   extensionVersion?: string;
@@ -74,8 +75,8 @@ export interface BrowserBridgeStatus {
   updateUrl: string;
   /** Absolute path of the unpacked extension for "Load unpacked"; absent when not bundled. */
   extensionDir?: string;
-  /** Extension ids that asked to connect and were refused this run (until trusted in Settings). */
-  denied: string[];
+  /** Other extension ids that tried to connect this run and were turned away. */
+  refused: string[];
   /** `settings.browser.homePage`: what a character last set, mirrored to the extension. Read-only for the user. */
   homePage: string;
 }

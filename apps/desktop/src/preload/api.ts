@@ -59,7 +59,7 @@ export const INVOKE_METHODS: { [K in Namespaces]: ReadonlyArray<keyof IpcApi[K] 
     'authorChain', 'authorSignPack',
   ],
   crypto: ['status', 'rotateKey'],
-  browser: ['status', 'setPort', 'trust', 'untrust', 'updateExtension', 'installPolicy', 'removePolicy', 'extensionDir', 'blocks', 'clearBlocks'],
+  browser: ['status', 'setPort', 'updateExtension', 'installPolicy', 'removePolicy', 'extensionDir', 'blocks', 'clearBlocks'],
   updates: ['status', 'check', 'download', 'install', 'serverStatus', 'serverCheck', 'serverApply'],
   plugins: ['pluginsDir', 'list', 'install', 'remove', 'setEnabled', 'reload', 'openFolder'],
   editor: [

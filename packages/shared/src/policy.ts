@@ -2,7 +2,7 @@
  * Pure policy parser and application helpers shared by the server (authoritative policy holder)
  * and clients (applying pushed policy & restrictions locally).
  */
-import { ANY_PACK, EXTENSION_ID_RE, normaliseFetchPattern } from './browser.js';
+import { ANY_PACK, normaliseFetchPattern } from './browser.js';
 import { COMPANION_DEVICE_OWNER_KEYS, COMPANION_POLICY_SETTINGS, type CompanionPolicy } from './companion-policy.js';
 import { RpError } from './errors.js';
 import { parseFunctionKey } from './permissions.js';
@@ -233,12 +233,8 @@ export function parsePolicy(json: unknown): PolicyFile {
         if (typeof v === 'boolean') b[k] = v;
         else problems.push(`settings.browser.${k} must be a boolean`);
       }
-      const ids = stringList(raw3['trustedExtensionIds'], 'settings.browser.trustedExtensionIds', problems);
-      if (ids) {
-        const bad = ids.filter((id) => !EXTENSION_ID_RE.test(id));
-        if (bad.length > 0) problems.push(`settings.browser.trustedExtensionIds: ${bad.map((id) => JSON.stringify(id)).join(', ')} is not an extension id (32 letters a–p)`);
-        else b.trustedExtensionIds = [...new Set(ids)];
-      }
+      // `trustedExtensionIds` is no longer read: the app only ever talks to the extension it supplies
+      // itself (the id derived from its own key), so an old policy that still names ids loads as before.
       if (raw3['fetchOrigins'] !== undefined) {
         const origins = parsePolicyFetchOrigins(raw3['fetchOrigins'], problems);
         if (origins) b.fetchOrigins = origins;
@@ -660,7 +656,6 @@ export function managedPaths(policy: PolicyFile | null | undefined): ManagedSett
   if (s.displayBackend !== undefined) out.add('displayBackend');
   for (const k of UPDATES_MANAGED_KEYS) if (s.updates?.[k] !== undefined) out.add(`updates.${k}`);
   for (const k of BROWSER_KEYS) if (s.browser?.[k] !== undefined) out.add(`browser.${k}`);
-  if (s.browser?.trustedExtensionIds !== undefined) out.add('browser.trustedExtensionIds');
   if (s.browser?.fetchOrigins !== undefined) out.add('browser.fetchOrigins');
   for (const side of MEDIA_SIDES) for (const kind of MEDIA_KINDS) if (s.media?.[side]?.[kind] !== undefined) out.add(`media.${side}.${kind}`);
   for (const k of RUN_LIMIT_KEYS) if (s.runLimits?.[k] !== undefined) out.add(`runLimits.${k}`);
@@ -702,9 +697,8 @@ export function applyPolicy(settings: AppSettings, policy: PolicyFile | null | u
   if (s.updates?.updateClients !== undefined) next.updates = { ...next.updates, updateClients: s.updates.updateClients };
   if (s.updates?.enabled === false) next.updates = { ...next.updates, automatic: false };
   if (s.browser) {
-    const { trustedExtensionIds, fetchOrigins, ...flags } = s.browser;
+    const { fetchOrigins, ...flags } = s.browser;
     next.browser = { ...settings.browser, ...definedOnly(flags) };
-    if (trustedExtensionIds !== undefined) next.browser.trustedExtensionIds = [...trustedExtensionIds];
     if (fetchOrigins !== undefined) next.browser.fetchOrigins = fetchOrigins.map((f) => ({ packId: f.packId, origin: f.origin, approvedAt: f.approvedAt ?? '' }));
   }
   if (s.media) {

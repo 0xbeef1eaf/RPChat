@@ -55,7 +55,7 @@ export interface PolicyFile {
      * Browser extension limits: what characters may do in the browser. The home page is not one of
      * them — only a character sets it, through `sdk.browser.setHomePage`.
      */
-    browser?: Partial<Pick<AppSettings['browser'], 'allowBlocking' | 'allowEval' | 'allowHistory' | 'autoLaunch' | 'trustedExtensionIds'>> & {
+    browser?: Partial<Pick<AppSettings['browser'], 'allowBlocking' | 'allowEval' | 'allowHistory' | 'autoLaunch'>> & {
       /**
        * Forced: exactly these sites may be read with the user's sign-in (`sdk.browser.fetchAs`), and
        * a pack asking for any other is refused without a question. `approvedAt` is optional here.
