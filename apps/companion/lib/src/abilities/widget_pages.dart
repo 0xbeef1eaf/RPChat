@@ -244,11 +244,12 @@ class WidgetPages extends ChangeNotifier {
     return {'kept': true};
   }
 
-  /// Fetch the page's pictures and videos now, so it opens with them while the server is away.
+  /// Fetch the page's pictures now, so it opens with them while the server is away. Videos are
+  /// not fetched ahead: they stream from the server when the page plays them, at any size.
   void _prefetch(WidgetPage p) {
     final fetch = prefetch;
     if (fetch == null) return;
-    for (final blob in pageAssetBlobIds(p.html, p.characterRef)) {
+    for (final blob in pageAssetBlobIds(p.html, p.characterRef, picturesOnly: true)) {
       unawaited(fetch(blob).catchError((Object _) {}));
     }
   }

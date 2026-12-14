@@ -5,8 +5,11 @@
 /// - it listens on 127.0.0.1 only, on a port the system picks;
 /// - every page open gets an unguessable token; only `/<token>/page` and `/<token>/home/…`,
 ///   `/<token>/pack/…` answer, and only while that page is open;
-/// - an asset is a picture or a video of the page's own character, fetched once through the blob
-///   cache (`home:<ref>/<path>`, `pack:<packId>/<path>`) and served from the cached file;
+/// - an asset is a picture or a video of the page's own character (`home:<ref>/<path>`,
+///   `pack:<packId>/<path>`): a picture is fetched once through the blob cache and served from the
+///   cached file; a video (unless already cached) is streamed, each byte range the player asks for
+///   read from the server as it is needed ([PageAssetStream]), so it starts at once whatever its
+///   size and a seek fetches only from where it lands;
 /// - every answer carries the page's Content-Security-Policy ([pageCsp]), `nosniff` and no referrer.
 library;
 
@@ -16,10 +19,17 @@ import 'dart:math';
 
 import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart' show toBase64Url;
 
+import '../chat/blob_streams.dart';
 import 'page_assets.dart';
 
 /// The file behind a blob id (fetched into the cache when it is not there yet), or null.
 typedef PageAssetFetch = Future<File?> Function(String blobId);
+
+/// A ranged read of a blob: the bytes [start, end) (end clamped to its size) as they arrive.
+typedef PageAssetStream = Future<BlobRangeRead> Function(String blobId, int start, int end);
+
+/// How much of a video one ranged read asks the server for; the next is asked for while this one plays.
+const videoReadWindow = 2 * 1024 * 1024;
 
 /// One open page: [url] is what the web view loads, [base] what its asset URLs start with.
 class PageSession {
@@ -37,9 +47,18 @@ class PageSession {
 }
 
 class PageServer {
-  PageServer({required this.fetch, Random? random}) : _random = random ?? Random.secure();
+  PageServer({required this.fetch, this.stream, this.cached, Random? random}) : _random = random ?? Random.secure();
 
   final PageAssetFetch fetch;
+
+  /// Streams videos; absent, they are fetched whole like pictures.
+  final PageAssetStream? stream;
+
+  /// A blob already whole in the cache (no fetching), served from disk even when it is a video.
+  final File? Function(String blobId)? cached;
+
+  /// Each streamed video's size, once a read has told it.
+  final Map<String, int> _sizes = {};
   final Random _random;
   HttpServer? _server;
   Future<HttpServer>? _starting;
@@ -114,6 +133,13 @@ class PageServer {
       final path = decodeAssetPath(raw);
       final blob = path == null ? null : pageAssetBlobId(session.characterRef, source, path);
       if (path == null || blob == null) return await _fail(res, HttpStatus.notFound);
+      final mime = pageAssetMime(path)!;
+      final streamer = stream;
+      if (streamer != null && mime.startsWith('video/')) {
+        final whole = cached?.call(blob);
+        if (whole != null && await whole.exists()) return await _sendFile(req, res, whole, mime);
+        return await _streamVideo(req, res, streamer, blob, mime);
+      }
       final file = await fetch(blob);
       if (file == null || !await file.exists()) return await _fail(res, HttpStatus.notFound);
       await _sendFile(req, res, file, pageAssetMime(path)!);
@@ -129,6 +155,86 @@ class PageServer {
   Future<void> _fail(HttpResponse res, int status) async {
     res.statusCode = status;
     await res.close();
+  }
+
+  /// A video read from the server range by range: the range asked for (or all of it), sent as the
+  /// bytes arrive, with the next window asked for while the current one is sent.
+  Future<void> _streamVideo(HttpRequest req, HttpResponse res, PageAssetStream streamer, String blob, String mime) async {
+    final header = req.headers.value(HttpHeaders.rangeHeader);
+    final m = header == null ? null : RegExp(r'^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)').firstMatch(header);
+    final from = m == null || m.group(1)!.isEmpty ? null : int.parse(m.group(1)!);
+    final to = m == null || m.group(2)!.isEmpty ? null : int.parse(m.group(2)!);
+    // The first window: from where the player asked, when it said; the size comes with it.
+    BlobRangeRead? first;
+    var size = _sizes[blob];
+    if (size == null || from != null) {
+      final start = from ?? 0;
+      final end = to != null && to >= start ? min(to + 1, start + videoReadWindow) : start + videoReadWindow;
+      try {
+        first = await streamer(blob, start, end);
+        size = await first.total;
+      } on Object {
+        return _fail(res, HttpStatus.notFound);
+      }
+      _sizes[blob] = size;
+    }
+    res.headers
+      ..contentType = ContentType.parse(mime)
+      ..set(HttpHeaders.acceptRangesHeader, 'bytes')
+      ..set(HttpHeaders.cacheControlHeader, 'no-store');
+    var start = 0;
+    var end = size - 1;
+    if (header != null) {
+      final r = parseRange(header, size);
+      if (r == null) {
+        _discard(first);
+        res.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        res.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$size');
+        return res.close();
+      }
+      (start, end) = r;
+      res.statusCode = HttpStatus.partialContent;
+      res.headers.set(HttpHeaders.contentRangeHeader, 'bytes $start-$end/$size');
+    }
+    res.contentLength = size == 0 ? 0 : end - start + 1;
+    if (req.method == 'HEAD' || size == 0) {
+      _discard(first);
+      return res.close();
+    }
+    final stop = end + 1;
+    // The probe window only fits when it starts where the answer does (a suffix range does not).
+    if (first != null && first.start != start) {
+      _discard(first);
+      first = null;
+    }
+    Future<BlobRangeRead>? next = first != null ? Future.value(first) : streamer(blob, start, min(start + videoReadWindow, stop));
+    var at = start;
+    try {
+      while (next != null) {
+        final read = await next;
+        final readEnd = min(read.end, stop);
+        next = readEnd < stop ? streamer(blob, readEnd, min(readEnd + videoReadWindow, stop)) : null;
+        // A window asked for past where this response ends is cut there.
+        await res.addStream(read.bytes.transform(_Take(readEnd - read.start)));
+        at = readEnd;
+      }
+      await res.close();
+    } on Object {
+      // The player went away (a seek, the page closed) or the read failed: stop reading ahead.
+      final pending = next;
+      if (pending != null) unawaited(pending.then(_discard, onError: (Object _) {}));
+      try {
+        await res.close();
+      } on Object {
+        // Already broken.
+      }
+    }
+    assert(at <= stop);
+  }
+
+  void _discard(BlobRangeRead? r) {
+    if (r == null || r.done) return;
+    unawaited(r.bytes.listen(null, onError: (Object _) {}).cancel());
   }
 
   /// The file, whole or the one byte range asked for (`Range: bytes=a-b`, `a-`, `-n`).
@@ -156,6 +262,48 @@ class PageServer {
     if (req.method == 'HEAD' || length == 0) return res.close();
     await res.addStream(file.openRead(start, end + 1));
     await res.close();
+  }
+}
+
+/// At most [count] bytes of a byte stream, then done.
+class _Take extends StreamTransformerBase<List<int>, List<int>> {
+  _Take(this.count);
+  final int count;
+
+  @override
+  Stream<List<int>> bind(Stream<List<int>> stream) {
+    var left = count;
+    late StreamController<List<int>> out;
+    StreamSubscription<List<int>>? sub;
+    out = StreamController<List<int>>(
+      onListen: () {
+        if (left <= 0) {
+          unawaited(out.close());
+          return;
+        }
+        sub = stream.listen(
+          (data) {
+            if (left <= 0) return;
+            final piece = data.length <= left ? data : data.sublist(0, left);
+            left -= piece.length;
+            out.add(piece);
+            if (left <= 0) {
+              unawaited(sub?.cancel());
+              unawaited(out.close());
+            }
+          },
+          onError: out.addError,
+          onDone: () {
+            if (left > 0) out.addError(StateError('the read ended $left bytes short'));
+            unawaited(out.close());
+          },
+        );
+      },
+      onPause: () => sub?.pause(),
+      onResume: () => sub?.resume(),
+      onCancel: () => sub?.cancel(),
+    );
+    return out.stream;
   }
 }
 
