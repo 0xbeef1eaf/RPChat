@@ -128,7 +128,7 @@ Every frame has:
 | `event` | phone → desktop | **yes** | `id`, `name`, `data`, `at` |
 | `presence` | phone → desktop | no | `foreground`, `chatVisible` (session id or null), `screenOn`, `battery?`, `driving?`, `drivingSource?`, `onCall?`, `headphones?`, `nowPlaying?` |
 | `ack` | both | no | `ack` (required here) |
-| `blob.request` | phone → desktop | no | `id`, `offset?` |
+| `blob.request` | phone → desktop | no | `id`, `offset?`, `end?`, `stream?` |
 | `blob.chunk` | desktop → phone | no | `id`, `offset`, `total`, `mime?`, `data` (base64), `last`, `error?` |
 | `ping` / `pong` | both | no | `time` (pong echoes the ping's) |
 | `bye` | both | no | `reason`, `message?` |
@@ -288,6 +288,12 @@ Avatars, offered files (audio) and later photos are fetched in chunks:
    size, and up to 32768 bytes as standard base64. The final one has `last: true`.
 3. After a reconnect, the phone asks again from the bytes it already has (`offset`).
 4. On failure, the desktop sends one chunk with `error`, empty `data` and `last: true`.
+
+Without `stream`, a phone gets whole blobs of at most 64 MiB. A **ranged read** (how the phone plays
+a widget page video of any size) adds `stream` (1 to 64 of `A-Z a-z 0-9 _ -`, picked by the phone)
+and `end`: the server sends only the bytes [`offset`, `end`), clamped to the blob, read from disk for
+a pack or home file. Each chunk carries the same `stream`; the range's last one has `last: true`;
+`total` is still the whole blob's size. Chunks with a `stream` never go into the blob cache.
 
 Blob ids: `avatar:<characterRef>` for the default avatars in `welcome`, and `offer:<uuid>` for a file
 the desktop offered for one call (`CompanionGateway.offerBlob`). An offer works for one device and

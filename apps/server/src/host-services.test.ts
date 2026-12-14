@@ -1055,6 +1055,62 @@ describe('server host services (todo, calendar, location)', () => {
     expect(chunks.reduce((n, c) => n + Buffer.from(String(c.data), 'base64').length, 0)).toBe(40_000);
   });
 
+  it('streams a range of a video of any size to a phone from disk, and refuses it whole past 64 MiB', async () => {
+    const SIZE = 70 * 1024 * 1024;
+    const { server } = await start((dataDir) => {
+      const home = serverCharacterHomeDir(path.join(dataDir, 'characters'), REF);
+      fs.mkdirSync(path.join(home, 'videos'), { recursive: true });
+      const file = path.join(home, 'videos', 'long.mp4');
+      fs.writeFileSync(file, '');
+      fs.truncateSync(file, SIZE);
+      // A marker where the range starts, to see the right bytes come.
+      const fd = fs.openSync(file, 'r+');
+      fs.writeSync(fd, Buffer.from('MARK'), 0, 4, 68_000_000);
+      fs.closeSync(fd);
+    });
+    const pair = parseServerPairPayload(server.pair().qr);
+    const phone = new Client({ deviceId: 'phone-vid', name: 'Pixel', clientKind: 'phone', abilities: [] });
+    cleanups.push(() => phone.close());
+    const welcome = phone.waitFor((f) => f.t === 'welcome');
+    await phone.connect(pair.endpoints[0]!, pair.code);
+    await welcome;
+    const id = blobWireId(`home:${encodeURIComponent(REF)}/videos/long.mp4`);
+
+    const chunks: WireMsg[] = [];
+    const last = phone.waitFor((f) => {
+      if (f.t === 'blob.chunk' && f.stream === 's1') chunks.push(f);
+      return f.t === 'blob.chunk' && f.stream === 's1' && f.last === true;
+    });
+    phone.send({ t: 'blob.request', id, offset: 68_000_000, end: 68_100_000, stream: 's1' });
+    expect((await last).error).toBeUndefined();
+    const bytes = Buffer.concat(chunks.map((c) => Buffer.from(String(c.data), 'base64')));
+    expect(bytes.length).toBe(100_000);
+    expect(bytes.subarray(0, 4).toString()).toBe('MARK');
+    expect(chunks.every((c) => c.total === SIZE && c.id === id)).toBe(true);
+    // In order, phone-sized.
+    let at = 68_000_000;
+    for (const c of chunks) {
+      expect(c.offset).toBe(at);
+      at += Buffer.from(String(c.data), 'base64').length;
+    }
+    expect(Math.max(...chunks.map((c) => Buffer.from(String(c.data), 'base64').length))).toBeLessThanOrEqual(32 * 1024);
+
+    // An end past the file is clamped to it.
+    const tail: WireMsg[] = [];
+    const tailLast = phone.waitFor((f) => {
+      if (f.t === 'blob.chunk' && f.stream === 's2') tail.push(f);
+      return f.t === 'blob.chunk' && f.stream === 's2' && f.last === true;
+    });
+    phone.send({ t: 'blob.request', id, offset: SIZE - 10, end: SIZE + 1000, stream: 's2' });
+    await tailLast;
+    expect(tail.reduce((n, c) => n + Buffer.from(String(c.data), 'base64').length, 0)).toBe(10);
+
+    // Without a stream the phone gets whole blobs only, and this one is too big for that.
+    const whole = phone.waitFor((f) => f.t === 'blob.chunk' && f.id === id && f.stream === undefined);
+    phone.send({ t: 'blob.request', id, offset: 0 });
+    expect((await whole).error).toMatchObject({ code: 'TOO_LARGE' });
+  });
+
   it('makes a clip with sdk.videos from a picture in the home, sends it with sdk.chat.say, and serves the 5 MB MP4 to a phone', async () => {
     // A fake ComfyUI over real HTTP.
     const clip = Buffer.alloc(5 * 1024 * 1024, 0x42);
