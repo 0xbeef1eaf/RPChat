@@ -12,7 +12,7 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { CompanionPairing, ConnectedClientInfo, ServerUpdateStatus, TailnetAdminStatus, TailnetDeviceInfo } from '@rp/shared';
+import type { CompanionPairing, ConnectedClientInfo, ServerUpdateStatus, TailnetAdminStatus, TailnetDeviceInfo, VideoGenSettings } from '@rp/shared';
 import { sendControlRequest } from './control.js';
 import { renderTerminalQr } from './qr.js';
 import { createServer } from './server.js';
@@ -22,7 +22,7 @@ import { UPDATE_RESTART_EXIT_CODE } from './updates.js';
 import { runSandboxCommand } from './sandbox-command.js';
 
 interface ParsedArgs {
-  subcommand: 'run' | 'init' | 'pair' | 'status' | 'revoke' | 'admin' | 'systemd' | 'tailscale' | 'update' | 'sandbox' | 'help';
+  subcommand: 'run' | 'init' | 'pair' | 'status' | 'revoke' | 'admin' | 'systemd' | 'tailscale' | 'update' | 'sandbox' | 'videos' | 'help';
   positional: string[];
   host: string;
   port: number;
@@ -65,7 +65,8 @@ function parseArgs(argv: string[]): ParsedArgs {
     first === 'systemd' ||
     first === 'tailscale' ||
     first === 'update' ||
-    first === 'sandbox'
+    first === 'sandbox' ||
+    first === 'videos'
   ) {
     subcommand = first;
     idx = 1;
@@ -307,6 +308,11 @@ Sandbox (runs on the running server, like the Sandbox tab; refused while the pol
                                 --open-sandbox: allow it for this run even while the policy has
                                 allowSandbox: false; the policy file is put back afterwards.
   --no-qr                       Omit ASCII/Unicode QR art
+
+Video limits (Settings → Images → Videos, on the running server):
+  rpchat-server videos [status | unlimited | limited] [--json]
+                                unlimited: no daily limit on clips (a budget's own perDay still
+                                applies); limited: the daily counts apply again.
 `);
 }
 
@@ -505,6 +511,25 @@ async function main(): Promise<void> {
       ...(args.inputJson !== undefined ? { inputJson: args.inputJson } : {}),
       ...(args.timeoutSec !== undefined ? { timeoutSec: args.timeoutSec } : {}),
     });
+    return;
+  }
+
+  if (args.subcommand === 'videos') {
+    const action = (args.positional[0] ?? 'status').toLowerCase();
+    if (action !== 'status' && action !== 'unlimited' && action !== 'limited') {
+      console.error('Usage: rpchat-server videos [status | unlimited | limited] [--json] [--data <dir>]');
+      process.exit(2);
+    }
+    const v =
+      action === 'status'
+        ? await sendControlRequest<VideoGenSettings>(args.dataDir, { cmd: 'videos:get' })
+        : await sendControlRequest<VideoGenSettings>(args.dataDir, { cmd: 'videos:set', args: { unlimited: action === 'unlimited' } });
+    if (args.jsonOnly) {
+      console.log(JSON.stringify(v, null, 2));
+      return;
+    }
+    console.log(`Daily limit:     ${v.unlimited ? 'none (unlimited)' : `${v.dailyLimit} clips per character, ${v.budgetMaxPerDay} per budget`}`);
+    console.log(`Clip timeout:    ${v.timeoutMinutes} min`);
     return;
   }
 

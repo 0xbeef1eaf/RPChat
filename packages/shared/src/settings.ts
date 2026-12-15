@@ -230,8 +230,11 @@ export const DEFAULT_IMAGE_GEN_SETTINGS: ImageGenSettings = {
  * `sdk.videos`' daily limits. `dailyLimit` is each character's main count (calls without a
  * `budget`); `budgetMaxPerDay` caps every named budget a character.json declares
  * (`videos.budgets`): a budget may make min(its perDay, budgetMaxPerDay) clips a day.
+ * `unlimited` lifts both server caps (a budget's own perDay, when it gives one, still applies).
  */
 export interface VideoGenSettings {
+  /** No daily limit from the server: dailyLimit and budgetMaxPerDay are ignored. Default false. */
+  unlimited: boolean;
   /** Clips each character may make a day outside its budgets, 1..200. Default 20. */
   dailyLimit: number;
   /** The most any one budget may make a day, 0..200 (0 turns budgets off). Default 12. */
@@ -242,13 +245,14 @@ export interface VideoGenSettings {
 
 export const VIDEO_LIMIT_MAX = 200;
 export const VIDEO_TIMEOUT_MINUTES_MAX = 60;
-export const DEFAULT_VIDEO_GEN_SETTINGS: VideoGenSettings = { dailyLimit: 20, budgetMaxPerDay: 12, timeoutMinutes: 15 };
+export const DEFAULT_VIDEO_GEN_SETTINGS: VideoGenSettings = { unlimited: false, dailyLimit: 20, budgetMaxPerDay: 12, timeoutMinutes: 15 };
 
 /** `settings.videos` as used: whole numbers in range, the defaults for anything else. */
 export function clampVideoGenSettings(value: unknown): VideoGenSettings {
   const v = value && typeof value === 'object' ? (value as Partial<Record<keyof VideoGenSettings, unknown>>) : {};
   const num = (x: unknown, min: number, fallback: number, max = VIDEO_LIMIT_MAX) => (typeof x === 'number' && Number.isFinite(x) ? Math.min(max, Math.max(min, Math.round(x))) : fallback);
   return {
+    unlimited: v.unlimited === true,
     dailyLimit: num(v.dailyLimit, 1, DEFAULT_VIDEO_GEN_SETTINGS.dailyLimit),
     budgetMaxPerDay: num(v.budgetMaxPerDay, 0, DEFAULT_VIDEO_GEN_SETTINGS.budgetMaxPerDay),
     timeoutMinutes: num(v.timeoutMinutes, 1, DEFAULT_VIDEO_GEN_SETTINGS.timeoutMinutes, VIDEO_TIMEOUT_MINUTES_MAX),
