@@ -17,8 +17,8 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { NotificationCard, OwnCalendarStore, SensesProvider, TodoStore } from '@rp/core';
-import { CONTROL_SETTLE_MS, CalendarHandler, LocationHandler, PhoneHandler, TodoHandler, checkMediaUri, cleanNowPlaying, parseControlRequest } from '@rp/core';
+import type { CaptureOptions, NotificationCard, OwnCalendarStore, SensesProvider, TodoStore } from '@rp/core';
+import { CONTROL_SETTLE_MS, CalendarHandler, LocationHandler, LockHandler, PhoneHandler, TodoHandler, checkMediaUri, cleanNowPlaying, parseControlRequest } from '@rp/core';
 import { mimeFor, normalizeRelativePath, resolveAssetPath } from '@rp/pack';
 import type {
   ActionContext,
@@ -62,9 +62,11 @@ export const DESKTOP_PROXY_MODULES = [
   'system',
 ] as const;
 
-/** Modules executed on a connected phone companion client. */
-/** Modules forwarded as they are to a connected phone (`location` has its own handler). */
-export const PHONE_PROXY_MODULES = ['toys', 'lock'] as const;
+/**
+ * Modules forwarded as they are to a connected phone. `location`, `phone` and `lock` have their
+ * own handlers: their SDK arguments are not what the phone ability reads.
+ */
+export const PHONE_PROXY_MODULES = ['toys'] as const;
 
 // ---- Presence ---------------------------------------------------------------
 
@@ -434,24 +436,53 @@ export class RemoteDesktopHandler implements CapabilityHandler {
  * `sdk.phone` on the server: the shared `PhoneHandler` (each method a phone ability: vibrate,
  * alarm, focus, health, overlay, capture, phone-notifications) over the gateway.
  */
+/** The gateway, or CAPABILITY_FAILED while it is not up yet. */
+function readyGateway(gateway: () => ClientGateway | undefined): ClientGateway {
+  const g = gateway();
+  if (!g) throw new RpError('CAPABILITY_FAILED', 'Server gateway is not ready');
+  return g;
+}
+
+/** "phone" (a connected one, else the one seen last) or a device id or name, to an online phone id. */
+function onlinePhoneId(gw: ClientGateway, device: string): string {
+  const found = gw.phoneDevice(device);
+  if (!found) throw new RpError('CAPABILITY_FAILED', device === 'phone' ? 'No phone is paired' : `Phone "${device}" is not paired`, { reason: 'no-device' });
+  if (!found.online) throw new RpError('CAPABILITY_FAILED', `${found.name} is not connected`, { reason: 'device-offline', lastSeen: found.lastSeen });
+  return found.id;
+}
+
+/**
+ * `sdk.lock` on the server: the shared `LockHandler`, which turns the SDK's arguments
+ * (`addTime(ms)`, `setHidden(true)`, `propose({ … })`, …) into what the phone's `lock` ability
+ * reads, adds the calling character, links tasks to its to-do items and takes verification photos.
+ */
+export function serverLockHandler(gateway: () => ClientGateway | undefined, todo: TodoStore, camera: CameraService | undefined): LockHandler {
+  return new LockHandler({
+    call: (device, ability, method, args, timeoutMs) => {
+      const gw = readyGateway(gateway);
+      return gw.call(onlinePhoneId(gw, device), ability, method, args, timeoutMs);
+    },
+    addTodo: (ref, item) => todo.add(ref, item),
+    removeTodo: (ref, id) => todo.remove(ref, id),
+    ...(camera
+      ? {
+          capture: (device: string, characterRef: string, opts: CaptureOptions) => {
+            const gw = readyGateway(gateway);
+            return camera.phoneCapture(gw, onlinePhoneId(gw, device), characterRef, opts);
+          },
+        }
+      : {}),
+  });
+}
+
 export function serverPhoneHandler(
   gateway: () => ClientGateway | undefined,
   camera: CameraService,
   packRoot: (packId: string) => string | undefined,
   allowNotify: (ref: string) => boolean,
 ): PhoneHandler {
-  const gw = (): ClientGateway => {
-    const g = gateway();
-    if (!g) throw new RpError('CAPABILITY_FAILED', 'Server gateway is not ready');
-    return g;
-  };
-  /** "phone" (a connected one, else the one seen last) or a device id or name, to an online phone id. */
-  const phoneId = (device: string): string => {
-    const found = gw().phoneDevice(device);
-    if (!found) throw new RpError('CAPABILITY_FAILED', device === 'phone' ? 'No phone is paired' : `Phone "${device}" is not paired`, { reason: 'no-device' });
-    if (!found.online) throw new RpError('CAPABILITY_FAILED', `${found.name} is not connected`, { reason: 'device-offline', lastSeen: found.lastSeen });
-    return found.id;
-  };
+  const gw = (): ClientGateway => readyGateway(gateway);
+  const phoneId = (device: string): string => onlinePhoneId(gw(), device);
   return new PhoneHandler({
     call: (device, ability, method, args, timeoutMs) => gw().call(phoneId(device), ability, method, args, timeoutMs),
     shareAsset: (device, packId, asset) => {
@@ -1034,6 +1065,7 @@ export function buildServerHostHandlers(opts: {
     new ServerOAuthHandler(opts.secrets),
     new ServerWebHandler(opts.settings),
     new TodoHandler(opts.todo),
+    serverLockHandler(opts.gateway, opts.todo, opts.camera),
     opts.calendar,
     serverLocationHandler(opts.gateway),
     ...(opts.camera ? [new CameraHandler(opts.camera), serverPhoneHandler(opts.gateway, opts.camera, opts.packRoot, opts.allowNotify)] : []),
