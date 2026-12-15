@@ -388,9 +388,14 @@ the server reaches over HTTP, set under Settings → Images (`settings.images`: 
 - `settings.videos.dailyLimit` (default 20) clips per character a day (the server's local date; kept in
   `<data>/data/videos-today.json`; a clip that fails is not counted). Past it: CAPABILITY_FAILED
   `reason: 'daily-limit', used, limit`. Every answer carries `usedToday` and `dailyLimit`.
+- `settings.videos.unlimited` (default false; Settings → Images → "No daily limit", or
+  `rpchat-server videos unlimited` on the server) lifts the server's caps: the main count has no daily
+  limit and `budgetMaxPerDay` is ignored. A bucket with no limit answers `dailyLimit: null` (in answers,
+  `status` and the events). The in-line caps below still apply.
 - Budgets: character.json `videos.budgets` declares up to 4 named counts (`^[a-z][a-z0-9-]{0,31}$`,
-  `{ perDay: 1..50, queued?: 1..3 }`). `generate({ budget })` counts against that bucket only (key
-  `<ref>#<budget>` in the same file), at min(perDay, `settings.videos.budgetMaxPerDay`, default 12) a day; an
+  `{ perDay?: 0..50, queued?: 1..3 }`). `generate({ budget })` counts against that bucket only (key
+  `<ref>#<budget>` in the same file), at min(perDay, `settings.videos.budgetMaxPerDay`, default 12) a day
+  (perDay left out or 0: no cap of its own; `unlimited`: no server cap; neither: `dailyLimit: null`); an
   undeclared name is INVALID_ARGUMENT listing the declared ones. Answers, `video-ready` and `video-failed` then
   carry `budget` and that bucket's `usedToday` / `dailyLimit`. `status({ budget })` reports the bucket;
   `status()` reports the main count plus `budgets: { [name]: { usedToday, dailyLimit, queued, maxQueued } }`.

@@ -275,7 +275,7 @@ const videosSchema = z.object({
     .record(
       z.string().regex(VIDEO_BUDGET_NAME_PATTERN, 'videos.budgets names are 1 to 32 lowercase letters, digits and dashes, starting with a letter'),
       z.object({
-        perDay: z.number().int().min(1).max(VIDEO_BUDGET_PER_DAY_MAX),
+        perDay: z.number().int().min(0).max(VIDEO_BUDGET_PER_DAY_MAX).optional(),
         queued: z.number().int().min(1).max(VIDEO_BUDGET_QUEUED_MAX).optional(),
       }),
     )

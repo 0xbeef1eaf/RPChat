@@ -87,7 +87,7 @@ export function ImageGenFields({ settings, patch }: { settings: AppSettings; pat
   );
 }
 
-type VideoKey = keyof VideoGenSettings;
+type VideoKey = Exclude<keyof VideoGenSettings, 'unlimited'>;
 const VIDEO_MIN: Record<VideoKey, number> = { dailyLimit: 1, budgetMaxPerDay: 0, timeoutMinutes: 1 };
 const VIDEO_MAX: Record<VideoKey, number> = { dailyLimit: VIDEO_LIMIT_MAX, budgetMaxPerDay: VIDEO_LIMIT_MAX, timeoutMinutes: VIDEO_TIMEOUT_MINUTES_MAX };
 
@@ -114,6 +114,7 @@ function VideoLimitFields({ settings, patch }: { settings: AppSettings; patch: (
         id={`videos-${key}`}
         type="number"
         min={VIDEO_MIN[key]}
+        disabled={key !== 'timeoutMinutes' && videos.unlimited}
         max={VIDEO_MAX[key]}
         step={1}
         value={draft[key] ?? String(videos[key])}
@@ -131,6 +132,13 @@ function VideoLimitFields({ settings, patch }: { settings: AppSettings; patch: (
         Clips (<code>sdk.videos</code>) are made by the same ComfyUI, one at a time. Each character has a daily count; a character can also declare named
         budgets (e.g. a feed) in its character.json, each with its own count, capped here.
       </p>
+      <div className="field">
+        <label className="check">
+          <input id="videos-unlimited" type="checkbox" checked={videos.unlimited} onChange={(e) => void patch({ videos: { ...videos, unlimited: e.target.checked } })} />
+          No daily limit
+        </label>
+        <span className="field-hint">Characters may make as many clips a day as they like (a budget that sets its own perDay keeps it). They still wait their turn on the GPU.</span>
+      </div>
       <div className="field-grid">
         {number('dailyLimit', 'Clips per character a day', 'Clips made outside any budget, counted per character on the server\'s date (default 20).')}
         {number('budgetMaxPerDay', 'Most clips per budget a day', 'A budget makes the lower of what its character.json asks and this (default 12; 0 turns budgets off).')}
