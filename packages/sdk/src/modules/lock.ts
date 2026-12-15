@@ -162,9 +162,13 @@ interface LockApi {
   /** Hide the remaining time from the wearer, or show it again. */
   setHidden(hidden: boolean, opts?: { device?: LockDevice }): Promise<LockSession>;
   /**
-   * Configure the lock settings you want used: initial time (initialMs / durationMs), a specific
-   * unlock date & time (unlockAt: ISO string or epoch ms), min/max time, whether the timer is
-   * hidden from the wearer, and whether they must wait for a keyholder to release them.
+   * Your lock settings: initial time (initialMs / durationMs), a specific unlock date & time
+   * (unlockAt: ISO string or epoch ms), min/max time, whether the timer is hidden from the wearer,
+   * and whether they must wait for a keyholder to release them. They are kept for your next
+   * session, and while a session runs that you may control, initial time / unlockAt, hidden and
+   * requireKeyholder also apply to it at once (hidden like setHidden; requireKeyholder: true
+   * makes you the keyholder when it has none, and false releases a session already "waiting").
+   * min/max only shape the next session. The answer has "session" as it now stands.
    * @example await sdk.lock.setSettings({ unlockAt: "2026-12-10T18:00:00Z", hidden: true, requireKeyholder: true });
    */
   setSettings(opts: { initialMs?: number; durationMs?: number; unlockAt?: string | number; minMs?: number; maxMs?: number; hidden?: boolean; requireKeyholder?: boolean; device?: LockDevice }): Promise<{ settings: LockSettings; session?: LockSession | null; device?: string }>;
