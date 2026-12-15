@@ -118,7 +118,7 @@ class AbilityContext {
   /// The app's encrypted documents, for state that must survive a restart.
   final DocStore docs;
 
-  /// A blob from the desktop (`blob.request`), or null when it did not arrive in time.
+  /// A blob from the server (`/blob`, see blob_cache.dart), or null when it did not arrive in time.
   final Future<File?> Function(String id, Duration timeout) fetchBlob;
   final int Function() now;
 

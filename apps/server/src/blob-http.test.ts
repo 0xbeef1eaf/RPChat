@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { blobIdFromHttpPath, isImmutableBlob, parseByteRange } from './blob-http.js';
+import { blobCacheControl, blobIdFromHttpPath, isImmutableBlob, parseByteRange } from './blob-http.js';
 
 describe('blob over HTTP', () => {
   it('reads the wire id from the path', () => {
@@ -31,5 +31,10 @@ describe('blob over HTTP', () => {
     expect(isImmutableBlob('home:com.x%2Fnyx/images/a.png')).toBe(true);
     expect(isImmutableBlob('home:com.x%2Fnyx/notes/a.png')).toBe(false);
     expect(isImmutableBlob('pack:com.x/media/a.mp4')).toBe(false);
+    expect(blobCacheControl('home:com.x%2Fnyx/videos/a.mp4')).toBe('private, max-age=31536000, immutable');
+    expect(blobCacheControl('pack:com.x/media/a.mp4')).toBe('private, no-cache');
+    expect(blobCacheControl('avatar:com.x/nyx')).toBe('private, no-cache');
+    expect(blobCacheControl('asset:0b7c')).toBe('private, no-store');
+    expect(blobCacheControl('offer:0b7c')).toBe('private, no-store');
   });
 });

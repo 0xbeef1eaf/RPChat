@@ -15,7 +15,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type * as tls from 'node:tls';
+import * as http from 'node:http';
+import * as https from 'node:https';
+import * as net from 'node:net';
+import * as tls from 'node:tls';
 import WebSocket from 'ws';
 import { CLOSE_CODES, PROTOCOL_VERSION, type Platform, type UploadPurpose } from '@rp/companion-protocol';
 import { defaultSettings, mergeSettings } from '@rp/core';
@@ -46,6 +49,9 @@ const DEFAULT_RPC_TIMEOUT_MS = 60_000;
 const BLOB_TIMEOUT_MS = 30_000;
 /** A download to disk fails when no chunk arrived for this long. */
 const BLOB_IDLE_TIMEOUT_MS = 30_000;
+
+/** How a blob over HTTPS (`/blob`) ended when it did not arrive. */
+type HttpBlobMiss = 'missing' | 'unsupported' | 'failed';
 /** While a server call is still being worked on (an asset downloading), tell the server this often. */
 const CALL_BUSY_INTERVAL_MS = 10_000;
 const RECONNECT_MIN_MS = 1_000;
@@ -204,6 +210,10 @@ export class DesktopServerClient {
   private probeTimer: NodeJS.Timeout | undefined;
 
   private ws: WebSocket | undefined;
+  /** The live socket's server over HTTP(S): its origin (the tunnel's local one when it goes through one) and pin. */
+  private httpTarget: { origin: string; pin?: string } | undefined;
+  /** Origins that answered they have no `/blob` route (an older server): blobs come over the socket. */
+  private readonly httpUnsupported = new Set<string>();
   private seq = 1;
   private reconnectTimer: NodeJS.Timeout | undefined;
   private reconnectDelayMs = RECONNECT_MIN_MS;
@@ -492,7 +502,97 @@ export class DesktopServerClient {
     this.sendHostEvent('presence-snapshot', snapshot);
   }
 
+  /**
+   * A blob from the server's `/blob` route over HTTPS, each piece handed to `onData` as it comes.
+   * The connection is made and its certificate checked against the pin before the request (and
+   * its token) is sent. A server without the route is remembered and not asked again.
+   */
+  private async httpBlob(blobId: string, onData: (chunk: Buffer) => void): Promise<{ ok: true; mime?: string } | { ok: false; why: HttpBlobMiss }> {
+    const t = this.httpTarget;
+    // The token as it is now (a first pairing has it only once the socket is up).
+    const token = this.connConfig?.token;
+    if (!t || !token || !this.isConnected()) return { ok: false, why: 'failed' };
+    if (this.httpUnsupported.has(t.origin)) return { ok: false, why: 'unsupported' };
+    const url = new URL(`/blob/${encodeURIComponent(blobId)}`, t.origin);
+    const secure = url.protocol === 'https:';
+    const port = Number(url.port || (secure ? 443 : 80));
+    const host = url.hostname.replace(/^\[|\]$/g, '');
+    let socket: net.Socket;
+    try {
+      socket = await new Promise<net.Socket>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('connect timed out')), BLOB_IDLE_TIMEOUT_MS);
+        if (!secure) {
+          const s = net.connect({ host, port }, () => {
+            clearTimeout(timer);
+            resolve(s);
+          });
+          s.once('error', reject);
+          return;
+        }
+        const s = tls.connect({ host, port, ...(net.isIP(host) ? {} : { servername: host }), rejectUnauthorized: !t.pin }, () => {
+          clearTimeout(timer);
+          if (t.pin) {
+            const raw = s.getPeerCertificate(true)?.raw;
+            const got = raw ? createHash('sha256').update(raw).digest('hex') : '';
+            if (got !== t.pin) {
+              s.destroy();
+              reject(new Error('server TLS certificate fingerprint mismatch'));
+              return;
+            }
+          }
+          resolve(s);
+        });
+        s.once('error', reject);
+      });
+    } catch {
+      return { ok: false, why: 'failed' };
+    }
+    const done = new Promise<{ ok: true; mime?: string } | { ok: false; why: HttpBlobMiss }>((resolve) => {
+      const req = (secure ? https : http).request(
+        url,
+        // No agent: the request goes on the socket made (and checked) above, and closes with it.
+        { method: 'GET', headers: { Authorization: `Bearer ${token}`, Connection: 'close' }, createConnection: () => socket },
+        (res) => {
+          const status = res.statusCode ?? 0;
+          if (status === 200) {
+            const mime = typeof res.headers['content-type'] === 'string' ? res.headers['content-type'] : undefined;
+            res.on('data', (c: Buffer) => {
+              try {
+                onData(c);
+              } catch {
+                req.destroy();
+              }
+            });
+            res.on('end', () => resolve(res.complete ? { ok: true, ...(mime ? { mime } : {}) } : { ok: false, why: 'failed' }));
+            res.on('error', () => resolve({ ok: false, why: 'failed' }));
+            return;
+          }
+          const parts: Buffer[] = [];
+          res.on('data', (c: Buffer) => parts.push(c));
+          res.on('end', () => {
+            const body = Buffer.concat(parts).toString('utf8');
+            if (status === 401 || (status === 404 && body.startsWith('rpchat server'))) {
+              this.httpUnsupported.add(t.origin);
+              resolve({ ok: false, why: 'unsupported' });
+            } else resolve({ ok: false, why: status === 404 ? 'missing' : 'failed' });
+          });
+          res.on('error', () => resolve({ ok: false, why: 'failed' }));
+        },
+      );
+      req.setTimeout(BLOB_IDLE_TIMEOUT_MS, () => req.destroy(new Error('stalled')));
+      req.on('error', () => resolve({ ok: false, why: 'failed' }));
+      req.end();
+    });
+    return done.finally(() => socket.destroy());
+  }
+
   async fetchBlob(blobId: string): Promise<{ data: Uint8Array; mime?: string } | undefined> {
+    if (!this.isConnected()) return undefined;
+    // Over HTTPS first; the socket only for a server without the route (or when that broke).
+    const parts: Buffer[] = [];
+    const viaHttp = await this.httpBlob(blobId, (c) => parts.push(c));
+    if (viaHttp.ok) return { data: new Uint8Array(Buffer.concat(parts)), ...(viaHttp.mime ? { mime: viaHttp.mime } : {}) };
+    if (viaHttp.why === 'missing') return undefined;
     if (!this.isConnected()) return undefined;
     return new Promise<{ data: Uint8Array; mime?: string } | undefined>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -526,6 +626,20 @@ export class DesktopServerClient {
       const fd = fs.openSync(tmp, 'w', 0o600);
       let ok = false;
       try {
+        // Over HTTPS first, written as it comes; the socket only for a server without the route (or when that broke).
+        let at = 0;
+        const viaHttp = await this.httpBlob(blobId, (c) => {
+          fs.writeSync(fd, c, 0, c.length, at);
+          at += c.length;
+        });
+        if (viaHttp.ok) {
+          fs.closeSync(fd);
+          fs.renameSync(tmp, target);
+          ok = true;
+          return target;
+        }
+        if (viaHttp.why === 'missing') return undefined;
+        fs.ftruncateSync(fd, 0);
         const got = await new Promise<{ data: Uint8Array; mime?: string } | undefined>((resolve, reject) => {
           const pending: PendingBlob = {
             chunks: [],
@@ -888,6 +1002,7 @@ export class DesktopServerClient {
       throw new Error('Connection attempt superseded');
     }
     this.ws = ws;
+    this.httpTarget = { origin: new URL(endpoint).origin.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:'), ...(isTls && pinnedFp ? { pin: pinnedFp } : {}) };
     this.seq = 1;
     this.lastFrameAt = Date.now();
 

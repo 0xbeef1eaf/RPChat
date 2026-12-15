@@ -11,7 +11,7 @@
  * - Immediately pushes `config.sync` (authoritative settings + policy) on connect and broadcasts
  *   live updates on every settings/policy change.
  */
-import { blobIdFromHttpPath, isImmutableBlob, serveBlobFile } from './blob-http.js';
+import { blobCacheControl, blobIdFromHttpPath, serveBlobBuffer, serveBlobFile } from './blob-http.js';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
@@ -508,19 +508,31 @@ export class ClientGateway {
     const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
     const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
     const th = bearer ? hashToken(bearer) : undefined;
-    if (!th || this.registry.isRevoked(th) || !this.registry.byTokenHash(th)) {
+    const client = th && !this.registry.isRevoked(th) ? this.registry.byTokenHash(th) : undefined;
+    if (!client) {
       res.writeHead(401, { 'Content-Type': 'text/plain', 'WWW-Authenticate': 'Bearer' });
       res.end();
       return;
     }
+    // The same blobs as `blob.request`: a file on disk, else a share (only for its device) or a blob held in memory.
     const blobId = blobIdFromWire(wireId);
-    const file = this.deps.blobFile ? await this.deps.blobFile(blobId).catch(() => undefined) : undefined;
-    if (!file) {
+    const cache = blobCacheControl(blobId);
+    this.pruneSharedBlobs();
+    if (!this.sharedBlobs.has(blobId) && this.deps.blobFile) {
+      const file = await this.deps.blobFile(blobId).catch(() => undefined);
+      if (file) {
+        await serveBlobFile(req, res, file, { cache });
+        return;
+      }
+    }
+    const shared = this.sharedBlobs.get(blobId);
+    const blob = shared && (!shared.deviceId || shared.deviceId === client.id) ? await shared.read().catch(() => undefined) : await this.deps.blob(blobId).catch(() => undefined);
+    if (!blob) {
       res.writeHead(404, { 'Content-Type': 'text/plain' });
       res.end('Not found');
       return;
     }
-    await serveBlobFile(req, res, file, { immutable: isImmutableBlob(blobId) });
+    serveBlobBuffer(req, res, blob, { cache });
   }
 
   /** A character's calendar feed, read-only, for calendar apps that subscribe to it. */
