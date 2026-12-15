@@ -208,6 +208,17 @@ void main() {
     expect(CompanionPolicy.fromJson(p.toJson()).allowClearGeofences, isFalse);
   });
 
+  test('allowStop: false is an active policy and survives the round trip', () {
+    final p = CompanionPolicy.fromApply({
+      'policy': {'allowStop': false},
+    });
+    expect(p.active, isTrue);
+    expect(p.allowStop, isFalse);
+    expect(p.toJson()['policy'], {'allowStop': false});
+    expect(CompanionPolicy.fromJson(p.toJson()).allowStop, isFalse);
+    expect(const CompanionPolicy().allowStop, isTrue);
+  });
+
   test('the server-sent calendar and to-do switches are read, kept and round-tripped', () {
     final p = CompanionPolicy.fromApply({
       'policy': {'allowDeleteCalendarEvents': false, 'allowRemoveTodos': false},

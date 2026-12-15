@@ -235,6 +235,9 @@ class Companion extends ChangeNotifier {
 
   /// The user may decline to-dos (the policy can leave "done" as the only way to close them).
   bool get canRemoveTodos => _policy.allowRemoveTodos;
+
+  /// The phone has Stop (the policy can take the button, notification action and tile away).
+  bool get canStop => _policy.allowStop;
   final BlobCache blobs;
   final Notifier notifier;
   final DeviceBridge device;
@@ -468,6 +471,7 @@ class Companion extends ChangeNotifier {
     _policy = await _safe(_policyStore.load, CompanionPolicy.none);
     await _safe(() => settings.applyPins(settings.pinsFrom(_policy.settings), lockOverrides: !_policy.allowCharacterOverrides), <String>{});
     _ownerState = await _safe(() => deviceOwner.apply(_policy.deviceOwner ?? DeviceOwnerRules.none), DeviceOwnerState.unsupported);
+    await _safe(() => device.setStopAllowed(canStop), null);
     await _safe(toys.load, null);
     lock
       ..sendEvent = sendEvent
@@ -1079,7 +1083,9 @@ class Companion extends ChangeNotifier {
 
   /// Stop: always delivered, queued while offline. On the phone it stops the vibration, takes
   /// overlays down, ends the Do Not Disturb it set and puts the wallpaper back, at once.
+  /// Nothing while the policy takes Stop away (a press from a stale notification or a queued one).
   Future<void> safeStop(SafeStopSource source) async {
+    if (!canStop) return;
     await Future.wait([calls.safeStop(), sendEvent(SafeStopEventData(source: source))]);
   }
 
@@ -1444,6 +1450,7 @@ class Companion extends ChangeNotifier {
     final changed = await settings.applyPins(settings.pinsFrom(next.settings), lockOverrides: !next.allowCharacterOverrides);
     await _followSettings(changed);
     _ownerState = await _safe(() => deviceOwner.apply(next.deviceOwner ?? DeviceOwnerRules.none), _ownerState);
+    await _safe(() => device.setStopAllowed(canStop), null);
     await _safe(refreshPermissions, null);
     notifyListeners();
     // A changed ability list goes out in a fresh hello, after the answer to this call has left.
@@ -1459,6 +1466,7 @@ class Companion extends ChangeNotifier {
     final changed = await _safe(() => settings.applyPins(const {}, lockOverrides: false), <String>{});
     await _safe(() => _followSettings(changed), null);
     _ownerState = await _safe(() => deviceOwner.apply(DeviceOwnerRules.none), _ownerState);
+    await _safe(() => device.setStopAllowed(true), null);
     await _safe(refreshPermissions, null);
   }
 
