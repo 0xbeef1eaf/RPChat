@@ -30,7 +30,15 @@ abstract interface class TransportSocket {
   /// The close code the server sent, once [messages] is done.
   int? get closeCode;
   String? get closeReason;
+
+  /// `https://host:port` (or `http://`) of the server this socket reached, the way it reached it
+  /// (a tailnet tunnel's local address when it goes through one): plain HTTP routes of the same
+  /// server go there. Null when unknown.
+  Uri? get httpBase;
 }
+
+/// The http(s) origin of a ws(s) URL.
+Uri httpBaseOf(Uri ws) => Uri(scheme: ws.scheme == 'wss' ? 'https' : 'http', host: ws.host, port: ws.port);
 
 abstract interface class Transport {
   /// Opens a socket. Throws when the endpoint cannot be reached in [timeout].
@@ -151,7 +159,7 @@ class WebSocketTransport implements Transport {
           headers: headers,
           customClient: customClient,
         ).timeout(timeout);
-        return _WsSocket(IOWebSocketChannel(ws), customClient: customClient, onClose: onClose);
+        return _WsSocket(IOWebSocketChannel(ws), customClient: customClient, onClose: onClose, httpBase: httpBaseOf(url));
       } on Object {
         customClient?.close(force: true);
         rethrow;
@@ -165,13 +173,15 @@ class WebSocketTransport implements Transport {
       unawaited(ch.sink.close().catchError((_) {}));
       rethrow;
     }
-    return _WsSocket(ch, onClose: onClose);
+    return _WsSocket(ch, onClose: onClose, httpBase: httpBaseOf(url));
   }
 }
 
 class _WsSocket implements TransportSocket {
-  _WsSocket(this._ch, {this.customClient, this.onClose});
+  _WsSocket(this._ch, {this.customClient, this.onClose, this.httpBase});
   final WebSocketChannel _ch;
+  @override
+  final Uri? httpBase;
   final HttpClient? customClient;
   final Future<void> Function()? onClose;
   bool _closed = false;

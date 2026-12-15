@@ -53,6 +53,7 @@ import '../abilities/vibrate.dart';
 import '../abilities/voice_call.dart';
 import '../abilities/widget.dart';
 import '../abilities/widget_pages.dart';
+import '../widget_page/asset_http.dart';
 import '../widget_page/page_server.dart';
 import '../audio/audio_cache.dart';
 import '../audio/audio_platform.dart';
@@ -422,7 +423,17 @@ class Companion extends ChangeNotifier {
     fetch: (id) => blobs.get(id, timeout: const Duration(minutes: 10)),
     stream: blobStreams.read,
     cached: blobs.cached,
+    proxy: assetHttp.open,
   );
+
+  /// Blobs over HTTPS from the server (a video's Range requests), the live socket's way.
+  late final AssetHttp assetHttp = AssetHttp(target: () {
+    final base = online ? _conn?.httpBase : null;
+    final p = _pairing;
+    final token = p?.token;
+    if (base == null || token == null || token.isEmpty) return null;
+    return AssetHttpTarget(base: base, token: token, tlsFingerprint: p!.tlsFingerprint);
+  });
 
   bool get ready => _ready;
 

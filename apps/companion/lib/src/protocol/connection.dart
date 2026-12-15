@@ -176,6 +176,9 @@ class Connection {
   bool _running = false;
   Completer<void>? _wake;
   _Session? _session;
+
+  /// The live socket's http(s) base ([TransportSocket.httpBase]); null while not connected.
+  Uri? get httpBase => _session?.sock?.httpBase;
   Future<void> _persistChain = Future.value();
   String? _preferred;
 
