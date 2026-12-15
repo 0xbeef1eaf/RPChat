@@ -160,4 +160,8 @@ rpchat-server tailscale delete <device-id-or-hostname>
 
 # Revoke a paired RPChat client (also removes its matching tailnet node when API is configured)
 rpchat-server revoke <client-device-id>
+
+# Run a one-off script as a character, like the Sandbox tab (refused while the policy has allowSandbox: false)
+rpchat-server sandbox <pack-id>/<character-id> --eval 'return await sdk.state.get("x")' [--input '<json>'] [--json]
+rpchat-server sandbox <pack-id>/<character-id> --file script.ts
 ```
