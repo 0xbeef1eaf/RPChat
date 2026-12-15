@@ -256,6 +256,7 @@ export function registerClientIpc(opts: RegisterClientIpcOptions): () => void {
         return rpc('chat:tapButton', requireString(sessionId, 'sessionId'), requireString(messageId, 'messageId'), requireString(buttonId, 'buttonId'));
       },
       attachmentUrl: async (_e, blob) => services.attachmentUrl(requireString(blob, 'blob')),
+      media: async (_e, characterRef) => rpc('chat:media', requireString(characterRef, 'characterRef')),
     },
     permissions: {
       respond: async (_e, requestId, decision: PermissionDecision) => {
