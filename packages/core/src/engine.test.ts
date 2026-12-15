@@ -418,6 +418,24 @@ describe('ChatService turns', () => {
     expect(reply.error).toBeUndefined();
   });
 
+  it('stop cuts short a reply still being written, and one that starts while it drains', async () => {
+    t = await createTestEngine({
+      script: [{ text: 'a very slow reply', delayMs: 10_000 }, { text: 'another slow reply', delayMs: 10_000 }],
+    });
+    await t.engine.packs.install(MINIMAL_DIR);
+    const session = await t.engine.sessions.create({ characterRef: ECHO_REF });
+    const sending = t.engine.chat.send(session.id, 'hi');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(t.engine.chat.isRunning(session.id)).toBe(true);
+    const started = Date.now();
+    const stopping = t.engine.stop();
+    // A wake while the engine drains (an event handler) must not hold the stop either.
+    const late = t.engine.chat.send(session.id, 'still there?').catch(() => undefined);
+    await stopping;
+    await Promise.all([sending.catch(() => undefined), late]);
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
   it('isRunning tells a turn in flight from a finished one', async () => {
     t = await createTestEngine({
       script: [{ text: 'slow reply', delayMs: 200 }],

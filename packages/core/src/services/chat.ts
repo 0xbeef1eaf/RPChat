@@ -653,6 +653,7 @@ export class ChatService {
     const full = `${sessionId}\u0000${key}`;
     await this.background.run(full, async () => {
       const controller = new AbortController();
+      if (this.shuttingDown) controller.abort();
       this.backgroundControllers.set(full, controller);
       try {
         await task(controller.signal);
@@ -663,6 +664,19 @@ export class ChatService {
       }
     });
     this.flushImmediateWake(sessionId);
+  }
+
+  private shuttingDown = false;
+
+  /**
+   * The engine is stopping: cut short every running turn and background run, and every one that
+   * starts from now on (an event handler can still wake the character while the engine drains), so
+   * `idle()` settles in seconds instead of waiting for replies that take minutes.
+   */
+  shutdown(): void {
+    this.shuttingDown = true;
+    for (const controller of this.controllers.values()) controller.abort();
+    this.abortBackground();
   }
 
   /** Cut short every background run, or only a session's. Used when the engine stops. */
@@ -768,6 +782,7 @@ export class ChatService {
   ): Promise<import('@rp/shared').CodeRunResult | undefined> {
     if (!this.o.behaviours.has(session, hook)) return undefined;
     const controller = signal ? undefined : new AbortController();
+    if (controller && this.shuttingDown) controller.abort();
     if (controller) this.controllers.set(session.id, controller);
     try {
       const options: import('../behaviours.js').BehaviourRunOptions = { signal: signal ?? controller!.signal };
@@ -883,6 +898,7 @@ export class ChatService {
     }
 
     const controller = new AbortController();
+    if (this.shuttingDown) controller.abort();
     this.controllers.set(session.id, controller);
     try {
       const turn: import('../action-loop.js').TurnInput = {
