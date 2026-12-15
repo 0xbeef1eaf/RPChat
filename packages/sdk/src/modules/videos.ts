@@ -30,9 +30,9 @@ interface GeneratedVideo {
   fromImage: boolean;
   /** How long it took to make, ms (from the moment it started, not counting the queue). */
   durationMs: number;
-  /** Clips made today in the clip's budget (or your main count), this one included, and how many it may make a day. */
+  /** Clips made today in the clip's budget (or your main count), this one included, and how many it may make a day (null: no daily limit). */
   usedToday: number;
-  dailyLimit: number;
+  dailyLimit: number | null;
   /** The budget it counted against, when you named one. */
   budget?: string;
   /**
@@ -55,7 +55,8 @@ interface VideoBudgetStatus {
   inLine: number;
   maxInLine: number;
   usedToday: number;
-  dailyLimit: number;
+  /** How many clips this count may make a day; null when there is no daily limit. */
+  dailyLimit: number | null;
   /** The budget reported, when you asked for one. */
   budget?: string;
 }
@@ -69,9 +70,12 @@ interface VideoBudgetStatus {
  *
  * Budgets: your character.json may declare named counts beside the main one, e.g.
  * "videos": { "workflow": "…", "budgets": { "feed": { "perDay": 12, "queued": 2 } } } (up to 4 names
- * of lowercase letters, digits and dashes; perDay 1..50; queued 1..3, default 1).
- * generate({ budget: "feed" }) counts against that budget's own day and line, not the main ones;
- * the user's server setting caps every perDay. All clips still share the one GPU.
+ * of lowercase letters, digits and dashes; perDay 1..50, or left out / 0 for no cap of its own;
+ * queued 1..3, default 1). generate({ budget: "feed" }) counts against that budget's own day and
+ * line, not the main ones; the user's server setting caps every perDay, unless the user turned the
+ * server's daily limit off. Where there is no daily limit, dailyLimit is null (in answers, status and
+ * events): check available, or dailyLimit === null || usedToday < dailyLimit. All clips still share
+ * the one GPU, and the in-line caps (maxInLine / queued) always apply.
  */
 interface VideosApi {
   /**
@@ -102,7 +106,7 @@ interface VideosApi {
    * @example // in your 'video-ready' handler:
    *   await sdk.chat.say("and moving ♡", { attach: [event.data.file] });
    */
-  generate(req: { prompt: string; seconds?: number; image?: AssetRef | string; seed?: number; width?: number; height?: number; wait?: boolean; id?: string; budget?: string }): Promise<GeneratedVideo | { id: string; requestId: string; queued: number; usedToday: number; dailyLimit: number; budget?: string }>;
+  generate(req: { prompt: string; seconds?: number; image?: AssetRef | string; seed?: number; width?: number; height?: number; wait?: boolean; id?: string; budget?: string }): Promise<GeneratedVideo | { id: string; requestId: string; queued: number; usedToday: number; dailyLimit: number | null; budget?: string }>;
   /**
    * Put clips you made end to end as one MP4 in your home (videos/), sound included: chained parts
    * (each started on the last one's lastFrame) reach the user as one video. Lossless when the parts
@@ -126,15 +130,15 @@ interface VideosApi {
    * { usedToday, dailyLimit, queued (its clips in line), maxQueued }.
    * @throws INVALID_ARGUMENT when budget is not one your character.json declares.
    */
-  status(req?: { budget?: string }): Promise<VideoBudgetStatus & { budgets?: Record<string, { usedToday: number; dailyLimit: number; queued: number; maxQueued: number }> }>;
+  status(req?: { budget?: string }): Promise<VideoBudgetStatus & { budgets?: Record<string, { usedToday: number; dailyLimit: number | null; queued: number; maxQueued: number }> }>;
 }`,
   docs: `Make short video clips with sound with the server's video generator. Requires a \`videos.workflow\` in your character.json.
 
 - \`generate({ prompt, image, seconds })\` animates a still (a picture you just made with \`sdk.images.generate\`: pass its \`file\`); without \`image\` it is text to video.
 - Write the prompt as a short scene in plain sentences: who is in shot and how they look (restate it, even when animating a picture), what happens in order, the camera, the light, then "Audio: …". One or two actions fit in a few seconds. Adults only.
 - It is slow: about 2 minutes for 4 seconds. Start it with \`wait: false\` and send the clip from your \`video-ready\` handler with \`sdk.chat.say(text, { attach: [event.data.file] })\` (it plays inline in the app and on the phone). One clip is made at a time and pictures wait behind it.
-- There is a daily limit per character (\`usedToday\` / \`dailyLimit\` in every answer); a call past it throws CAPABILITY_FAILED with \`reason: 'daily-limit'\`. Keep clips for moments that matter.
-- Regular work (a feed) can get its own count: declare \`"budgets": { "feed": { "perDay": 12 } }\` under \`videos\` in character.json and pass \`budget: "feed"\`; \`status({ budget })\` reports it.
+- There is usually a daily limit per character (\`usedToday\` / \`dailyLimit\` in every answer; \`dailyLimit\` is \`null\` when the user turned it off); a call past it throws CAPABILITY_FAILED with \`reason: 'daily-limit'\`. Keep clips for moments that matter.
+- Regular work (a feed) can get its own count: declare \`"budgets": { "feed": { "perDay": 12 } }\` under \`videos\` in character.json and pass \`budget: "feed"\`; \`status({ budget })\` reports it. Leave \`perDay\` out for a budget with no cap of its own (the server's setting still applies).
 - Longer scenes: make ~7 s parts and chain them. Give your workflow a SaveImage node titled "Last frame" and every clip (and \`video-ready\`) carries \`lastFrame\`, a PNG in your home; pass it as the next part's \`image\`. Then \`join([a.file, b.file, …])\` puts the parts together as one clip to send.
 - A CAPABILITY_FAILED names what is missing or went wrong. Tell the user rather than retrying in a loop.
 
