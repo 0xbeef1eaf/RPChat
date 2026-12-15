@@ -17,6 +17,8 @@
  * - No daily limit: the `videos.unlimited` setting lifts the server's caps, and a budget without
  *   perDay (or 0) has none of its own. Such a bucket answers `dailyLimit: null`. The in-line caps stay.
  * - Like pictures, clips are adult only: a prompt that asks for a minor is refused.
+ * - Keyframes: `lastImage` is an end frame ("{{lastImage}}", "{{hasLastImage}}"), and `frames` an
+ *   exact frame count ("{{frames}}", with "{{fps}}" from character.json `videos.fps`, default 24).
  */
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -24,7 +26,7 @@ import * as path from 'node:path';
 import type { ActionContext, CapabilityHandler, CharacterVideos, HostEvent, ImageGenSettings, Json, VideoGenSettings } from '@rp/shared';
 import { DEFAULT_VIDEO_GEN_SETTINGS, HOME_ASSET_PREFIX, RpError, VIDEO_BUDGET_NAME_PATTERN, clampVideoGenSettings } from '@rp/shared';
 import { ComfyClient, GpuQueue, comfyFailed, type ComfyNodeOutputs, type ComfyOutput, type Fetch, type JobWords } from './comfy.js';
-import { IMAGES_DIR, KEEP_IMAGES, fillWorkflow, prune, readsAsMinor } from './images.js';
+import { IMAGES_DIR, KEEP_IMAGES, fillWorkflow, pictureFile, prune, readsAsMinor, usesPlaceholder } from './images.js';
 import { assetFile, type AssetFiles } from './routing.js';
 import type { VideoJoinService } from './video-join.js';
 
@@ -44,6 +46,10 @@ export const VIDEOS_PER_DAY = DEFAULT_VIDEO_GEN_SETTINGS.dailyLimit;
 export const VIDEO_TIMEOUT_MS = DEFAULT_VIDEO_GEN_SETTINGS.timeoutMinutes * 60 * 1000;
 export const SECONDS_MIN = 1;
 export const SECONDS_MAX = 10;
+/** The most frames one clip may be asked for (`frames`). */
+export const FRAMES_MAX = 600;
+/** A video workflow's frame rate when character.json gives no `videos.fps`. */
+export const DEFAULT_VIDEO_FPS = 24;
 const DEFAULT_SECONDS = 4;
 export const MAX_VIDEO_PROMPT_CHARS = 1500;
 const DEFAULT_WIDTH = 512;
@@ -63,6 +69,7 @@ const VIDEO: JobWords = { noun: 'video', verb: 'make' };
 const LAST_FRAME: JobWords = { noun: 'last frame', verb: 'save' };
 /** What the start image is uploaded as in ComfyUI's input folder (jobs run one at a time, so one name will do). */
 const START_IMAGE_NAME = 'rpchat-video-start';
+const END_IMAGE_NAME = 'rpchat-video-end';
 const BLANK_IMAGE_NAME = 'rpchat-video-blank.png';
 /** A 64 × 64 grey PNG for "{{image}}" in text to video: the loader needs a file, the graph does not read it. */
 const BLANK_PNG = Buffer.from(
@@ -75,6 +82,10 @@ export interface VideoRequest {
   seconds: number;
   /** The start image as the dispatcher normalised it: a pack path or `home:<path>`. */
   image?: string;
+  /** The end frame (keyframe), normalised like `image`. */
+  lastImage?: string;
+  /** An exact frame count, 1..FRAMES_MAX; absent: seconds × fps. */
+  frames?: number;
   seed?: number;
   width?: number;
   height?: number;
@@ -83,7 +94,7 @@ export interface VideoRequest {
 }
 
 /** What the service needs of a request: the start image found on disk. */
-export type VideoJob = Omit<VideoRequest, 'image'> & { imageFile?: string };
+export type VideoJob = Omit<VideoRequest, 'image' | 'lastImage'> & { imageFile?: string; lastImageFile?: string };
 
 export interface GeneratedVideo {
   file: { source: 'home'; path: string; kind: 'video'; mime: 'video/mp4'; bytes: number };
@@ -93,6 +104,10 @@ export interface GeneratedVideo {
   width?: number;
   height?: number;
   fromImage: boolean;
+  /** True when it was made towards an end frame (`lastImage`). */
+  toImage: boolean;
+  /** The frame count asked for (`frames`, or seconds × fps): what "{{frames}}" was. */
+  frames: number;
   durationMs: number;
   /** The bucket's count today (this clip included) and its limit (null: no daily limit). */
   usedToday: number;
@@ -141,7 +156,7 @@ export function budgetDailyLimit(perDay: number | undefined, limits: VideoGenSet
 
 /** Validates `generate(req)`. `seconds` is clamped to 1..10. */
 export function parseVideoRequest(arg: unknown): VideoRequest & { wait: boolean; id: string } {
-  if (!arg || typeof arg !== 'object' || Array.isArray(arg)) throw new RpError('INVALID_ARGUMENT', 'generate expects { prompt, seconds?, image?, seed?, width?, height?, wait?, id?, budget? }');
+  if (!arg || typeof arg !== 'object' || Array.isArray(arg)) throw new RpError('INVALID_ARGUMENT', 'generate expects { prompt, seconds?, frames?, image?, lastImage?, seed?, width?, height?, wait?, id?, budget? }');
   const o = arg as Record<string, unknown>;
   if (typeof o.prompt !== 'string' || o.prompt.trim().length === 0) throw new RpError('INVALID_ARGUMENT', 'prompt is required');
   const prompt = o.prompt.trim();
@@ -164,13 +179,14 @@ export function parseVideoRequest(arg: unknown): VideoRequest & { wait: boolean;
   if (seed !== undefined && seed !== null && (typeof seed !== 'number' || !Number.isInteger(seed) || seed < 0 || seed > 2 ** 48)) {
     throw new RpError('INVALID_ARGUMENT', 'seed must be a whole number from 0');
   }
-  let image: string | undefined;
-  if (o.image !== undefined && o.image !== null) {
-    if (typeof o.image === 'string' && o.image.length > 0) image = o.image;
-    else if (typeof o.image === 'object' && typeof (o.image as { path?: unknown }).path === 'string') {
-      const ref = o.image as { path: string; source?: unknown };
-      image = ref.source === 'home' && !ref.path.startsWith(HOME_ASSET_PREFIX) ? `${HOME_ASSET_PREFIX}${ref.path}` : ref.path;
-    } else throw new RpError('INVALID_ARGUMENT', 'image must be an AssetRef or a path');
+  const image = parseImageArg(o.image, 'image');
+  const lastImage = parseImageArg(o.lastImage, 'lastImage');
+  let frames: number | undefined;
+  if (o.frames !== undefined && o.frames !== null) {
+    if (typeof o.frames !== 'number' || !Number.isInteger(o.frames) || o.frames < 1 || o.frames > FRAMES_MAX) {
+      throw new RpError('INVALID_ARGUMENT', `frames must be a whole number from 1 to ${FRAMES_MAX}`);
+    }
+    frames = o.frames;
   }
   if (o.wait !== undefined && o.wait !== null && typeof o.wait !== 'boolean') throw new RpError('INVALID_ARGUMENT', 'wait must be a boolean');
   let id = 'video';
@@ -185,6 +201,8 @@ export function parseVideoRequest(arg: unknown): VideoRequest & { wait: boolean;
     prompt,
     seconds,
     ...(image ? { image } : {}),
+    ...(lastImage ? { lastImage } : {}),
+    ...(frames !== undefined ? { frames } : {}),
     ...(typeof seed === 'number' ? { seed } : {}),
     ...(w !== undefined ? { width: w } : {}),
     ...(h !== undefined ? { height: h } : {}),
@@ -192,6 +210,17 @@ export function parseVideoRequest(arg: unknown): VideoRequest & { wait: boolean;
     wait: o.wait !== false,
     id,
   };
+}
+
+/** An image argument (`image`, `lastImage`): an AssetRef or a path, as a pack path or `home:<path>`. */
+export function parseImageArg(v: unknown, key: string): string | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v === 'string' && v.length > 0) return v;
+  if (typeof v === 'object' && typeof (v as { path?: unknown }).path === 'string') {
+    const ref = v as { path: string; source?: unknown };
+    return ref.source === 'home' && !ref.path.startsWith(HOME_ASSET_PREFIX) ? `${HOME_ASSET_PREFIX}${ref.path}` : ref.path;
+  }
+  throw new RpError('INVALID_ARGUMENT', `${key} must be an AssetRef or a path`);
 }
 
 /** A `budget` argument: absent, or a name shaped like the ones character.json may declare. */
@@ -481,25 +510,30 @@ export class VideoGenService {
       throw comfyFailed('failed', `The character's video workflow ${videos.workflow} could not be read: ${(err as Error).message}`);
     }
     const fromImage = job.imageFile !== undefined;
-    let image: string;
-    if (job.imageFile) {
+    const toImage = job.lastImageFile !== undefined;
+    const uploadFrame = async (file: string | undefined, name: string, words: string): Promise<string> => {
+      if (!file) return this.comfy.upload(base, BLANK_PNG, BLANK_IMAGE_NAME, `blank ${words}`);
       let data: Buffer;
       try {
-        data = await fs.promises.readFile(job.imageFile);
+        data = await fs.promises.readFile(file);
       } catch (err) {
-        throw comfyFailed('failed', `The start image could not be read: ${(err as Error).message}`);
+        throw comfyFailed('failed', `The ${words} could not be read: ${(err as Error).message}`);
       }
-      if (data.length > MAX_START_IMAGE_BYTES) throw comfyFailed('failed', 'The start image is over 20 MB');
-      image = await this.comfy.upload(base, data, `${START_IMAGE_NAME}${path.extname(job.imageFile).toLowerCase() || '.png'}`, 'start image');
-    } else {
-      image = await this.comfy.upload(base, BLANK_PNG, BLANK_IMAGE_NAME, 'blank start image');
-    }
+      if (data.length > MAX_START_IMAGE_BYTES) throw comfyFailed('failed', `The ${words} is over 20 MB`);
+      return this.comfy.upload(base, data, `${name}${path.extname(file).toLowerCase() || '.png'}`, words);
+    };
+    const image = await uploadFrame(job.imageFile, START_IMAGE_NAME, 'start image');
+    // Like "{{image}}", the loader of "{{lastImage}}" needs a file even when the graph switches it off.
+    const lastImage = toImage || usesPlaceholder(raw, 'lastImage') ? await uploadFrame(job.lastImageFile, END_IMAGE_NAME, 'end frame') : '';
     const look = videos.prompt?.trim();
     const prompt = look ? `${look.replace(/[.\s]+$/, '')}. ${job.prompt}` : job.prompt;
     const seed = job.seed ?? randomInt(0, 2 ** 47);
     const width = job.width ?? videos.width ?? DEFAULT_WIDTH;
     const height = job.height ?? videos.height ?? DEFAULT_HEIGHT;
-    const graph = fillWorkflow(raw, { prompt, seed, seconds: job.seconds, fromImage, image, width, height });
+    const fps = videos.fps ?? DEFAULT_VIDEO_FPS;
+    const frames = job.frames ?? Math.max(1, Math.round(job.seconds * fps));
+    const asked = job.frames !== undefined ? Math.round((job.frames / fps) * 100) / 100 : job.seconds;
+    const graph = fillWorkflow(raw, { prompt, seed, seconds: asked, frames, fps, fromImage, image, hasLastImage: toImage, lastImage, width, height });
 
     const promptId = await this.comfy.queue(base, graph, VIDEO);
     const savers = saveNodes(raw);
@@ -530,12 +564,14 @@ export class VideoGenService {
     const seconds = num(meta.duration);
     return {
       file: { source: 'home', path: rel, kind: 'video', mime: 'video/mp4', bytes: bytes.length },
-      seconds: seconds !== undefined ? Math.round(seconds * 100) / 100 : job.seconds,
+      seconds: seconds !== undefined ? Math.round(seconds * 100) / 100 : asked,
       prompt,
       seed,
       ...(w !== undefined ? { width: w } : {}),
       ...(h !== undefined ? { height: h } : {}),
       fromImage,
+      toImage,
+      frames,
       durationMs: this.comfy.now() - started,
       ...(lastFrame ? { lastFrame } : {}),
     };
@@ -574,8 +610,12 @@ export class ServerVideosHandler implements CapabilityHandler {
     const ref = `${context.packId}/${context.characterId}`;
     switch (method) {
       case 'generate': {
-        const { wait, id, image, ...rest } = parseVideoRequest(args[0]);
-        const job: VideoJob = { ...rest, ...(image ? { imageFile: await this.startImage(image, context) } : {}) };
+        const { wait, id, image, lastImage, ...rest } = parseVideoRequest(args[0]);
+        const job: VideoJob = {
+          ...rest,
+          ...(image ? { imageFile: await pictureFile(image, 'image', context, this.files) } : {}),
+          ...(lastImage ? { lastImageFile: await pictureFile(lastImage, 'lastImage', context, this.files) } : {}),
+        };
         if (!wait) return (await this.service.submit(job, ref, id)) as unknown as Json;
         return (await this.service.generate(job, ref)) as unknown as Json;
       }
@@ -592,15 +632,5 @@ export class ServerVideosHandler implements CapabilityHandler {
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.videos.${method}`);
     }
-  }
-
-  /** The start image's file: a picture in the pack or the character's home. */
-  private async startImage(image: string, context: ActionContext): Promise<string> {
-    const home = image.startsWith(HOME_ASSET_PREFIX);
-    const { file, mime } = assetFile(home ? { source: 'home', path: image.slice(HOME_ASSET_PREFIX.length) } : image, context, this.files);
-    if (!mime.startsWith('image/') || mime === 'image/svg+xml') throw new RpError('INVALID_ARGUMENT', `image must be a picture (png, jpg or webp); "${image}" is ${mime}`);
-    const stat = await fs.promises.stat(file).catch(() => undefined);
-    if (!stat?.isFile()) throw new RpError('INVALID_ARGUMENT', `image "${image}" is not a file ${home ? 'in your home' : 'in the pack'}`);
-    return file;
   }
 }

@@ -78,9 +78,15 @@ describe('ImageGenService', () => {
       text: async () => JSON.stringify(body),
       arrayBuffer: async () => (bytes ?? Buffer.alloc(0)).buffer.slice((bytes ?? Buffer.alloc(0)).byteOffset, (bytes ?? Buffer.alloc(0)).byteOffset + (bytes ?? Buffer.alloc(0)).length),
     });
+    const uploads: string[] = [];
     const fetch = async (url: string, init: { method?: string; body?: unknown } = {}) => {
       const u = new URL(url);
       requests.push({ url, method: init.method ?? 'GET', ...(typeof init.body === 'string' ? { body: JSON.parse(init.body) } : {}) });
+      if (u.pathname === '/upload/image') {
+        const file = (init.body as FormData).get('image') as File;
+        uploads.push(file.name);
+        return res(200, { name: file.name, subfolder: '' });
+      }
       if (u.pathname === '/system_stats') return res(200, {});
       if (u.pathname === '/prompt') return opts.refuse ? res(400, { error: { message: 'Prompt outputs failed validation' }, node_errors: { '4': 'ckpt' } }) : res(200, { prompt_id: 'job1' });
       if (u.pathname === '/history/job1') {
@@ -105,7 +111,7 @@ describe('ImageGenService', () => {
         clock += ms;
       },
     });
-    return { service, requests, events, polls: () => polls };
+    return { service, requests, events, uploads, polls: () => polls };
   }
 
   it('draws a selfie with the default graph and saves it in the home', async () => {
@@ -127,6 +133,45 @@ describe('ImageGenService', () => {
     const { service, requests } = setup({ look: { prompt: 'her', workflow: 'flow.json', checkpoint: 'own.safetensors' } });
     await service.generate({ prompt: 'beach', kind: 'selfie', seed: 3 }, 'p/nyx');
     expect(requests.find((r) => r.url.endsWith('/prompt'))!.body.prompt).toEqual({ '1': { class_type: 'X', inputs: { text: 'her, beach, adult', seed: 3, ckpt: 'own.safetensors' } } });
+  });
+
+  it('img2img: the default graph encodes the start picture and samples it at the strength', async () => {
+    fs.writeFileSync(path.join(dir, 'start.png'), PNG);
+    const { service, requests, uploads } = setup();
+    const img = await service.generate({ prompt: 'arms up', kind: 'selfie', seed: 1, imageFile: path.join(dir, 'start.png'), strength: 0.55 }, 'p/nyx');
+    expect(uploads).toEqual(['rpchat-image-init.png']);
+    const sent = requests.find((r) => r.url.endsWith('/prompt'))!.body.prompt;
+    expect(sent['10']).toEqual({ class_type: 'LoadImage', inputs: { image: 'rpchat-image-init.png' } });
+    expect(sent['11'].inputs).toMatchObject({ image: ['10', 0], width: 832, height: 1216 });
+    expect(sent['5']).toEqual({ class_type: 'VAEEncode', inputs: { pixels: ['11', 0], vae: ['4', 2] } });
+    expect(sent['3'].inputs).toMatchObject({ denoise: 0.55, latent_image: ['5', 0] });
+    expect(img.denoise).toBe(0.55);
+    // Without a start picture: an empty latent at denoise 1, nothing uploaded.
+    const plain = setup();
+    const txt = await plain.service.generate({ prompt: 'p', kind: 'picture' }, 'p/nyx');
+    const sent2 = plain.requests.find((r) => r.url.endsWith('/prompt'))!.body.prompt;
+    expect(sent2['5'].class_type).toBe('EmptyLatentImage');
+    expect(sent2['3'].inputs.denoise).toBe(1);
+    expect(plain.uploads).toEqual([]);
+    expect(txt).not.toHaveProperty('denoise');
+  });
+
+  it('img2img in a character workflow: initImage, hasInitImage and denoise', async () => {
+    fs.writeFileSync(path.join(dir, 'start.png'), PNG);
+    fs.writeFileSync(path.join(dir, 'flow.json'), JSON.stringify({ '1': { class_type: 'X', inputs: { img: '{{initImage}}', on: '{{hasInitImage}}', d: '{{denoise}}' } } }));
+    const a = setup({ look: { prompt: 'her', workflow: 'flow.json' } });
+    await a.service.generate({ prompt: 'p', kind: 'selfie', imageFile: path.join(dir, 'start.png') }, 'p/nyx');
+    expect(a.requests.find((r) => r.url.endsWith('/prompt'))!.body.prompt['1'].inputs).toEqual({ img: 'rpchat-image-init.png', on: true, d: 0.6 });
+    const b = setup({ look: { prompt: 'her', workflow: 'flow.json' } });
+    await b.service.generate({ prompt: 'p', kind: 'selfie' }, 'p/nyx');
+    expect(b.requests.find((r) => r.url.endsWith('/prompt'))!.body.prompt['1'].inputs).toEqual({ img: 'rpchat-image-blank.png', on: false, d: 1 });
+  });
+
+  it('checks image and strength', () => {
+    expect(parseGenerate({ prompt: 'p', image: { source: 'home', path: 'images/a.png' }, strength: 0.4 })).toMatchObject({ image: 'home:images/a.png', strength: 0.4 });
+    expect(() => parseGenerate({ prompt: 'p', strength: 0.4 })).toThrow(/needs an image/);
+    expect(() => parseGenerate({ prompt: 'p', image: 'a.png', strength: 1.5 })).toThrow(/strength/);
+    expect(() => parseGenerate({ prompt: 'p', image: 7 })).toThrow(/image/);
   });
 
   it('fails clearly when nothing is configured, refused or broken', async () => {

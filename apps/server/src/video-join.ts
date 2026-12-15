@@ -6,6 +6,8 @@
  * - Parts that match (same video codec, size, frame rate and pixel format; same audio codec, rate
  *   and channels, or no audio in any) are joined with the concat demuxer and `-c copy`: fast and
  *   lossless. Anything else is re-encoded (H.264 + AAC) at the first part's size and frame rate.
+ * - `trimSeams: true` drops the first frame of every part after the first (and as much sound): for
+ *   keyframed parts, where a part starts on the frame the one before ended on. It always re-encodes.
  * - Runs on the CPU, not the GPU queue, and counts against no daily limit; one join at a time.
  */
 import { spawn } from 'node:child_process';
@@ -48,9 +50,9 @@ export interface VideoJoinDeps {
   now?: () => number;
 }
 
-/** `join(parts, { id? })` checked: the parts as home paths under `videos/`, and the id. */
-export function parseJoinRequest(partsArg: unknown, optsArg: unknown): { parts: string[]; id: string } {
-  if (!Array.isArray(partsArg)) throw new RpError('INVALID_ARGUMENT', 'join expects (parts: Array<AssetRef | string>, { id? })');
+/** `join(parts, { id?, trimSeams? })` checked: the parts as home paths under `videos/`, the id and whether to trim seams. */
+export function parseJoinRequest(partsArg: unknown, optsArg: unknown): { parts: string[]; id: string; trimSeams: boolean } {
+  if (!Array.isArray(partsArg)) throw new RpError('INVALID_ARGUMENT', 'join expects (parts: Array<AssetRef | string>, { id?, trimSeams? })');
   if (partsArg.length < JOIN_PARTS_MIN || partsArg.length > JOIN_PARTS_MAX) {
     throw new RpError('INVALID_ARGUMENT', `join takes ${JOIN_PARTS_MIN} to ${JOIN_PARTS_MAX} clips`);
   }
@@ -69,16 +71,20 @@ export function parseJoinRequest(partsArg: unknown, optsArg: unknown): { parts: 
     return norm;
   });
   let id = 'joined';
+  let trimSeams = false;
   const o = optsArg;
   if (o !== undefined && o !== null) {
-    if (typeof o !== 'object' || Array.isArray(o)) throw new RpError('INVALID_ARGUMENT', 'join options must be { id? }');
+    if (typeof o !== 'object' || Array.isArray(o)) throw new RpError('INVALID_ARGUMENT', 'join options must be { id?, trimSeams? }');
+    const trim = (o as { trimSeams?: unknown }).trimSeams;
+    if (trim !== undefined && trim !== null && typeof trim !== 'boolean') throw new RpError('INVALID_ARGUMENT', 'trimSeams must be a boolean');
+    trimSeams = trim === true;
     const raw = (o as { id?: unknown }).id;
     if (raw !== undefined && raw !== null) {
       if (typeof raw !== 'string' || raw.trim().length === 0 || raw.trim().length > 64) throw new RpError('INVALID_ARGUMENT', 'id must be a string of 1 to 64 characters');
       id = raw.trim();
     }
   }
-  return { parts, id };
+  return { parts, id, trimSeams };
 }
 
 /** What a part's streams must share for a lossless join. */
@@ -111,13 +117,21 @@ export function probeStreams(json: string): Streams | undefined {
   };
 }
 
-/** The `ffmpeg` arguments of a re-encode at the first part's size and frame rate. */
-export function reencodeArgs(files: readonly string[], first: Streams, withAudio: boolean, out: string): string[] {
+/**
+ * The `ffmpeg` arguments of a re-encode at the first part's size and frame rate. With `trimSeams`,
+ * every part after the first loses its first frame (and one frame's length of sound).
+ */
+export function reencodeArgs(files: readonly string[], first: Streams, withAudio: boolean, out: string, trimSeams = false): string[] {
   const { width: w, height: h } = first;
   const fps = /^\d+(\/\d+)?$/.test(first.fps) && !first.fps.startsWith('0') ? first.fps : '24';
-  const filters = files.map(
-    (_, i) => `[${i}:v]scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p[v${i}]` + (withAudio ? `;[${i}:a]aresample=48000,aformat=channel_layouts=stereo[a${i}]` : ''),
-  );
+  const [num, den = '1'] = fps.split('/');
+  const frameSeconds = (Number(den) / Number(num)).toFixed(6);
+  const filters = files.map((_, i) => {
+    const trim = trimSeams && i > 0;
+    const v = `[${i}:v]${trim ? 'trim=start_frame=1,setpts=PTS-STARTPTS,' : ''}scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p[v${i}]`;
+    const a = withAudio ? `;[${i}:a]${trim ? `atrim=start=${frameSeconds},asetpts=PTS-STARTPTS,` : ''}aresample=48000,aformat=channel_layouts=stereo[a${i}]` : '';
+    return v + a;
+  });
   const inputs = files.map((_, i) => (withAudio ? `[v${i}][a${i}]` : `[v${i}]`)).join('');
   const graph = `${filters.join(';')};${inputs}concat=n=${files.length}:v=1:a=${withAudio ? 1 : 0}${withAudio ? '[v][a]' : '[v]'}`;
   return [
@@ -138,18 +152,18 @@ export class VideoJoinService {
 
   /** `sdk.videos.join(parts, opts)` as called: checked, then joined. */
   request(partsArg: unknown, optsArg: unknown, characterRef: string): Promise<JoinedVideo> {
-    const { parts, id } = parseJoinRequest(partsArg, optsArg);
-    return this.join(parts, id, characterRef);
+    const { parts, id, trimSeams } = parseJoinRequest(partsArg, optsArg);
+    return this.join(parts, id, characterRef, trimSeams);
   }
 
   /** Join the parts into one clip in the character's home; one join at a time. */
-  join(parts: readonly string[], id: string, characterRef: string): Promise<JoinedVideo> {
-    const next = this.chain.then(() => this.make(parts, id, characterRef));
+  join(parts: readonly string[], id: string, characterRef: string, trimSeams = false): Promise<JoinedVideo> {
+    const next = this.chain.then(() => this.make(parts, id, characterRef, trimSeams));
     this.chain = next.catch(() => undefined);
     return next;
   }
 
-  private async make(parts: readonly string[], id: string, characterRef: string): Promise<JoinedVideo> {
+  private async make(parts: readonly string[], id: string, characterRef: string, trimSeams: boolean): Promise<JoinedVideo> {
     const has = this.deps.has ?? onPath;
     if (!has('ffmpeg') || !has('ffprobe')) {
       throw new RpError('CAPABILITY_FAILED', 'sdk.videos.join needs ffmpeg and ffprobe on the server, and they were not found; ask the user to install ffmpeg', { reason: 'no-ffmpeg' });
@@ -183,14 +197,14 @@ export class VideoJoinService {
     const partial = path.join(tmp, 'joined.mp4');
     try {
       let result: RunResult;
-      if (same) {
+      if (same && !trimSeams) {
         const list = path.join(tmp, 'parts.txt');
         await fs.promises.writeFile(list, files.map((f) => `file '${f.replace(/'/g, `'\\''`)}'`).join('\n') + '\n');
         result = await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', '-movflags', '+faststart', partial], JOIN_TIMEOUT_MS);
       } else {
         const withAudio = probes.every((p) => p.audio !== null);
-        this.deps.logger.info(`[videos] join: the ${files.length} parts differ, re-encoding${withAudio ? '' : ' without sound (a part has none)'}`);
-        result = await run('ffmpeg', reencodeArgs(files, first, withAudio, partial), JOIN_TIMEOUT_MS);
+        this.deps.logger.info(`[videos] join: ${trimSeams ? 'trimming the seams of' : 'the parts differ,'} ${files.length} parts, re-encoding${withAudio ? '' : ' without sound (a part has none)'}`);
+        result = await run('ffmpeg', reencodeArgs(files, first, withAudio, partial, trimSeams), JOIN_TIMEOUT_MS);
       }
       if (result.code !== 0) throw new RpError('CAPABILITY_FAILED', `The clips could not be joined${result.stderr ? `: ${tail(result.stderr)}` : ''}`, { reason: 'failed' });
       const stat = await fs.promises.stat(partial).catch(() => undefined);
