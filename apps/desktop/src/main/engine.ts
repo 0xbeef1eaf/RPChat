@@ -80,7 +80,7 @@ import { VIDEO_CACHE_DIRNAME, VIDEO_CACHE_PACK_ID, VideoCompat } from './capabil
 import { REMOTE_MEDIA_DIRNAME, REMOTE_MEDIA_PACK_ID, RemoteMediaCache } from './capabilities/remote-media.js';
 import { WallpaperHandler } from './capabilities/wallpaper.js';
 import { PhoneHandler } from './capabilities/phone.js';
-import { LockHandler } from './capabilities/lock.js';
+import { LockHandler } from '@rp/core';
 import type { DisplayBackend } from './display/backend.js';
 import { selectBackend } from './display/backend.js';
 import { findHelperBinary, findMediaHelperBinary } from './display/helper-process.js';

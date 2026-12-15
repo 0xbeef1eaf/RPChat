@@ -8,7 +8,7 @@
 import { randomInt } from 'node:crypto';
 import type { ActionContext, CapabilityHandler, Json } from '@rp/shared';
 import { RpError, characterRef } from '@rp/shared';
-import type { PhoneCapture } from '@rp/core';
+import type { PhoneCapture } from './phone.js';
 import { CAPTURE_TIMEOUT_MAX_MS, captureOptions, phoneDevice, type CaptureOptions } from './phone.js';
 
 export interface LockHandlerDeps {
@@ -170,6 +170,11 @@ export function setSettingsArgs(o: Record<string, Json>, nowMs: number = Date.no
   return out;
 }
 
+/** A plain object argument, or undefined. */
+function plain(v: Json | undefined): Record<string, Json> | undefined {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, Json>) : undefined;
+}
+
 function withDevice(v: unknown, device: string): Json {
   return (v && typeof v === 'object' && !Array.isArray(v) ? { ...(v as Record<string, Json>), device } : { value: (v ?? null) as Json, device }) as Json;
 }
@@ -208,9 +213,12 @@ export class LockHandler implements CapabilityHandler {
         }
         if (first && typeof first === 'object' && !Array.isArray(first)) {
           const o = first as Record<string, Json>;
-          const unlockAt = parseUnlockAt(o['unlockAt'], nowMs);
-          if (unlockAt === undefined) throw new RpError('INVALID_ARGUMENT', 'setInitialTime object needs { unlockAt }');
           const device = phoneDevice(o['device'] ?? obj(args[1], 'opts')['device']);
+          if (o['ms'] !== undefined && o['unlockAt'] === undefined) {
+            return this.phone(device, 'setInitialTime', { characterRef: ref, ms: lockMs(o['ms'], 'ms', 60_000, LOCK_MAX_MS) });
+          }
+          const unlockAt = parseUnlockAt(o['unlockAt'], nowMs);
+          if (unlockAt === undefined) throw new RpError('INVALID_ARGUMENT', 'setInitialTime object needs { unlockAt } or { ms }');
           return this.phone(device, 'setInitialTime', { characterRef: ref, unlockAt });
         }
         const ms = lockMs(first, 'ms', 60_000, LOCK_MAX_MS);
@@ -218,12 +226,17 @@ export class LockHandler implements CapabilityHandler {
       }
       case 'addTime':
       case 'removeTime': {
-        const ms = lockMs(args[0], 'ms', 1, LOCK_MAX_MS);
-        return this.phone(phoneDevice(obj(args[1], 'opts')['device']), method, { characterRef: ref, ms });
+        // `addTime(ms, opts?)`, or the phone's own shape `addTime({ ms, device? })`.
+        const named = plain(args[0]);
+        const ms = lockMs(named ? named['ms'] : args[0], 'ms', 1, LOCK_MAX_MS);
+        return this.phone(phoneDevice((named ?? obj(args[1], 'opts'))['device']), method, { characterRef: ref, ms });
       }
       case 'setHidden': {
-        if (typeof args[0] !== 'boolean') throw new RpError('INVALID_ARGUMENT', 'hidden must be true or false');
-        return this.phone(phoneDevice(obj(args[1], 'opts')['device']), 'setHidden', { characterRef: ref, hidden: args[0] });
+        // `setHidden(hidden, opts?)`, or `setHidden({ hidden, device? })`.
+        const named = plain(args[0]);
+        const hidden = named ? named['hidden'] : args[0];
+        if (typeof hidden !== 'boolean') throw new RpError('INVALID_ARGUMENT', 'hidden must be true or false');
+        return this.phone(phoneDevice((named ?? obj(args[1], 'opts'))['device']), 'setHidden', { characterRef: ref, hidden });
       }
       case 'setSettings': {
         const o = obj(args[0], 'opts');

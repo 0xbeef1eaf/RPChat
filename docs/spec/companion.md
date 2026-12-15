@@ -978,7 +978,7 @@ dropped). A character may be the keyholder.
   `requireKeyholder`); `unlockable` (time up, released, or the hard limit). A frozen timer does not run:
   the end moves with the clock until unfrozen. When the wearer opens an `unlockable` session it ends,
   and the code stays on screen until dismissed.
-- **API** (`sdk.lock` 1.0.0, module `lock`, desktop `capabilities/lock.ts`; phone ability `lock`,
+- **API** (`sdk.lock` 1.0.0, module `lock`, `@rp/core` `host/lock.ts`, run by the server; phone ability `lock`,
   `lib/src/abilities/lock.dart`): `status`, `propose` (the wearer accepts or declines; a `minMs`–`maxMs`
   range is picked on the phone), `addTime` (reports `clamped` at the hard limit), `removeTime` (not
   past now), `freeze`, `unfreeze`, `setHidden` (hides the time from the wearer, never from the
