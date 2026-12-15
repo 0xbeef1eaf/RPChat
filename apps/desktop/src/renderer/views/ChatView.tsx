@@ -10,6 +10,7 @@ import { MessageList } from '../components/chat/MessageList';
 import { ModelTrafficDrawer } from '../components/chat/ModelTrafficDrawer';
 import { SessionPanel } from '../components/chat/SessionPanel';
 import { TodoPanel, useTodoList } from '../components/chat/TodoPanel';
+import { MediaPanel } from '../components/chat/MediaPanel';
 import { CalendarPanel, useCharacterCalendar } from '../components/chat/CalendarPanel';
 import { CharacterSettingsPanel } from '../components/chat/CharacterSettingsPanel';
 import { Avatar } from '../components/common/Avatar';
@@ -31,6 +32,7 @@ export function ChatView() {
   const [trafficOpen, setTrafficOpen] = useState(false);
   const [todoOpen, setTodoOpen] = useState(false);
   const [calendarOpen, setCalendarOpen] = useState(false);
+  const [mediaOpen, setMediaOpen] = useState(false);
   const [charSettingsOpen, setCharSettingsOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -149,6 +151,11 @@ export function ChatView() {
         {character ? <CalendarButton characterRef={session.characterRef} open={calendarOpen} onToggle={() => setCalendarOpen((v) => !v)} /> : null}
         {character ? <TodoButton characterRef={session.characterRef} open={todoOpen} onToggle={() => setTodoOpen((v) => !v)} /> : null}
         {character ? (
+          <button type="button" className="btn btn-sm" onClick={() => setMediaOpen((v) => !v)} aria-expanded={mediaOpen} title={`Pictures, videos and voice notes shared with ${characterName}`}>
+            Media
+          </button>
+        ) : null}
+        {character ? (
           <button
             type="button"
             className="btn btn-sm"
@@ -188,6 +195,7 @@ export function ChatView() {
         </button>
       </header>
       {calendarOpen && character ? <CalendarPanel characterRef={session.characterRef} characterName={characterName} onClose={() => setCalendarOpen(false)} /> : null}
+      {mediaOpen && character ? <MediaPanel characterRef={session.characterRef} characterName={characterName} onClose={() => setMediaOpen(false)} /> : null}
       {todoOpen && character ? <TodoPanel characterRef={session.characterRef} characterName={characterName} onClose={() => setTodoOpen(false)} /> : null}
       {charSettingsOpen && character ? <CharacterSettingsPanel characterRef={session.characterRef} characterName={characterName} onClose={() => setCharSettingsOpen(false)} /> : null}
       {eventsOpen ? <EventsDrawer sessionId={session.id} onClose={() => setEventsOpen(false)} /> : null}

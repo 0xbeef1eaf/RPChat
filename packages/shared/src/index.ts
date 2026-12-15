@@ -6,6 +6,7 @@ export * from './sandbox.js';
 export * from './promises.js';
 export * from './pack.js';
 export * from './chat.js';
+export * from './chat-media.js';
 export * from './llm.js';
 export * from './settings.js';
 export * from './permissions.js';

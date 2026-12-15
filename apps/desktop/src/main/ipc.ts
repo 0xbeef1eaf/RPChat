@@ -29,7 +29,7 @@ import type {
   UiPromptAnswer,
   UiSnapshot,
 } from '@rp/shared';
-import { IPC_EVENT_CHANNELS, RpError, assetUrl, formatQuestionContent, parseCharacterRef } from '@rp/shared';
+import { IPC_EVENT_CHANNELS, RpError, assetUrl, collectChatMedia, formatQuestionContent, parseCharacterRef } from '@rp/shared';
 import { parseAttachmentBlob } from './chat-attachments.js';
 import type { Engine, Logger } from '@rp/core';
 import { webcalUrl } from '@rp/core';
@@ -422,6 +422,13 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
       attachmentUrl: async (_e, blob) => {
         const where = parseAttachmentBlob(requireString(blob, 'blob'));
         return where?.source === 'pack' ? assetUrl(where.packId, where.rel) : null;
+      },
+      // No server homes here either: only what the character sent with its messages.
+      media: async (_e, characterRef) => {
+        const ref = requireString(characterRef, 'characterRef');
+        const sessions = (await engine.sessions.list()).filter((s) => s.characterRef === ref);
+        const messages = (await Promise.all(sessions.map((s) => engine.sessions.messages(s.id)))).flat();
+        return collectChatMedia({ characterRef: ref, messages, homeFiles: [] });
       },
     },
     permissions: {
