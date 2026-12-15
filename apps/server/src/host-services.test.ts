@@ -25,6 +25,19 @@ type WireMsg = Record<string, unknown> & { t: string };
 const REF = 'com.test.sample/aria';
 const silent = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
 
+/** A GET (or HEAD) over HTTPS to the test server, its self-signed certificate taken as it is. */
+function httpsGet(url: string, headers: Record<string, string>, method = 'GET'): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const req = https.request(url, { method, headers, rejectUnauthorized: false }, (res) => {
+      const parts: Buffer[] = [];
+      res.on('data', (c: Buffer) => parts.push(c));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(parts) }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
 /** A paired client over wss:// that answers `call` frames with `onCall`. */
 class Client {
   token: string | undefined;
@@ -491,6 +504,15 @@ describe('server host services (todo, calendar, location)', () => {
       expect(String(set.args['id'])).toMatch(/^pw:/);
       // The picture goes by blob, with its hash so a phone that has it does not fetch it again.
       expect(set.args['picture']).toMatchObject({ sha: expect.stringMatching(/^[0-9a-f]{64}$/), blob: expect.stringMatching(/^asset:/) });
+      // The share is served over HTTPS too, to that phone only, and never cached.
+      const base = parseServerPairPayload(server.pair().qr).endpoints[0]!.replace(/^wss:/, 'https:').replace(/\/ws$/, '');
+      const shareUrl = `${base}/blob/${encodeURIComponent(String((set.args['picture'] as { blob: string }).blob))}`;
+      const share = await httpsGet(shareUrl, { Authorization: `Bearer ${phone.token}`, Range: 'bytes=0-9' });
+      expect(share.status).toBe(206);
+      expect(share.headers['content-range']).toBe('bytes 0-9/64');
+      expect(share.headers['cache-control']).toBe('private, no-store');
+      expect(share.body).toEqual(Buffer.alloc(10, 1));
+      expect((await httpsGet(shareUrl, { Authorization: `Bearer ${desktop.token}` })).status).toBe(404);
       // A button's message stays on the server.
       expect(JSON.stringify(set.args)).not.toContain('skip":true');
 

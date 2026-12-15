@@ -1,5 +1,7 @@
-/// Avatars (and later other blobs) fetched with blob.request / blob.chunk, cached as files so a
-/// notification can use them as its large icon.
+/// Every blob the phone shows or plays (avatars, attachments, pictures, audio, widget assets),
+/// cached as files (a notification can use an avatar as its large icon). Each is fetched over
+/// HTTPS from the server's `/blob` route ([http]); only a server without it gets a
+/// `blob.request` over the socket ([request]) and answers with `blob.chunk` frames.
 library;
 
 import 'dart:async';
@@ -10,6 +12,7 @@ import 'package:flutter/foundation.dart';
 import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
 
 import '../core/ids.dart';
+import '../widget_page/asset_http.dart' show AssetDownload;
 
 class BlobCache extends ChangeNotifier {
   BlobCache(this.dir, {this.maxAge = const Duration(days: 1)});
@@ -19,7 +22,10 @@ class BlobCache extends ChangeNotifier {
   /// Cached files older than this are fetched again (in the background) when asked for.
   final Duration maxAge;
 
-  /// Sends a blob.request. Set by the core; returns false when offline.
+  /// Fetches a blob into its `.part` file over HTTPS (after what is there). Set by the core.
+  Future<AssetDownload> Function(String id, File part)? http;
+
+  /// Sends a blob.request: for a server without the `/blob` route. Set by the core; returns false when offline.
   Future<bool> Function(String id, int offset)? request;
 
   final Map<String, List<Completer<File?>>> _waiters = {};
@@ -89,12 +95,38 @@ class BlobCache extends ChangeNotifier {
 
   Future<void> _fetchNow(String id) async {
     if (_inFlight.contains(id)) return;
+    final h = http;
     final send = request;
-    if (send == null) return;
+    if (h == null && send == null) return;
     await dir.create(recursive: true);
     final part = _part(id);
-    final offset = await part.exists() ? await part.length() : 0;
     _inFlight.add(id);
+    if (h != null) {
+      final got = await h(id, part);
+      if (_closed) return;
+      switch (got) {
+        case AssetDownload.done:
+          final f = await part.rename(_file(id).path);
+          _failures.remove(id);
+          _finish(id, f);
+          notifyListeners();
+          return;
+        case AssetDownload.missing:
+          await part.delete().catchError((Object _) => part);
+          _finish(id, null);
+          return;
+        case AssetDownload.failed:
+        case AssetDownload.unsupported:
+          // An older server, or the HTTPS fetch broke: the socket (if up) goes on from what came;
+          // offline, the next reconnect asks again (resume).
+          break;
+      }
+    }
+    if (send == null) {
+      _inFlight.remove(id);
+      return;
+    }
+    final offset = await part.exists() ? await part.length() : 0;
     if (!await send(id, offset)) _inFlight.remove(id);
   }
 

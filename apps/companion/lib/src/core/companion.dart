@@ -11,7 +11,6 @@ import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
 import '../calendar/calendar_model.dart';
 import '../calendar/phone_calendar.dart';
 import '../chat/blob_cache.dart';
-import '../chat/blob_streams.dart';
 import '../chat/chat_media.dart';
 import '../chat/chat_model.dart';
 import '../device/app_updater.dart';
@@ -406,27 +405,15 @@ class Companion extends ChangeNotifier {
   /// Pack widgets' HTML pages (`sdk.widgets` `phone.page`), when the phone has the widget ability.
   WidgetPages? get widgetPages => calls.find<WidgetAbility>()?.pages;
 
-  /// Ranged reads of videos for widget pages ([pageServer]), without fetching whole files.
-  late final BlobStreams blobStreams = BlobStreams()
-    ..send = (frame) async {
-      try {
-        await _sendQuiet(frame, rethrowOffline: true);
-        return true;
-      } on NotOnlineException {
-        return false;
-      }
-    };
-
-  /// Serves an open widget page to its web view: its pictures come through [blobs], its videos
-  /// stream through [blobStreams] (unless already cached whole).
+  /// Serves an open widget page to its web view: an asset already in [blobs] from disk, any other
+  /// from the server's `/blob` route as the web view asks for it (Range and all).
   late final PageServer pageServer = PageServer(
     fetch: (id) => blobs.get(id, timeout: const Duration(minutes: 10)),
-    stream: blobStreams.read,
     cached: blobs.cached,
     proxy: assetHttp.open,
   );
 
-  /// Blobs over HTTPS from the server (a video's Range requests), the live socket's way.
+  /// Blobs over HTTPS from the server, the live socket's way: every asset the phone loads.
   late final AssetHttp assetHttp = AssetHttp(target: () {
     final base = online ? _conn?.httpBase : null;
     final p = _pairing;
@@ -512,6 +499,7 @@ class Companion extends ChangeNotifier {
       // Defaults are fine.
     }
     blobs.request = _requestBlob;
+    blobs.http = assetHttp.download;
     await refreshPhoneCaps();
     await calls.start();
     // Remembered toys connect only while the desktop may use them (else other apps can have them).
@@ -811,7 +799,6 @@ class Companion extends ChangeNotifier {
       _tailnetAuthUrl = null;
     } else {
       uploads.failAll();
-      blobStreams.failAll();
       _failRpcs();
       chat.clearStreams();
       chat.clearTyping();
@@ -870,12 +857,8 @@ class Companion extends ChangeNotifier {
         final r = await calls.handle(f);
         await _sendQuiet(r);
       case BlobChunkFrame():
-        // A chunk of a ranged read (a page's video) carries its stream; the cache's do not.
-        if (f.stream != null) {
-          blobStreams.onChunk(f);
-        } else {
-          blobs.onChunk(f);
-        }
+        // Only a server without the /blob route sends these (the cache asked it over the socket).
+        if (f.stream == null) blobs.onChunk(f);
       case RpcResponseFrame():
         final pending = _rpcPending.remove(f.id);
         if (pending == null || pending.isCompleted) break;
