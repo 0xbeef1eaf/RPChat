@@ -75,3 +75,64 @@ describe('rpchat-server sandbox', () => {
     expect(await cli({ evalCode: 'x', file: '/f' }).run).toBe(2);
   });
 });
+
+describe('--open-sandbox', () => {
+  const RAW = '{\n  "version": 1,\n  "app": { "allowSandbox": false, "allowRemoveTodos": false }\n}\n';
+  function service() {
+    const writes: string[] = [];
+    let raw = RAW;
+    const state = () => {
+      const app = (JSON.parse(raw) as { app: { allowSandbox?: boolean } }).app;
+      return { restrictions: { ...DEFAULT_APP_RESTRICTIONS, allowSandbox: app.allowSandbox !== false }, managedBy: undefined, rawText: raw };
+    };
+    return {
+      writes,
+      deps: (run: (r: SandboxRunRequest) => Promise<SandboxRunResult>) => ({
+        policy: state(),
+        currentPolicy: state,
+        setPolicy: (t: string) => {
+          writes.push(t);
+          raw = t;
+        },
+        run,
+      }),
+      raw: () => raw,
+    };
+  }
+
+  it('opens the sandbox for the run and puts the policy text back byte for byte', async () => {
+    const s = service();
+    let openDuringRun = false;
+    const res = await controlSandboxRun({ characterRef: 'com.x/nyx', code: 'return 1', openSandbox: true }, s.deps(async (r) => {
+      openDuringRun = (JSON.parse(s.raw()) as { app: { allowSandbox: boolean; allowRemoveTodos: boolean } }).app.allowSandbox;
+      return ok(r);
+    }));
+    expect(res.result.ok).toBe(true);
+    expect(openDuringRun).toBe(true);
+    expect(JSON.parse(s.writes[0]!)).toEqual({ version: 1, app: { allowSandbox: true, allowRemoveTodos: false } });
+    expect(s.raw()).toBe(RAW);
+  });
+
+  it('puts it back when the run throws, and is refused without the flag', async () => {
+    const s = service();
+    await expect(controlSandboxRun({ characterRef: 'com.x/nyx', code: 'return 1', openSandbox: true }, s.deps(async () => {
+      throw new Error('host failure');
+    }))).rejects.toThrow('host failure');
+    expect(s.raw()).toBe(RAW);
+    await expect(controlSandboxRun({ characterRef: 'com.x/nyx', code: 'return 1' }, s.deps(async (r) => ok(r)))).rejects.toThrow(/Sandbox|sandbox/);
+    expect(s.writes).toHaveLength(2);
+  });
+
+  it('the CLI sends the flag', async () => {
+    const sent: Array<{ args: Record<string, unknown> }> = [];
+    const code = await runSandboxCommand({
+      dataDir: '/d', positional: ['com.x/nyx'], evalCode: 'return 1', openSandbox: true, out: () => undefined, err: () => undefined,
+      send: (async (_d: string, req: { args: Record<string, unknown> }) => {
+        sent.push(req);
+        return ok({ packId: 'com.x', characterId: 'nyx', code: 'return 1', runId: 'cli-1' });
+      }) as never,
+    });
+    expect(code).toBe(0);
+    expect(sent[0]!.args['openSandbox']).toBe(true);
+  });
+});

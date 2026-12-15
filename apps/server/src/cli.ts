@@ -49,6 +49,7 @@ interface ParsedArgs {
   evalCode?: string;
   inputJson?: string;
   timeoutSec?: number;
+  openSandbox: boolean;
 }
 
 function parseArgs(argv: string[]): ParsedArgs {
@@ -102,6 +103,7 @@ function parseArgs(argv: string[]): ParsedArgs {
   let evalCode: string | undefined;
   let inputJson: string | undefined;
   let timeoutSec: number | undefined;
+  let openSandbox = false;
 
   for (let i = idx; i < argv.length; i++) {
     const a = argv[i]!;
@@ -137,6 +139,7 @@ function parseArgs(argv: string[]): ParsedArgs {
     else if (a === '--eval' && argv[i + 1] !== undefined) evalCode = argv[++i]!;
     else if (a === '--input' && argv[i + 1] !== undefined) inputJson = argv[++i]!;
     else if (a === '--timeout' && argv[i + 1]) timeoutSec = Number(argv[++i]!);
+    else if (a === '--open-sandbox') openSandbox = true;
     else if (a === '--help' || a === '-h') subcommand = 'help';
     else positional.push(a);
   }
@@ -167,6 +170,7 @@ function parseArgs(argv: string[]): ParsedArgs {
     ...(evalCode !== undefined ? { evalCode } : {}),
     ...(inputJson !== undefined ? { inputJson } : {}),
     ...(timeoutSec !== undefined && Number.isFinite(timeoutSec) && timeoutSec > 0 ? { timeoutSec } : {}),
+    openSandbox,
     clientsOnly,
   };
 }
@@ -300,6 +304,8 @@ Sandbox (runs on the running server, like the Sandbox tab; refused while the pol
                                 The script is the body of an async function with sdk, lib, input and
                                 console in scope; without --file or --eval it is read from stdin.
                                 Prints console output and the return value as JSON; exit 1 on error.
+                                --open-sandbox: allow it for this run even while the policy has
+                                allowSandbox: false; the policy file is put back afterwards.
   --no-qr                       Omit ASCII/Unicode QR art
 `);
 }
@@ -493,6 +499,7 @@ async function main(): Promise<void> {
       dataDir: args.dataDir,
       positional: args.positional,
       json: args.jsonOnly,
+      openSandbox: args.openSandbox,
       ...(args.file !== undefined ? { file: args.file } : {}),
       ...(args.evalCode !== undefined ? { evalCode: args.evalCode } : {}),
       ...(args.inputJson !== undefined ? { inputJson: args.inputJson } : {}),

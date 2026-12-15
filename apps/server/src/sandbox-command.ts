@@ -4,6 +4,10 @@
  * `console` in scope, the character's state, permissions and audit (trigger `sandbox`, run id
  * `cli-…`). It goes through the local control socket (`control.sock`, mode 0600), never by
  * writing data files, and the policy's `allowSandbox` closes it like it closes the tab.
+ *
+ * `--open-sandbox` opens it for this one run: the server sets `app.allowSandbox: true` through its
+ * own policy service, runs the script, and puts the policy file back byte for byte afterwards,
+ * whether the script returned, failed or threw. One open run at a time.
  */
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -16,11 +20,58 @@ import type { ServerPolicyState } from './policy.js';
 export const SANDBOX_COMMAND_TIMEOUT_SEC = 300;
 
 /** Server side of the control command: checks the arguments and the policy, then runs it. */
-export async function controlSandboxRun(
+export interface ControlSandboxDeps {
+  policy: Pick<ServerPolicyState, 'restrictions' | 'managedBy'> & { rawText?: string | null };
+  run: (req: SandboxRunRequest) => Promise<SandboxRunResult>;
+  /** The server's policy service (`--open-sandbox`): write a policy text, read the current state. */
+  setPolicy?: (text: string) => void;
+  currentPolicy?: () => Pick<ServerPolicyState, 'restrictions' | 'managedBy'> & { rawText?: string | null };
+  logger?: { info(m: string): void; warn(m: string): void };
+}
+
+let openRun: Promise<unknown> = Promise.resolve();
+
+/** Pure: the policy text with `app.allowSandbox: true` (everything else as it was). */
+export function withSandboxOpen(rawText: string): string {
+  const json = JSON.parse(rawText) as Record<string, unknown>;
+  const app = json['app'] && typeof json['app'] === 'object' && !Array.isArray(json['app']) ? (json['app'] as Record<string, unknown>) : {};
+  return `${JSON.stringify({ ...json, app: { ...app, allowSandbox: true } }, null, 2)}\n`;
+}
+
+export async function controlSandboxRun(args: Record<string, unknown> | undefined, deps: ControlSandboxDeps): Promise<SandboxRunResult> {
+  if (args?.['openSandbox'] === true) {
+    const turn = openRun.then(() => openThenRun(args, deps));
+    openRun = turn.catch(() => undefined);
+    return turn;
+  }
+  return checkedRun(args, deps, deps.policy);
+}
+
+async function openThenRun(args: Record<string, unknown>, deps: ControlSandboxDeps): Promise<SandboxRunResult> {
+  const now = deps.currentPolicy?.() ?? deps.policy;
+  const raw = now.rawText;
+  if (now.restrictions.allowSandbox || !raw) return checkedRun(args, deps, now);
+  if (!deps.setPolicy) throw new RpError('CAPABILITY_FAILED', 'this server cannot open the sandbox for a run');
+  deps.setPolicy(withSandboxOpen(raw));
+  deps.logger?.info('[sandbox] policy opened (allowSandbox) for one command-line run');
+  try {
+    return await checkedRun(args, deps, { ...now, restrictions: { ...now.restrictions, allowSandbox: true } });
+  } finally {
+    try {
+      deps.setPolicy(raw);
+      deps.logger?.info('[sandbox] policy restored after the command-line run');
+    } catch (e) {
+      deps.logger?.warn(`[sandbox] could not restore the policy after the run: ${(e as Error).message}`);
+    }
+  }
+}
+
+async function checkedRun(
   args: Record<string, unknown> | undefined,
-  deps: { policy: Pick<ServerPolicyState, 'restrictions' | 'managedBy'>; run: (req: SandboxRunRequest) => Promise<SandboxRunResult> },
+  deps: ControlSandboxDeps,
+  policy: Pick<ServerPolicyState, 'restrictions' | 'managedBy'>,
 ): Promise<SandboxRunResult> {
-  const refusal = refusalFor('sandbox:run', deps.policy.restrictions, deps.policy.managedBy ?? undefined);
+  const refusal = refusalFor('sandbox:run', policy.restrictions, policy.managedBy ?? undefined);
   if (refusal) throw new RpError('PERMISSION_DENIED', refusal);
   const ref = typeof args?.['characterRef'] === 'string' ? args['characterRef'] : '';
   let packId: string;
@@ -50,6 +101,8 @@ export interface SandboxCommandOptions {
   inputJson?: string;
   timeoutSec?: number;
   json?: boolean;
+  /** Open the policy's `allowSandbox` for this run only (restored afterwards). */
+  openSandbox?: boolean;
   /** Tests: where the code comes from without --file / --eval, and where output goes. */
   readStdin?: () => Promise<string>;
   out?: (line: string) => void;
@@ -57,7 +110,7 @@ export interface SandboxCommandOptions {
   send?: typeof sendControlRequest;
 }
 
-const USAGE = "Usage: rpchat-server sandbox <pack-id>/<character-id> [--file <script.ts> | --eval '<code>'] [--input '<json>'] [--json] [--timeout <s>]";
+const USAGE = "Usage: rpchat-server sandbox <pack-id>/<character-id> [--file <script.ts> | --eval '<code>'] [--input '<json>'] [--json] [--timeout <s>] [--open-sandbox]";
 
 async function readAll(stream: NodeJS.ReadStream): Promise<string> {
   const chunks: Buffer[] = [];
@@ -93,7 +146,7 @@ export async function runSandboxCommand(o: SandboxCommandOptions): Promise<numbe
   const send = o.send ?? sendControlRequest;
   let res: SandboxRunResult;
   try {
-    res = await send<SandboxRunResult>(o.dataDir, { cmd: 'sandbox:run', args: { characterRef: ref, code, input } }, (o.timeoutSec ?? SANDBOX_COMMAND_TIMEOUT_SEC) * 1000);
+    res = await send<SandboxRunResult>(o.dataDir, { cmd: 'sandbox:run', args: { characterRef: ref, code, input, ...(o.openSandbox ? { openSandbox: true } : {}) } }, (o.timeoutSec ?? SANDBOX_COMMAND_TIMEOUT_SEC) * 1000);
   } catch (e) {
     err(`sandbox: ${(e as Error).message}`);
     return 1;
