@@ -19,9 +19,10 @@ import { createServer } from './server.js';
 import { runSetupWizard } from './setup-wizard.js';
 import { findTsnetBinary, formatTailscaleSetupGuide, type TailnetStatus } from './tailnet.js';
 import { UPDATE_RESTART_EXIT_CODE } from './updates.js';
+import { runSandboxCommand } from './sandbox-command.js';
 
 interface ParsedArgs {
-  subcommand: 'run' | 'init' | 'pair' | 'status' | 'revoke' | 'admin' | 'systemd' | 'tailscale' | 'update' | 'help';
+  subcommand: 'run' | 'init' | 'pair' | 'status' | 'revoke' | 'admin' | 'systemd' | 'tailscale' | 'update' | 'sandbox' | 'help';
   positional: string[];
   host: string;
   port: number;
@@ -43,6 +44,11 @@ interface ParsedArgs {
   systemdUser: boolean;
   serverOnly: boolean;
   clientsOnly: boolean;
+  /** `sandbox`: the script's file, its code, its `input` (JSON) and how long to wait. */
+  file?: string;
+  evalCode?: string;
+  inputJson?: string;
+  timeoutSec?: number;
 }
 
 function parseArgs(argv: string[]): ParsedArgs {
@@ -57,7 +63,8 @@ function parseArgs(argv: string[]): ParsedArgs {
     first === 'admin' ||
     first === 'systemd' ||
     first === 'tailscale' ||
-    first === 'update'
+    first === 'update' ||
+    first === 'sandbox'
   ) {
     subcommand = first;
     idx = 1;
@@ -91,6 +98,10 @@ function parseArgs(argv: string[]): ParsedArgs {
   let serverOnly = false;
   let clientsOnly = false;
   const positional: string[] = [];
+  let file: string | undefined;
+  let evalCode: string | undefined;
+  let inputJson: string | undefined;
+  let timeoutSec: number | undefined;
 
   for (let i = idx; i < argv.length; i++) {
     const a = argv[i]!;
@@ -122,6 +133,10 @@ function parseArgs(argv: string[]): ParsedArgs {
     else if (a === '--system') systemdUser = false;
     else if (a === '--server-only') serverOnly = true;
     else if (a === '--clients-only') clientsOnly = true;
+    else if (a === '--file' && argv[i + 1]) file = argv[++i]!;
+    else if (a === '--eval' && argv[i + 1] !== undefined) evalCode = argv[++i]!;
+    else if (a === '--input' && argv[i + 1] !== undefined) inputJson = argv[++i]!;
+    else if (a === '--timeout' && argv[i + 1]) timeoutSec = Number(argv[++i]!);
     else if (a === '--help' || a === '-h') subcommand = 'help';
     else positional.push(a);
   }
@@ -148,6 +163,10 @@ function parseArgs(argv: string[]): ParsedArgs {
     noQr,
     systemdUser,
     serverOnly,
+    ...(file !== undefined ? { file } : {}),
+    ...(evalCode !== undefined ? { evalCode } : {}),
+    ...(inputJson !== undefined ? { inputJson } : {}),
+    ...(timeoutSec !== undefined && Number.isFinite(timeoutSec) && timeoutSec > 0 ? { timeoutSec } : {}),
     clientsOnly,
   };
 }
@@ -275,6 +294,12 @@ Options:
   --tailnet-auth-key <key>      Pre-auth key (or set TS_AUTHKEY)
   --pair                        Print a pairing QR code on startup
   --json                        Print raw JSON invite only (for scripts)
+
+Sandbox (runs on the running server, like the Sandbox tab; refused while the policy closes it):
+  rpchat-server sandbox <pack-id>/<character-id> [--file <script.ts> | --eval '<code>'] [--input '<json>'] [--json] [--timeout <s>]
+                                The script is the body of an async function with sdk, lib, input and
+                                console in scope; without --file or --eval it is read from stdin.
+                                Prints console output and the return value as JSON; exit 1 on error.
   --no-qr                       Omit ASCII/Unicode QR art
 `);
 }
@@ -460,6 +485,19 @@ async function main(): Promise<void> {
     for (const c of st.clients) {
       console.log(`  - ${c.name} [${c.clientKind}/${c.platform}] (${c.deviceId}) ${c.isAdmin ? '[ADMIN] ' : ''}${c.online ? 'ONLINE' : 'offline'}`);
     }
+    return;
+  }
+
+  if (args.subcommand === 'sandbox') {
+    process.exitCode = await runSandboxCommand({
+      dataDir: args.dataDir,
+      positional: args.positional,
+      json: args.jsonOnly,
+      ...(args.file !== undefined ? { file: args.file } : {}),
+      ...(args.evalCode !== undefined ? { evalCode: args.evalCode } : {}),
+      ...(args.inputJson !== undefined ? { inputJson: args.inputJson } : {}),
+      ...(args.timeoutSec !== undefined ? { timeoutSec: args.timeoutSec } : {}),
+    });
     return;
   }
 
