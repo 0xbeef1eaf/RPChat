@@ -2443,6 +2443,64 @@ textarea.code.invalid {
   font-size: 0.9em;
 }
 
+/* The Media tab of a conversation (MediaPanel): a grid of everything shared, newest first. */
+.media-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 10px;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+.media-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.media-tile-audio {
+  grid-column: span 2;
+}
+.media-tile-image,
+.media-tile-video,
+.media-tile-placeholder,
+.media-tile-play {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-muted, rgba(127, 127, 127, 0.12));
+  color: var(--fg-muted);
+}
+.media-tile-video {
+  background: #000;
+  object-fit: contain;
+}
+.media-tile-audio .media-tile-play,
+.media-tile-audio .media-tile-placeholder {
+  aspect-ratio: auto;
+  min-height: 44px;
+}
+.media-tile audio {
+  width: 100%;
+}
+.media-tile-play {
+  cursor: pointer;
+  font: inherit;
+}
+.media-tile[data-from="user"] .media-tile-image,
+.media-tile[data-from="user"] .media-tile-play {
+  border-color: var(--accent, var(--border));
+}
+.media-tile-caption {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Persisted sdk.ui questions (confirm / choose / ask) shown inline in the conversation. */
 .question-bubble {
   display: flex;

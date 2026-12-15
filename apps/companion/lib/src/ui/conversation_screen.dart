@@ -14,6 +14,7 @@ import 'attachments.dart';
 import 'calendar_screen.dart';
 import 'character_settings_screen.dart';
 import 'common.dart';
+import 'media_screen.dart';
 import 'lock_screen.dart';
 import 'todo_screen.dart';
 
@@ -236,6 +237,14 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                   ),
                   onPressed: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(builder: (_) => TodoScreen(characterRef: ref)),
+                  ),
+                ),
+                IconButton(
+                  key: const Key('chat-media'),
+                  tooltip: 'Media',
+                  icon: const Icon(Icons.photo_library_outlined),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(builder: (_) => MediaScreen(characterRef: ref)),
                   ),
                 ),
                 IconButton(

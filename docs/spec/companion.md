@@ -245,6 +245,15 @@ with no per-character opt-in (user decision, 2026-12-06).
 - **Photos taken in the app** (§6.2, built in M2) carry trusted metadata and are saved under `companion/` in the
   character home and named in the message (`[photo: companion/<file>]`).
 
+- **Media tab.** The conversation has a Media tab (the phone's photo-library button; *Media* in the
+  desktop chat header). It lists everything shared between the user and that character, newest
+  first, filterable by kind and by who shared it. On the user's side that is the phone's photos,
+  selfies, videos and voice notes, saved in the character's home under `companion/`. On the
+  character's side it is the files it sent with its messages (`ChatMessage.attachments`). Both
+  apps ask the server RPC `chat:media(characterRef)`, which answers `ChatMediaItem[]` (shared
+  `collectChatMedia`, at most 500 items). The phone sends it as `rpc.request`. Files are fetched by
+  blob id like attachments: pictures as their tiles show, videos and voice notes only when played.
+
 ### 5.2 Routing: which device she's reading
 
 This is the main pay-off of round 2's `ReplyChannel` (`packages/core/src/services/chat.ts`):

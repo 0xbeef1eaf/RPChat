@@ -12,6 +12,7 @@ import '../calendar/calendar_model.dart';
 import '../calendar/phone_calendar.dart';
 import '../chat/blob_cache.dart';
 import '../chat/blob_streams.dart';
+import '../chat/chat_media.dart';
 import '../chat/chat_model.dart';
 import '../device/app_updater.dart';
 import '../device/device_bridge.dart';
@@ -800,6 +801,7 @@ class Companion extends ChangeNotifier {
     } else {
       uploads.failAll();
       blobStreams.failAll();
+      _failRpcs();
       chat.clearStreams();
       chat.clearTyping();
       _sentPresence = null;
@@ -863,6 +865,14 @@ class Companion extends ChangeNotifier {
         } else {
           blobs.onChunk(f);
         }
+      case RpcResponseFrame():
+        final pending = _rpcPending.remove(f.id);
+        if (pending == null || pending.isCompleted) break;
+        if (f.ok) {
+          pending.complete(f.value);
+        } else {
+          pending.completeError(RpcFailure(f.error?.code ?? 'UNKNOWN', f.error?.message ?? 'The server refused it'));
+        }
       case UploadAckFrame() || UploadErrorFrame():
         uploads.onFrame(f);
       case ConfigSyncFrame():
@@ -886,6 +896,35 @@ class Companion extends ChangeNotifier {
         break;
     }
   }
+
+  // ---- Server RPC (`rpc.request` / `rpc.response`) ----
+
+  final Map<String, Completer<Object?>> _rpcPending = {};
+
+  /// Calls a server RPC method (the same table the desktop uses). Throws [NotOnlineException]
+  /// offline, [RpcFailure] when the server refuses, [TimeoutException] when no answer comes.
+  Future<Object?> rpc(String method, List<Object?> args, {Duration timeout = const Duration(seconds: 30)}) async {
+    final id = randomId('rpc-');
+    final done = Completer<Object?>();
+    _rpcPending[id] = done;
+    try {
+      await _sendQuiet(RpcRequestFrame(seq: 0, id: id, method: method, args: args), rethrowOffline: true);
+      return await done.future.timeout(timeout);
+    } finally {
+      _rpcPending.remove(id);
+    }
+  }
+
+  void _failRpcs() {
+    final pending = [..._rpcPending.values];
+    _rpcPending.clear();
+    for (final c in pending) {
+      if (!c.isCompleted) c.completeError(NotOnlineException());
+    }
+  }
+
+  /// The Media tab: everything shared between the user and [characterRef], newest first.
+  Future<List<ChatMediaItem>> chatMedia(String characterRef) async => ChatMediaItem.listFromJson(await rpc('chat:media', [characterRef]));
 
   Future<void> _requestSync(String? cursor) async {
     final id = randomId('sync-');

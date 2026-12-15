@@ -475,6 +475,7 @@ function makeFakeApi(mode: FixtureMode): IpcApi {
       unqueue: async () => false,
       tapButton: async () => undefined,
       attachmentUrl: async () => null,
+      media: async () => [],
       onEvent: noopUnsub,
     },
     permissions: {
