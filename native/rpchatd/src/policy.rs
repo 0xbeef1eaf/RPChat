@@ -181,6 +181,9 @@ pub struct CompanionPolicy {
     /// `false`: the phone's location settings cannot clear or remove geofences.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_clear_geofences: Option<bool>,
+    /// `false`: the phone has no Stop (button, notification action or tile).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_stop: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_owner: Option<CompanionDeviceOwnerPolicy>,
 }
@@ -1625,6 +1628,7 @@ mod tests {
             "allowUnpair": false,
             "allowCharacterOverrides": false,
             "allowClearGeofences": false,
+            "allowStop": false,
             "deviceOwner": {"blockUninstall": true, "blockFactoryReset": false}
         }});
         let p = policy(v.clone()).unwrap();
@@ -1636,6 +1640,7 @@ mod tests {
             json!({"version": 1, "companion": "on"}),
             json!({"version": 1, "companion": {"allowUnpair": "no"}}),
             json!({"version": 1, "companion": {"allowClearGeofences": "no"}}),
+            json!({"version": 1, "companion": {"allowStop": "no"}}),
             json!({"version": 1, "companion": {"lockApp": true}}),
             json!({"version": 1, "companion": {"settings": {"appLock": true}}}),
             json!({"version": 1, "companion": {"settings": {"phoneToys": 1}}}),

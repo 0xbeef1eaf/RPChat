@@ -363,7 +363,9 @@ Built (Android); see "What M2 built: location".
     content" / "show previews when unlocked"). There is no default title and no per-character
     title.
 - **The Stop button** is always one tap away (in the app, its notification and a quick tile). It
-  stops toys, audio, vibration and overlays on the phone at once.
+  stops toys, audio, vibration and overlays on the phone at once. The server policy can take it away
+  (`companion.allowStop: false`): the button and the notification action are gone, the tile is
+  unavailable, and queued presses are dropped.
   - **Always delivered.** The phone sends the reliable event `safe-stop` `{ source: 'app' | 'notification' | 'tile' }`; the desktop raises host event `safe-stop` `{ by: 'phone', at, source, device }` for every character on the
     desktop. When the desktop is offline it is queued on the phone and delivered at the next
     connection. The pack runs its own Safe stop on it and cancels its game timers.

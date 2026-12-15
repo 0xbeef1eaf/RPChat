@@ -81,6 +81,11 @@ class FakeDevice implements DeviceBridge {
   Future<void> setServiceRunning(bool on) async => service.add(on);
   @override
   Future<void> setServiceStatus(String text) async => status.add(text);
+
+  /// Every setStopAllowed call, in order.
+  final List<bool> stopAllowed = [];
+  @override
+  Future<void> setStopAllowed(bool allowed) async => stopAllowed.add(allowed);
   @override
   Future<PushToken?> pushToken() async => push;
   @override

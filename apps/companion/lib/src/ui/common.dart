@@ -34,13 +34,18 @@ class CompanionScope extends InheritedWidget {
   bool updateShouldNotify(CompanionScope oldWidget) => core != oldWidget.core;
 }
 
-/// The Stop button. In every app bar, always enabled; queued when offline.
+/// The Stop button. In every app bar, always enabled; queued when offline. Gone while the policy
+/// takes Stop away (`allowStop: false`).
 class StopButton extends StatelessWidget {
   const StopButton({super.key});
 
   @override
   Widget build(BuildContext context) {
     final core = CompanionScope.of(context);
+    return ListenableBuilder(listenable: core, builder: (context, _) => core.canStop ? _button(context, core) : const SizedBox.shrink());
+  }
+
+  Widget _button(BuildContext context, Companion core) {
     final scheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6),

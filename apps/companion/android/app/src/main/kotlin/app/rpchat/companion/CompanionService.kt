@@ -14,7 +14,8 @@ import android.util.Log
 
 /**
  * Keeps the process, and with it the Dart isolate holding the desktop connection, alive while
- * the app is in the background. Its notification is neutral ("Connected") and has a Stop action.
+ * the app is in the background. Its notification is neutral ("Connected") and has a Stop action,
+ * unless the policy takes Stop away (`StopQueue.allowed`).
  *
  * Foreground service type `remoteMessaging` (Android 14+): the service relays the user's chat
  * messages between their desktop and this phone, which is what that type is for. `dataSync`
@@ -74,6 +75,11 @@ class CompanionService : Service() {
 
         fun setStatus(context: Context, text: String) {
             prefs(context).edit().putString("status", text).apply()
+            refresh(context)
+        }
+
+        /** Rebuilds the notification (its text, whether it has Stop) while the service runs. */
+        fun refresh(context: Context) {
             if (!wanted(context)) return
             try {
                 context.startService(Intent(context, CompanionService::class.java).setAction(ACTION_STATUS))
@@ -114,9 +120,7 @@ class CompanionService : Service() {
                 .setCategory(Notification.CATEGORY_SERVICE)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setContentIntent(open)
-                .addAction(
-                    Notification.Action.Builder(null, context.getString(R.string.stop), stop).build(),
-                )
+                .apply { if (StopQueue.allowed(context)) addAction(Notification.Action.Builder(null, context.getString(R.string.stop), stop).build()) }
                 .apply { if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }
                 .build()
         }

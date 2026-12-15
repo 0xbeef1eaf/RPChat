@@ -78,6 +78,9 @@ abstract interface class DeviceBridge {
   /// The service notification's text: neutral words only ("Connected", "Connecting…").
   Future<void> setServiceStatus(String text);
 
+  /// Whether the service notification has its Stop action and the Quick Settings tile works.
+  Future<void> setStopAllowed(bool allowed);
+
   /// This phone's push token (APNs on iOS), or null when it has none: Android with the
   /// foreground service, notifications refused, or no network.
   Future<PushToken?> pushToken();
@@ -142,6 +145,9 @@ class PlatformDeviceBridge implements DeviceBridge {
 
   @override
   Future<void> setServiceStatus(String text) => _methods.invokeMethod('setServiceStatus', {'text': text});
+
+  @override
+  Future<void> setStopAllowed(bool allowed) => _methods.invokeMethod('setStopAllowed', {'allowed': allowed});
 
   @override
   Future<PushToken?> pushToken() async {
