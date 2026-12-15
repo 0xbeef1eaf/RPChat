@@ -28,6 +28,10 @@ interface GeneratedVideo {
   height?: number;
   /** True when it animated a start image, false for text to video. */
   fromImage: boolean;
+  /** True when it was made towards an end frame (lastImage). */
+  toImage: boolean;
+  /** Its frame count as asked: frames, or seconds × your workflow's fps (character.json videos.fps, default 24). */
+  frames: number;
   /** How long it took to make, ms (from the moment it started, not counting the queue). */
   durationMs: number;
   /** Clips made today in the clip's budget (or your main count), this one included, and how many it may make a day (null: no daily limit). */
@@ -91,6 +95,12 @@ interface VideosApi {
    *   'video-ready' event { id, requestId, file, seconds, lastFrame?, … } (or 'video-failed' { id, requestId,
    *   error, reason }); id is your own name for it (default "video"). budget: one of your
    *   character.json videos.budgets to count against instead of your main daily count.
+   *   lastImage: an end frame (keyframe), an AssetRef or path like image: the clip is made to end on
+   *   it, so parts drawn from keyframes meet at the seams (your workflow gets {{lastImage}}, a file
+   *   name, and {{hasLastImage}}, a boolean, to switch its last-frame input on). frames: an exact
+   *   frame count, 1..600, instead of seconds ({{frames}}; {{fps}} is character.json videos.fps,
+   *   default 24; without frames, {{frames}} is seconds × fps). A part made from keyframes A → B
+   *   starts on A and ends on (about) B: join the parts with trimSeams: true so B is not shown twice.
    * @returns The clip (with wait: false, { id, requestId, queued, usedToday, dailyLimit, budget? }:
    *   queued is how many jobs (pictures or clips) run before it).
    * @throws CAPABILITY_FAILED { reason: 'not-configured' } when no generator is set up or your
@@ -106,14 +116,16 @@ interface VideosApi {
    * @example // in your 'video-ready' handler:
    *   await sdk.chat.say("and moving ♡", { attach: [event.data.file] });
    */
-  generate(req: { prompt: string; seconds?: number; image?: AssetRef | string; seed?: number; width?: number; height?: number; wait?: boolean; id?: string; budget?: string }): Promise<GeneratedVideo | { id: string; requestId: string; queued: number; usedToday: number; dailyLimit: number | null; budget?: string }>;
+  generate(req: { prompt: string; seconds?: number; frames?: number; image?: AssetRef | string; lastImage?: AssetRef | string; seed?: number; width?: number; height?: number; wait?: boolean; id?: string; budget?: string }): Promise<GeneratedVideo | { id: string; requestId: string; queued: number; usedToday: number; dailyLimit: number | null; budget?: string }>;
   /**
    * Put clips you made end to end as one MP4 in your home (videos/), sound included: chained parts
    * (each started on the last one's lastFrame) reach the user as one video. Lossless when the parts
    * match (they do when one workflow made them), else re-encoded at the first part's size. Takes
    * seconds, runs beside the GPU, and counts against no daily limit or budget.
    * @param parts 2..12 clips: their GeneratedVideo.file (or "videos/….mp4" paths in your home), in order.
-   * @param opts id: a word for the file name (default "joined").
+   * @param opts id: a word for the file name (default "joined"). trimSeams: true drops the first
+   *   frame (and as much sound) of every part after the first: for parts that start on the frame the
+   *   one before ended on (keyframes, or lastFrame chains). It always re-encodes.
    * @returns The joined clip: send it with sdk.chat.say(text, { attach: [file] }).
    * @throws INVALID_ARGUMENT when a part is not a clip in your home's videos/ (or was pruned).
    *   CAPABILITY_FAILED { reason: 'no-ffmpeg' } when the server has no ffmpeg, { reason: 'failed' }
@@ -123,7 +135,7 @@ interface VideosApi {
    *   const whole = await sdk.videos.join([a.file, b.file], { id: "beach-walk" });
    *   await sdk.chat.say("the whole thing ♡", { attach: [whole] });
    */
-  join(parts: Array<AssetRef | string>, opts?: { id?: string }): Promise<AssetRef>;
+  join(parts: Array<AssetRef | string>, opts?: { id?: string; trimSeams?: boolean }): Promise<AssetRef>;
   /**
    * Whether a clip can be made now (and why not), how many jobs wait, and the day's count: of
    * budget when given, else of your main count plus budgets, each declared budget's

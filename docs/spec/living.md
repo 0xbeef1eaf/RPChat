@@ -46,7 +46,7 @@ all mirroring `@rp/shared` (add them to the structural-identity test where they 
 | `phone` | pack | `vibrate(steps: Array<{ strength, durationMs }>, { repeat?, device? }): { durationMs, clamped, amplitude, device }` (D); `stopVibrate({ device? }): { stopped }`; `alarm({ at, label?, device? }): { id, at, device }` (D); `cancelAlarm(id, { device? }): { cancelled }`; `focus({ on, untilMs?, device? }): { on, until? }` (D); `flash({ asset? \| text?, durationMs?, opacity? }, { device? }): { durationMs, clamped, opacity }` (D) — the paired phone (companion app); `device` defaults to `"phone"`; see "Phone companion" below |
 | `phone` (capture) | pack | `capture({ kind?: 'photo' \| 'video', seconds?, facing?: 'front' \| 'back', overlay?, timeoutMs?, device? }): { asset: AssetRef; kind; takenAt; location?: { lat, lon, accuracyM? }; device; verified: true; durationMs? }` (D) — a trusted capture from the companion phone's own camera screen (no gallery), signed by the phone with Ed25519 and checked before it is saved under `companion/` in the character home; waits up to 5 min (`timeoutMs` 10 s..5 min); a cancel is `CAPABILITY_FAILED` `reason: 'cancelled'`, a bad proof `reason: 'unverified'`, an offline phone `reason: 'device-offline'`; see "Phone companion" |
 | `lock` | pack | `status({ device? }): { ready, lock?: { name, digits }, session, proposal? }`; `propose({ durationMs? \| minMs + maxMs, hidden?, requireKeyholder?, message?, device? }): { proposalId, state }` (D); `addTime(ms)` / `removeTime(ms)` (D); `freeze()` / `unfreeze()` (D); `setHidden(hidden)` (D); `release()` (D); `allowHygiene({ durationMs, withinMs? })` (D); `task({ title, notes?, due?, proof?, penaltyMs?, rewardMs? }): { todoId, session }` (D; an `sdk.todo` item linked as `linkTask`); `verify({ facing?, timeoutMs? }): { code, capture }` (D; a trusted phone photo with the code in the viewfinder) — keyholding of a timed session on a combination lock set up in the companion app; the phone keeps the session, the combination and the wearer's hard limit, and its emergency release always works; events `lock-changed`, `lock-request`, `lock-proposal` reach only the keyholder; see docs/spec/companion.md "Lock sessions" |
-| `images` | pack | Server only (§4c): `generate({ prompt, kind?: "selfie" \| "picture", outfit?, negative?, width?, height?, seed?, wait?, id? }): GeneratedImage \| { id, requestId, queued }` (a ComfyUI picture saved under `images/` in the character home; `wait: false` answers with `image-ready` / `image-failed`); `status(): { available, reason?, queued }` |
+| `images` | pack | Server only (§4c): `generate({ prompt, kind?: "selfie" \| "picture", outfit?, negative?, width?, height?, seed?, image?, strength?, wait?, id? }): GeneratedImage \| { id, requestId, queued }` (a ComfyUI picture saved under `images/` in the character home; `wait: false` answers with `image-ready` / `image-failed`); `status(): { available, reason?, queued }` |
 | `videos` | pack | Server only (§4c): `generate({ prompt, seconds?, image?, seed?, width?, height?, wait?, id?, budget? }): GeneratedVideo \| { id, requestId, queued, usedToday, dailyLimit, budget? }` (an MP4 clip with sound made by the same ComfyUI from the character's `videos.workflow`, saved under `videos/` in the character home; `wait: false` answers with `video-ready` / `video-failed`); `status({ budget? }): { available, reason?, queued, inLine, maxInLine, usedToday, dailyLimit, budget?, budgets? }` |
 | `system` (v1.1) | pack | + `clipboardRead(): string` (D) |
 | `system` (v1.2) | pack | + the virtual terminals (Linux, daemon-only except the first): `vtStatus(): { available; vt?; ourVt?; ours; locked; until? }`; `vtSwitchBack(): { vt; switched }` (D); `vtPreventSwitching(durationMs?, opts?: { reason? }): { indefinite; until?; durationMs? }` (D; no duration holds the console until `vtAllowSwitching`); `vtAllowSwitching(): void` (D) |
@@ -355,6 +355,12 @@ the server reaches over HTTP, set under Settings → Images (`settings.images`: 
   fetched from `/view` and saved as `images/<stamp>-<id>.png` in the character home (300 kept). One
   picture at a time, up to 4 waiting (`busy` past that). `wait: false` returns `{ id, requestId,
   queued }` and raises `image-ready { characterRef, id, requestId, image }` or `image-failed { …, error }`.
+- img2img: `image` (AssetRef or path, like the video's) is uploaded as `rpchat-image-init.<ext>`; `strength`
+  (0..1, default 0.6; only with `image`) is the sampler's denoise. The built-in graph loads it, scales it to
+  the size (`ImageScale`, lanczos, center crop), `VAEEncode`s it as the latent and samples at that denoise. A
+  character workflow gets `{{initImage}}` (the uploaded name; a blank 64 × 64 PNG `rpchat-image-blank.png` when
+  the workflow names it but the call gives no image), `{{hasInitImage}}` (bool) and `{{denoise}}` (strength,
+  or 1). The answer carries `denoise` when it started from a picture.
 - `status(): { available, reason?, queued }` asks ComfyUI's `/system_stats`.
 - CAPABILITY_FAILED reasons: `not-configured` (no URL, no checkpoint, no `images.prompt` for a selfie),
   `unreachable`, `failed`, `busy`.
@@ -365,7 +371,13 @@ the server reaches over HTTP, set under Settings → Images (`settings.images`: 
   built-in one: without it the call fails `not-configured`. Placeholders: `{{prompt}}` (text; `videos.prompt`,
   the character's look as a sentence, goes first when set), `{{seed}}` (int), `{{seconds}}` (float, 1..10,
   clamped, default 4), `{{fromImage}}` (bool), `{{image}}` (a file name in ComfyUI's `input/`), `{{width}}`,
-  `{{height}}` (text to video; 256..1280, multiples of 32, default `videos.width`/`height`, else 512 × 768).
+  `{{height}}` (text to video; 256..1280, multiples of 32, default `videos.width`/`height`, else 512 × 768),
+  `{{frames}}` (int: `frames`, 1..600, else round(seconds × fps); with `frames`, `{{seconds}}` is frames / fps),
+  `{{fps}}` (character.json `videos.fps`, 1..60, default 24), `{{hasLastImage}}` (bool), `{{lastImage}}`.
+- Keyframes: `lastImage` (like `image`) is uploaded as `rpchat-video-end.<ext>` and `hasLastImage`/`toImage` are
+  true; without one, a workflow that names `{{lastImage}}` gets the blank PNG. The answer and `video-ready` carry
+  `toImage` and `frames`. The server does not check the output's last frame against `lastImage`: how close it
+  lands is the model's. Join keyframed parts with `trimSeams: true`.
 - `image` (an AssetRef or path: a pack picture, or a home file such as a `GeneratedImage.file`) is uploaded
   with `POST /upload/image` as `rpchat-video-start.<ext>` and `fromImage` is true. Without one, a blank 64 × 64
   PNG is uploaded as `rpchat-video-blank.png` (the loader must name a file) and `fromImage` is false.
@@ -376,11 +388,11 @@ the server reaches over HTTP, set under Settings → Images (`settings.images`: 
   `images/<clip name>-last.png` (pruned with the pictures); the answer and `video-ready` carry it as
   `lastFrame` (a home AssetRef), so a pack can chain clips with `generate({ image: lastFrame })`. No such
   node, or a fetch that fails: no `lastFrame` (a warning in the log), never an error.
-- `join(parts, { id? })` (apps/server `video-join.ts`): 2..12 clips from the character's home `videos/` put end to
+- `join(parts, { id?, trimSeams? })` (apps/server `video-join.ts`): 2..12 clips from the character's home `videos/` put end to
   end with ffmpeg on the server (`no-ffmpeg` without it). Parts whose streams match (ffprobe: codec, pixel format,
   size, frame rate, audio codec/rate/channels) are joined with the concat demuxer and `-c copy`; others are
   re-encoded (H.264 + AAC) at the first part's size and rate, without sound when a part has none. The result is
-  `videos/<stamp>-<id>-<hex>.mp4` (at most 50 MB, `too-large` past it), returned as a home AssetRef. One join at
+  `videos/<stamp>-<id>-<hex>.mp4` (at most 50 MB, `too-large` past it), returned as a home AssetRef. `trimSeams: true` re-encodes and drops the first frame of every part after the first (`trim=start_frame=1`, and one frame of sound with `atrim`), for parts that start where the one before ended. One join at
   a time, on the CPU; it counts against no daily limit or budget.
 - Pictures and clips share one queue (`GpuQueue`, apps/server `comfy.ts`): one ComfyUI job of ours at a time;
   at most 3 clips of a character's main count in line, a budget's `queued` (default 1), and 6 clips of anyone
@@ -402,7 +414,7 @@ the server reaches over HTTP, set under Settings → Images (`settings.images`: 
   Budgets only count: every clip still waits for the one GPU queue.
 - A prompt that reads as a minor is refused (INVALID_ARGUMENT), as for pictures.
 - `wait: false` returns `{ id, requestId, queued, usedToday, dailyLimit }` and raises `video-ready
-  { characterRef, id, requestId, file, seconds, prompt, seed, width?, height?, fromImage, durationMs, usedToday,
+  { characterRef, id, requestId, file, seconds, prompt, seed, width?, height?, fromImage, toImage, frames, durationMs, usedToday,
   dailyLimit, budget?, lastFrame? }` or `video-failed { characterRef, id, requestId, error, reason, usedToday, dailyLimit, budget? }`.
 - Send the clip with `sdk.chat.say(text, { attach: [file] })` (or `sdk.messaging` attach): the desktop chat plays
   it in a `<video>` from its `rp-asset://` home cache, the phone fetches it by its `b64:` wire id and plays it

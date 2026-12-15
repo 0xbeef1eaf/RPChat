@@ -271,6 +271,7 @@ const videosSchema = z.object({
   prompt: z.string().trim().min(1).max(2000).optional(),
   width: videoSizeSchema.optional(),
   height: videoSizeSchema.optional(),
+  fps: z.number().int().min(1).max(60).optional(),
   budgets: z
     .record(
       z.string().regex(VIDEO_BUDGET_NAME_PATTERN, 'videos.budgets names are 1 to 32 lowercase letters, digits and dashes, starting with a letter'),

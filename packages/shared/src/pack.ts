@@ -90,6 +90,11 @@ export interface CharacterVideos {
   width?: number;
   height?: number;
   /**
+   * The workflow's frame rate, 1..60 (default 24): "{{fps}}", and "{{frames}}" (a clip's frame
+   * count) is worked out from it when a call gives seconds rather than frames.
+   */
+  fps?: number;
+  /**
    * Named daily counts beside the character's main one, e.g. `{ "feed": { "perDay": 12 } }`:
    * `sdk.videos.generate({ budget: "feed" })` counts against that bucket only. At most
    * `VIDEO_BUDGETS_MAX` names matching `VIDEO_BUDGET_NAME_PATTERN`. The server setting
