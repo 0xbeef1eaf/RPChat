@@ -21,6 +21,9 @@ class FakeSocket implements TransportSocket {
   Stream<Uint8List> get messages => _toPhone.stream;
 
   @override
+  Uri? get httpBase => null;
+
+  @override
   void send(Uint8List bytes) {
     if (closed) return;
     unawaited(desktop._fromPhone(this, bytes));
