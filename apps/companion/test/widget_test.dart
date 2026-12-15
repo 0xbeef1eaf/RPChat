@@ -221,6 +221,26 @@ void main() {
     expect(h.core.queuedCount, 1);
   });
 
+  testWidgets('allowStop: false takes Stop away; letting go of it brings it back', (tester) async {
+    final h = await _harness(tester);
+    await tester.runAsync(() => h.core.applyPolicy({
+          'policy': {'allowStop': false},
+        }));
+    await tester.pumpWidget(CompanionApp(core: h.core));
+    await tester.pump();
+    expect(find.text('Luna'), findsOneWidget);
+    expect(find.byKey(const Key('stop-button')), findsNothing);
+    expect(h.device.stopAllowed.last, isFalse);
+    // A press that still arrives (a stale notification, a queued one) is dropped.
+    await tester.runAsync(() => h.core.safeStop(SafeStopSource.notification));
+    expect(h.core.queuedCount, 0);
+
+    await tester.runAsync(() => h.core.applyPolicy({'policy': null}));
+    await tester.pump();
+    expect(find.byKey(const Key('stop-button')), findsOneWidget);
+    expect(h.device.stopAllowed.last, isTrue);
+  });
+
   testWidgets('the app lock hides the chats until unlocked, but Stop stays reachable', (tester) async {
     final h = await _harness(tester);
     await tester.runAsync(() => h.core.settings.update(appLock: true));

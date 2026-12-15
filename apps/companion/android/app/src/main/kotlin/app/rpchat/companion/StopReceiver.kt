@@ -8,7 +8,7 @@ import android.widget.Toast
 /** The Stop action on the service notification. */
 class StopReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != ACTION_STOP) return
+        if (intent.action != ACTION_STOP || !StopQueue.allowed(context)) return
         StopQueue.push(context, intent.getStringExtra(EXTRA_SOURCE) ?: "notification")
         Toast.makeText(context, "Stop sent", Toast.LENGTH_SHORT).show()
     }

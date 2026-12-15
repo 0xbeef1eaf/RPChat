@@ -248,6 +248,7 @@ export interface PolicyCompanionDraft {
   allowUnpair: boolean;
   allowCharacterOverrides: boolean;
   allowClearGeofences: boolean;
+  allowStop: boolean;
   /** Off leaves the `deviceOwner` block out: the phones let go of whatever they blocked. */
   deviceOwner: boolean;
   owner: Required<CompanionDeviceOwnerPolicy>;
@@ -268,6 +269,7 @@ export function companionDraftFrom(policy: CompanionPolicy | undefined): PolicyC
     allowUnpair: policy?.allowUnpair !== false,
     allowCharacterOverrides: policy?.allowCharacterOverrides !== false,
     allowClearGeofences: policy?.allowClearGeofences !== false,
+    allowStop: policy?.allowStop !== false,
     deviceOwner: policy?.deviceOwner !== undefined,
     owner: { ...DEFAULT_COMPANION_DEVICE_OWNER, ...(policy?.deviceOwner ?? {}) },
   };
@@ -284,6 +286,7 @@ export function companionDraftToPolicy(draft: PolicyCompanionDraft): CompanionPo
   if (!draft.allowUnpair) out.allowUnpair = false;
   if (!draft.allowCharacterOverrides) out.allowCharacterOverrides = false;
   if (!draft.allowClearGeofences) out.allowClearGeofences = false;
+  if (!draft.allowStop) out.allowStop = false;
   if (draft.deviceOwner) out.deviceOwner = { ...draft.owner };
   return companionPolicyActive(out) ? out : undefined;
 }
@@ -655,6 +658,7 @@ export function policyEffects(draft: PolicyDraft): Array<{ text: string; strict:
       phone.allowUnpair === false ? 'no unpairing' : '',
       phone.allowCharacterOverrides === false ? 'per-character permissions locked' : '',
       phone.allowClearGeofences === false ? 'geofences kept' : '',
+      phone.allowStop === false ? 'no Stop button' : '',
       phone.deviceOwner ? 'Android device-owner hardening' : '',
     ].filter(Boolean);
     out.push({ text: `phones: ${parts.join(', ')}`, strict: true });

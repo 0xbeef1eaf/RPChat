@@ -124,6 +124,12 @@ export interface CompanionPolicy {
    */
   allowClearGeofences?: boolean;
   /**
+   * `false` takes the phone's Stop away: no Stop button in the app, no Stop action on its
+   * notification, and the Quick Settings tile does nothing. Pin `serviceEnabled` on too, or the
+   * user can still end the background connection. Default true.
+   */
+  allowStop?: boolean;
+  /**
    * Copied in by the server from `app.allowDeleteCalendarEvents` / `app.allowRemoveTodos` when off, so the phone app hides
    * Delete on calendar events and "Can't do it" on to-dos. Not a `companion` key in the policy file.
    */
@@ -168,5 +174,5 @@ export interface CompanionDeviceGuard extends CompanionGuardReport {
 /** Pure: whether `policy` asks for anything on the phones at all. */
 export function companionPolicyActive(policy: CompanionPolicy | null | undefined): boolean {
   if (!policy) return false;
-  return Object.keys(policy.settings ?? {}).length > 0 || policy.allowUnpair === false || policy.allowCharacterOverrides === false || policy.allowClearGeofences === false || policy.deviceOwner !== undefined;
+  return Object.keys(policy.settings ?? {}).length > 0 || policy.allowUnpair === false || policy.allowCharacterOverrides === false || policy.allowClearGeofences === false || policy.allowStop === false || policy.deviceOwner !== undefined;
 }

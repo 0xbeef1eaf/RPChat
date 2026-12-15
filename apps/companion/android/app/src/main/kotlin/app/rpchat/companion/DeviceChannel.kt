@@ -1,6 +1,7 @@
 package app.rpchat.companion
 
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -8,6 +9,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.service.quicksettings.TileService
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
@@ -27,6 +29,12 @@ object DeviceChannel {
                 "takeQueuedStops" -> result.success(StopQueue.drain(context))
                 "setServiceRunning" -> {
                     CompanionService.setWanted(context, call.argument<Boolean>("on") == true)
+                    result.success(null)
+                }
+                "setStopAllowed" -> {
+                    StopQueue.setAllowed(context, call.argument<Boolean>("allowed") != false)
+                    CompanionService.refresh(context)
+                    TileService.requestListeningState(context, ComponentName(context, StopTileService::class.java))
                     result.success(null)
                 }
                 "setServiceStatus" -> {
