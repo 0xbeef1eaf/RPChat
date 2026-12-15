@@ -2,7 +2,7 @@
 /// { device })`), through `WallpaperManager`. Android only.
 ///
 /// - The image comes as a blob: the desktop hands out a one-use id for that pack asset, and the
-///   phone fetches it with `blob.request`.
+///   phone fetches it from the server (`/blob`, see blob_cache.dart).
 /// - Before the first change of a screen, the phone keeps a copy of its wallpaper, so `restore`,
 ///   Stop and panic hide can put it back. When Android does not let the app read it, restore
 ///   puts the phone's default back instead.

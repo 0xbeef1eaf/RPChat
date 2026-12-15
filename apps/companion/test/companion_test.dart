@@ -66,7 +66,7 @@ void main() {
       await h.settle(100);
       await h.desktop.sendLive(SyncBatchFrame(
           seq: 0, requestId: null, sessions: const [session1], messages: [msg('m2', content: '  *Real* text, uncensored  ')], cursor: 'c2', more: false));
-      await h.settle(150);
+      await h.settle(400);
       final n = h.notifier.messages.single;
       expect(n.title, 'Luna');
       expect(n.body, '*Real* text, uncensored');

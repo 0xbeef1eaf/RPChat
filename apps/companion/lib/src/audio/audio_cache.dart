@@ -1,7 +1,7 @@
 /// Audio files from the desktop, kept by content hash.
 ///
 /// The desktop offers each file under a fresh blob id per call, with its SHA-256 and size. A file
-/// already here (same hash) is used as it is; otherwise it is fetched with `blob.request`, its
+/// already here (same hash) is used as it is; otherwise it is fetched from the server (`/blob`), its
 /// hash checked, and moved in. The oldest files go when the cache grows past [maxBytes].
 library;
 
