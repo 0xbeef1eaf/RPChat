@@ -11,6 +11,7 @@
  * - Immediately pushes `config.sync` (authoritative settings + policy) on connect and broadcasts
  *   live updates on every settings/policy change.
  */
+import { blobIdFromHttpPath, isImmutableBlob, serveBlobFile } from './blob-http.js';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
@@ -404,6 +405,15 @@ export class ClientGateway {
         );
         return;
       }
+      const blobWire = blobIdFromHttpPath((req.url ?? '/').split('?')[0] ?? '/');
+      if (blobWire !== undefined) {
+        void this.serveBlobHttp(req, res, blobWire).catch((err: unknown) => {
+          this.deps.logger.warn(`[gateway] serving a blob over HTTP failed: ${(err as Error).message}`);
+          if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain' });
+          res.end();
+        });
+        return;
+      }
       const token = tokenFromCalendarPath((req.url ?? '/').split('?')[0] ?? '/');
       if (token && this.deps.calendarIcs && (req.method === 'GET' || req.method === 'HEAD')) {
         void this.serveCalendar(req, res, token);
@@ -483,6 +493,34 @@ export class ClientGateway {
       this.server = undefined;
     }
     this.listeningPort = null;
+  }
+
+  /**
+   * `GET|HEAD /blob/<wire id>`: a file blob (pack or home media) with byte ranges, for a paired
+   * device's bearer token (the one its socket uses; a revoked or unknown one is 401).
+   */
+  private async serveBlobHttp(req: http.IncomingMessage, res: http.ServerResponse, wireId: string): Promise<void> {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { Allow: 'GET, HEAD', 'Content-Type': 'text/plain' });
+      res.end();
+      return;
+    }
+    const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+    const th = bearer ? hashToken(bearer) : undefined;
+    if (!th || this.registry.isRevoked(th) || !this.registry.byTokenHash(th)) {
+      res.writeHead(401, { 'Content-Type': 'text/plain', 'WWW-Authenticate': 'Bearer' });
+      res.end();
+      return;
+    }
+    const blobId = blobIdFromWire(wireId);
+    const file = this.deps.blobFile ? await this.deps.blobFile(blobId).catch(() => undefined) : undefined;
+    if (!file) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('Not found');
+      return;
+    }
+    await serveBlobFile(req, res, file, { immutable: isImmutableBlob(blobId) });
   }
 
   /** A character's calendar feed, read-only, for calendar apps that subscribe to it. */

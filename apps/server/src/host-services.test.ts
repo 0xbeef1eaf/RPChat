@@ -4,6 +4,7 @@
  */
 import * as fs from 'node:fs';
 import * as http from 'node:http';
+import * as https from 'node:https';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1189,6 +1190,42 @@ describe('server host services (todo, calendar, location)', () => {
     expect(end.error).toBeUndefined();
     expect(bytes).toBe(clip.length);
     expect(count).toBeGreaterThan(1);
+
+    // Over HTTPS with byte ranges, for the phone's token only.
+    const base = pair.endpoints[0]!.replace(/^wss:/, 'https:').replace(/\/ws$/, '');
+    const url = `${base}/blob/${encodeURIComponent(wire.blob)}`;
+    const get = (headers: Record<string, string>, method = 'GET') =>
+      new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }>((resolve, reject) => {
+        const req = https.request(url, { method, headers, rejectUnauthorized: false }, (res) => {
+          const parts: Buffer[] = [];
+          res.on('data', (c: Buffer) => parts.push(c));
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(parts) }));
+        });
+        req.on('error', reject);
+        req.end();
+      });
+    const auth = { Authorization: `Bearer ${phone.token}` };
+    expect((await get({ Range: 'bytes=0-1023' })).status).toBe(401);
+    expect((await get({ Range: 'bytes=0-1023', Authorization: 'Bearer nope' })).status).toBe(401);
+    const first = await get({ ...auth, Range: 'bytes=0-1023' });
+    expect(first.status).toBe(206);
+    expect(first.headers).toMatchObject({ 'content-type': 'video/mp4', 'accept-ranges': 'bytes', 'content-length': '1024', 'content-range': `bytes 0-1023/${clip.length}` });
+    expect(first.headers['cache-control']).toContain('immutable');
+    expect(first.body).toEqual(clip.subarray(0, 1024));
+    const open = await get({ ...auth, Range: 'bytes=0-' });
+    expect(open.status).toBe(206);
+    expect(open.headers['content-range']).toBe(`bytes 0-${clip.length - 1}/${clip.length}`);
+    expect(open.body.length).toBe(clip.length);
+    const tail = await get({ ...auth, Range: 'bytes=-100' });
+    expect(tail.body).toEqual(clip.subarray(clip.length - 100));
+    const whole = await get(auth, 'HEAD');
+    expect(whole.status).toBe(200);
+    expect(whole.headers['content-length']).toBe(String(clip.length));
+    // A stale If-Range: the whole file; the current ETag: the range.
+    expect((await get({ ...auth, Range: 'bytes=0-9', 'If-Range': '"old"' })).status).toBe(200);
+    expect((await get({ ...auth, Range: 'bytes=0-9', 'If-Range': String(first.headers.etag) })).status).toBe(206);
+    expect((await get({ ...auth, 'If-None-Match': String(first.headers.etag) })).status).toBe(304);
+    expect((await get({ ...auth, Range: `bytes=${clip.length}-` })).status).toBe(416);
   }, 30_000);
 
   it('says when an offline phone was last seen', async () => {
