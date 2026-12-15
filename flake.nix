@@ -49,6 +49,18 @@
         ];
       in
       {
+        # One-off script as a character on the running server, with the policy's sandbox opened
+        # for that run only and put back afterwards (rpchat-server sandbox --open-sandbox):
+        #   nix run .#sandbox -- <pack-id>/<character-id> --file script.ts [--input '<json>']
+        #   nix run .#sandbox -- <pack-id>/<character-id> --eval 'return await lib.x()'
+        # Uses the installed rpchat-server (override with RPCHAT_SERVER=/path/to/rpchat-server).
+        apps.sandbox = {
+          type = "app";
+          program = toString (pkgs.writeShellScript "rpchat-sandbox" ''
+            exec "''${RPCHAT_SERVER:-rpchat-server}" sandbox --open-sandbox "$@"
+          '');
+        };
+
         devShells.default = pkgs.mkShell {
           packages = common;
           shellHook = ''

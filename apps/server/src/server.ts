@@ -1109,7 +1109,13 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
           policy.clearPolicy();
           return policy.status();
         case 'sandbox:run':
-          return controlSandboxRun(req.args, { policy: policy.current(), run: (r) => engine.sandbox.run(r) });
+          return controlSandboxRun(req.args, {
+            policy: policy.current(),
+            currentPolicy: () => policy.current(),
+            setPolicy: (text) => void policy.setPolicy(text),
+            run: (r) => engine.sandbox.run(r),
+            logger,
+          });
         case 'update:status':
           return updates.status();
         case 'update:check':

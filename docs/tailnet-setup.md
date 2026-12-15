@@ -164,4 +164,7 @@ rpchat-server revoke <client-device-id>
 # Run a one-off script as a character, like the Sandbox tab (refused while the policy has allowSandbox: false)
 rpchat-server sandbox <pack-id>/<character-id> --eval 'return await sdk.state.get("x")' [--input '<json>'] [--json]
 rpchat-server sandbox <pack-id>/<character-id> --file script.ts
+# ...or with the sandbox opened for that one run and the policy put back afterwards
+rpchat-server sandbox <pack-id>/<character-id> --file script.ts --open-sandbox
+nix run .#sandbox -- <pack-id>/<character-id> --file script.ts   # the same, from this repo
 ```
