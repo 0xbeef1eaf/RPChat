@@ -27,6 +27,7 @@ import type {
   TailnetAdminStatus,
 } from '@rp/shared';
 import { HOME_ASSET_PREFIX, IPC_EVENT_CHANNELS, RpError, parseCharacterRef } from '@rp/shared';
+import { controlSandboxRun } from './sandbox-command.js';
 import { ControlServer, controlSocketPath } from './control.js';
 import { ClientGateway, DEFAULT_SERVER_PORT } from './gateway.js';
 import { migrateLegacyHostData } from './host-data.js';
@@ -1107,6 +1108,14 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
         case 'policy:clear':
           policy.clearPolicy();
           return policy.status();
+        case 'sandbox:run':
+          return controlSandboxRun(req.args, {
+            policy: policy.current(),
+            currentPolicy: () => policy.current(),
+            setPolicy: (text) => void policy.setPolicy(text),
+            run: (r) => engine.sandbox.run(r),
+            logger,
+          });
         case 'update:status':
           return updates.status();
         case 'update:check':
