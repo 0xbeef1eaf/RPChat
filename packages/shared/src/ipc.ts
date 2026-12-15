@@ -1,5 +1,6 @@
 import type { PermissionDecision, PermissionRequest } from './capability.js';
 import type { AuditEntry, ChatEvent, ChatMessage, CreateSessionInput, QueuedMessage, Session } from './chat.js';
+import type { ChatMediaItem } from './chat-media.js';
 import type { ModelInfo, ProviderConfig } from './llm.js';
 import type { DisplayBackendInfo, MediaCommand, MediaWindowEvent, MonitorInfo } from './media.js';
 import type { CharacterSummary, InstalledPackRecord, MediaManifest, PackManifest, TagSummary } from './pack.js';
@@ -366,6 +367,8 @@ export interface IpcApi {
      * fetched from the server into the local cache first. Null when it cannot be had.
      */
     attachmentUrl(blob: string): Promise<string | null>;
+    /** The Media tab: every picture, video and sound shared between the user and this character, newest first. */
+    media(characterRef: string): Promise<ChatMediaItem[]>;
     onEvent(listener: (event: ChatEvent) => void): Unsubscribe;
   };
   permissions: {

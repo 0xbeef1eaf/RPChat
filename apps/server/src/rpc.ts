@@ -46,6 +46,7 @@ import type { PairedClient } from './store.js';
 import type { TailnetAdminClient } from './tailnet-api.js';
 import type { ServerTrayMenus } from './tray-menus.js';
 import type { ServerUpdateManager } from './updates.js';
+import { listChatMedia } from './chat-media.js';
 
 export interface PendingPermissionStore {
   respond(requestId: string, decision: PermissionDecision): boolean;
@@ -506,6 +507,12 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
     'chat:retry': async (args) => engine.chat.retry(requireString(args[0], 'sessionId')),
     'chat:abort': async (args) => engine.chat.abort(requireString(args[0], 'sessionId')),
     'chat:queued': async (args) => engine.chat.queued(requireString(args[0], 'sessionId')),
+    // The Media tab: everything shared between the user and this character (chat-media.ts).
+    'chat:media': async (args) => {
+      const ref = requireString(args[0], 'characterRef');
+      parseCharacterRef(ref);
+      return listChatMedia({ sessions: engine.sessions, homeDir: (r) => files.homeDir(r) }, ref);
+    },
     'chat:unqueue': async (args) => engine.chat.unqueue(requireString(args[0], 'sessionId'), requireString(args[1], 'messageId')),
     'chat:tapButton': async (args) => {
       const sessionId = requireString(args[0], 'sessionId');
