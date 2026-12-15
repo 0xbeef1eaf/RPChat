@@ -5,7 +5,8 @@
 /// What it does here: pins settings ([Settings.applyPins]), locks the per-character permission
 /// switches, takes unpairing away, and — where this app is Android's device owner — blocks
 /// uninstalling, force-stopping and clearing the app and fixes its permissions as granted
-/// ([DeviceOwner]). Stop is never taken away.
+/// ([DeviceOwner]). `allowStop: false` takes Stop away (the app bar button, the notification action
+/// and the Quick Settings tile).
 library;
 
 import '../store/store.dart';
@@ -65,6 +66,7 @@ class CompanionPolicy {
     this.allowClearGeofences = true,
     this.allowDeleteCalendarEvents = true,
     this.allowRemoveTodos = true,
+    this.allowStop = true,
     this.deviceOwner,
     this.managedBy,
   });
@@ -89,6 +91,7 @@ class CompanionPolicy {
       allowClearGeofences: p['allowClearGeofences'] != false,
       allowDeleteCalendarEvents: p['allowDeleteCalendarEvents'] != false,
       allowRemoveTodos: p['allowRemoveTodos'] != false,
+      allowStop: p['allowStop'] != false,
       deviceOwner: owner is Map ? DeviceOwnerRules.fromJson(owner) : null,
       managedBy: managedBy,
     );
@@ -113,12 +116,15 @@ class CompanionPolicy {
   /// False: to-dos have no "Can't do it"; the server refuses a decline anyway.
   final bool allowRemoveTodos;
 
+  /// False: no Stop on this phone (button, notification action, tile); presses already queued are dropped.
+  final bool allowStop;
+
   /// Null: the policy asks nothing of the device owner (and whatever was blocked is let go).
   final DeviceOwnerRules? deviceOwner;
   final String? managedBy;
 
   /// Whether anything is held at all.
-  bool get active => settings.isNotEmpty || !allowUnpair || !allowCharacterOverrides || !allowClearGeofences || !allowDeleteCalendarEvents || !allowRemoveTodos || deviceOwner != null;
+  bool get active => settings.isNotEmpty || !allowUnpair || !allowCharacterOverrides || !allowClearGeofences || !allowDeleteCalendarEvents || !allowRemoveTodos || !allowStop || deviceOwner != null;
 
   /// "Managed by the server policy (managed by X)" style suffix.
   String get byLine => managedBy == null || managedBy!.isEmpty ? 'the server policy' : 'the server policy (managed by $managedBy)';
@@ -132,6 +138,7 @@ class CompanionPolicy {
                 if (!allowClearGeofences) 'allowClearGeofences': false,
                 if (!allowDeleteCalendarEvents) 'allowDeleteCalendarEvents': false,
                 if (!allowRemoveTodos) 'allowRemoveTodos': false,
+                if (!allowStop) 'allowStop': false,
                 if (deviceOwner != null) 'deviceOwner': deviceOwner!.toJson(),
               }
             : null,

@@ -792,12 +792,12 @@ export function PolicyForm({
           <div className="stack" style={{ gap: 14 }}>
             <p className="field-hint" style={{ margin: 0 }}>
               What the policy holds on the paired companion phones. Each phone gets it on every connection and keeps the last one it got, so it holds while this computer is out of reach.
-              The phone’s Stop button is never taken away.
             </p>
             <div className="stack" style={{ gap: 2 }}>
               <SwitchRow label="Phones may unpair" hint="Off takes Unpair and pairing with another desktop away on the phone, and Revoke away in Settings → Server here." checked={draft.companion.allowUnpair} disabled={busy} onChange={(allowUnpair) => setDraft({ ...draft, companion: { ...draft.companion, allowUnpair } })} />
               <SwitchRow label="Per-character permissions" hint="Off locks the per-character switches on the phone: every character follows the phone’s own switch for each ability." checked={draft.companion.allowCharacterOverrides} disabled={busy} onChange={(allowCharacterOverrides) => setDraft({ ...draft, companion: { ...draft.companion, allowCharacterOverrides } })} />
               <SwitchRow label="Phones may clear geofences" hint="Off takes Clear all and removing a single geofence away in the phone’s location settings: only the characters remove their fences. Pin Location and geofences on too, or turning location off still clears them." checked={draft.companion.allowClearGeofences} disabled={busy} onChange={(allowClearGeofences) => setDraft({ ...draft, companion: { ...draft.companion, allowClearGeofences } })} />
+              <SwitchRow label="Phones have Stop" hint="Off takes Stop away on the phone: no Stop button in the app, no Stop action on its notification, and the Quick Settings tile does nothing. Pin Stay connected in the background on too, or the user can still end the connection; block force stop under device owner to keep Android’s own Force stop away." checked={draft.companion.allowStop} disabled={busy} onChange={(allowStop) => setDraft({ ...draft, companion: { ...draft.companion, allowStop } })} />
             </div>
             <div className="field">
               <span className="field-label">Pinned phone settings</span>

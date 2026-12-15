@@ -51,6 +51,7 @@ class _PolicyCardState extends State<PolicyCard> {
       if (!p.allowClearGeofences) 'geofences cannot be cleared',
       if (!p.allowDeleteCalendarEvents) 'calendar events cannot be deleted',
       if (!p.allowRemoveTodos) 'to-dos cannot be declined',
+      if (!p.allowStop) 'no Stop button',
     ];
     final owner = p.deviceOwner;
     final engaged = <String>[

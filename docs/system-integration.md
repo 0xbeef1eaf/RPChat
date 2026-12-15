@@ -1079,6 +1079,7 @@ app's behalf.
 | `allowUnpair` | `true` | `false` takes *Unpair* and pairing with another desktop away on the phone, and *Revoke* away in Settings → Server here (refused on the IPC boundary). |
 | `allowCharacterOverrides` | `true` | `false` locks the per-character permission switches: every character follows the phone's own switch. |
 | `allowClearGeofences` | `true` | `false` takes *Clear all* and removing a single geofence away in the phone's location settings, so only the characters remove their fences. Turning location off still clears them unless `settings.location` is pinned on; switching location off for one character does too unless `allowCharacterOverrides` is `false`; unpairing does unless `allowUnpair` is `false`. |
+| `allowStop` | `true` | `false` takes the phone's **Stop** away: no Stop button in the app bars, no Stop action on the service notification, and the Quick Settings tile shows as unavailable. Presses already queued on the phone are dropped. Pin `settings.serviceEnabled` on as well, or the user can still end the background connection, and use `deviceOwner.blockForceStop` to keep Android's own *Force stop* away. Characters' own `sdk.toys.stopAll` and the desktop's *Stop all toys* still work. |
 | `deviceOwner` | absent | Present: harden the app with Android's device-owner powers (below). Absent: a phone lets go of whatever it blocked. |
 
 The pinnable keys and their ranges are `COMPANION_POLICY_SETTINGS` in `@rp/shared`
@@ -1106,7 +1107,7 @@ does not offer it, and is left alone.
 
 **Revoking the phone from the desktop releases it**: the phone unpairs, drops the block, puts the
 pinned settings back and lets go of everything the device owner blocked. That is why *Revoke*
-follows `allowUnpair`. The phone's **Stop** button is never taken away.
+follows `allowUnpair`. The phone's **Stop** stays unless `allowStop` is `false`.
 
 ### Device owner (Android)
 
