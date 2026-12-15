@@ -22,7 +22,7 @@ describe('parseJoinRequest', () => {
   it('takes clip files and home paths, in order', () => {
     expect(
       parseJoinRequest([{ source: 'home', path: 'videos/a.mp4', kind: 'video' }, 'home:videos/b.mp4', 'videos/c.mp4'], { id: 'beach walk' }),
-    ).toEqual({ parts: ['videos/a.mp4', 'videos/b.mp4', 'videos/c.mp4'], id: 'beach walk' });
+    ).toEqual({ parts: ['videos/a.mp4', 'videos/b.mp4', 'videos/c.mp4'], id: 'beach walk', trimSeams: false });
     expect(parseJoinRequest(['videos/a.mp4', 'videos/b.mp4'], undefined).id).toBe('joined');
   });
 
@@ -93,6 +93,19 @@ describe('VideoJoinService', () => {
     expect(graph).toContain('scale=544:768');
     expect(graph).toContain('concat=n=2:v=1:a=1[v][a]');
     expect(ffmpeg.args).toEqual(expect.arrayContaining(['-c:v', 'libx264', '-c:a', 'aac']));
+  });
+
+  it('trimSeams drops the first frame (and its sound) of every part after the first, re-encoding', async () => {
+    const { service, calls } = setup();
+    await service.request(['videos/a.mp4', 'videos/b.mp4', 'videos/c.mp4'], { trimSeams: true }, 'p/nyx');
+    const ffmpeg = calls.find((c) => c.cmd === 'ffmpeg')!;
+    expect(ffmpeg.args).not.toContain('copy');
+    const graph = ffmpeg.args[ffmpeg.args.indexOf('-filter_complex') + 1]!;
+    expect(graph).not.toMatch(/\[0:v\]trim/);
+    expect(graph).toContain('[1:v]trim=start_frame=1,setpts=PTS-STARTPTS,');
+    expect(graph).toContain('[2:v]trim=start_frame=1,');
+    expect(graph).toMatch(/\[1:a\]atrim=start=0\.0\d+,asetpts=PTS-STARTPTS,/);
+    expect(() => parseJoinRequest(['videos/a.mp4', 'videos/b.mp4'], { trimSeams: 'yes' })).toThrow(/trimSeams/);
   });
 
   it('re-encodes without sound when a part has none', async () => {

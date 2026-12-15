@@ -9,6 +9,9 @@
  * - The graph is the server's plain text-to-image one (checkpoint → prompts → KSampler → decode →
  *   save) unless the character ships its own API-format workflow (`images.workflow`) with
  *   "{{prompt}}"-style placeholders, for LoRAs, ControlNet, an identity reference and the like.
+ * - img2img: `image` (a start picture) and `strength` (denoise, 0..1, default 0.6 with an image):
+ *   "{{initImage}}", "{{hasInitImage}}" and "{{denoise}}" in a workflow; the built-in graph encodes
+ *   the start picture (scaled to the size) and samples from it.
  * - One picture is drawn at a time (a home GPU has room for one); a few more may wait.
  * - Pictures of the character are adult by construction: a prompt that asks for a minor is
  *   refused, and the negative prompt always keeps children out.
@@ -17,7 +20,8 @@ import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ActionContext, CapabilityHandler, CharacterImages, HostEvent, ImageGenSettings, Json } from '@rp/shared';
-import { RpError } from '@rp/shared';
+import { HOME_ASSET_PREFIX, RpError } from '@rp/shared';
+import { assetFile, type AssetFiles } from './routing.js';
 import { ComfyClient, GpuQueue, comfyFailed, type ComfyNodeOutputs, type ComfyOutput, type Fetch, type JobWords } from './comfy.js';
 
 /** The folder in a character's home that pictures are saved in. */
@@ -36,6 +40,17 @@ const POLL_MS = 1000;
 const PICTURE: JobWords = { noun: 'picture', verb: 'draw' };
 /** The most a picture from ComfyUI may weigh. */
 const MAX_IMAGE_BYTES = 40 * 1024 * 1024;
+/** The most a start picture (img2img) may weigh. */
+const MAX_INIT_IMAGE_BYTES = 20 * 1024 * 1024;
+/** How far img2img moves from the start picture when the call gives no strength. */
+export const DEFAULT_IMG2IMG_STRENGTH = 0.6;
+const INIT_IMAGE_NAME = 'rpchat-image-init';
+const BLANK_INIT_NAME = 'rpchat-image-blank.png';
+/** A 64 × 64 grey PNG for "{{initImage}}" without a start picture: the loader needs a file. */
+const BLANK_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAATElEQVR42u3PMQ0AAAwDoEqrf1WVsHsJOCB9LgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIClwEnvwC1NyQtkwAAAABJRU5ErkJggg==',
+  'base64',
+);
 
 /** Always in the negative prompt: whatever the character asks for, no children. */
 export const BASE_NEGATIVE = 'child, kid, loli, underage, teen, young girl, little girl, toddler, lowres, bad anatomy, bad hands, watermark, signature, text';
@@ -58,7 +73,14 @@ export interface GenerateRequest {
   width?: number;
   height?: number;
   seed?: number;
+  /** img2img: the start picture, as a pack path or `home:<path>` (the handler finds its file). */
+  image?: string;
+  /** img2img: how far to move from it, 0..1 (the sampler's denoise). */
+  strength?: number;
 }
+
+/** What the service draws from: the request with the start picture's file. */
+export type ImageJob = Omit<GenerateRequest, 'image'> & { imageFile?: string };
 
 export interface GeneratedImage {
   file: { source: 'home'; path: string; kind: 'image'; mime: 'image/png'; bytes: number };
@@ -67,11 +89,13 @@ export interface GeneratedImage {
   width: number;
   height: number;
   durationMs: number;
+  /** img2img: the denoise it was drawn with, when it started from a picture. */
+  denoise?: number;
 }
 
 /** Validates `generate(req)`. */
 export function parseGenerate(arg: unknown): GenerateRequest & { wait: boolean; id: string } {
-  if (!arg || typeof arg !== 'object' || Array.isArray(arg)) throw new RpError('INVALID_ARGUMENT', 'generate expects { prompt, kind?, outfit?, negative?, width?, height?, seed?, wait?, id? }');
+  if (!arg || typeof arg !== 'object' || Array.isArray(arg)) throw new RpError('INVALID_ARGUMENT', 'generate expects { prompt, kind?, outfit?, negative?, width?, height?, seed?, image?, strength?, wait?, id? }');
   const o = arg as Record<string, unknown>;
   const text = (key: string, max: number, required = false): string | undefined => {
     const v = o[key];
@@ -109,9 +133,24 @@ export function parseGenerate(arg: unknown): GenerateRequest & { wait: boolean; 
   }
   const w = size('width');
   const h = size('height');
+  let image: string | undefined;
+  if (o.image !== undefined && o.image !== null) {
+    if (typeof o.image === 'string' && o.image.length > 0) image = o.image;
+    else if (typeof o.image === 'object' && typeof (o.image as { path?: unknown }).path === 'string') {
+      const ref = o.image as { path: string; source?: unknown };
+      image = ref.source === 'home' && !ref.path.startsWith(HOME_ASSET_PREFIX) ? `${HOME_ASSET_PREFIX}${ref.path}` : ref.path;
+    } else throw new RpError('INVALID_ARGUMENT', 'image must be an AssetRef or a path');
+  }
+  const strength = o.strength;
+  if (strength !== undefined && strength !== null) {
+    if (typeof strength !== 'number' || !Number.isFinite(strength) || strength < 0 || strength > 1) throw new RpError('INVALID_ARGUMENT', 'strength must be a number from 0 to 1');
+    if (!image) throw new RpError('INVALID_ARGUMENT', 'strength needs an image to start from');
+  }
   return {
     prompt,
     kind,
+    ...(image ? { image } : {}),
+    ...(typeof strength === 'number' ? { strength } : {}),
     ...(outfit ? { outfit } : {}),
     ...(negative ? { negative } : {}),
     ...(w !== undefined ? { width: w } : {}),
@@ -133,7 +172,8 @@ export function composePrompts(req: GenerateRequest, look: CharacterImages | und
 }
 
 /** Values for a workflow's "{{name}}" placeholders. */
-export type WorkflowValues = Record<'prompt' | 'negative' | 'checkpoint' | 'reference', string> & Record<'seed' | 'width' | 'height' | 'steps' | 'cfg', number>;
+export type WorkflowValues = Record<'prompt' | 'negative' | 'checkpoint' | 'reference' | 'initImage', string> &
+  Record<'seed' | 'width' | 'height' | 'steps' | 'cfg' | 'denoise', number> & { hasInitImage: boolean };
 
 /**
  * Fill an API-format workflow: a string that is exactly "{{name}}" becomes the value (a number stays
@@ -154,16 +194,29 @@ export function fillWorkflow(graph: unknown, values: Partial<WorkflowValues> | R
   return walk(graph);
 }
 
+/** Whether a workflow has a "{{name}}" placeholder anywhere. */
+export function usesPlaceholder(graph: unknown, name: string): boolean {
+  return JSON.stringify(graph ?? null).includes(`{{${name}}}`);
+}
+
 /** The server's plain text-to-image graph (ComfyUI API format). */
 export function defaultWorkflow(v: WorkflowValues & { sampler: string; scheduler: string }): Record<string, unknown> {
+  // img2img: the start picture, scaled to the size, encoded as the latent to sample from.
+  const latent: Record<string, unknown> = v.hasInitImage
+    ? {
+        '10': { class_type: 'LoadImage', inputs: { image: v.initImage } },
+        '11': { class_type: 'ImageScale', inputs: { image: ['10', 0], upscale_method: 'lanczos', width: v.width, height: v.height, crop: 'center' } },
+        '5': { class_type: 'VAEEncode', inputs: { pixels: ['11', 0], vae: ['4', 2] } },
+      }
+    : { '5': { class_type: 'EmptyLatentImage', inputs: { width: v.width, height: v.height, batch_size: 1 } } };
   return {
     '4': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: v.checkpoint } },
-    '5': { class_type: 'EmptyLatentImage', inputs: { width: v.width, height: v.height, batch_size: 1 } },
+    ...latent,
     '6': { class_type: 'CLIPTextEncode', inputs: { text: v.prompt, clip: ['4', 1] } },
     '7': { class_type: 'CLIPTextEncode', inputs: { text: v.negative, clip: ['4', 1] } },
     '3': {
       class_type: 'KSampler',
-      inputs: { seed: v.seed, steps: v.steps, cfg: v.cfg, sampler_name: v.sampler, scheduler: v.scheduler, denoise: 1, model: ['4', 0], positive: ['6', 0], negative: ['7', 0], latent_image: ['5', 0] },
+      inputs: { seed: v.seed, steps: v.steps, cfg: v.cfg, sampler_name: v.sampler, scheduler: v.scheduler, denoise: v.denoise, model: ['4', 0], positive: ['6', 0], negative: ['7', 0], latent_image: ['5', 0] },
     },
     '8': { class_type: 'VAEDecode', inputs: { samples: ['3', 0], vae: ['4', 2] } },
     '9': { class_type: 'SaveImage', inputs: { filename_prefix: 'rpchat', images: ['8', 0] } },
@@ -207,7 +260,7 @@ export class ImageGenService {
   }
 
   /** Draw one picture for a character; resolves when it is saved. */
-  async generate(req: GenerateRequest, characterRef: string): Promise<GeneratedImage> {
+  async generate(req: ImageJob, characterRef: string): Promise<GeneratedImage> {
     await this.comfy.baseUrl();
     if (this.waiting > MAX_QUEUED_IMAGES) throw failed('busy', `${this.waiting} pictures are already waiting to be drawn; try again when they are done`);
     this.waiting++;
@@ -217,7 +270,7 @@ export class ImageGenService {
   }
 
   /** `wait: false`: queue it and raise `image-ready` / `image-failed` for the character later. */
-  async submit(req: GenerateRequest, characterRef: string, id: string): Promise<{ id: string; requestId: string; queued: number }> {
+  async submit(req: ImageJob, characterRef: string, id: string): Promise<{ id: string; requestId: string; queued: number }> {
     await this.comfy.baseUrl();
     if (this.waiting > MAX_QUEUED_IMAGES) throw failed('busy', `${this.waiting} pictures are already waiting to be drawn; try again when they are done`);
     const requestId = randomUUID();
@@ -233,7 +286,7 @@ export class ImageGenService {
     return { id, requestId, queued };
   }
 
-  private async draw(req: GenerateRequest, characterRef: string): Promise<GeneratedImage> {
+  private async draw(req: ImageJob, characterRef: string): Promise<GeneratedImage> {
     const started = this.now();
     const base = await this.comfy.baseUrl();
     const s = await this.comfy.settings();
@@ -247,7 +300,9 @@ export class ImageGenService {
     const height = req.height ?? look?.height ?? DEFAULT_HEIGHT;
     const seed = req.seed ?? randomInt(0, 2 ** 47);
     const checkpoint = look?.checkpoint ?? s.checkpoint;
-    const values: WorkflowValues = { prompt, negative, checkpoint, reference: '', seed, width, height, steps: s.steps, cfg: s.cfg };
+    const hasInitImage = req.imageFile !== undefined;
+    const denoise = hasInitImage ? (req.strength ?? DEFAULT_IMG2IMG_STRENGTH) : 1;
+    const values: WorkflowValues = { prompt, negative, checkpoint, reference: '', seed, width, height, steps: s.steps, cfg: s.cfg, initImage: '', hasInitImage, denoise };
 
     let graph: unknown;
     if (look?.workflow && char) {
@@ -258,9 +313,12 @@ export class ImageGenService {
         throw failed('failed', `The character's image workflow ${look.workflow} could not be read: ${(err as Error).message}`);
       }
       if (look.reference) values.reference = await this.uploadReference(base, path.join(char.dir, ...look.reference.split('/')));
+      // The loader of "{{initImage}}" needs a file even when the graph switches it off.
+      if (hasInitImage || usesPlaceholder(raw, 'initImage')) values.initImage = await this.uploadInit(base, req.imageFile);
       graph = fillWorkflow(raw, values);
     } else {
       if (!checkpoint) throw failed('not-configured', 'No checkpoint to draw with: set a default under Settings → Images, or images.checkpoint in the character');
+      if (hasInitImage) values.initImage = await this.uploadInit(base, req.imageFile);
       graph = defaultWorkflow({ ...values, sampler: s.sampler, scheduler: s.scheduler });
     }
 
@@ -280,7 +338,28 @@ export class ImageGenService {
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
     await fs.promises.writeFile(file, bytes);
     void prune(path.dirname(file), KEEP_IMAGES);
-    return { file: { source: 'home', path: rel, kind: 'image', mime: 'image/png', bytes: bytes.length }, prompt, seed, width, height, durationMs: this.now() - started };
+    return {
+      file: { source: 'home', path: rel, kind: 'image', mime: 'image/png', bytes: bytes.length },
+      prompt,
+      seed,
+      width,
+      height,
+      durationMs: this.now() - started,
+      ...(hasInitImage ? { denoise } : {}),
+    };
+  }
+
+  /** Upload the img2img start picture (or a blank one, for "{{initImage}}" without one); returns its name in ComfyUI. */
+  private async uploadInit(base: string, file: string | undefined): Promise<string> {
+    if (!file) return this.comfy.upload(base, BLANK_PNG, BLANK_INIT_NAME, 'blank start picture');
+    let data: Buffer;
+    try {
+      data = await fs.promises.readFile(file);
+    } catch (err) {
+      throw failed('failed', `The start picture could not be read: ${(err as Error).message}`);
+    }
+    if (data.length > MAX_INIT_IMAGE_BYTES) throw failed('failed', 'The start picture is over 20 MB');
+    return this.comfy.upload(base, data, `${INIT_IMAGE_NAME}${path.extname(file).toLowerCase() || '.png'}`, 'start picture');
   }
 
   /** Upload the character's reference image to ComfyUI's input folder; returns the name to use in the workflow. */
@@ -320,13 +399,19 @@ export async function prune(dir: string, keep: number, ext = '.png'): Promise<vo
 export class ServerImagesHandler implements CapabilityHandler {
   readonly moduleId = 'images';
 
-  constructor(private readonly service: Pick<ImageGenService, 'generate' | 'submit' | 'status'>) {}
+  constructor(
+    private readonly service: Pick<ImageGenService, 'generate' | 'submit' | 'status'>,
+    /** Where a start picture (`image`) is looked for; absent, img2img is refused. */
+    private readonly files?: AssetFiles,
+  ) {}
 
   async invoke(method: string, args: Json[] = [], context: ActionContext): Promise<Json | void> {
     const ref = `${context.packId}/${context.characterId}`;
     switch (method) {
       case 'generate': {
-        const { wait, id, ...req } = parseGenerate(args[0]);
+        const { wait, id, image, ...rest } = parseGenerate(args[0]);
+        if (image && !this.files) throw new RpError('CAPABILITY_FAILED', 'img2img (image) is not available here', { reason: 'not-configured' });
+        const req: ImageJob = { ...rest, ...(image && this.files ? { imageFile: await pictureFile(image, 'image', context, this.files) } : {}) };
         if (!wait) return (await this.service.submit(req, ref, id)) as unknown as Json;
         return (await this.service.generate(req, ref)) as unknown as Json;
       }
@@ -336,4 +421,14 @@ export class ServerImagesHandler implements CapabilityHandler {
         throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.images.${method}`);
     }
   }
+}
+
+/** An image argument's file: a picture in the pack or the character's home. */
+export async function pictureFile(image: string, key: string, context: ActionContext, files: AssetFiles): Promise<string> {
+  const home = image.startsWith(HOME_ASSET_PREFIX);
+  const { file, mime } = assetFile(home ? { source: 'home', path: image.slice(HOME_ASSET_PREFIX.length) } : image, context, files);
+  if (!mime.startsWith('image/') || mime === 'image/svg+xml') throw new RpError('INVALID_ARGUMENT', `${key} must be a picture (png, jpg or webp); "${image}" is ${mime}`);
+  const stat = await fs.promises.stat(file).catch(() => undefined);
+  if (!stat?.isFile()) throw new RpError('INVALID_ARGUMENT', `${key} "${image}" is not a file ${home ? 'in your home' : 'in the pack'}`);
+  return file;
 }

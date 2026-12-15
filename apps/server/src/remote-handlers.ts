@@ -1077,7 +1077,7 @@ export function buildServerHostHandlers(opts: {
     }),
     new ServerScreenHandler(opts.gateway, opts.describeImage),
     new ServerVisionHandler(opts.packRoot, opts.files, opts.look),
-    ...(opts.images ? [new ServerImagesHandler(opts.images)] : []),
+    ...(opts.images ? [new ServerImagesHandler(opts.images, { packRoot: opts.packRoot, homeDir: (ref) => opts.files.homeDir(ref) })] : []),
     ...(opts.videos ? [new ServerVideosHandler(opts.videos, { packRoot: opts.packRoot, homeDir: (ref) => opts.files.homeDir(ref) }, opts.videoJoin)] : []),
   ];
 

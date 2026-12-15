@@ -103,6 +103,15 @@ describe('characterDefinitionSchema', () => {
     expect(ok({ prompt: 'x', workflow: '../escape.json' })).toBe(false);
   });
 
+  it('takes videos.fps 1..60', () => {
+    const ok = (fps: unknown) => characterDefinitionSchema.safeParse({ ...goodCharacter(), videos: { workflow: 'video.json', fps } }).success;
+    expect(ok(24)).toBe(true);
+    expect(ok(60)).toBe(true);
+    expect(ok(0)).toBe(false);
+    expect(ok(61)).toBe(false);
+    expect(ok(23.976)).toBe(false);
+  });
+
   it('validates videos.budgets: names, at most four, perDay 0..50 or none, queued 1..3', () => {
     const parse = (budgets: unknown) => characterDefinitionSchema.safeParse({ ...goodCharacter(), videos: { workflow: 'video.json', budgets } });
     const ok = (budgets: unknown) => parse(budgets).success;
