@@ -24,6 +24,8 @@ interface GeneratedImage {
   height: number;
   /** How long it took to draw, ms. */
   durationMs: number;
+  /** When it was drawn from a start picture (image): the denoise it was drawn with. */
+  denoise?: number;
 }
 
 /**
@@ -44,6 +46,11 @@ interface ImagesApi {
    *   seed: repeat a picture (default random). wait: false returns { id, requestId } at once and the
    *   picture arrives as an 'image-ready' event { id, requestId, image: GeneratedImage } (or
    *   'image-failed' { id, requestId, error }); id is your own name for it (default "image").
+   *   image: a start picture to draw from (img2img), an AssetRef or path (e.g. an earlier .file):
+   *   it is scaled to the size and sampled from, so the face, outfit and colours stay while the
+   *   prompt moves the pose. strength: how far to move from it, 0..1 (default 0.6; lower keeps more).
+   *   A character workflow gets it as {{initImage}} (a file name in ComfyUI's input; a blank one
+   *   without image), {{hasInitImage}} (boolean) and {{denoise}} (strength, or 1 without image).
    * @returns The picture (with wait: false, { id, requestId, queued }: how many are drawn before it).
    * @throws CAPABILITY_FAILED { reason: 'not-configured' } when no image generator is set up,
    *   { reason: 'unreachable' } when it cannot be reached, { reason: 'failed' } when it could not draw,
@@ -52,7 +59,7 @@ interface ImagesApi {
    *   await sdk.media.showImage(pic.file, { durationMs: 8000 });
    * @example await sdk.images.generate({ kind: "picture", prompt: "pencil sketch of a cat asleep on a windowsill", wait: false, id: "drawing" });
    */
-  generate(req: { prompt: string; kind?: "selfie" | "picture"; outfit?: string; negative?: string; width?: number; height?: number; seed?: number; wait?: boolean; id?: string }): Promise<GeneratedImage | { id: string; requestId: string; queued: number }>;
+  generate(req: { prompt: string; kind?: "selfie" | "picture"; outfit?: string; negative?: string; width?: number; height?: number; seed?: number; image?: AssetRef | string; strength?: number; wait?: boolean; id?: string }): Promise<GeneratedImage | { id: string; requestId: string; queued: number }>;
   /** Whether pictures can be made now, and why not when they cannot. */
   status(): Promise<{ available: boolean; reason?: string; queued: number }>;
 }`,

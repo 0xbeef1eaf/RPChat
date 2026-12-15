@@ -223,6 +223,51 @@ describe('VideoGenService', () => {
     expect(log).toContain('view nyx-video_job1.mp4');
   });
 
+  it('keyframes: an end frame, an exact frame count and the fps', async () => {
+    fs.writeFileSync(
+      path.join(dir, 'keys.json'),
+      JSON.stringify({
+        ...WORKFLOW,
+        '20': { class_type: 'PrimitiveBoolean', inputs: { value: '{{hasLastImage}}' } },
+        '21': { class_type: 'LoadImage', inputs: { image: '{{lastImage}}' } },
+        '22': { class_type: 'PrimitiveInt', inputs: { value: '{{frames}}' } },
+        '23': { class_type: 'PrimitiveInt', inputs: { value: '{{fps}}' } },
+      }),
+    );
+    fs.writeFileSync(path.join(dir, 'home', 'images', 'end.png'), PNG);
+    const { service, prompts, uploads } = setup({ videos: { workflow: 'keys.json', fps: 25 } });
+    const clip = await service.generate(
+      { prompt: 'she turns', seconds: 4, frames: 169, imageFile: path.join(dir, 'home', 'images', 'selfie.png'), lastImageFile: path.join(dir, 'home', 'images', 'end.png') },
+      'p/nyx',
+    );
+    expect(uploads.map((u) => u.name)).toEqual(['rpchat-video-start.png', 'rpchat-video-end.png']);
+    const sent = prompts[0];
+    expect(sent['20'].inputs.value).toBe(true);
+    expect(sent['21'].inputs.image).toBe('rpchat-video-end.png');
+    expect(sent['22'].inputs.value).toBe(169);
+    expect(sent['23'].inputs.value).toBe(25);
+    // seconds follows the frame count.
+    expect(sent['12'].inputs.value).toBe(6.76);
+    expect(clip).toMatchObject({ fromImage: true, toImage: true, frames: 169 });
+
+    // Without an end frame the loader still gets a (blank) file and the switch is off; frames = seconds × fps.
+    const again = setup({ videos: { workflow: 'keys.json' } });
+    const plain = await again.service.generate({ prompt: 'p', seconds: 3 }, 'p/nyx');
+    expect(again.uploads.map((u) => u.name)).toEqual(['rpchat-video-blank.png', 'rpchat-video-blank.png']);
+    expect(again.prompts[0]['20'].inputs.value).toBe(false);
+    expect(again.prompts[0]['22'].inputs.value).toBe(72);
+    expect(again.prompts[0]['23'].inputs.value).toBe(24);
+    expect(plain).toMatchObject({ toImage: false, frames: 72 });
+  });
+
+  it('checks frames and lastImage', () => {
+    expect(parseVideoRequest({ prompt: 'p', frames: 97, lastImage: { source: 'home', path: 'images/b.png' } })).toMatchObject({ frames: 97, lastImage: 'home:images/b.png' });
+    expect(() => parseVideoRequest({ prompt: 'p', frames: 0 })).toThrow(/frames/);
+    expect(() => parseVideoRequest({ prompt: 'p', frames: 2.5 })).toThrow(/frames/);
+    expect(() => parseVideoRequest({ prompt: 'p', frames: 601 })).toThrow(/frames/);
+    expect(() => parseVideoRequest({ prompt: 'p', lastImage: 5 })).toThrow(/lastImage/);
+  });
+
   it('fails clearly without a generator or a video workflow', async () => {
     await expect(setup({ settings: { comfyUrl: '' } }).service.generate({ prompt: 'p', seconds: 4 }, 'p/nyx')).rejects.toMatchObject({ details: { reason: 'not-configured' } });
     await expect(setup({ videos: null }).service.generate({ prompt: 'p', seconds: 4 }, 'p/nyx')).rejects.toThrow(/videos\.workflow/);
