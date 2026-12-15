@@ -1116,6 +1116,16 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
             run: (r) => engine.sandbox.run(r),
             logger,
           });
+        case 'videos:get':
+          return (await engine.settings.get()).videos;
+        case 'videos:set': {
+          // `rpchat-server videos unlimited|limited`: the daily limit switch of Settings → Images.
+          if (typeof req.args?.unlimited !== 'boolean') throw new RpError('INVALID_ARGUMENT', 'videos:set expects { unlimited: boolean }');
+          const current = (await engine.settings.get()).videos;
+          await engine.settings.update({ videos: { ...current, unlimited: req.args.unlimited } });
+          await pushConfigToClients();
+          return (await engine.settings.get()).videos;
+        }
         case 'update:status':
           return updates.status();
         case 'update:check':

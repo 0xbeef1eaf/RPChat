@@ -14,6 +14,8 @@
  *   `budget` counts against that bucket's own day and line instead of the main ones. A budget makes
  *   min(its perDay, the `videos.budgetMaxPerDay` setting) a day. Budgets change counting only:
  *   every clip still waits for the one GPU queue.
+ * - No daily limit: the `videos.unlimited` setting lifts the server's caps, and a budget without
+ *   perDay (or 0) has none of its own. Such a bucket answers `dailyLimit: null`. The in-line caps stay.
  * - Like pictures, clips are adult only: a prompt that asks for a minor is refused.
  */
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
@@ -92,9 +94,9 @@ export interface GeneratedVideo {
   height?: number;
   fromImage: boolean;
   durationMs: number;
-  /** The bucket's count today (this clip included) and its limit. */
+  /** The bucket's count today (this clip included) and its limit (null: no daily limit). */
   usedToday: number;
-  dailyLimit: number;
+  dailyLimit: number | null;
   /** The budget it counted against, when one was named. */
   budget?: string;
   /** The clip's last frame as a PNG in the home's images/, when the workflow has a "Last frame" SaveImage node. */
@@ -111,12 +113,13 @@ export interface VideoBucketStatus {
   inLine: number;
   maxInLine: number;
   usedToday: number;
-  dailyLimit: number;
+  /** null: no daily limit. */
+  dailyLimit: number | null;
   budget?: string;
 }
 
 /** `status()` without a budget: the main bucket, and every declared budget's counts. */
-export type VideoStatus = VideoBucketStatus & { budgets?: Record<string, { usedToday: number; dailyLimit: number; queued: number; maxQueued: number }> };
+export type VideoStatus = VideoBucketStatus & { budgets?: Record<string, { usedToday: number; dailyLimit: number | null; queued: number; maxQueued: number }> };
 
 /** What `submit` answers at once. */
 export interface SubmittedVideo {
@@ -124,8 +127,16 @@ export interface SubmittedVideo {
   requestId: string;
   queued: number;
   usedToday: number;
-  dailyLimit: number;
+  dailyLimit: number | null;
   budget?: string;
+}
+
+/** The daily limit of a budget declared with `perDay` under the server's settings; null: none. */
+export function budgetDailyLimit(perDay: number | undefined, limits: VideoGenSettings): number | null {
+  const own = perDay !== undefined && perDay > 0 ? perDay : null;
+  const server = limits.unlimited ? null : limits.budgetMaxPerDay;
+  if (own === null) return server;
+  return server === null ? own : Math.min(own, server);
 }
 
 /** Validates `generate(req)`. `seconds` is clamped to 1..10. */
@@ -266,7 +277,8 @@ interface Bucket {
   /** Where its count is kept: the character ref, or "<ref>#<budget>". */
   key: string;
   budget?: string;
-  dailyLimit: number;
+  /** null: no daily limit. */
+  dailyLimit: number | null;
   maxInLine: number;
 }
 
@@ -325,7 +337,7 @@ export class VideoGenService {
   /** The bucket of `budget` (absent: the main one); an undeclared budget is an INVALID_ARGUMENT. */
   private async bucket(ref: string, budget: string | undefined): Promise<Bucket> {
     const limits = await this.limits();
-    if (budget === undefined) return { key: ref, dailyLimit: limits.dailyLimit, maxInLine: MAX_VIDEOS_IN_LINE };
+    if (budget === undefined) return { key: ref, dailyLimit: limits.unlimited ? null : limits.dailyLimit, maxInLine: MAX_VIDEOS_IN_LINE };
     const declared = this.deps.character(ref)?.videos?.budgets ?? {};
     const b = Object.hasOwn(declared, budget) ? declared[budget] : undefined;
     if (!b) {
@@ -335,7 +347,7 @@ export class VideoGenService {
         names.length > 0 ? `budget "${budget}" is not one of your videos.budgets (${names.join(', ')})` : `budget "${budget}" is unknown: your character.json declares no videos.budgets`,
       );
     }
-    return { key: budgetKey(ref, budget), budget, dailyLimit: Math.min(b.perDay, limits.budgetMaxPerDay), maxInLine: b.queued ?? DEFAULT_BUDGET_IN_LINE };
+    return { key: budgetKey(ref, budget), budget, dailyLimit: budgetDailyLimit(b.perDay, limits), maxInLine: b.queued ?? DEFAULT_BUDGET_IN_LINE };
   }
 
   /** Why a clip of `bucket` cannot start now, or undefined when it can. */
@@ -343,7 +355,7 @@ export class VideoGenService {
     const used = this.used(bucket.key);
     const { dailyLimit: limit, budget } = bucket;
     const of = budget ? ` of budget "${budget}"` : '';
-    if (used >= limit) {
+    if (limit !== null && used >= limit) {
       const message =
         limit === 0
           ? `budget "${budget}" is turned off: the server's videos.budgetMaxPerDay setting is 0`
@@ -373,11 +385,11 @@ export class VideoGenService {
       ...(bucket.budget ? { budget: bucket.budget } : {}),
     };
     if (budget === undefined && videos?.budgets && Object.keys(videos.budgets).length > 0) {
-      const cap = (await this.limits()).budgetMaxPerDay;
+      const limits = await this.limits();
       counts.budgets = Object.fromEntries(
         Object.entries(videos.budgets).map(([name, b]) => {
           const key = budgetKey(ref, name);
-          return [name, { usedToday: this.used(key), dailyLimit: Math.min(b.perDay, cap), queued: this.waiting.get(key) ?? 0, maxQueued: b.queued ?? DEFAULT_BUDGET_IN_LINE }];
+          return [name, { usedToday: this.used(key), dailyLimit: budgetDailyLimit(b.perDay, limits), queued: this.waiting.get(key) ?? 0, maxQueued: b.queued ?? DEFAULT_BUDGET_IN_LINE }];
         }),
       );
     }
@@ -429,7 +441,7 @@ export class VideoGenService {
   }
 
   /** The bucket's count for an answer or an event. */
-  private tally(bucket: Bucket): { usedToday: number; dailyLimit: number; budget?: string } {
+  private tally(bucket: Bucket): { usedToday: number; dailyLimit: number | null; budget?: string } {
     return { usedToday: this.used(bucket.key), dailyLimit: bucket.dailyLimit, ...(bucket.budget ? { budget: bucket.budget } : {}) };
   }
 

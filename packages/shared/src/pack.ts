@@ -93,7 +93,8 @@ export interface CharacterVideos {
    * Named daily counts beside the character's main one, e.g. `{ "feed": { "perDay": 12 } }`:
    * `sdk.videos.generate({ budget: "feed" })` counts against that bucket only. At most
    * `VIDEO_BUDGETS_MAX` names matching `VIDEO_BUDGET_NAME_PATTERN`. The server setting
-   * `videos.budgetMaxPerDay` caps every `perDay`.
+   * `videos.budgetMaxPerDay` caps every `perDay` (unless the server's `videos.unlimited` is on).
+   * A budget without perDay (or with 0) has no cap of its own.
    */
   budgets?: Record<string, CharacterVideoBudget>;
 }
@@ -107,8 +108,11 @@ export const VIDEO_BUDGET_QUEUED_MAX = 3;
 
 /** One `videos.budgets` bucket. */
 export interface CharacterVideoBudget {
-  /** Clips this bucket may make a day, 1..50 (the server setting `videos.budgetMaxPerDay` caps it). */
-  perDay: number;
+  /**
+   * Clips this bucket may make a day, 1..50 (the server setting `videos.budgetMaxPerDay` caps it).
+   * Leave it out, or 0, for no cap of its own: then only the server's setting limits it.
+   */
+  perDay?: number;
   /** Clips of this bucket that may be in line at once (the one being made included), 1..3. Default 1. */
   queued?: number;
 }

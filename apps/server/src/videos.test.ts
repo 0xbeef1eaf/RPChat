@@ -93,6 +93,7 @@ describe('VideoGenService', () => {
     failRun?: boolean;
     dailyLimit?: number;
     budgetMaxPerDay?: number;
+    unlimited?: boolean;
     stateFile?: string;
     queue?: GpuQueue;
     clock?: { t: number };
@@ -180,6 +181,7 @@ describe('VideoGenService', () => {
       character: () => ({ ...(opts.videos === null ? {} : { videos: opts.videos ?? { workflow: 'video.json' } }), dir }),
       limits: () => ({
         ...(opts.dailyLimit !== undefined ? { dailyLimit: opts.dailyLimit } : {}),
+        ...(opts.unlimited !== undefined ? { unlimited: opts.unlimited } : {}),
         ...(opts.budgetMaxPerDay !== undefined ? { budgetMaxPerDay: opts.budgetMaxPerDay } : {}),
         ...(opts.timeoutMinutes !== undefined ? { timeoutMinutes: opts.timeoutMinutes } : {}),
       }),
@@ -343,6 +345,31 @@ describe('VideoGenService', () => {
       // 0 turns budgets off.
       const off = setup({ videos: feed(5), budgetMaxPerDay: 0 });
       await expect(off.service.generate({ prompt: 'p', seconds: 1, budget: 'feed' }, 'p/nyx')).rejects.toThrow(/budgetMaxPerDay setting is 0/);
+    });
+
+    it('has no daily limit with the unlimited setting, or a budget without perDay', async () => {
+      const videos: CharacterVideos = { workflow: 'video.json', budgets: { feed: {}, capped: { perDay: 2 }, zero: { perDay: 0 } } };
+      const free = setup({ videos, dailyLimit: 1, budgetMaxPerDay: 1, unlimited: true });
+      for (let i = 1; i <= 3; i++) {
+        await expect(free.service.generate({ prompt: 'p', seconds: 1 }, 'p/nyx')).resolves.toMatchObject({ usedToday: i, dailyLimit: null });
+        await expect(free.service.generate({ prompt: 'p', seconds: 1, budget: 'feed' }, 'p/nyx')).resolves.toMatchObject({ budget: 'feed', usedToday: i, dailyLimit: null });
+      }
+      // A budget's own perDay still holds.
+      expect(await free.service.status('p/nyx')).toMatchObject({
+        available: true,
+        usedToday: 3,
+        dailyLimit: null,
+        budgets: { feed: { usedToday: 3, dailyLimit: null }, capped: { dailyLimit: 2 }, zero: { dailyLimit: null } },
+      });
+      await free.service.generate({ prompt: 'p', seconds: 1, budget: 'capped' }, 'p/nyx');
+      await free.service.generate({ prompt: 'p', seconds: 1, budget: 'capped' }, 'p/nyx');
+      await expect(free.service.generate({ prompt: 'p', seconds: 1, budget: 'capped' }, 'p/nyx')).rejects.toMatchObject({ details: { reason: 'daily-limit', limit: 2 } });
+
+      // Without the setting, a budget with no perDay takes the server's cap.
+      const capped = setup({ videos, budgetMaxPerDay: 4 });
+      expect(await capped.service.status('p/nyx', 'feed')).toMatchObject({ available: true, dailyLimit: 4 });
+      expect(await capped.service.status('p/nyx', 'zero')).toMatchObject({ dailyLimit: 4 });
+      expect(await capped.service.status('p/nyx')).toMatchObject({ dailyLimit: 20 });
     });
 
     it('keeps each budget to its own line, beside the main one', async () => {
