@@ -1,6 +1,6 @@
 /// Files a character sent with a message (`sdk.chat.say` / `sdk.messaging.notify(text, { attach })`):
 /// pictures shown in the bubble, sounds with a play button of their own, video clips played inline.
-/// Each is fetched from the server by its blob id (`blob.request`) and cached: a picture when the
+/// Each is fetched from the server by its blob id (`/blob`, see blob_cache.dart) and cached: a picture when the
 /// bubble is first built, a sound or a clip on the first tap (a clip is a few MB).
 library;
 

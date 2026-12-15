@@ -223,8 +223,19 @@ describe('DesktopServerClient end-to-end with @rp/server', () => {
     expect(view.characters[0]).toMatchObject({ dir: 'characters/nova', definition: { id: 'nova', name: 'Nova' } });
     expect(view.characters[0]).not.toHaveProperty('personaText');
 
-    // The big file arrives whole, written to disk as it streams.
+    // The big file arrives whole over HTTPS (/blob), written to disk as it streams: no socket frames.
+    const socketFrames: string[] = [];
+    const rawSend = (client as unknown as { send(body: Record<string, unknown>): void }).send.bind(client);
+    (client as unknown as { send(body: Record<string, unknown>): void }).send = (body) => {
+      socketFrames.push(String(body.t));
+      rawSend(body);
+    };
     const cached = await client.ensureCachedPackAsset('com.test.nova', 'assets/big.dat');
+    expect(socketFrames).not.toContain('blob.request');
+    const inMemory = await client.fetchBlob('pack:com.test.nova/assets/note.txt');
+    expect(Buffer.from(inMemory!.data).toString('utf8')).toBe('server-hosted-asset-bytes');
+    expect(await client.fetchBlob('pack:com.test.nova/assets/none.txt')).toBeUndefined();
+    expect(socketFrames).not.toContain('blob.request');
     expect(cached).toBeDefined();
     expect(fs.statSync(cached!).size).toBe(65 * block.length + tail.length);
     expect(createHash('sha256').update(fs.readFileSync(cached!)).digest('hex')).toBe(hash.digest('hex'));

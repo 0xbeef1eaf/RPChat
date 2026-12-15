@@ -1,16 +1,18 @@
 /**
  * Files behind blob ids (a pack's media, a character's home) over plain HTTPS, with byte ranges:
  * `GET|HEAD /blob/<wire id>` on the gateway's port, with the device's bearer token (the one its
- * socket uses). The phone's widget page server proxies a `<video>`'s Range requests here, so a
- * video plays and seeks at the network's speed instead of in base64 socket frames.
+ * socket uses). The phone and the desktop load every blob here (pictures, avatars, audio, pack and
+ * home media, widget page assets with their Range requests) instead of in base64 socket frames.
  *
  * - One range (`bytes=a-b`, `a-`, `-n`) answers 206 with Content-Range; several, or a stale
  *   `If-Range`, answer the whole file (200); a range past the end answers 416.
  * - ETag (size and modification time) and Last-Modified; `If-None-Match` answers 304.
  * - Generated media in a home (`images/`, `videos/`: never rewritten, every name is new) may be
- *   cached for a year; anything else is revalidated.
- * - The file is streamed from disk in the range asked for, never read whole.
+ *   cached for a year; one-use shares (`asset:`, `offer:`) not at all; anything else is revalidated.
+ * - Every blob the socket's `blob.request` serves is here too: files are streamed from disk in the
+ *   range asked for, never read whole; shares and attachments held in memory are sliced.
  */
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import type * as http from 'node:http';
 
@@ -55,31 +57,33 @@ export function isImmutableBlob(blobId: string): boolean {
   return /^home:[^/]+\/(images|videos)\/[^/]+$/.test(blobId);
 }
 
-/** Answers one request for `file` (already found and allowed). */
-export async function serveBlobFile(
-  req: http.IncomingMessage,
-  res: http.ServerResponse,
-  file: { file: string; mime?: string },
-  opts: { immutable: boolean },
-): Promise<void> {
-  let stat: fs.Stats;
-  try {
-    stat = await fs.promises.stat(file.file);
-    if (!stat.isFile()) throw new Error('not a file');
-  } catch {
-    res.writeHead(404, { 'Content-Type': 'text/plain' });
-    res.end('Not found');
-    return;
-  }
-  const size = stat.size;
-  const etag = `"${size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
-  const lastModified = stat.mtime.toUTCString();
+/** What one answer serves: its size, version and type, and how to read a range of it. */
+interface RangedBody {
+  size: number;
+  etag: string;
+  lastModified?: string;
+  mime?: string;
+  cache: string;
+  /** The bytes [start, end] (inclusive). */
+  read(start: number, end: number): NodeJS.ReadableStream | Buffer;
+}
+
+/** Cache-Control for a blob: generated home media for a year, anything else revalidated, one-use shares not kept. */
+export function blobCacheControl(blobId: string): string {
+  if (isImmutableBlob(blobId)) return 'private, max-age=31536000, immutable';
+  if (/^(asset|offer):/.test(blobId)) return 'private, no-store';
+  return 'private, no-cache';
+}
+
+/** Answers one request for a body (already found and allowed), with one byte range at most. */
+function serveRanged(req: http.IncomingMessage, res: http.ServerResponse, body: RangedBody): void {
+  const { size, etag, lastModified } = body;
   const headers: Record<string, string> = {
-    'Content-Type': file.mime ?? 'application/octet-stream',
+    'Content-Type': body.mime ?? 'application/octet-stream',
     'Accept-Ranges': 'bytes',
     ETag: etag,
-    'Last-Modified': lastModified,
-    'Cache-Control': opts.immutable ? 'private, max-age=31536000, immutable' : 'private, no-cache',
+    ...(lastModified ? { 'Last-Modified': lastModified } : {}),
+    'Cache-Control': body.cache,
     'X-Content-Type-Options': 'nosniff',
   };
   const inm = req.headers['if-none-match'];
@@ -88,7 +92,7 @@ export async function serveBlobFile(
     res.end();
     return;
   }
-  // A Range counts only when If-Range (if any) still names this version of the file.
+  // A Range counts only when If-Range (if any) still names this version.
   const ifRange = req.headers['if-range'];
   const rangeHeader = typeof ifRange === 'string' && ifRange.trim() !== etag && ifRange.trim() !== lastModified ? undefined : req.headers.range;
   const range = parseByteRange(rangeHeader, size);
@@ -109,9 +113,47 @@ export async function serveBlobFile(
     res.end();
     return;
   }
-  const stream = fs.createReadStream(file.file, { start, end, highWaterMark: 256 * 1024 });
-  // The player went away (a seek, the page closed): stop reading.
+  const out = body.read(start, end);
+  if (Buffer.isBuffer(out)) {
+    res.end(out);
+    return;
+  }
+  const stream = out as NodeJS.ReadableStream & { destroy(): void };
+  // The reader went away (a seek, the page closed): stop reading.
   res.on('close', () => stream.destroy());
   stream.on('error', () => res.destroy());
   stream.pipe(res);
+}
+
+/** Answers one request for a file blob (already found and allowed), streamed from disk. */
+export async function serveBlobFile(req: http.IncomingMessage, res: http.ServerResponse, file: { file: string; mime?: string }, opts: { cache: string }): Promise<void> {
+  let stat: fs.Stats;
+  try {
+    stat = await fs.promises.stat(file.file);
+    if (!stat.isFile()) throw new Error('not a file');
+  } catch {
+    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    res.end('Not found');
+    return;
+  }
+  serveRanged(req, res, {
+    size: stat.size,
+    etag: `"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`,
+    lastModified: stat.mtime.toUTCString(),
+    ...(file.mime ? { mime: file.mime } : {}),
+    cache: opts.cache,
+    read: (start, end) => fs.createReadStream(file.file, { start, end, highWaterMark: 256 * 1024 }),
+  });
+}
+
+/** Answers one request for a blob held in memory (a share, an attachment), already found and allowed. */
+export function serveBlobBuffer(req: http.IncomingMessage, res: http.ServerResponse, blob: { data: Uint8Array; mime?: string }, opts: { cache: string }): void {
+  const data = Buffer.from(blob.data.buffer, blob.data.byteOffset, blob.data.byteLength);
+  serveRanged(req, res, {
+    size: data.length,
+    etag: `"${createHash('sha1').update(data).digest('hex').slice(0, 24)}"`,
+    ...(blob.mime ? { mime: blob.mime } : {}),
+    cache: opts.cache,
+    read: (start, end) => data.subarray(start, end + 1),
+  });
 }
