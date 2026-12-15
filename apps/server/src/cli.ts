@@ -562,11 +562,7 @@ async function main(): Promise<void> {
         console.info(`[rpchat-server] updated to v${newVersion}; exiting for systemd restart...`);
         setTimeout(() => {
           void (async () => {
-            try {
-              await serverRef?.stop();
-            } catch {
-              /* ignore */
-            }
+            await stopWithin(serverRef, STOP_DEADLINE_MS);
             process.exit(UPDATE_RESTART_EXIT_CODE);
           })();
         }, 1_500);
@@ -589,11 +585,35 @@ async function main(): Promise<void> {
 
   const shutdown = async (signal: string) => {
     console.info(`[rpchat-server] received ${signal}, shutting down...`);
-    await server.stop();
+    await stopWithin(server, STOP_DEADLINE_MS);
     process.exit(0);
   };
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
+}
+
+/** How long a shutdown may take before the process exits anyway (systemd's own limit is 90 s). */
+const STOP_DEADLINE_MS = 15_000;
+
+/**
+ * `server.stop()`, but never longer than `ms`: a stop that hangs (a reply still being written,
+ * a handler parked in a host call) must not leave a process that has closed its gateway yet keeps
+ * running. After a self-update that is an old server nobody can reach.
+ */
+async function stopWithin(server: { stop(): Promise<void> } | undefined, ms: number): Promise<void> {
+  if (!server) return;
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<'late'>((resolve) => {
+    timer = setTimeout(() => resolve('late'), ms);
+  });
+  try {
+    const outcome = await Promise.race([server.stop().then(() => 'done' as const), late]);
+    if (outcome === 'late') console.warn(`[rpchat-server] shutdown did not finish within ${ms / 1000} s; exiting anyway`);
+  } catch (err) {
+    console.warn('[rpchat-server] shutdown failed; exiting anyway:', (err as Error).message);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 main().catch((err) => {
