@@ -537,7 +537,7 @@ export class Engine {
     // Before `timers.stop()`: a timer fire waits for its run, and a run can be parked in a host
     // call for minutes. Cutting the runs short first is what keeps shutdown bounded.
     await this.heartbeat(this.clock()); // a clean quit: `downSince` on the next start is now, not the last tick
-    this.chat.abortBackground();
+    this.chat.shutdown();
     await this.timers.stop();
     this.sandbox.cancelAll();
     await this.eventService.idle();
