@@ -10,6 +10,9 @@
 ///   cached file; a video (unless already cached) is streamed, each byte range the player asks for
 ///   read from the server as it is needed ([PageAssetStream]), so it starts at once whatever its
 ///   size and a seek fetches only from where it lands;
+///   With [proxy] (a server that serves blobs over HTTPS), a video's requests go to the server as
+///   they are, Range and all, and its answer comes back as it streams; without, or when it says no,
+///   the socket's ranged reads do;
 /// - every answer carries the page's Content-Security-Policy ([pageCsp]), `nosniff` and no referrer.
 library;
 
@@ -27,6 +30,18 @@ typedef PageAssetFetch = Future<File?> Function(String blobId);
 
 /// A ranged read of a blob: the bytes [start, end) (end clamped to its size) as they arrive.
 typedef PageAssetStream = Future<BlobRangeRead> Function(String blobId, int start, int end);
+
+/// A blob from the server over HTTP: its answer (200, 206, 304 or 416, body unread), or null to use the socket.
+typedef PageAssetProxy = Future<HttpClientResponse?> Function(String blobId, {required String method, Map<String, String> headers});
+
+/// The server's headers a proxied answer keeps.
+const _proxiedHeaders = [
+  HttpHeaders.contentRangeHeader,
+  HttpHeaders.acceptRangesHeader,
+  HttpHeaders.etagHeader,
+  HttpHeaders.lastModifiedHeader,
+  HttpHeaders.cacheControlHeader,
+];
 
 /// How much of a video one ranged read asks the server for; the next is asked for while this one plays.
 const videoReadWindow = 2 * 1024 * 1024;
@@ -47,7 +62,7 @@ class PageSession {
 }
 
 class PageServer {
-  PageServer({required this.fetch, this.stream, this.cached, Random? random}) : _random = random ?? Random.secure();
+  PageServer({required this.fetch, this.stream, this.cached, this.proxy, Random? random}) : _random = random ?? Random.secure();
 
   final PageAssetFetch fetch;
 
@@ -56,6 +71,9 @@ class PageServer {
 
   /// A blob already whole in the cache (no fetching), served from disk even when it is a video.
   final File? Function(String blobId)? cached;
+
+  /// Videos over HTTP from the server, when it can ([PageAssetProxy]); tried before [stream].
+  final PageAssetProxy? proxy;
 
   /// Each streamed video's size, once a read has told it.
   final Map<String, int> _sizes = {};
@@ -138,6 +156,7 @@ class PageServer {
       if (streamer != null && mime.startsWith('video/')) {
         final whole = cached?.call(blob);
         if (whole != null && await whole.exists()) return await _sendFile(req, res, whole, mime);
+        if (await _proxyVideo(req, res, blob, mime)) return;
         return await _streamVideo(req, res, streamer, blob, mime);
       }
       final file = await fetch(blob);
@@ -155,6 +174,43 @@ class PageServer {
   Future<void> _fail(HttpResponse res, int status) async {
     res.statusCode = status;
     await res.close();
+  }
+
+  /// A video straight from the server's HTTP route, the player's Range passed on. False when it
+  /// cannot (no proxy, an older server, offline): nothing was sent and the socket takes over.
+  Future<bool> _proxyVideo(HttpRequest req, HttpResponse res, String blob, String mime) async {
+    final p = proxy;
+    if (p == null) return false;
+    final headers = <String, String>{
+      for (final h in const [HttpHeaders.rangeHeader, HttpHeaders.ifRangeHeader, HttpHeaders.ifNoneMatchHeader])
+        if (req.headers.value(h) case final String v) h: v,
+    };
+    final up = await p(blob, method: req.method, headers: headers);
+    if (up == null) return false;
+    res.statusCode = up.statusCode;
+    res.headers.contentType = ContentType.parse(mime);
+    for (final h in _proxiedHeaders) {
+      final v = up.headers.value(h);
+      if (v != null) res.headers.set(h, v);
+    }
+    if (up.contentLength >= 0) res.contentLength = up.contentLength;
+    try {
+      if (req.method == 'HEAD') {
+        await up.drain<void>();
+      } else {
+        await res.addStream(up);
+      }
+      await res.close();
+    } on Object {
+      // The player went away (a seek, the page closed): stop the download.
+      unawaited(up.drain<void>().catchError((Object _) {}));
+      try {
+        await res.close();
+      } on Object {
+        // Already broken.
+      }
+    }
+    return true;
   }
 
   /// A video read from the server range by range: the range asked for (or all of it), sent as the

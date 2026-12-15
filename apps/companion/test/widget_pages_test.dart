@@ -10,6 +10,7 @@ import 'package:companion/src/abilities/widget.dart';
 import 'package:companion/src/abilities/widget_pages.dart';
 import 'package:companion/src/chat/blob_streams.dart';
 import 'package:companion/src/store/store.dart';
+import 'package:companion/src/widget_page/asset_http.dart';
 import 'package:companion/src/widget_page/page_assets.dart';
 import 'package:companion/src/widget_page/page_host.dart';
 import 'package:companion/src/widget_page/page_server.dart';
@@ -391,6 +392,75 @@ void main() {
         expect(past.statusCode, 416);
         expect(past.headers.value('content-range'), 'bytes */${video.length}');
         await past.drain<void>();
+      });
+
+      test('goes to the server over HTTP when it can, Range and all, and to the socket when it cannot', () async {
+        // The server's /blob route, as apps/server blob-http.ts answers it.
+        final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final seen = <(String, String?, String?)>[];
+        var hasRoute = true;
+        origin.listen((req) async {
+          final res = req.response;
+          seen.add((req.uri.path, req.headers.value('authorization'), req.headers.value('range')));
+          if (!hasRoute) {
+            res.statusCode = 404;
+            res.headers.contentType = ContentType.text;
+            res.write('rpchat server');
+            return res.close();
+          }
+          final m = RegExp(r'bytes=(\d+)-(\d*)').firstMatch(req.headers.value('range') ?? '');
+          final start = m == null ? 0 : int.parse(m.group(1)!);
+          final end = m == null || m.group(2)!.isEmpty ? video.length - 1 : int.parse(m.group(2)!);
+          res.statusCode = m == null ? 200 : 206;
+          res.headers
+            ..contentType = ContentType.parse('video/mp4')
+            ..set('accept-ranges', 'bytes')
+            ..set('etag', '"v1"');
+          if (m != null) res.headers.set('content-range', 'bytes $start-$end/${video.length}');
+          res.contentLength = end - start + 1;
+          if (req.method != 'HEAD') res.add(video.sublist(start, end + 1));
+          await res.close();
+        });
+        final http = AssetHttp(target: () => AssetHttpTarget(base: Uri.parse('http://127.0.0.1:${origin.port}'), token: 'tok'));
+        final proxied = PageServer(fetch: (id) async => files[id], stream: streams.read, proxy: http.open);
+        try {
+          final s = await proxied.open('p/luna', (_) => '<p>');
+          final url = Uri.parse('${s.base}pack/media/video/long.mp4');
+          final first = await get(url, headers: {'range': 'bytes=0-'});
+          expect(first.statusCode, 206);
+          expect(first.headers.contentType?.mimeType, 'video/mp4');
+          expect(first.headers.value('accept-ranges'), 'bytes');
+          expect(first.headers.value('content-range'), 'bytes 0-${video.length - 1}/${video.length}');
+          expect(first.headers.value('etag'), '"v1"');
+          expect(first.headers.value('content-security-policy'), pageCsp);
+          expect(first.headers.contentLength, video.length);
+          expect(await body(first), video);
+          final seek = await get(url, headers: {'range': 'bytes=3000000-3000099'});
+          expect(seek.statusCode, 206);
+          expect(await body(seek), video.sublist(3000000, 3000100));
+          expect(seen.map((x) => x.$1).toSet(), {'/blob/${Uri.encodeComponent(blobWireId('pack:p/media/video/long.mp4'))}'});
+          expect(seen.map((x) => x.$2).toSet(), {'Bearer tok'});
+          expect(seen.map((x) => x.$3), ['bytes=0-', 'bytes=3000000-3000099']);
+          expect(reads, isEmpty);
+
+          // An older server: the socket, and the route is not asked again.
+          hasRoute = false;
+          seen.clear();
+          final old = PageServer(fetch: (id) async => files[id], stream: streams.read, proxy: AssetHttp(target: () => AssetHttpTarget(base: Uri.parse('http://127.0.0.1:${origin.port}'), token: 'tok')).open);
+          final s2 = await old.open('p/luna', (_) => '<p>');
+          final url2 = Uri.parse('${s2.base}pack/media/video/long.mp4');
+          final viaSocket = await get(url2, headers: {'range': 'bytes=10-19'});
+          expect(viaSocket.statusCode, 206);
+          expect(await body(viaSocket), video.sublist(10, 20));
+          expect(reads, isNotEmpty);
+          await (await get(url2, headers: {'range': 'bytes=0-9'})).drain<void>();
+          expect(seen.length, 1);
+          await old.stop();
+        } finally {
+          http.close();
+          await proxied.stop();
+          await origin.close(force: true);
+        }
       });
 
       test('serves a video already cached whole from disk, and a missing one as not found', () async {

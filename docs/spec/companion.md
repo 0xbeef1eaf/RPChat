@@ -584,6 +584,14 @@ Answered by the Velvet pack (2026-12-06) and folded in above:
 - **Sessions**: an outbox per device, persisted; `ack` after 250 ms, ping every 30 s, closed after
   90 s of silence. `welcome` lists every character with an avatar blob id (`avatar:<ref>`), served
   with `blob.request`.
+- **Blobs over HTTPS** (apps/server `blob-http.ts`): `GET|HEAD /blob/<wire id>` on the gateway's port,
+  with the device's bearer token, serves file blobs (pack and home media) with byte ranges: one range
+  answers 206 with `Content-Range`, `Accept-Ranges: bytes`, `Content-Length`, an `ETag` and
+  `Last-Modified` (`If-Range`, `If-None-Match` honoured; 416 past the end); home `images/` and
+  `videos/` are `immutable`, the rest `no-cache`. The file is streamed from disk. The phone's widget
+  page server (`page_server.dart`) passes a `<video>`'s requests, Range and all, to it through the
+  socket's own way to the server (the app's tailnet tunnel, the same pinned certificate;
+  `asset_http.dart`), and falls back to `blob.request` ranged reads when the server has no such route.
 - **Chat**: `sync.request` paged by cursor (every character's sessions); live `sync.batch` and
   `stream.delta`; `send` into the chat with `via: { kind: 'companion' }`, deduped.
 - **Routing**: `ReplyChannel` sends to a reachable phone; a chat open on a phone counts
