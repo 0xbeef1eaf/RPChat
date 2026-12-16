@@ -130,13 +130,14 @@ export function TodoPanel({ characterRef, characterName, onClose }: TodoPanelPro
                     disabled={busy !== null}
                     onClick={() => void act(item, 'done')}
                     title={item.proof === 'webcam' ? 'Done: the webcam takes a photo first' : 'Done'}
-                    aria-label={`Done: ${item.title}`}
+                    aria-label={item.progress && item.progress.done + 1 < item.progress.of ? `Count one: ${item.title}` : `Done: ${item.title}`}
                   >
                     ✓
                   </button>
                   <div className="item-text grow">
                     <button type="button" className="item-title todo-title" onClick={() => toggleOpen(item)} aria-expanded={opened === item.id}>
                       {item.title}
+                      {item.progress ? <span className="todo-progress muted">{` ${item.progress.done} / ${item.progress.of}`}</span> : null}
                       {item.locked ? <span className="badge" style={{ marginLeft: 6 }} title="You can't delete this one">locked</span> : null}
                       {proof ? <span className="badge" style={{ marginLeft: 6 }}>{proof}</span> : null}
                     </button>

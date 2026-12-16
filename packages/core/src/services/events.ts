@@ -20,7 +20,7 @@ export const HOST_EVENT_NAMES: readonly HostEventName[] = [
   'phone-app-opened', 'phone-app-blocked', 'phone-apps-unblocked',
   'calendar-answer', 'calendar-deleted', 'calendar-edit',
   'lock-changed', 'lock-request', 'lock-proposal',
-  'user-active-on', 'camera-taken', 'camera-declined', 'camera-expired', 'voice-recorded', 'voice-declined', 'voice-expired', 'voice-call-answered', 'voice-call-declined', 'voice-call-ended', 'image-ready', 'image-failed', 'video-ready', 'video-failed', 'todo-proof',
+  'user-active-on', 'camera-taken', 'camera-declined', 'camera-expired', 'voice-recorded', 'voice-declined', 'voice-expired', 'voice-call-answered', 'voice-call-declined', 'voice-call-ended', 'image-ready', 'image-failed', 'video-ready', 'video-failed', 'todo-proof', 'todo-shown',
   'safe-stop',
 ];
 /**
@@ -36,7 +36,7 @@ export const INTERACTION_EVENTS: ReadonlySet<string> = new Set([
   'geofence', 'phone-notification', 'phone-notification-removed', 'phone-app-opened', 'phone-app-blocked', 'phone-apps-unblocked',
   'calendar-answer', 'calendar-deleted', 'calendar-edit',
   'lock-changed', 'lock-request', 'lock-proposal',
-  'user-active-on', 'camera-taken', 'camera-declined', 'camera-expired', 'voice-recorded', 'voice-declined', 'voice-expired', 'voice-call-answered', 'voice-call-declined', 'voice-call-ended', 'image-ready', 'image-failed', 'video-ready', 'video-failed', 'todo-proof',
+  'user-active-on', 'camera-taken', 'camera-declined', 'camera-expired', 'voice-recorded', 'voice-declined', 'voice-expired', 'voice-call-answered', 'voice-call-declined', 'voice-call-ended', 'image-ready', 'image-failed', 'video-ready', 'video-failed', 'todo-proof', 'todo-shown',
   'safe-stop',
 ]);
 export const SUBSCRIPTIONS_PER_SESSION = 30;

@@ -384,3 +384,112 @@ describe('hooks (on)', () => {
     ]);
   });
 });
+
+describe('the server-side list (data, showAt, asUser, progress)', () => {
+  function store() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-todo-'));
+    dirs.push(dir);
+    const emitted: HostEvent[] = [];
+    const runs: Array<{ hook: string; input: Record<string, unknown> }> = [];
+    let now = Date.parse('2026-12-06T10:00:00.000Z');
+    const s = new TodoStore({
+      dir,
+      emit: (e) => emitted.push(e),
+      runHook: async (_ref, _code, input, info) => (runs.push({ hook: info.hook, input: input as Record<string, unknown> }), { ok: true }),
+      askProof: async () => true,
+      logger: { warn: () => undefined },
+      now: () => now,
+    });
+    return { s, emitted, runs, advance: (ms: number) => (now += ms), now: () => now };
+  }
+  const H = 'return 1;';
+
+  it('keeps the pack\'s data with the item, for the pack only, up to 8 KB', async () => {
+    const t = store();
+    await t.s.add(V, { id: 'a', title: 'Plug check', data: { mustShow: 'the plug', system: 'chastity', count: 3 } });
+    expect((await new TodoHandler(t.s).invoke('list', [], ctx) as Array<{ data?: unknown }>)[0]!.data).toEqual({ mustShow: 'the plug', system: 'chastity', count: 3 });
+    expect((await t.s.update(V, 'a', { data: { count: 4 } })).data).toEqual({ count: 4 });
+    expect((await t.s.update(V, 'a', { data: null })).data).toBeUndefined();
+    await expect(t.s.add(V, { title: 'x', data: 'y'.repeat(9000) })).rejects.toThrow(/8192 bytes/);
+    // Never on the phone.
+    const { wireItem } = await import('./todo-sync.js');
+    expect(wireItem({ ...(await t.s.list(V)).items[0]!, data: { secret: 1 } })).not.toHaveProperty('data');
+  });
+
+  it('hides an item until showAt, then shows it with todo-shown; due follows showAt', async () => {
+    const t = store();
+    await t.s.add(V, { id: 'later', title: 'Later', showAt: t.now() + 3_600_000, dueAfterShowMs: 1_800_000, on: { overdue: H } });
+    await t.s.add(V, { id: 'now', title: 'Now' });
+    expect((await t.s.list(V)).items.map((i) => i.id)).toEqual(['now']);
+    expect(await t.s.openCount(V)).toBe(1);
+    expect((await t.s.all())[0]!.items.map((i) => i.id)).toEqual(['now']);
+    const hidden = (await t.s.list(V, { hidden: true })).items.find((i) => i.id === 'later')!;
+    expect(hidden.due).toBe('2026-12-06T11:30:00.000Z');
+    await expect(t.s.act(V, 'later', 'done', { by: 'phone' })).rejects.toThrow(/not shown yet/);
+    // The pack moves it later; due moves with it.
+    expect((await t.s.update(V, 'later', { showAt: t.now() + 7_200_000 })).due).toBe('2026-12-06T12:30:00.000Z');
+    t.advance(7_200_000);
+    await t.s.checkDeadlines();
+    expect(t.emitted.filter((e) => e.name === 'todo-shown').map((e) => (e.data as { id: string }).id)).toEqual(['later']);
+    expect((await t.s.list(V)).items.map((i) => i.id).sort()).toEqual(['later', 'now']);
+    // Not overdue before its due time, though shown.
+    await t.s.idle();
+    expect(t.runs).toEqual([]);
+    t.advance(1_800_000);
+    await t.s.checkDeadlines();
+    await t.s.idle();
+    expect(t.runs.map((r) => r.hook)).toEqual(['overdue']);
+    // Shown once only.
+    await t.s.checkDeadlines();
+    expect(t.emitted.filter((e) => e.name === 'todo-shown')).toHaveLength(1);
+  });
+
+  it('complete and decline asUser close it as a tap would, with by: pack, the event and the hook', async () => {
+    const t = store();
+    const h = new TodoHandler(t.s);
+    await t.s.add(V, { id: 'a', title: 'A', proof: 'photo', on: { done: H } });
+    await t.s.add(V, { id: 'b', title: 'B', on: { declined: H } });
+    await t.s.add(V, { id: 'c', title: 'C', proof: 'photo', on: { done: H } });
+    expect(await h.invoke('complete', ['a', { asUser: true, proof: { source: 'home', path: 'telegram/a.jpg' } }], ctx)).toEqual({ completed: true });
+    expect(await h.invoke('decline', ['b', { asUser: true }], ctx)).toEqual({ declined: true });
+    expect(await h.invoke('complete', ['c', { asUser: true }], ctx)).toEqual({ completed: true });
+    await t.s.idle();
+    expect(t.emitted.map((e) => [e.name, (e.data as { id: string; by: string }).id, (e.data as { by: string }).by])).toEqual([
+      ['todo-done', 'a', 'pack'],
+      ['todo-declined', 'b', 'pack'],
+      ['todo-done', 'c', 'pack'],
+    ]);
+    expect(t.emitted[0]!.data).toMatchObject({ proof: { source: 'home', path: 'telegram/a.jpg' } });
+    expect(t.emitted[2]!.data).toMatchObject({ proofPending: true });
+    expect(t.runs.map((r) => [r.hook, r.input.by])).toEqual([['done', 'pack'], ['declined', 'pack'], ['done', 'pack']]);
+    const items = (await t.s.list(V)).items;
+    expect(items.find((i) => i.id === 'a')).toMatchObject({ status: 'done', closedBy: 'pack', proofAsset: { path: 'telegram/a.jpg' } });
+    expect(items.find((i) => i.id === 'b')).toMatchObject({ status: 'declined', closedBy: 'pack' });
+    // Without asUser: the character's own, quietly.
+    await t.s.add(V, { id: 'd', title: 'D' });
+    expect(await h.invoke('decline', ['d'], ctx)).toEqual({ declined: true });
+    expect((await t.s.list(V)).items.find((i) => i.id === 'd')).toMatchObject({ status: 'declined', closedBy: 'character' });
+    await expect(h.invoke('complete', ['a', { proof: { source: 'home', path: 'x.jpg' } }], ctx)).rejects.toThrow(/asUser/);
+    await expect(h.invoke('complete', ['d', { asUser: true, proof: { source: 'home', path: '../x.jpg' } }], ctx)).rejects.toThrow(/inside your home/);
+  });
+
+  it('counts a counted item tick by tick; the last tick closes it and runs done', async () => {
+    const t = store();
+    await t.s.add(V, { id: 'reps', title: 'Push-ups', progress: { of: 3 }, on: { done: H } });
+    await t.s.act(V, 'reps', 'done', { by: 'phone', device: 'Pixel' });
+    expect((await t.s.list(V)).items[0]).toMatchObject({ status: 'open', progress: { done: 1, of: 3 } });
+    expect(await new TodoHandler(t.s).invoke('complete', ['reps', { asUser: true }], ctx)).toEqual({ completed: false, progress: { done: 2, of: 3 } });
+    await t.s.act(V, 'reps', 'done', { by: 'desktop' });
+    await t.s.idle();
+    expect(t.emitted.map((e) => (e.data as { progress?: unknown }).progress)).toEqual([{ done: 1, of: 3 }, { done: 2, of: 3 }, { done: 3, of: 3 }]);
+    expect(t.runs.map((r) => r.hook)).toEqual(['done']);
+    expect((await t.s.list(V)).items[0]).toMatchObject({ status: 'done', progress: { done: 3, of: 3 } });
+    await expect(t.s.add(V, { title: 'x', progress: { done: 4, of: 3 } })).rejects.toThrow(/progress.done/);
+    // To a phone: progress where it is understood, else in the title.
+    const { wireItem } = await import('./todo-sync.js');
+    const item = { id: 'r', title: 'Push-ups', proof: 'none' as const, locked: false, status: 'open' as const, createdAt: '', updatedAt: '', snoozedTimes: 0, progress: { done: 1, of: 3 } };
+    expect(wireItem(item, { progress: true })).toMatchObject({ title: 'Push-ups', progress: { done: 1, of: 3 } });
+    expect(wireItem(item)).toMatchObject({ title: 'Push-ups (1 / 3)' });
+    expect(wireItem(item)).not.toHaveProperty('progress');
+  });
+});
