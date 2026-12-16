@@ -31,7 +31,9 @@ object PhoneChannel {
     private val main = Handler(Looper.getMainLooper())
 
     fun attach(context: Context, messenger: BinaryMessenger) {
-        MethodChannel(messenger, "app.rpchat.companion/phone").setMethodCallHandler { call, result ->
+        val channel = MethodChannel(messenger, "app.rpchat.companion/phone")
+        OverlayWindow.onClosed = { id, reason -> main.post { channel.invokeMethod("overlayClosed", mapOf("id" to id, "reason" to reason)) } }
+        channel.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
                     "caps" -> result.success(caps(context))
@@ -104,17 +106,35 @@ object PhoneChannel {
                         result.success(mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION || mode == AudioManager.MODE_RINGTONE)
                     }
                     "showOverlay" -> {
-                        OverlayWindow.show(
+                        val evicted = OverlayWindow.show(
                             context,
+                            call.argument<String>("id") ?: java.util.UUID.randomUUID().toString(),
+                            call.argument<String>("characterRef"),
                             call.argument<String>("imagePath"),
+                            call.argument<String>("videoPath"),
                             call.argument<String>("text"),
                             call.argument<Number>("durationMs")!!.toLong(),
                             call.argument<Number>("opacity")!!.toFloat(),
+                            placementOf(call.argument<Map<String, Any?>>("placement")),
+                            call.argument<Boolean>("tapToClose") == true,
+                            call.argument<Boolean>("loop") != false,
+                        )
+                        result.success(evicted)
+                    }
+                    "showPip" -> {
+                        OverlayWindow.showPip(
+                            context,
+                            call.argument<String>("id")!!,
+                            call.argument<String>("characterRef"),
+                            call.argument<String>("path")!!,
+                            call.argument<Boolean>("muted") != false,
+                            call.argument<Boolean>("loop") != false,
+                            placementOf(call.argument<Map<String, Any?>>("placement")),
                         )
                         result.success(null)
                     }
                     "hideOverlay" -> {
-                        OverlayWindow.hide()
+                        OverlayWindow.hide(call.argument<String>("id"), call.argument<String>("characterRef"))
                         result.success(null)
                     }
                     else -> result.notImplemented()
@@ -123,6 +143,11 @@ object PhoneChannel {
                 result.error("FAILED", e.message ?: e.javaClass.simpleName, null)
             }
         }
+    }
+
+    private fun placementOf(m: Map<String, Any?>?): OverlayWindow.Placement? {
+        if (m == null) return null
+        return OverlayWindow.Placement(m["position"] as? String, (m["x"] as? Number)?.toFloat(), (m["y"] as? Number)?.toFloat(), (m["width"] as? Number)?.toFloat())
     }
 
     private fun background(result: MethodChannel.Result, work: () -> Any?) {

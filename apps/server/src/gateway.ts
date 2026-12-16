@@ -949,6 +949,15 @@ export class ClientGateway {
    * the phone showed: its `notify-action { notificationId: widgetId, actionId }` then raises
    * `message-button` (`kind: 'companion'`) for that character, as a messaging notification's button does.
    */
+  /** Phone windows and PiP the server opened (by device and window id), for their media-closed. */
+  private readonly phoneMedia = new Map<string, { mediaId: string; asset: string; packId: string; kind: string }>();
+
+  /** Remembers a window opened on a phone, so its `media-closed` reaches the pack (the newest 500). */
+  rememberPhoneMedia(deviceId: string, windowId: string, info: { mediaId: string; asset: string; packId: string; kind: string }): void {
+    this.phoneMedia.set(`${deviceId}\u0000${windowId}`, info);
+    while (this.phoneMedia.size > 500) this.phoneMedia.delete(this.phoneMedia.keys().next().value!);
+  }
+
   rememberWidgetTap(deviceId: string, widgetId: string, characterRef: string, action: { id: string; label: string }): void {
     this.stateStore.rememberNotification(deviceId, widgetId, {
       characterRef,
@@ -1467,6 +1476,17 @@ export class ClientGateway {
       const innerName = typeof data.eventName === 'string' ? data.eventName : typeof data.name === 'string' ? data.name : '';
       if (innerName === 'presence-snapshot' && data.data && typeof data.data === 'object') {
         this.deps.onDesktopPresence?.(data.data as Record<string, unknown>, client);
+        return;
+      }
+      const inner0 = (data.data && typeof data.data === 'object' ? data.data : {}) as Record<string, unknown>;
+      if (innerName === 'media-closed' && typeof inner0.phoneMedia === 'string') {
+        // A phone window or PiP went away by itself (a tap, its time, the clip's end).
+        const key = `${client.id}\u0000${inner0.phoneMedia}`;
+        const info = this.phoneMedia.get(key);
+        if (!info) return;
+        this.phoneMedia.delete(key);
+        const reason = typeof inner0.reason === 'string' && ['click', 'timeout', 'ended', 'error'].includes(inner0.reason) ? inner0.reason : 'ended';
+        this.deps.emit({ name: 'media-closed', data: { ...info, reason, device: client.name }, at });
         return;
       }
       if (innerName) {

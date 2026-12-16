@@ -467,6 +467,50 @@ describe('server host services (todo, calendar, location)', () => {
     expect(bad.returnValue).toBe('INVALID_ARGUMENT');
   });
 
+  it('floods the phone with windows, plays a PiP, closes them, and turns a tap into media-closed', async () => {
+    const { server, run, events } = await start();
+    const answers = (call: WireMsg): unknown => {
+      const args = (call as unknown as { args: Record<string, unknown> }).args;
+      if (call.ability === 'overlay' && call.method === 'show') return { id: args['id'], durationMs: args['durationMs'], clamped: false, opacity: args['opacity'] };
+      if (call.ability === 'pip' && call.method === 'show') return { id: args['id'], muted: args['muted'] };
+      return { hidden: true };
+    };
+    const phone = await pairPhone(server, ['overlay', 'pip', 'audio'], answers);
+    const root = server.engine.packs.getLoaded('com.test.sample').root;
+    fs.writeFileSync(path.join(root, 'water.png'), Buffer.alloc(64, 1));
+    fs.writeFileSync(path.join(root, 'clip.mp4'), Buffer.alloc(64, 2));
+    type Call = { ability: string; method: string; args: Record<string, unknown> };
+    const calls = () => phone.calls as unknown as Call[];
+
+    const flood = await run(`return await sdk.phone.flood({ items: ['water.png', { asset: 'clip.mp4', position: 'top-right', width: 0.4 }], durationMs: 8000 });`);
+    expect(flood.ok, JSON.stringify(flood.error)).toBe(true);
+    const items = (flood.returnValue as { items: Array<{ id: string; kind: string; device: string }> }).items;
+    expect(items.map((i) => i.kind)).toEqual(['image', 'video']);
+    const shows = calls().filter((c) => c.ability === 'overlay' && c.method === 'show');
+    expect(shows[0]!.args).toMatchObject({ placement: { position: 'random' }, durationMs: 8000, characterRef: REF });
+    expect(shows[1]!.args).toMatchObject({ video: true, placement: { position: 'top-right', width: 0.4 } });
+
+    const pip = await run(`return await sdk.phone.pip('clip.mp4', { muted: false });`);
+    expect(pip.ok, JSON.stringify(pip.error)).toBe(true);
+    expect(pip.returnValue).toMatchObject({ kind: 'video', muted: false, asset: 'clip.mp4' });
+    expect(calls().find((c) => c.ability === 'pip')!.args).toMatchObject({ muted: false, loop: true });
+
+    // The user taps the first window away: the pack hears media-closed for that handle.
+    phone.event('host-event', { eventName: 'media-closed', data: { phoneMedia: shows[0]!.args['id'], reason: 'click' } });
+    await vi.waitFor(() => expect(events.filter((e) => e.name === 'media-closed')).toHaveLength(1));
+    expect(events.find((e) => e.name === 'media-closed')!.data).toMatchObject({ mediaId: items[0]!.id, asset: 'water.png', packId: 'com.test.sample', kind: 'image', reason: 'click', device: 'Pixel' });
+
+    // close() takes one window down, closeAll() all of the character's.
+    await run(`await sdk.media.close(${JSON.stringify(items[1]!.id)});`);
+    expect(calls().filter((c) => c.method === 'hide').at(-1)).toMatchObject({ ability: 'overlay', args: { id: shows[1]!.args['id'] } });
+    await run(`await sdk.media.close(${JSON.stringify((pip.returnValue as { id: string }).id)});`);
+    expect(calls().filter((c) => c.method === 'hide').at(-1)).toMatchObject({ ability: 'pip' });
+    const all = await run(`await sdk.media.closeAll();`);
+    expect(all.ok, JSON.stringify(all.error)).toBe(true);
+    expect(calls().filter((c) => c.method === 'hide').at(-1)).toMatchObject({ ability: 'overlay', args: { characterRef: REF } });
+    expect(phone.dropped).toEqual([]);
+  });
+
   describe('pack widgets on the phone (sdk.widgets phone)', () => {
     type Call = { ability: string; method: string; args: Record<string, unknown> };
     const packCalls = (c: Client): Call[] => (c.calls as unknown as Call[]).filter((x) => x.ability === 'widget' && x.method.startsWith('pack'));

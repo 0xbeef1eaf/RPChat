@@ -167,8 +167,11 @@ class AbilityContext {
   final HomeWidget? homeWidget;
 }
 
-List<Ability> buildAbilities(AbilityContext ctx) => [
-      AudioAbility(platform: ctx.audio, cache: ctx.audioCache, rules: AudioRules(on: () => ctx.settings.anyAllowedFor('audio'), speakerAllowed: () => ctx.settings.audioSpeaker, volumeCap: () => ctx.settings.audioVolumeCap), driving: ctx.drivingGuard, sendEvent: ctx.sendEvent, headphonesHint: ctx.headphones),
+List<Ability> buildAbilities(AbilityContext ctx) {
+  final audio = AudioAbility(platform: ctx.audio, cache: ctx.audioCache, rules: AudioRules(on: () => ctx.settings.anyAllowedFor('audio'), speakerAllowed: () => ctx.settings.audioSpeaker, volumeCap: () => ctx.settings.audioVolumeCap), driving: ctx.drivingGuard, sendEvent: ctx.sendEvent, headphonesHint: ctx.headphones);
+  final overlay = OverlayAbility(phone: ctx.phone, caps: ctx.phoneCaps, on: () => ctx.settings.anyAllowedFor('overlay'), drivingGuard: ctx.drivingGuard, fetchBlob: ctx.fetchBlob, sendEvent: ctx.sendEvent);
+  return [
+      audio,
       if (ctx.health case final health?) HealthAbility(source: health, on: () => ctx.settings.anyAllowedFor('health'), ready: ctx.healthReady ?? () => false),
       CalendarAbility(model: ctx.calendar, phone: ctx.phoneCalendar, on: () => ctx.settings.anyAllowedFor('calendar')),
       AlarmAbility(phone: ctx.phone, caps: ctx.phoneCaps, on: () => ctx.settings.anyAllowedFor('alarm'), drivingGuard: ctx.drivingGuard, docs: ctx.docs, now: ctx.now),
@@ -198,7 +201,8 @@ List<Ability> buildAbilities(AbilityContext ctx) => [
           player: player,
           alert: ctx.callAlert,
         ),
-      OverlayAbility(phone: ctx.phone, caps: ctx.phoneCaps, on: () => ctx.settings.anyAllowedFor('overlay'), drivingGuard: ctx.drivingGuard, fetchBlob: ctx.fetchBlob),
+      overlay,
+      PipAbility(overlay: overlay, soundCheck: audio.checkSound),
       TodoAbility(model: ctx.todo),
       if (ctx.toys case final toys?)
         ToysAbility(
@@ -233,3 +237,4 @@ List<Ability> buildAbilities(AbilityContext ctx) => [
           now: ctx.now,
         ),
     ];
+}

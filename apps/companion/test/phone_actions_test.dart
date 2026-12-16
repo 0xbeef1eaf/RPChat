@@ -342,8 +342,8 @@ void main() {
 
     test('shows text for a capped time, at most 0.8 opacity', () async {
       final r = await make().call('show', {'text': 'Good girl', 'durationMs': 20000, 'opacity': 1});
-      expect(r, {'durationMs': overlayMaxMs, 'clamped': true, 'opacity': overlayMaxOpacity});
-      expect(phone.overlays.single, {'imagePath': null, 'text': 'Good girl', 'durationMs': overlayMaxMs, 'opacity': overlayMaxOpacity});
+      expect(r, {'id': 'w1', 'durationMs': overlayMaxMs, 'clamped': true, 'opacity': overlayMaxOpacity});
+      expect(phone.overlays.single, {'imagePath': null, 'text': 'Good girl', 'durationMs': overlayMaxMs, 'opacity': overlayMaxOpacity, 'id': 'w1'});
     });
 
     test('off by default, needs the overlay permission, refused while driving or on a call', () async {
@@ -370,6 +370,78 @@ void main() {
     test('Stop takes it down', () async {
       await make().onSafeStop();
       expect(phone.hidden, 1);
+    });
+
+    group('flood windows and PiP', () {
+      late Directory tmp;
+      final events = <EventData>[];
+      var soundOk = true;
+      setUp(() async {
+        tmp = await Directory.systemTemp.createTemp('overlay-test');
+        events.clear();
+        soundOk = true;
+      });
+      tearDown(() => tmp.delete(recursive: true));
+
+      Future<File?> fetch(String id, Duration _) async => File('${tmp.path}/${id.replaceAll(':', '_')}')..writeAsBytesSync([1, 2, 3]);
+      OverlayAbility flood() => OverlayAbility(
+          phone: phone, caps: () => phone.capsNow, on: () => on, drivingGuard: driving, fetchBlob: fetch, sendEvent: (e) async => events.add(e));
+      PipAbility pip(OverlayAbility o) => PipAbility(
+          overlay: o,
+          soundCheck: () async {
+            if (!soundOk) throw const AbilityError(ErrorCodes.capabilityFailed, 'no headphones', details: {'reason': 'headphones'});
+          });
+
+      test('a placed picture and a muted video stack, each by its id, up to a minute', () async {
+        final o = flood();
+        final a = await o.call('show', {'blob': 'asset:a', 'id': 'one', 'placement': {'position': 'top-left', 'width': 0.3}, 'durationMs': 90000});
+        expect(a, {'id': 'one', 'durationMs': overlayWindowMaxMs, 'clamped': true, 'opacity': overlayMaxOpacity});
+        final b = await o.call('show', {'blob': 'asset:b', 'id': 'two', 'video': true, 'placement': {'x': 0.5, 'y': 0.25}, 'tapToClose': true, 'opacity': 1});
+        expect(b, {'id': 'two', 'durationMs': overlayWindowDefaultMs, 'clamped': false, 'opacity': 1.0});
+        expect(phone.overlays[0]['placement'], {'position': 'top-left', 'width': 0.3});
+        expect(phone.overlays[1]['videoPath'], endsWith('asset_b'));
+        expect(phone.overlays[1]['tapToClose'], true);
+        expect(File(phone.overlays[1]['videoPath']! as String).existsSync(), isTrue, reason: 'a playing clip keeps its file');
+        await o.call('hide', {'id': 'two'});
+        expect(phone.hides.last, (id: 'two', characterRef: null));
+        expect(File(phone.overlays[1]['videoPath']! as String).existsSync(), isFalse);
+      });
+
+      test('a bad placement is refused, and text has none', () async {
+        expect((await refused(flood().call('show', {'blob': 'asset:a', 'placement': {'position': 'middle'}}))).code, ErrorCodes.invalidArgument);
+        expect((await refused(flood().call('show', {'text': 'x', 'placement': {'position': 'center'}}))).code, ErrorCodes.invalidArgument);
+      });
+
+      test('the oldest windows past ten come back as evicted', () async {
+        phone.evict = ['old'];
+        final r = await flood().call('show', {'blob': 'asset:a', 'id': 'new', 'placement': {'position': 'random'}});
+        expect((r! as Map)['evicted'], ['old']);
+      });
+
+      test('a window that closes by itself is reported as media-closed', () async {
+        final o = flood();
+        await o.start();
+        await o.call('show', {'blob': 'asset:v', 'id': 'v1', 'video': true});
+        phone.overlayClosedController.add((id: 'v1', reason: 'click'));
+        await Future<void>.delayed(Duration.zero);
+        final e = events.single as HostEventEventData;
+        expect(e.eventName, 'media-closed');
+        expect(e.data, {'phoneMedia': 'v1', 'reason': 'click'});
+      });
+
+      test('PiP: a clip, muted by default; with sound it follows the audio rules', () async {
+        final o = flood();
+        final p = pip(o);
+        expect(await p.call('show', {'id': 'p1', 'blob': 'asset:clip', 'placement': {'position': 'bottom-right', 'width': 0.4}}), {'id': 'p1', 'muted': true});
+        expect(phone.pips.single, {'id': 'p1', 'path': endsWith('asset_clip'), 'muted': true, 'loop': true, 'placement': {'position': 'bottom-right', 'width': 0.4}});
+        soundOk = false;
+        final e = await refused(p.call('show', {'id': 'p2', 'blob': 'asset:clip', 'muted': false}));
+        expect(e.details, {'reason': 'headphones'});
+        expect((await refused(p.call('show', {'blob': 'asset:clip'}))).code, ErrorCodes.invalidArgument);
+        on = false;
+        expect(p.enabled, isFalse);
+        expect((await refused(p.call('show', {'id': 'p3', 'blob': 'asset:clip'}))).code, ErrorCodes.permissionDenied);
+      });
     });
   });
 
