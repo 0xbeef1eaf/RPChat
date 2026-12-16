@@ -95,7 +95,7 @@ describe('ServerVoiceHandler.speak', () => {
     expect(spoken[0]).toMatchObject({ text: 'Oh, that is hilarious! [chuckle]', reference: path.join(charDir, 'voice', 'luna.wav'), seed: 0 });
     expect(spoken[0]!.out.startsWith(path.join(home, 'voice') + path.sep)).toBe(true);
     const rel = path.relative(home, spoken[0]!.out).split(path.sep).join('/');
-    expect(media).toEqual([{ method: 'playAudio', args: [{ path: rel, source: 'home' }, {}] }]);
+    expect(media).toEqual([{ method: 'playAudio', args: [`home:${rel}`, {}] }]);
     expect(r).toEqual({ device: 'ph1', file: { path: rel, source: 'home' }, durationMs: 1500, text: 'Oh, that is hilarious! [chuckle]', emotions: ['default'] });
   });
 

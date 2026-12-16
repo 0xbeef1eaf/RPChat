@@ -53,7 +53,7 @@ import type {
   PlayVideoOptions,
   ShowImageOptions,
 } from '@rp/shared';
-import { DEFAULT_MEDIA_SETTINGS, RpError, UNLIMITED, assetUrl, capOf, characterRef, parseAssetSource } from '@rp/shared';
+import { DEFAULT_MEDIA_SETTINGS, REMOTE_ASSET_PREFIX, RpError, UNLIMITED, assetUrl, capOf, characterRef, homeAsset, parseAssetSource } from '@rp/shared';
 import { assetKindFor, readFileMediaMeta, resolveAssetPath } from '@rp/pack';
 import type { Logger } from '@rp/core';
 import type { DisplayBackend, OverlayClosedDetail, OverlayHandle, OverlaySpec, OverlayWindowLike } from '../display/backend.js';
@@ -1126,6 +1126,18 @@ function durationOf(options: { durationMs?: unknown }): number | undefined {
   return Math.min(Math.round(v), MAX_DURATION_MS);
 }
 
+/**
+ * An asset argument as the manager takes it. The dispatcher hands over strings (`home:<path>`,
+ * `remote:<path>` or a pack path); a server's own call (an older server's `sdk.voice.speak`)
+ * may pass the `AssetRef` itself, which becomes the same string here.
+ */
+function assetArg(a: Json | undefined): string {
+  if (a && typeof a === 'object' && !Array.isArray(a) && typeof a.path === 'string') {
+    return a.source === 'home' ? homeAsset(a.path) : a.source === 'remote' ? `${REMOTE_ASSET_PREFIX}${a.path}` : a.path;
+  }
+  return a as string;
+}
+
 export class MediaHandler implements CapabilityHandler {
   readonly moduleId = 'media';
 
@@ -1138,13 +1150,13 @@ export class MediaHandler implements CapabilityHandler {
     const owner = characterRef(context.packId, context.characterId);
     switch (method) {
       case 'showImage':
-        return (await this.media.show('image', context, args[0] as string, args[1])) as unknown as Json;
+        return (await this.media.show('image', context, assetArg(args[0]), args[1])) as unknown as Json;
       case 'playVideo':
-        return (await this.media.show('video', context, args[0] as string, args[1])) as unknown as Json;
+        return (await this.media.show('video', context, assetArg(args[0]), args[1])) as unknown as Json;
       case 'playAudio':
-        return (await this.media.playAudio(context, args[0] as string, args[1])) as unknown as Json;
+        return (await this.media.playAudio(context, assetArg(args[0]), args[1])) as unknown as Json;
       case 'overlay':
-        return (await this.media.overlay(context, args[0] as string, args[1])) as unknown as Json;
+        return (await this.media.overlay(context, assetArg(args[0]), args[1])) as unknown as Json;
       case 'update':
         await this.media.update(idArg(args[0]), args[1]);
         return;
