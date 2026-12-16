@@ -4,8 +4,9 @@
 /// - The image comes as a blob: the desktop hands out a one-use id for that pack asset, and the
 ///   phone fetches it from the server (`/blob`, see blob_cache.dart).
 /// - Before the first change of a screen, the phone keeps a copy of its wallpaper, so `restore`,
-///   Stop and panic hide can put it back. When Android does not let the app read it, restore
-///   puts the phone's default back instead.
+///   Stop and panic hide can put it back. Android 13+ hands it over only with "All files access";
+///   without a copy the wallpaper is not changed at all (`cannot-save-wallpaper`), so the user's
+///   own one is never lost. A restore with no copy leaves the wallpaper as it is (`unknown`).
 /// - The lock screen is seen by anyone nearby, so it has its own switch, off by default.
 library;
 
@@ -86,9 +87,22 @@ class WallpaperAbility with AbilityHooks implements Ability {
     final saved = <String, bool>{};
     try {
       for (final s in screens) {
-        if (!_changed.contains(s)) saved[s] = await phone.saveWallpaper(s);
+        if (_changed.contains(s)) continue;
+        saved[s] = await phone.saveWallpaper(s);
+        if (!saved[s]!) {
+          // Without a copy, restore could not put theirs back: leave it alone.
+          throw AbilityError(
+            ErrorCodes.capabilityFailed,
+            caps().wallpaperFileAccess
+                ? 'the phone\'s $s screen wallpaper could not be saved (a live wallpaper?), so it was not changed'
+                : 'the phone\'s $s screen wallpaper could not be saved, so it was not changed: allow "All files access" for the app (Settings → What the server may do → Wallpaper)',
+            details: {'reason': 'cannot-save-wallpaper', 'screen': s},
+          );
+        }
       }
       await phone.setWallpaper(file.path, screen.name);
+    } on AbilityError {
+      rethrow;
     } on Object catch (e) {
       throw AbilityError(ErrorCodes.capabilityFailed, 'the wallpaper could not be set: $e');
     } finally {

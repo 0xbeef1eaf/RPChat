@@ -13,6 +13,7 @@ class PhoneCaps {
     this.canDrawOverlays = false,
     this.exactAlarms = false,
     this.wallpaper = false,
+    this.wallpaperFileAccess = false,
   });
 
   final bool hasVibrator;
@@ -31,6 +32,10 @@ class PhoneCaps {
 
   /// The wallpaper may be changed (`WallpaperManager.isWallpaperSupported` and `isSetWallpaperAllowed`).
   final bool wallpaper;
+
+  /// The app may read the current wallpaper, to put it back after a change ("All files access"
+  /// on Android 11 and later; older versions need nothing).
+  final bool wallpaperFileAccess;
 }
 
 /// Android interruption filters (`NotificationManager.INTERRUPTION_FILTER_*`).
@@ -82,12 +87,18 @@ abstract interface class PhoneActions {
   Future<void> openOverlaySettings();
 
   /// Keeps a copy of the current wallpaper of one screen (`home` or `lock`) so it can be put
-  /// back. False when Android does not let the app read it.
+  /// back. False when Android does not let the app read it (no "All files access", or a live
+  /// wallpaper).
   Future<bool> saveWallpaper(String screen);
   Future<void> setWallpaper(String path, String screen);
 
-  /// Puts one screen's wallpaper back: `saved` (the copy) or `default` (the phone's default).
+  /// Puts one screen's wallpaper back: `saved` (the copy), or `unknown` when there is no copy (the
+  /// wallpaper is left as it is, never reset to the phone's stock one).
   Future<String> restoreWallpaper(String screen);
+
+  /// Opens the system screen where the user grants "All files access", which lets the app save
+  /// their wallpaper before changing it.
+  Future<void> openWallpaperFileAccess();
 
   /// A phone or VoIP call is going on (the audio mode says so; no phone permission needed).
   Future<bool> inCall();
@@ -112,6 +123,7 @@ class PlatformPhoneActions implements PhoneActions {
       canDrawOverlays: m['canDrawOverlays'] == true,
       exactAlarms: m['exactAlarms'] == true,
       wallpaper: m['wallpaper'] == true,
+      wallpaperFileAccess: m['wallpaperFileAccess'] == true,
     );
   }
 
@@ -152,7 +164,10 @@ class PlatformPhoneActions implements PhoneActions {
 
   @override
   Future<String> restoreWallpaper(String screen) async =>
-      await _ch.invokeMethod<String>('restoreWallpaper', {'screen': screen}) ?? 'default';
+      await _ch.invokeMethod<String>('restoreWallpaper', {'screen': screen}) ?? 'unknown';
+
+  @override
+  Future<void> openWallpaperFileAccess() => _ch.invokeMethod('openWallpaperFileAccess');
 
   @override
   Future<bool> inCall() async => await _ch.invokeMethod<bool>('inCall') ?? false;

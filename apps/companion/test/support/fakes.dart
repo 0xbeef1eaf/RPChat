@@ -95,7 +95,7 @@ class FakeDevice implements DeviceBridge {
 /// The Kotlin side of the phone actions, recorded.
 class FakePhone implements PhoneActions {
   PhoneCaps capsNow = const PhoneCaps(
-      hasVibrator: true, amplitudeControl: true, policyAccess: true, canDrawOverlays: true, exactAlarms: true, wallpaper: true);
+      hasVibrator: true, amplitudeControl: true, policyAccess: true, canDrawOverlays: true, exactAlarms: true, wallpaper: true, wallpaperFileAccess: true);
   final List<(List<int>, List<int>)> vibrations = [];
   int cancelledVibrations = 0;
   final Map<int, (int, String)> alarms = {};
@@ -146,7 +146,8 @@ class FakePhone implements PhoneActions {
           policyAccess: capsNow.policyAccess,
           canDrawOverlays: true,
           exactAlarms: capsNow.exactAlarms,
-          wallpaper: capsNow.wallpaper);
+          wallpaper: capsNow.wallpaper,
+          wallpaperFileAccess: capsNow.wallpaperFileAccess);
     }
   }
   @override
@@ -168,9 +169,14 @@ class FakePhone implements PhoneActions {
   Future<String> restoreWallpaper(String screen) async {
     restored.add(screen);
     final s = saved.remove(screen);
-    wallpaperOf[screen] = s ?? 'default';
-    return s == null ? 'default' : 'saved';
+    if (s == null) return 'unknown';
+    wallpaperOf[screen] = s;
+    return 'saved';
   }
+
+  int wallpaperFileAccessOpened = 0;
+  @override
+  Future<void> openWallpaperFileAccess() async => wallpaperFileAccessOpened++;
 
   @override
   Future<bool> inCall() async => calling;
