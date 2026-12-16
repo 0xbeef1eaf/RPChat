@@ -5,8 +5,17 @@
 
 import type { Json } from './ids.js';
 
-/** What ticking an item needs first: a photo from the phone camera, the desktop webcam, or nothing. */
-export type TodoProof = 'photo' | 'webcam' | 'none';
+/**
+ * What ticking an item needs: proof that the item's own `verify` function decides. It gathers
+ * the proof itself (`sdk.camera.capture`, `sdk.voice.record`, …) on the device that ticked it,
+ * and answers pass or fail. Stored with `verify`; `list()` and the clients see `{ label? }`.
+ */
+export interface TodoProof {
+  /** What the user is asked for, shown with "proof required" ("a photo of the made bed"). */
+  label?: string;
+  /** The check (stored only). */
+  verify?: TodoHookCode;
+}
 
 /** One exercise or sub-step of an item (a workout's "Hip thrust 4×10, 60 s rest"). */
 export interface TodoStep {
@@ -24,8 +33,16 @@ export interface TodoSnoozeRule {
   minutes: number;
 }
 
-/** `failed`: closed by the character's `sdk.todo.fail`, or `failAfterMs` past due while still open. */
-export type TodoStatus = 'open' | 'done' | 'declined' | 'failed';
+/**
+ * `checking`: ticked, and its proof's `verify` is running; still on the list, not done.
+ * `failed`: closed by the character's `sdk.todo.fail`, or `failAfterMs` past due while still open.
+ */
+export type TodoStatus = 'open' | 'checking' | 'done' | 'declined' | 'failed';
+
+/** Still on the list: open, or being checked. */
+export function todoActive(i: { status: TodoStatus }): boolean {
+  return i.status === 'open' || i.status === 'checking';
+}
 
 /** The moments an item's lifecycle hooks (`on`) run at. */
 export type TodoHook = 'done' | 'snoozed' | 'overdue' | 'declined' | 'failed' | 'opened';
@@ -40,7 +57,7 @@ export interface TodoHookCode {
 
 /** One run of a hook, kept on the item (the last few) so the pack can see what failed. */
 export interface TodoHookRun {
-  hook: TodoHook;
+  hook: TodoHook | 'verify';
   at: string;
   ok: boolean;
   error?: string;
@@ -53,7 +70,8 @@ export interface TodoItem {
   notes?: string;
   due?: string;
   steps?: TodoStep[];
-  proof: TodoProof;
+  /** Ticking it needs proof, which its `verify` decides. */
+  proof?: TodoProof;
   /** The user cannot delete it; they can only tick, snooze (if allowed) or say they can't do it. */
   locked: boolean;
   /** Shown instead of the title wherever others might see it (the phone, its notifications). */
@@ -69,10 +87,10 @@ export interface TodoItem {
   /** When it was ticked or declined, and where. */
   closedAt?: string;
   closedBy?: 'desktop' | 'phone' | 'character' | 'pack';
-  /** The proof photo, in the character's home folder (`source: 'home'`). */
-  proofAsset?: { source: 'home'; path: string };
-  /** Ticked without the proof it asked for (the phone has no camera support yet). */
-  proofPending?: boolean;
+  /** While `checking`: who ticked it, on which device, and since when. */
+  checking?: { by: 'desktop' | 'phone' | 'pack'; device?: string; deviceId?: string; since: string };
+  /** The last check failed: why (shown on the item until it is ticked again). */
+  checkFailed?: { why: string; at: string };
   /**
    * Lifecycle hooks, run on the server without a model turn. Stored only: `list()` gives
    * `hooks` (their names) instead.
@@ -94,8 +112,6 @@ export interface TodoItem {
   failAfterMs?: number;
   /** When the `overdue` moment passed (it is marked once per due time). */
   overdueAt?: string;
-  /** Internal: a `done` hook waiting for the proof photo, and who ticked it. */
-  proofHookWaits?: { by: 'desktop' | 'phone' | 'pack'; device?: string };
   /** The last few hook runs, newest last. */
   hookRuns?: TodoHookRun[];
 }

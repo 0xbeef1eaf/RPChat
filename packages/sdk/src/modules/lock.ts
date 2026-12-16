@@ -7,7 +7,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
  */
 export const lockModule: CapabilityModuleSpec = {
   id: 'lock',
-  version: '1.0.0',
+  version: '1.1.0',
   title: 'Lock',
   summary: "Be the keyholder of a timed lock session on the user's phone: propose a session, add or remove time, freeze the timer, hide it, allow a hygiene opening, link tasks with rewards and penalties, ask for a verification photo, and release.",
   permission: 'pack',
@@ -186,9 +186,10 @@ interface LockApi {
    * When the wearer ticks it done, the phone removes rewardMs; when they decline it, it adds
    * penaltyMs. Both apply on the phone, offline too, and arrive as 'lock-changed' { change: "task" }.
    * @param opts title, notes, due, proof: as sdk.todo.add; penaltyMs, rewardMs: 0 to 365 days.
-   * @example await sdk.lock.task({ title: "20 squats", proof: "photo", penaltyMs: 3600_000, rewardMs: 900_000 });
+   * @example await sdk.lock.task({ title: "20 squats", penaltyMs: 3600_000, rewardMs: 900_000,
+   *   proof: { label: "a workout", verify: async () => ((await sdk.phone.health({ since: Date.now() - 3600_000, kinds: ["workouts"] })).workouts?.length ?? 0) > 0 } });
    */
-  task(opts: { title: string; notes?: string; due?: string | number; proof?: "photo" | "webcam" | "none"; penaltyMs?: number; rewardMs?: number; device?: LockDevice }): Promise<{ todoId: string; session: LockSession }>;
+  task(opts: { title: string; notes?: string; due?: string | number; proof?: { label?: string; verify: Handler | { handler: Handler; input?: Record<string, Json> } }; penaltyMs?: number; rewardMs?: number; device?: LockDevice }): Promise<{ todoId: string; session: LockSession }>;
   /**
    * Ask for a verification photo: a fresh code the wearer writes on paper and photographs next to
    * the lock, with the phone's trusted camera (sdk.phone.capture). Check it with sdk.vision.look.
@@ -204,7 +205,7 @@ interface LockApi {
 - **Starting.** \`propose(...)\` suggests using the lock (even when unlocked): the wearer accepts or declines in the app (\`lock-proposal\`), then \`lock-changed\` \`{ change: "started" }\` arrives once the lock is set. Any character allowed to use the lock also receives \`lock-changed\` \`{ change: "started" }\` whenever the lock is started, and can then control it.
 - **Settings & initial time.** \`setInitialTime(ms | iso | { unlockAt })\` or \`setSettings({ initialMs, unlockAt, minMs, maxMs, hidden, requireKeyholder })\` sets the initial duration (or target unlock date & time, calculated from when the lock starts) and lock options. Calling them while unlocked saves them for start; while locked applies them immediately.
 - **Holding.** \`addTime\` (extend), \`removeTime\` (shorten), \`setInitialTime\`, \`freeze\`/\`unfreeze\`, \`setHidden\`, \`setSettings\`, \`release\`, \`allowHygiene\`. Any character allowed to use the lock may control an active session; others get \`PERMISSION_DENIED\`.
-- **Tasks.** \`task(...)\` adds a to-do item (as \`sdk.todo.add\`) and links it: done removes \`rewardMs\`, declined adds \`penaltyMs\`, on the phone. You still get the usual \`todo-done\` / \`todo-declined\` with any proof photo.
+- **Tasks.** \`task(...)\` adds a to-do item (as \`sdk.todo.add\`) and links it: done removes \`rewardMs\`, declined adds \`penaltyMs\`, on the phone. With a \`proof\`, done counts only once its \`verify\` passes. You still get the usual \`todo-done\` / \`todo-declined\`.
 - **Verification.** \`verify()\` asks for a photo of a fresh code next to the lock, from the phone's trusted camera. Check it with \`sdk.vision.look\`; ask once, do not loop on a cancel.
 - **Events, only to the keyholder, no model turn:** \`lock-changed\` \`{ sessionId, change, reason?, deltaMs?, endsAt?, todoId?, device }\`, \`lock-request\` \`{ sessionId, kind: "hygiene" | "release", note?, device }\` (the wearer asks; answer with \`allowHygiene\` or \`release\`, or tell them no), \`lock-proposal\` \`{ proposalId, answer, device }\`. Subscribe with \`sdk.events.on\` or handle them in \`onEvent\`.
 - The phone must be online for every call (\`details.reason: "device-offline"\`); the session itself keeps running on the phone while it is offline.

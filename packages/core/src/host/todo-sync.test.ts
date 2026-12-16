@@ -5,7 +5,6 @@ import { syncCalls, wireItem } from './todo-sync.js';
 const item = (id: string, extra: Partial<TodoItem> = {}): TodoItem => ({
   id,
   title: `Item ${id}`,
-  proof: 'none',
   locked: false,
   status: 'open',
   createdAt: '2026-12-06T10:00:00.000Z',
@@ -16,14 +15,18 @@ const item = (id: string, extra: Partial<TodoItem> = {}): TodoItem => ({
 
 describe('to-do wire shape', () => {
   it('keeps what the phone shows and clips long notes', () => {
-    expect(wireItem(item('a', { notes: 'x'.repeat(5000), closedBy: 'desktop', proofPending: true }))).toEqual({
+    expect(wireItem(item('a', { notes: 'x'.repeat(5000), closedBy: 'desktop' }))).toEqual({
       id: 'a',
       title: 'Item a',
       notes: `${'x'.repeat(999)}…`,
-      proof: 'none',
       locked: false,
       snoozedTimes: 0,
     });
+    // A proof item: what it wants, whether it is being checked, why the last check failed. Never verify.
+    const proofed = item('p', { proof: { label: 'a photo', verify: { code: 'return true;' } }, status: 'checking', checkFailed: { why: 'blurry', at: '' } });
+    expect(wireItem(proofed)).toMatchObject({ proof: { label: 'a photo' }, checking: true, checkFailed: 'blurry' });
+    expect(JSON.stringify(wireItem(proofed))).not.toContain('return true');
+    expect(syncCalls({ characterRef: 'p/v', items: [proofed] })[0]!.args.items.map((i) => i.id)).toEqual(['p']);
   });
 
   it('splits a big list into one sync and then upserts, open items only', () => {

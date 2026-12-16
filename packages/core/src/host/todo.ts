@@ -8,10 +8,11 @@
  *   item's rule, declines ("can't do it") or opens them, in the app or on the phone. Each user
  *   action raises `todo-done` / `todo-snoozed` / `todo-declined` / `todo-opened` for that
  *   character alone, with no model turn. The user cannot delete a `locked` item.
- * - Proof: a `webcam` item ticked on a desktop takes a webcam photo first; the event carries it.
- *   Ticked on the phone, or with no desktop webcam to reach, it closes without the photo and is
- *   flagged `proofPending`. A `photo` item would use the phone camera, which the companion
- *   cannot do yet: it is ticked without proof and flagged `proofPending` too.
+ * - Proof: an item with `proof: { label?, verify }` is decided by its own `verify` alone. A tick
+ *   puts it in `checking` (still on the list, not done) and runs `verify` with the device that
+ *   ticked it; verify gathers the proof itself (camera, recorder, Health Connect, …). Pass: the tick
+ *   goes on as a plain one (`todo-done`, the done hook, a counted step). Fail, a throw or no answer
+ *   in time: back to open with `checkFailed.why`. Nothing else ever passes it.
  * - Cleared on a character reset and on pack uninstall, like the tray menu and the own calendar.
  * - Hooks (`on`): an action body per moment (done, snoozed, overdue, declined, failed, opened),
  *   run by the host without a model turn, with the character's permissions. `overdue` and the
@@ -22,7 +23,7 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { ActionContext, CapabilityHandler, HostEvent, Json, TodoHook, TodoHookCode, TodoHookRun, TodoItem, TodoList, TodoProof, TodoSnoozeRule, TodoStep, TodoUserAction } from '@rp/shared';
-import { RpError, TODO_HOOKS, characterRef as makeCharacterRef, parseCharacterRef } from '@rp/shared';
+import { RpError, TODO_HOOKS, characterRef as makeCharacterRef, parseCharacterRef, todoActive } from '@rp/shared';
 import { TIMER_CODE_MAX_BYTES } from '../services/timers.js';
 
 export const TODO_OPEN_MAX = 200;
@@ -47,8 +48,14 @@ export const TODO_DATA_MAX_BYTES = 8 * 1024;
 export const TODO_PROGRESS_MAX = 1000;
 /** The longest `dueAfterShowMs`: a year. */
 export const TODO_DUE_AFTER_SHOW_MAX_MS = 365 * 24 * 60 * 60_000;
-/** A proof the pack hands `complete`: a path in the character's home. */
-const PROOF_PATH_MAX = 1024;
+/** A proof's `label`. */
+export const TODO_PROOF_LABEL_MAX = 120;
+/** Why a check failed, as the item shows it. */
+export const TODO_CHECK_WHY_MAX = 300;
+/** How long a proof's `verify` may take (a person taking a photo, recording, …); then it fails. */
+export const TODO_VERIFY_TIMEOUT_MS = 10 * 60_000;
+/** What a check that could not decide (a throw, a timeout, no answer) leaves on the item. */
+export const TODO_CHECK_UNDECIDED = 'couldn’t check — try again';
 const TODO_HOOK_ERROR_MAX = 300;
 /** setTimeout's ceiling (about 24.8 days): a later deadline is re-checked then. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
@@ -100,10 +107,32 @@ export function parseDue(v: unknown): string | undefined {
   return new Date(ms).toISOString();
 }
 
-export function parseProof(v: unknown): TodoProof {
-  if (v === undefined || v === null) return 'none';
-  if (v === 'photo' || v === 'webcam' || v === 'none') return v;
-  throw new RpError('INVALID_ARGUMENT', 'proof must be "photo", "webcam" or "none"');
+/** `proof: { label?, verify }`: verify (a handler) is required; null clears it. */
+export function parseProof(v: unknown): TodoProof | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'object' || Array.isArray(v)) throw new RpError('INVALID_ARGUMENT', 'proof must be { label?, verify }: verify is the function that gathers and checks the proof');
+  const o = v as Record<string, unknown>;
+  for (const k of Object.keys(o)) if (k !== 'label' && k !== 'verify') throw new RpError('INVALID_ARGUMENT', `proof takes { label?, verify }, not "${k}"`);
+  if (o['verify'] === undefined || o['verify'] === null) throw new RpError('INVALID_ARGUMENT', 'proof.verify is required: the function that gathers and checks the proof');
+  const out: TodoProof = { verify: hookCode(o['verify'], 'proof.verify') };
+  const label = text(o['label'], 'proof.label', TODO_PROOF_LABEL_MAX, false);
+  if (label) out.label = label;
+  return out;
+}
+
+/**
+ * Pure: what a proof's `verify` answered. `true` / `{ pass: true }` passes; `false` /
+ * `{ pass: false, why? }` fails; anything else could not decide (it fails too).
+ */
+export function parseVerdict(value: unknown): { pass: true } | { pass: false; why: string } {
+  if (value === true) return { pass: true };
+  const o = value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+  if (o?.['pass'] === true) return { pass: true };
+  if (value === false || o?.['pass'] === false) {
+    const why = typeof o?.['why'] === 'string' && o['why'].trim() ? o['why'].trim().slice(0, TODO_CHECK_WHY_MAX) : 'that didn’t pass the check';
+    return { pass: false, why };
+  }
+  return { pass: false, why: TODO_CHECK_UNDECIDED };
 }
 
 export function parseSteps(v: unknown): TodoStep[] | undefined {
@@ -192,17 +221,6 @@ export function parseProgress(v: unknown): TodoItem['progress'] {
   return { done, of };
 }
 
-/** A proof photo the pack passes to `complete(id, { proof })`: `{ source: 'home', path }`. */
-export function parseProofAsset(v: unknown): { source: 'home'; path: string } | undefined {
-  if (v === undefined || v === null) return undefined;
-  const p = obj(v, 'proof');
-  const raw = p['path'];
-  if (p['source'] !== 'home' || typeof raw !== 'string' || !raw.trim() || raw.length > PROOF_PATH_MAX) throw new RpError('INVALID_ARGUMENT', 'proof must be { source: "home", path } (a file in your home)');
-  const path = raw.trim().replace(/^\/+/, '');
-  if (path.split('/').some((seg) => seg === '..')) throw new RpError('INVALID_ARGUMENT', 'proof.path must stay inside your home');
-  return { source: 'home', path };
-}
-
 /** The fields `add` and `update` set, checked. Only keys present in `raw` are returned. */
 export function parseFields(raw: Record<string, unknown>, full: boolean, base?: TodoItem['on']): Partial<TodoItem> {
   const out: Partial<TodoItem> = {};
@@ -216,7 +234,7 @@ export function parseFields(raw: Record<string, unknown>, full: boolean, base?: 
   if (has('notes')) optional('notes', text(raw['notes'], 'notes', TODO_NOTES_MAX, false));
   if (has('due')) optional('due', parseDue(raw['due']));
   if (has('steps')) optional('steps', parseSteps(raw['steps']));
-  if (has('proof')) out.proof = parseProof(raw['proof']);
+  if (has('proof')) optional('proof', parseProof(raw['proof']));
   if (has('locked')) {
     if (raw['locked'] !== undefined && typeof raw['locked'] !== 'boolean') throw new RpError('INVALID_ARGUMENT', 'locked must be true or false');
     out.locked = raw['locked'] === true;
@@ -256,8 +274,11 @@ function settleTimes(item: TodoItem, before: Pick<TodoItem, 'due' | 'showAt'>, n
 
 /** An item as the pack and the clients see it: the hooks' names, never their code. */
 export function publicItem(i: TodoItem): TodoItem {
-  const { on, proofHookWaits: _waits, ...rest } = i;
+  const { on, proof, ...rest } = i;
   const out: TodoItem = { ...rest };
+  // Proof as the user sees it: required, and for what; the check itself stays on the server.
+  if (proof) out.proof = proof.label ? { label: proof.label } : {};
+  if (i.checking) out.checking = { ...i.checking };
   const hooks = on ? TODO_HOOKS.filter((h) => on[h]) : [];
   if (hooks.length) out.hooks = hooks;
   if (i.hookRuns) out.hookRuns = i.hookRuns.map((r) => ({ ...r }));
@@ -273,6 +294,16 @@ export function effectiveDueMs(i: TodoItem): number | undefined {
   // Nothing is due before it is shown.
   const show = i.showAt ? Date.parse(i.showAt) : NaN;
   return Number.isFinite(show) && show > due ? show : due;
+}
+
+/** An item as an older host stored it: a proof kind (`'photo'`, …) has no verify, so it goes. */
+function migrate(i: TodoItem): TodoItem {
+  const old = i as TodoItem & Record<string, unknown>;
+  if (typeof old.proof !== 'object' || old.proof === null || !(old.proof as TodoProof).verify) delete old.proof;
+  delete old['proofAsset'];
+  delete old['proofPending'];
+  delete old['proofHookWaits'];
+  return i;
 }
 
 /** The next moment the store's clock has to look at this item, if any. */
@@ -296,8 +327,8 @@ function clean<T extends object>(o: T): T {
 export function sortItems(items: TodoItem[]): TodoItem[] {
   const dueKey = (i: TodoItem): string => i.snoozedUntil && (!i.due || i.snoozedUntil > i.due) ? i.snoozedUntil : i.due ?? '￿';
   return [...items].sort((a, b) => {
-    if ((a.status === 'open') !== (b.status === 'open')) return a.status === 'open' ? -1 : 1;
-    if (a.status === 'open') return dueKey(a).localeCompare(dueKey(b)) || a.createdAt.localeCompare(b.createdAt);
+    if (todoActive(a) !== todoActive(b)) return todoActive(a) ? -1 : 1;
+    if (todoActive(a)) return dueKey(a).localeCompare(dueKey(b)) || a.createdAt.localeCompare(b.createdAt);
     return (b.closedAt ?? '').localeCompare(a.closedAt ?? '');
   });
 }
@@ -316,31 +347,27 @@ export interface TodoStoreDeps {
   dir: string;
   emit(event: HostEvent): void;
   /**
-   * `webcam.takeImage` for the character: the proof photo of a `webcam` item ticked on a desktop.
-   * Undefined when no webcam can be reached now (the item then closes with `proofPending`); a
-   * throw leaves the item open.
+   * Run an item's hook, or its proof's `verify`: `code` with `input`, as the character, without
+   * a model turn. Resolves whether it ran cleanly and what it returned; never needed to throw.
+   * `deviceId`: the device the user acted on (verify gathers its proof there). Unset: hooks are
+   * stored but never run, and a proof item cannot be ticked.
    */
-  takeWebcamImage?(characterRef: string): Promise<{ source: 'home'; path: string } | undefined>;
-  /**
-   * Ask the user for the proof photo of a ticked `photo` (or `webcam`) item on the device they
-   * ticked it from (`sdk.camera.ask`). The item closes with `proofPending`; the photo arrives
-   * later through {@link TodoStore.attachProof}. False when no device can take one: it stays pending.
-   * When set, it replaces `takeWebcamImage`.
-   */
-  askProof?(characterRef: string, item: { id: string; title: string }, from: { by: TodoActor; deviceId?: string }): Promise<boolean>;
-  /**
-   * Run an item's hook: `code` with `input`, as the character, without a model turn. Resolves
-   * whether it ran cleanly; never needed to throw. Unset: hooks are stored but never run.
-   */
-  runHook?(characterRef: string, code: string, input: Json, info: { itemId: string; hook: TodoHook }): Promise<{ ok: boolean; error?: string }>;
+  runHook?(characterRef: string, code: string, input: Json, info: { itemId: string; hook: TodoHook | 'verify'; deviceId?: string }): Promise<{ ok: boolean; error?: string; value?: Json }>;
   logger: { warn(message: string, ...rest: unknown[]): void };
   now?: () => number;
+  /** How long a proof's verify may take; {@link TODO_VERIFY_TIMEOUT_MS} by default (tests shorten it). */
+  verifyTimeoutMs?: number;
+}
+
+/** A running check of one tick of an item. */
+function checkKey(ref: string, item: TodoItem): string {
+  return `${ref}\u0000${item.id}\u0000${item.checking?.since ?? ''}`;
 }
 
 export interface TodoActOptions {
   by: TodoActor;
   device?: string;
-  /** The id of the device it was done on (the proof photo is asked there). */
+  /** The id of the device it was done on (a proof's verify gathers it there). */
   deviceId?: string;
 }
 
@@ -353,13 +380,32 @@ export class TodoStore {
   private started = false;
   /** Hook runs in flight (`idle()` waits for them). */
   private readonly running = new Set<Promise<void>>();
+  /** Proof checks running now, by `checkKey`. */
+  private readonly checks = new Set<string>();
 
   constructor(private readonly deps: TodoStoreDeps) {}
 
   /** Start the clock that fires `overdue` and closes items `failAfterMs` past due. */
   async start(): Promise<void> {
     this.started = true;
+    await this.reopenStaleChecks();
     await this.checkDeadlines();
+  }
+
+  /** Checks that were running when the host stopped never answer: those items go back to open. */
+  private reopenStaleChecks(): Promise<void> {
+    return this.serial(async () => {
+      await this.scan();
+      for (const file of [...this.files.values()]) {
+        let changed = false;
+        for (const item of file.items) {
+          if (item.status !== 'checking' || this.checks.has(checkKey(file.characterRef, item))) continue;
+          this.failCheck(item, TODO_CHECK_UNDECIDED);
+          changed = true;
+        }
+        if (changed) await this.save(file);
+      }
+    });
   }
 
   stop(): void {
@@ -495,7 +541,7 @@ export class TodoStore {
     let file: TodoFile = { characterRef: ref, items: [] };
     try {
       const parsed = JSON.parse(await fs.readFile(path.join(this.deps.dir, todoFileName(ref)), 'utf8')) as Partial<TodoFile>;
-      if (parsed && parsed.characterRef === ref && Array.isArray(parsed.items)) file = { characterRef: ref, items: parsed.items.filter((i) => i && typeof i.id === 'string' && typeof i.title === 'string') };
+      if (parsed && parsed.characterRef === ref && Array.isArray(parsed.items)) file = { characterRef: ref, items: parsed.items.filter((i) => i && typeof i.id === 'string' && typeof i.title === 'string').map(migrate) };
     } catch {
       // No file yet, or unreadable: start empty.
     }
@@ -528,8 +574,8 @@ export class TodoStore {
   }
 
   private async save(file: TodoFile): Promise<void> {
-    const open = file.items.filter((i) => i.status === 'open');
-    const closed = sortItems(file.items.filter((i) => i.status !== 'open')).slice(0, TODO_CLOSED_KEEP);
+    const open = file.items.filter(todoActive);
+    const closed = sortItems(file.items.filter((i) => !todoActive(i))).slice(0, TODO_CLOSED_KEEP);
     file.items = [...open, ...closed];
     const target = path.join(this.deps.dir, todoFileName(file.characterRef));
     try {
@@ -569,7 +615,7 @@ export class TodoStore {
   async list(ref: string, opts: { open?: boolean; hidden?: boolean } = {}): Promise<TodoList> {
     const file = await this.load(ref);
     const now = this.now();
-    const items = sortItems(file.items).filter((i) => (!opts.open || i.status === 'open') && (opts.hidden || !hiddenAt(i, now)));
+    const items = sortItems(file.items).filter((i) => (!opts.open || todoActive(i)) && (opts.hidden || !hiddenAt(i, now)));
     return { characterRef: ref, items: items.map(publicItem) };
   }
 
@@ -585,7 +631,7 @@ export class TodoStore {
   /** How many open items a character has (the tray count); hidden ones do not count. */
   async openCount(ref: string): Promise<number> {
     const now = this.now();
-    return (await this.load(ref)).items.filter((i) => i.status === 'open' && !hiddenAt(i, now)).length;
+    return (await this.load(ref)).items.filter((i) => todoActive(i) && !hiddenAt(i, now)).length;
   }
 
   // ---- the pack's side ----
@@ -607,10 +653,10 @@ export class TodoStore {
         await this.save(file);
         return { id: itemId, created: false };
       }
-      if (file.items.filter((i) => i.status === 'open').length >= TODO_OPEN_MAX) {
+      if (file.items.filter(todoActive).length >= TODO_OPEN_MAX) {
         throw new RpError('INVALID_ARGUMENT', `at most ${TODO_OPEN_MAX} open to-do items per character; complete or remove some first`);
       }
-      const item: TodoItem = { proof: 'none', locked: false, ...fields, id: itemId, title: fields.title!, status: 'open', createdAt: now, updatedAt: now, snoozedTimes: 0 };
+      const item: TodoItem = { locked: false, ...fields, id: itemId, title: fields.title!, status: 'open', createdAt: now, updatedAt: now, snoozedTimes: 0 };
       settleTimes(item, { due: undefined, showAt: undefined }, this.now());
       clean(item);
       file.items.push(item);
@@ -651,7 +697,8 @@ export class TodoStore {
       const file = await this.load(ref);
       const item = file.items.find((i) => i.id === iid);
       if (!item) throw new RpError('NOT_FOUND', `No to-do item "${iid}"`);
-      if (item.status !== 'open') return { failed: false };
+      if (!todoActive(item)) return { failed: false };
+      delete item.checking;
       this.closeFailed(item, this.now());
       await this.save(file);
       this.fireHook(ref, { ...item }, 'failed', { by: 'character', reason: why });
@@ -662,25 +709,24 @@ export class TodoStore {
   /**
    * The character ticks an item itself (no event: it already knows). With `asUser` it ticks it for
    * the user (the pack's own buttons): exactly a tap in the app, with `by: 'pack'`: a counted item
-   * counts one, `todo-done` and the done hook fire, `proof` (a home file) is its photo.
+   * counts one, `todo-done` and the done hook fire, and a proof item is checked first (`checking`).
    */
-  complete(ref: string, itemId: unknown, opts?: unknown): Promise<{ completed: boolean; progress?: { done: number; of: number } }> {
+  complete(ref: string, itemId: unknown, opts?: unknown): Promise<{ completed: boolean; checking?: boolean; progress?: { done: number; of: number } }> {
     const o = opts === undefined || opts === null ? {} : obj(opts, 'opts');
-    const proof = parseProofAsset(o['proof']);
     if (o['asUser'] === true) {
       const iid = id(itemId, 'id');
       return this.serial(async () => {
-        const item = await this.actNow(ref, iid, 'done', { by: 'pack' }, proof);
-        return { completed: item.status === 'done', ...(item.progress ? { progress: { ...item.progress } } : {}) };
+        const item = await this.actNow(ref, iid, 'done', { by: 'pack' });
+        return { completed: item.status === 'done', ...(item.status === 'checking' ? { checking: true } : {}), ...(item.progress ? { progress: { ...item.progress } } : {}) };
       });
     }
-    if (proof) throw new RpError('INVALID_ARGUMENT', 'proof goes with asUser: true');
     return this.serial(async () => {
       const iid = id(itemId, 'id');
       const file = await this.load(ref);
       const item = file.items.find((i) => i.id === iid);
       if (!item) throw new RpError('NOT_FOUND', `No to-do item "${iid}"`);
-      if (item.status !== 'open') return { completed: false };
+      if (!todoActive(item)) return { completed: false };
+      delete item.checking;
       const now = this.iso();
       Object.assign(item, { status: 'done', closedAt: now, closedBy: 'character', updatedAt: now });
       delete item.snoozedUntil;
@@ -701,14 +747,15 @@ export class TodoStore {
         const file = await this.load(ref);
         const item = file.items.find((i) => i.id === iid);
         if (!item) throw new RpError('NOT_FOUND', `No to-do item "${iid}"`);
-        if (item.status !== 'open') return { declined: false };
+        if (!todoActive(item)) return { declined: false };
         await this.actNow(ref, iid, 'decline', { by: 'pack' });
         return { declined: true };
       }
       const file = await this.load(ref);
       const item = file.items.find((i) => i.id === iid);
       if (!item) throw new RpError('NOT_FOUND', `No to-do item "${iid}"`);
-      if (item.status !== 'open') return { declined: false };
+      if (!todoActive(item)) return { declined: false };
+      delete item.checking;
       const now = this.iso();
       Object.assign(item, { status: 'declined', closedAt: now, closedBy: 'character', updatedAt: now });
       delete item.snoozedUntil;
@@ -734,15 +781,15 @@ export class TodoStore {
 
   /**
    * The user ticks, snoozes, declines or opens an item. Raises the matching event for the
-   * character. Throws when the action is not allowed (closed item, no snoozes left, …).
-   * `proofPending` comes from the phone, which cannot take the photo yet.
+   * character. Throws when the action is not allowed (closed item, no snoozes left, being checked, …).
+   * Ticking a proof item starts its check (`checking`); the tick counts once `verify` passes.
    */
   act(ref: string, itemId: string, action: TodoUserAction, opts: TodoActOptions): Promise<TodoItem> {
     return this.serial(() => this.actNow(ref, itemId, action, opts));
   }
 
-  /** [act], on the serial chain already. `givenProof`: the photo the pack passed (`complete` asUser). */
-  private async actNow(ref: string, itemId: string, action: TodoUserAction, opts: TodoActOptions, givenProof?: { source: 'home'; path: string }): Promise<TodoItem> {
+  /** [act], on the serial chain already. */
+  private async actNow(ref: string, itemId: string, action: TodoUserAction, opts: TodoActOptions): Promise<TodoItem> {
     {
       const file = await this.load(ref);
       const item = file.items.find((i) => i.id === itemId);
@@ -756,71 +803,16 @@ export class TodoStore {
         this.fireHook(ref, item, 'opened', { by: opts.by, device: opts.device });
         return publicItem(item);
       }
+      if (item.status === 'checking') throw new RpError('INVALID_ARGUMENT', 'That item is being checked');
       if (item.status !== 'open') throw new RpError('INVALID_ARGUMENT', 'That item is already closed');
       switch (action) {
         case 'done': {
-          // A counted item: every tick but the last counts one and keeps it open.
-          const counted = item.progress;
-          if (counted && counted.done + 1 < counted.of) {
-            counted.done += 1;
-            item.updatedAt = new Date(now).toISOString();
-            await this.save(file);
-            this.emit('todo-done', { ...base, progress: { done: counted.done, of: counted.of } });
+          if (item.proof) {
+            if (!item.proof.verify || !this.deps.runHook) throw new RpError('CAPABILITY_FAILED', 'This item’s proof cannot be checked here');
+            await this.startCheck(file, item, opts);
             return publicItem(item);
           }
-          if (counted) counted.done = counted.of;
-          const progress: Record<string, Json> = counted ? { progress: { done: counted.of, of: counted.of } } : {};
-          const byPack: boolean = opts.by === 'pack';
-          let proof: { source: 'home'; path: string } | undefined;
-          let proofPending = false;
-          const wantsPhoto = item.proof === 'webcam' || item.proof === 'photo';
-          if (givenProof) {
-            // The pack ticks it for the user with the photo it already has.
-            proof = givenProof;
-          } else if (wantsPhoto && byPack) {
-            // The pack ticks it without a photo: nobody is asked; it stays owed.
-            proofPending = true;
-          } else if (wantsPhoto && this.deps.askProof) {
-            // Asked on the device it was ticked on, answered later (`attachProof`).
-            proofPending = true;
-          } else if (item.proof === 'webcam') {
-            // Only a desktop tick has a webcam in front of the user; anything else owes the photo.
-            if (opts.by === 'desktop' && this.deps.takeWebcamImage) proof = await this.deps.takeWebcamImage(ref);
-            if (!proof) proofPending = true;
-          } else if (item.proof === 'photo') {
-            // The phone camera (companion upload) is not built yet: tick without the photo.
-            proofPending = true;
-          }
-          const at = new Date(now).toISOString();
-          Object.assign(item, { status: 'done', closedAt: at, closedBy: opts.by, updatedAt: at });
-          delete item.snoozedUntil;
-          if (proof) item.proofAsset = proof;
-          if (proofPending) item.proofPending = true;
-          await this.save(file);
-          this.emit('todo-done', { ...base, ...(proof ? { proof } : {}), ...(proofPending ? { proofPending: true } : {}), ...progress });
-          const hookExtra = { by: opts.by, device: opts.device };
-          if (wantsPhoto && proofPending && this.deps.askProof && !byPack) {
-            const ask = this.deps.askProof;
-            const from = { by: opts.by, ...(opts.deviceId ? { deviceId: opts.deviceId } : {}) };
-            const target = { id: item.id, title: item.title };
-            // The done hook waits for the photo (`attachProof`), or for word it is not coming.
-            if (item.on?.done) {
-              item.proofHookWaits = { by: opts.by, ...(opts.device ? { device: opts.device } : {}) };
-              await this.save(file);
-            }
-            // Off the serial chain: asking may reach out to a device.
-            queueMicrotask(() =>
-              void ask(ref, target, from)
-                .catch((err: unknown) => {
-                  this.deps.logger.warn(`[todo] could not ask for the proof of ${item.id}`, err);
-                  return false;
-                })
-                .then((asked) => (asked ? undefined : this.proofMissed(ref, item.id, 'unavailable'))),
-            );
-          } else {
-            this.fireHook(ref, item, 'done', { ...hookExtra, ...(proof ? { proof } : {}), ...(proofPending ? { proofPending: true } : {}) });
-          }
-          return publicItem(item);
+          return this.tickDone(file, item, opts);
         }
         case 'snooze': {
           const rule = item.snooze;
@@ -853,13 +845,39 @@ export class TodoStore {
     }
   }
 
+  /** A tick that counts (a plain item, or a proof item whose verify passed). On the serial chain. */
+  private async tickDone(file: TodoFile, item: TodoItem, opts: TodoActOptions): Promise<TodoItem> {
+    const ref = file.characterRef;
+    const base = { characterRef: ref, id: item.id, by: opts.by, ...(opts.device ? { device: opts.device } : {}) };
+    const now = this.now();
+    delete item.checkFailed;
+    // A counted item: every tick but the last counts one and keeps it open.
+    const counted = item.progress;
+    if (counted && counted.done + 1 < counted.of) {
+      counted.done += 1;
+      item.updatedAt = new Date(now).toISOString();
+      await this.save(file);
+      this.emit('todo-done', { ...base, progress: { done: counted.done, of: counted.of } });
+      return publicItem(item);
+    }
+    if (counted) counted.done = counted.of;
+    const progress: Record<string, Json> = counted ? { progress: { done: counted.of, of: counted.of } } : {};
+    const at = new Date(now).toISOString();
+    Object.assign(item, { status: 'done', closedAt: at, closedBy: opts.by, updatedAt: at });
+    delete item.snoozedUntil;
+    await this.save(file);
+    this.emit('todo-done', { ...base, ...progress });
+    this.fireHook(ref, item, 'done', { by: opts.by, device: opts.device });
+    return publicItem(item);
+  }
+
   /** The user deletes an item. Locked items cannot be deleted. Raises no event. */
   userRemove(ref: string, itemId: string): Promise<void> {
     return this.serial(async () => {
       const file = await this.load(ref);
       const item = file.items.find((i) => i.id === itemId);
       if (!item) return;
-      if (item.locked && item.status === 'open') throw new RpError('PERMISSION_DENIED', 'This item is locked: tick it, snooze it or say you can’t do it');
+      if (item.locked && todoActive(item)) throw new RpError('PERMISSION_DENIED', 'This item is locked: tick it, snooze it or say you can’t do it');
       file.items = file.items.filter((i) => i.id !== itemId);
       await this.save(file);
     });
@@ -889,44 +907,81 @@ export class TodoStore {
   }
 
   /**
-   * The proof photo of a done item arrived (an answered `askProof`): kept as `proofAsset`,
-   * `proofPending` cleared, `todo-proof` raised. Ignored when the item is gone or has its proof.
+   * A proof item was ticked: it waits in `checking` while its `verify` runs (off the serial chain,
+   * on the device it was ticked on). The verdict settles it in {@link settleCheck}.
    */
-  attachProof(ref: string, itemId: string, asset: { source: 'home'; path: string }, device?: string): Promise<boolean> {
+  private async startCheck(file: TodoFile, item: TodoItem, opts: TodoActOptions): Promise<void> {
+    const ref = file.characterRef;
+    const since = new Date(this.now()).toISOString();
+    item.status = 'checking';
+    item.checking = { by: opts.by, ...(opts.device ? { device: opts.device } : {}), ...(opts.deviceId ? { deviceId: opts.deviceId } : {}), since };
+    delete item.checkFailed;
+    item.updatedAt = since;
+    await this.save(file);
+    const key = checkKey(ref, item);
+    this.checks.add(key);
+    const verify = item.proof!.verify!;
+    const run = this.deps.runHook!;
+    const base = verify.input && typeof verify.input === 'object' && !Array.isArray(verify.input) ? (verify.input as Record<string, Json>) : {};
+    const { hookRuns: _runs, ...summary } = publicItem(item);
+    const input: Record<string, Json> = { ...base, item: summary as unknown as Json, event: 'verify', by: opts.by };
+    if (opts.device) input['device'] = opts.device;
+    const timeoutMs = this.deps.verifyTimeoutMs ?? TODO_VERIFY_TIMEOUT_MS;
+    const task = (async () => {
+      let result: { ok: boolean; error?: string; value?: Json };
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        result = await Promise.race([
+          run(ref, verify.code, input, { itemId: item.id, hook: 'verify', ...(opts.deviceId ? { deviceId: opts.deviceId } : {}) }),
+          new Promise<{ ok: false; error: string }>((resolve) => {
+            timer = setTimeout(() => resolve({ ok: false, error: `no answer in ${Math.round(timeoutMs / 1000)}s` }), timeoutMs);
+          }),
+        ]);
+      } catch (err) {
+        result = { ok: false, error: err instanceof Error ? err.message : String(err) };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      await this.settleCheck(ref, item.id, since, opts, result).catch((err: unknown) => this.deps.logger.warn(`[todo] could not settle the check of ${item.id}`, err));
+      this.checks.delete(key);
+    })();
+    this.running.add(task);
+    void task.finally(() => this.running.delete(task));
+  }
+
+  /** A proof's verify answered (or failed to): pass ticks the item, anything else reopens it. */
+  private settleCheck(ref: string, itemId: string, since: string, opts: TodoActOptions, result: { ok: boolean; error?: string; value?: Json }): Promise<void> {
     return this.serial(async () => {
       const file = await this.load(ref);
       const item = file.items.find((i) => i.id === itemId);
-      if (!item || item.proofAsset) return false;
-      item.proofAsset = { source: 'home', path: asset.path };
-      delete item.proofPending;
-      const waits = item.proofHookWaits;
-      delete item.proofHookWaits;
-      item.updatedAt = new Date(this.now()).toISOString();
-      await this.save(file);
-      this.emit('todo-proof', { characterRef: ref, id: itemId, proof: { source: 'home', path: asset.path }, ...(device ? { device } : {}) });
-      if (waits) this.fireHook(ref, item, 'done', { by: waits.by, device: waits.device ?? device, proof: { source: 'home', path: asset.path } });
-      return true;
+      // Gone, closed meanwhile, or a newer check: this verdict is stale.
+      if (!item || item.status !== 'checking' || item.checking?.since !== since) return;
+      if (!result.ok) this.deps.logger.warn(`[todo] the proof check of ${ref} ${itemId} failed: ${result.error ?? 'unknown error'}`);
+      const verdict = result.ok ? parseVerdict(result.value) : { pass: false as const, why: TODO_CHECK_UNDECIDED };
+      const entry: TodoHookRun = { hook: 'verify', at: new Date(this.now()).toISOString(), ok: result.ok };
+      if (!result.ok) entry.error = (result.error ?? 'failed').slice(0, TODO_HOOK_ERROR_MAX);
+      item.hookRuns = [...(item.hookRuns ?? []), entry].slice(-TODO_HOOK_RUNS_KEEP);
+      item.status = 'open';
+      delete item.checking;
+      if (!verdict.pass) {
+        this.failCheck(item, verdict.why);
+        await this.save(file);
+        return;
+      }
+      await this.tickDone(file, item, opts);
     });
   }
 
-  /**
-   * The proof photo of a done item is not coming (declined, expired, no device could take it):
-   * a `done` hook waiting for it runs now, with `proofPending` and `proofMissed`.
-   */
-  proofMissed(ref: string, itemId: string, reason: 'declined' | 'expired' | 'unavailable'): Promise<boolean> {
-    return this.serial(async () => {
-      const file = await this.load(ref);
-      const item = file.items.find((i) => i.id === itemId);
-      const waits = item?.proofHookWaits;
-      if (!item || !waits) return false;
-      delete item.proofHookWaits;
-      await this.save(file);
-      this.fireHook(ref, item, 'done', { by: waits.by, device: waits.device, proofPending: true, proofMissed: reason });
-      return true;
-    });
+  /** Back to open after a check that did not pass, saying why. */
+  private failCheck(item: TodoItem, why: string): void {
+    const at = new Date(this.now()).toISOString();
+    item.status = 'open';
+    delete item.checking;
+    item.checkFailed = { why, at };
+    item.updatedAt = at;
   }
 
-  private emit(name: 'todo-done' | 'todo-snoozed' | 'todo-declined' | 'todo-opened' | 'todo-proof' | 'todo-shown', data: Record<string, Json>): void {
+  private emit(name: 'todo-done' | 'todo-snoozed' | 'todo-declined' | 'todo-opened' | 'todo-shown', data: Record<string, Json>): void {
     this.deps.emit({ name, data, at: this.iso() });
   }
 }

@@ -1334,7 +1334,7 @@ describe('server host services (todo, calendar, location)', () => {
 
   it('fills in and dedupes old items', () => {
     const now = '2026-12-11T00:00:00.000Z';
-    expect(legacyTodoItem({ id: 'a', title: 'A', due: 0 }, now)).toMatchObject({ id: 'a', proof: 'none', locked: false, status: 'open', snoozedTimes: 0, createdAt: now, due: '1970-01-01T00:00:00.000Z' });
+    expect(legacyTodoItem({ id: 'a', title: 'A', due: 0 }, now)).toMatchObject({ id: 'a', locked: false, status: 'open', snoozedTimes: 0, createdAt: now, due: '1970-01-01T00:00:00.000Z' });
     expect(legacyTodoItem({ title: 'no id' }, now)).toBeUndefined();
     const a1 = legacyTodoItem({ id: 'a', title: 'one', updatedAt: '2026-01-01T00:00:00Z' }, now)!;
     const a2 = legacyTodoItem({ id: 'a', title: 'two', updatedAt: '2026-01-02T00:00:00Z' }, now)!;
