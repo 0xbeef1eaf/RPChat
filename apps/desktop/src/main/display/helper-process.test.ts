@@ -229,7 +229,7 @@ describe('HelperProcess', () => {
 
     // Verify real process spawn passes --backend args cleanly.
     const child = spawnMediaHelper(
-      '/bin/echo',
+      'echo', // from PATH: NixOS has no /bin/echo
       ['hello'],
       'wayland',
       {
