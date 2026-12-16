@@ -10,8 +10,20 @@ import '../core/ids.dart';
 import '../store/store.dart';
 
 /// A message typed on the phone, until it shows up in a sync.
+/// The user may not write in [t] now: locked (`sdk.chat.threads.lock`) and not open for an answer.
+bool threadReadOnly(SessionThread t, DateTime now) {
+  if (t.locked != true) return false;
+  if (t.openUntil == null && t.openReplies == null) return true;
+  final until = t.openUntil == null ? null : DateTime.tryParse(t.openUntil!);
+  if (until != null && !now.isBefore(until)) return true;
+  return t.openReplies != null && t.openReplies! <= 0;
+}
+
+/// Why a send waiting in a thread that became read only will not go through.
+const readOnlyRefusal = 'this chat is read only';
+
 class PendingSend {
-  PendingSend({required this.clientMessageId, required this.sessionId, required this.text, required this.createdAt, this.delivered = false, this.mediaKind, this.mediaPath});
+  PendingSend({required this.clientMessageId, required this.sessionId, required this.text, required this.createdAt, this.delivered = false, this.mediaKind, this.mediaPath, this.refused});
 
   final String clientMessageId;
   final String sessionId;
@@ -25,6 +37,9 @@ class PendingSend {
   /// The desktop acked the `send` frame.
   bool delivered;
 
+  /// Why it will never arrive (its thread became read only). Shown on the bubble; a tap forgets it.
+  String? refused;
+
   Map<String, Object?> toJson() => {
         'clientMessageId': clientMessageId,
         'sessionId': sessionId,
@@ -33,6 +48,7 @@ class PendingSend {
         'delivered': delivered,
         if (mediaKind != null) 'mediaKind': mediaKind,
         if (mediaPath != null) 'mediaPath': mediaPath,
+        if (refused != null) 'refused': refused,
       };
 
   factory PendingSend.fromJson(Map<String, Object?> j) => PendingSend(
@@ -43,6 +59,7 @@ class PendingSend {
         delivered: j['delivered'] as bool? ?? false,
         mediaKind: j['mediaKind'] as String?,
         mediaPath: j['mediaPath'] as String?,
+        refused: j['refused'] as String?,
       );
 }
 
@@ -204,6 +221,7 @@ class ChatModel extends ChangeNotifier {
       _sessions[s.id] = s;
       _sweep?.add(s.id);
     }
+    _refuseReadOnly();
     // Sessions and threads deleted on the desktop go, with their messages.
     for (final id in b.removedSessionIds ?? const <String>[]) {
       _sessions.remove(id);
@@ -309,6 +327,24 @@ class ChatModel extends ChangeNotifier {
     if (_typing.isEmpty) return;
     _typing.clear();
     notifyListeners();
+  }
+
+  /// Whether the user may not write in [sessionId] now (a read-only thread).
+  bool readOnly(String sessionId, [DateTime? now]) {
+    final t = _sessions[sessionId]?.thread;
+    return t != null && threadReadOnly(t, now ?? DateTime.now());
+  }
+
+  /// Sends waiting in a thread that is read only now will never go through: mark them so.
+  bool _refuseReadOnly() {
+    var changed = false;
+    for (final p in _pending) {
+      if (p.refused == null && readOnly(p.sessionId)) {
+        p.refused = readOnlyRefusal;
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   Future<void> addPending(PendingSend p) async {

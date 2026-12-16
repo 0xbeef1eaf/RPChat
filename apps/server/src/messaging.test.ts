@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { blobIdFromWire } from '@rp/companion-protocol';
 import type { ClientGateway } from './gateway.js';
 import { ServerMessagingHandler, type RecordedMessage } from './messaging.js';
-import { wireMessage, wireSession } from './sync.js';
+import { syncPage, wireMessage, wireSession } from './sync.js';
 
 const ctx = { packId: 'pk', characterId: 'luna', sessionId: 's1', trigger: { kind: 'llm', turnId: 't1' } } as unknown as ActionContext;
 
@@ -182,6 +182,22 @@ describe('wireMessage widget links', () => {
     expect(wireMessage(m).buttons).toEqual([{ id: 'customs', label: 'open customs' }, { id: 'x', label: 'other' }]);
     const pages = (ref: string, widget: string) => (ref === 'p/nyx' && widget === 'feed' ? 'pw:abc' : undefined);
     expect(wireMessage(m, undefined, pages).buttons).toEqual([{ id: 'customs', label: 'open customs', open: { id: 'pw:abc', message: { tab: 'customs' } } }, { id: 'x', label: 'other' }]);
+  });
+});
+
+describe('syncPage sessions', () => {
+  it('brings every session on an incremental sync too, so a phone that missed a lock gets it', async () => {
+    const thread = { id: 's2', characterRef: 'p/nyx', title: 'the girls', createdAt: 'x', updatedAt: '2026-12-16T12:57:27.171Z', messageCount: 1, parentId: 's1', thread: { id: 'girls', title: 'the girls', locked: true } } as never;
+    const page = await syncPage({
+      requestId: 'r1',
+      cursor: { t: Date.parse('2026-12-16T13:00:00.000Z'), u: 0, o: 0 } as never,
+      sessions: [thread],
+      messagesOf: async () => [],
+      journal: { changedAt: () => undefined, removedSince: () => [], sessionsRemovedSince: () => [] },
+      now: Date.parse('2026-12-16T13:05:00.000Z'),
+      threadLocks: true,
+    });
+    expect(page.sessions.map((x) => x.thread)).toEqual([{ id: 'girls', title: 'the girls', locked: true }]);
   });
 });
 
