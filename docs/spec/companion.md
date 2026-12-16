@@ -316,6 +316,8 @@ next).
 | Alarms | `sdk.phone.alarm({ at, label })`, `cancelAlarm(id)` | **built**; opt-in; the label is discreet |
 | Do Not Disturb | `sdk.phone.focus({ on, untilMs })` | **built**; Android with notification-policy access |
 | Overlays | `sdk.phone.flash({ asset \| text, durationMs?, opacity? })` | **built**; Android "draw over other apps"; off by default, private situations only, never while driving or on a call |
+| Flood windows | `sdk.phone.flood({ items, durationMs?, opacity?, tapToClose? })`; `sdk.media.showImage` / `playVideo` with `device: "phone"` and a placement | **built**; the overlay switch; several windows at once (pictures, muted clips), each placed (`position`, `x`/`y`, `width`), up to 60 s, at most 10 (the oldest close); click-through at ≤0.8 opacity unless `tapToClose`; a window that closes by itself reaches the pack as `media-closed` (`host-event` `{ phoneMedia, reason }`); `media.closeAll` closes the character's |
+| Picture in picture | `sdk.phone.pip(asset, { muted?, loop?, position?, x?, y?, width? })` | **built**; the `pip` ability (the overlay switch; also the marker for flood windows and videos); one small clip window the user drags and closes; with sound the audio rules apply; closed with `media.close` |
 | Media control | `sdk.media.control({ device: "phone", ... })` | the phone's media session |
 | Health | `sdk.phone.health({ since, kinds?, device? })` | optional; Health Connect / HealthKit; steps and workouts only (**built** for Android) |
 | Calendar | `sdk.calendar.create(..., { device: "phone" })` | §7.2 |

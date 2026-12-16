@@ -57,8 +57,10 @@ export interface ShowImageOptions extends OverlayOptions {
    * closes by itself. Either way a click raises the `media-clicked` host event.
    */
   closeOnClick?: boolean;
-  /** Where to show it (default `auto`); a phone uses its own overlay, clamped (`routing.ts`). */
+  /** Where to show it (default `auto`); a phone uses its own overlay windows, clamped (`routing.ts`). */
   device?: DeviceTarget;
+  /** Phone only: a tap on the window closes it, instead of touches passing through. */
+  tapToClose?: boolean;
 }
 
 /**
@@ -111,6 +113,10 @@ export interface PlayVideoOptions extends OverlayOptions {
    * let it run to its end (or forever with `loop`). Combine with `loop` to fill the whole time.
    */
   durationMs?: number;
+  /** Where to play it (default `auto`); on a phone a muted window above other apps (`routing.ts`). */
+  device?: DeviceTarget;
+  /** Phone only: a tap on the window closes it. */
+  tapToClose?: boolean;
 }
 
 /** Live changes to an open overlay via `sdk.media.update`. */
