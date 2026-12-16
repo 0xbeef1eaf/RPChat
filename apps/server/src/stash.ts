@@ -5,9 +5,9 @@
  *
  * - Every item names its file on this machine (`RemoteMediaItem.file`): the server serves it from
  *   disk like a pack file, to the desktop, the phone and widget pages.
- * - The deny list (Settings → Stash) is a hard filter: an item whose tags, title, details, studio,
- *   performers or file path contain a denied word is never returned, by search, fetch or lookup.
- *   Stash is asked to leave out the denied tags already; the check here is what guarantees it.
+ * - Items come as Stash has them (tags, title, details, studio, performers, file path): what to
+ *   leave out is the pack's call. `notTags` leaves out items with any of those tags (or aliases)
+ *   in Stash itself, so they do not eat into a page.
  * - Everything in it is explicit: each item carries the tag `explicit`, and a search for safe tags
  *   (`sfw`, `safe`, `selfie`, `cute`) finds nothing.
  * - `lookup(file)` finds the scene (by oshash) or image (by checksum, then path) that is the same
@@ -100,19 +100,6 @@ export type StashFetch = (url: string, init: { method: string; headers: Record<s
 export interface StashConfig {
   url: string;
   apiKey: string;
-  deny: readonly string[];
-}
-
-/** A whole-word, any-case matcher for the deny list ("big black cock" also matches "big-black-cock"). */
-export function denyMatcher(deny: readonly string[]): (text: string) => string | undefined {
-  const rules = deny
-    .map((d) => d.trim().toLowerCase())
-    .filter((d) => d.length > 0)
-    .map((d) => ({
-      word: d,
-      re: new RegExp(`(?<![\\p{L}\\p{N}])${d.split(/[\s_.-]+/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s_.-]*')}(?![\\p{L}\\p{N}])`, 'iu'),
-    }));
-  return (text) => rules.find((r) => r.re.test(text))?.word;
 }
 
 /** Stash's oshash (OpenSubtitles hash): the size plus the 64-bit little-endian words of the first and last 64 KiB. */
@@ -163,16 +150,13 @@ export function stashSort(query: Pick<MediaSourceQuery, 'sort' | 'seed' | 'text'
 }
 
 export class StashClient {
-  private tagCache: { at: number; byName: Map<string, string[]>; deny: string[] } | undefined;
-  private readonly denied: (text: string) => string | undefined;
+  private tagCache: { at: number; byName: Map<string, string[]> } | undefined;
 
   constructor(
     private readonly config: StashConfig,
     private readonly fetchImpl: StashFetch = globalThis.fetch as unknown as StashFetch,
     private readonly now: () => number = Date.now,
-  ) {
-    this.denied = denyMatcher(config.deny);
-  }
+  ) {}
 
   async gql<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
     const url = `${this.config.url.replace(/\/+$/, '')}/graphql`;
@@ -206,31 +190,30 @@ export class StashClient {
     return { ...(d.version?.version ? { version: d.version.version } : {}), scenes: d.findScenes.count, images: d.findImages.count };
   }
 
-  /** Tag name (and alias) → ids, and the ids of every tag the deny list names; kept for 10 minutes. */
-  private async tags(): Promise<{ byName: Map<string, string[]>; deny: string[] }> {
+  /** Tag name (and alias) → ids; kept for 10 minutes. */
+  private async tags(): Promise<{ byName: Map<string, string[]> }> {
     if (this.tagCache && this.now() - this.tagCache.at < TAG_CACHE_MS) return this.tagCache;
     const d = await this.gql<{ allTags?: Array<{ id: string; name: string; aliases?: string[] | null }>; findTags?: { tags: Array<{ id: string; name: string; aliases?: string[] | null }> } }>(
       '{ findTags(filter: { per_page: -1 }) { tags { id name aliases } } }',
     );
     const all = d.findTags?.tags ?? [];
     const byName = new Map<string, string[]>();
-    const deny: string[] = [];
     for (const t of all) {
       const names = [t.name, ...(t.aliases ?? [])].map((n) => n.trim().toLowerCase()).filter((n) => n.length > 0);
       for (const n of names) byName.set(n, [...(byName.get(n) ?? []), t.id]);
-      if (names.some((n) => this.denied(n))) deny.push(t.id);
     }
-    this.tagCache = { at: this.now(), byName, deny };
+    this.tagCache = { at: this.now(), byName };
     return this.tagCache;
   }
 
   async search(query: MediaSourceQuery): Promise<RemoteMediaItem[]> {
     const wanted = (query.tags ?? []).map((t) => t.toLowerCase());
     if (wanted.some((t) => SAFE_TAGS.has(t))) return [];
-    if (query.text && this.denied(query.text)) return [];
-    if (wanted.some((t) => this.denied(t))) return [];
     const kind = query.kind === 'image' ? 'image' : 'video';
-    const { byName, deny } = await this.tags();
+    const { byName } = await this.tags();
+    const notTags = (query.notTags ?? []).map((t) => t.toLowerCase());
+    // Unknown names exclude nothing; every id a name or alias stands for is left out.
+    const excluded = [...new Set(notTags.flatMap((t) => byName.get(t) ?? []))];
     const include: string[] = [];
     for (const t of wanted.filter((t) => t !== 'explicit' && t !== 'nsfw' && t !== 'porn')) {
       const ids = byName.get(t);
@@ -242,22 +225,23 @@ export class StashClient {
     if (query.text) filter.q = query.text;
     const tagCriterion =
       include.length > 0
-        ? { value: include, modifier: 'INCLUDES_ALL', depth: 0, ...(deny.length > 0 ? { excludes: deny } : {}) }
-        : deny.length > 0
-          ? { value: deny, modifier: 'EXCLUDES', depth: 0 }
+        ? { value: include, modifier: 'INCLUDES_ALL', depth: 0, ...(excluded.length > 0 ? { excludes: excluded } : {}) }
+        : excluded.length > 0
+          ? { value: excluded, modifier: 'EXCLUDES', depth: 0 }
           : undefined;
     const criteria = tagCriterion ? { tags: tagCriterion } : {};
     const items =
       kind === 'video'
         ? (await this.gql<{ findScenes: { scenes: StashScene[] } }>(`query($f: FindFilterType, $s: SceneFilterType) { findScenes(filter: $f, scene_filter: $s) { scenes { ${SCENE_FIELDS} } } }`, { f: filter, s: criteria })).findScenes.scenes.map((s) => this.sceneItem(s))
         : (await this.gql<{ findImages: { images: StashImage[] } }>(`query($f: FindFilterType, $i: ImageFilterType) { findImages(filter: $f, image_filter: $i) { images { ${IMAGE_FIELDS} } } }`, { f: filter, i: criteria })).findImages.images.map((i) => this.imageItem(i));
-    return items.filter((i): i is RemoteMediaItem => i !== undefined);
+    const not = new Set(notTags);
+    return items.filter((i): i is RemoteMediaItem => i !== undefined && !(i.tags ?? []).some((t) => not.has(t)));
   }
 
-  /** Where an item's file is, asked again (and checked against the deny list again). */
+  /** Where an item's file is, asked again. */
   async fetch(itemId: string): Promise<RemoteMediaLocation> {
     const item = await this.item(itemId);
-    if (!item?.file) throw new RpError('NOT_FOUND', `Stash has no ${itemId} (or it is left out)`);
+    if (!item?.file) throw new RpError('NOT_FOUND', `Stash has no ${itemId}`);
     return { file: item.file };
   }
 
@@ -307,14 +291,13 @@ export class StashClient {
     return this.toItem(`image:${i.id}`, f.__typename === 'VideoFile' ? 'video' : 'image', i, f);
   }
 
-  /** The item as the host gets it, or undefined when the deny list leaves it out. */
+  /** The item as the host gets it. */
   private toItem(id: string, kind: 'video' | 'image', s: StashScene | StashImage, f: StashFile): RemoteMediaItem | undefined {
     const tags = (s.tags ?? []).map((t) => t.name.trim().toLowerCase()).filter((t) => t.length > 0);
     const performers = (s.performers ?? []).map((p) => p.name).filter((p) => p.trim().length > 0);
     const studio = s.studio?.name?.trim() || undefined;
     const title = s.title?.trim() || undefined;
     const details = s.details?.trim() || undefined;
-    for (const text of [...tags, title, details, studio, ...performers, f.path]) if (text && this.denied(text)) return undefined;
     const who = [studio, performers.length > 0 ? `with ${performers.slice(0, 3).join(' & ')}` : undefined].filter(Boolean).join(', ');
     const description = [title ? `"${title}"` : path.basename(f.path), who ? `(${who})` : ''].filter(Boolean).join(' ');
     const e = ext(f.path);
@@ -348,7 +331,7 @@ export function stashProvider(client: StashClient): MediaSourceProvider {
 /** Whether the settings and key make a usable source. */
 export function stashConfig(settings: StashSettings | undefined, apiKey: string | undefined): StashConfig | undefined {
   if (!settings?.enabled || !apiKey || !settings.url) return undefined;
-  return { url: settings.url, apiKey, deny: settings.deny };
+  return { url: settings.url, apiKey };
 }
 
 /** What the manager needs from the server. */
@@ -362,7 +345,7 @@ export interface StashSourceDeps {
 
 /**
  * Keeps `rpchat.stash/library` registered exactly while Settings → Stash is on with a key, and
- * made from the current URL, key and deny list (`refresh` after any settings or key change).
+ * made from the current URL and key (`refresh` after any settings or key change).
  */
 export class StashSourceManager {
   private client: StashClient | undefined;
@@ -400,7 +383,7 @@ export class StashSourceManager {
     const settings = (await this.deps.settings()).stash;
     const key = await this.deps.secrets.get(STASH_SECRET_OWNER, STASH_SECRET_NAME);
     const config = stashConfig(settings, key);
-    const signature = config ? JSON.stringify([config.url, createHash('sha256').update(config.apiKey).digest('hex'), config.deny]) : '';
+    const signature = config ? JSON.stringify([config.url, createHash('sha256').update(config.apiKey).digest('hex')]) : '';
     if (signature === this.signature) return;
     this.signature = signature;
     if (this.client) {
@@ -410,6 +393,6 @@ export class StashSourceManager {
     if (!config) return;
     this.client = new StashClient(config, this.deps.fetchImpl);
     this.deps.sources.register(STASH_SOURCE_INFO, stashProvider(this.client));
-    this.deps.logger.info(`[stash] source ${STASH_SOURCE_ID} on (${config.url}, ${config.deny.length} denied words)`);
+    this.deps.logger.info(`[stash] source ${STASH_SOURCE_ID} on (${config.url})`);
   }
 }

@@ -32,10 +32,9 @@ describe('MediaSourceService', () => {
     const service = new MediaSourceService({ logger });
     const p = provider([{ id: 'scene:1', kind: 'video', file: '/lib/1.mp4', title: '  A  title ', details: 'Long.', studio: 'S', performers: ['Ann', 'Ann', '', 4], tags: ['pov'] }]);
     service.register(ALBUMS, p);
-    const [ref] = await service.search(ALBUMS.id, { sort: 'random', seed: 12 }, ctx);
-    expect(p.queries).toEqual([{ limit: 20, sort: 'random', seed: 12 }]);
-    expect(ref).toMatchObject({ path: `${ALBUMS.id}/scene:1`, title: 'A title', details: 'Long.', studio: 'S', performers: ['Ann'] });
-    expect(ref).not.toHaveProperty('file');
+    const [ref] = await service.search(ALBUMS.id, { sort: 'random', seed: 12, notTags: [' Sissy ', 'sissy', ''] }, ctx);
+    expect(p.queries).toEqual([{ notTags: ['sissy'], limit: 20, sort: 'random', seed: 12 }]);
+    expect(ref).toMatchObject({ path: `${ALBUMS.id}/scene:1`, file: '/lib/1.mp4', title: 'A title', details: 'Long.', studio: 'S', performers: ['Ann'] });
     expect(service.localFile(`${ALBUMS.id}/scene:1`)).toBe('/lib/1.mp4');
     expect((await service.locate(`${ALBUMS.id}/scene:1`, ctx)).location).toEqual({ file: '/lib/1.mp4' });
     await expect(service.search(ALBUMS.id, { sort: 'shuffle' }, ctx)).rejects.toThrow(/sort/);

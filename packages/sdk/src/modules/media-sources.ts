@@ -37,16 +37,16 @@ interface MediaSourcesApi {
   /**
    * Search one source. Throws NOT_FOUND for a source that is not there (any more).
    * @param source A source id from list(). Right now: ${lines.length > 0 ? lines.join('; ') : 'none'}.
-   * @param query text: what you are looking for, in plain words; tags: tags the results should carry;
+   * @param query text: what you are looking for, in plain words; tags: tags the results should carry; notTags: leave out items with any of these;
    *   kind: only this kind; limit: 1..50, default 20; page: 1-based, for more results of the same search;
    *   sort: 'relevance' | 'random' | 'newest' | 'rating' | 'most-played' (sources may ignore it); seed: with
    *   'random', the same seed keeps the same shuffle across pages.
    * @returns AssetRefs with source 'remote', best matches first as the source ranks them; empty when nothing matched.
-   *   They may carry title, details, studio and performers. Pass one to sdk.media.*, sdk.phone.flood/pip or
+   *   They may carry file, title, details, studio and performers. Pass one to sdk.media.*, sdk.phone.flood/pip or
    *   sdk.widgets.assetUrl (where the source serves local files).
    * @example const [pic] = await sdk.mediaSources.search(${JSON.stringify(example?.id ?? 'com.example.photos/albums')}, { text: "beach at sunset", kind: ${JSON.stringify(kind)}, limit: 5 });
    */
-  search(source: string, query?: { text?: string; tags?: string[]; kind?: 'image' | 'video' | 'audio'; limit?: number; page?: number; sort?: 'relevance' | 'random' | 'newest' | 'rating' | 'most-played'; seed?: number }): Promise<AssetRef[]>;
+  search(source: string, query?: { text?: string; tags?: string[]; notTags?: string[]; kind?: 'image' | 'video' | 'audio'; limit?: number; page?: number; sort?: 'relevance' | 'random' | 'newest' | 'rating' | 'most-played'; seed?: number }): Promise<AssetRef[]>;
   /**
    * The item of a source that is the same media as one of your pack or home files (matched by content),
    * with what the source knows about it: its tags, title, studio, performers. Null when no source has it.

@@ -114,12 +114,11 @@ export function mergeSettings(stored: Partial<AppSettings> | undefined, base: Ap
   return merged;
 }
 
-/** Stash settings from a stored file: known fields only; a missing deny list is the default one. */
+/** Stash settings from a stored file: known fields only. */
 function mergeStash(raw: unknown, base: AppSettings['stash']): AppSettings['stash'] {
   const s = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Partial<AppSettings['stash']>) : {};
   return {
     enabled: typeof s.enabled === 'boolean' ? s.enabled : base.enabled,
     url: typeof s.url === 'string' && s.url.trim().length > 0 ? s.url.trim() : base.url,
-    deny: Array.isArray(s.deny) ? [...new Set(s.deny.filter((d): d is string => typeof d === 'string').map((d) => d.trim().toLowerCase()).filter((d) => d.length > 0))].slice(0, 500) : [...base.deny],
   };
 }

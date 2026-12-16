@@ -25,7 +25,8 @@ export interface AssetRef {
   height?: number;
   /** Length in milliseconds of a video or audio asset, when readable from its headers. */
   durationMs?: number;
-  /** A remote item's title, details, studio and performers, as its source has them. */
+  /** A remote item's title, details, studio, performers and file path, as its source has them. */
+  file?: string;
   title?: string;
   details?: string;
   studio?: string;
