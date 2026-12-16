@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { CHAT_ZOOM_MAX, CHAT_ZOOM_MIN, CHAT_ZOOM_STEP } from '@rp/shared';
+import { CHAT_ZOOM_MAX, CHAT_ZOOM_MIN, CHAT_ZOOM_STEP, threadReadOnly } from '@rp/shared';
 import type { UiPromptAnswer } from '@rp/shared';
 import { ConfirmDialog } from '../components/common/Modal';
 import { EmptyState } from '../components/common/EmptyState';
@@ -55,6 +55,16 @@ export function ChatView() {
 
   const restrictions = useAppState((s) => s.restrictions);
   const session = useMemo(() => sessions.find((s) => s.id === activeSessionId), [sessions, activeSessionId]);
+  // A locked thread open for an answer closes again at openUntil: draw again then.
+  const [now, setNow] = useState(() => Date.now());
+  const openUntil = session?.thread?.locked ? session.thread.openUntil : undefined;
+  useEffect(() => {
+    setNow(Date.now());
+    const at = openUntil ? Date.parse(openUntil) - Date.now() : NaN;
+    if (!(at > 0)) return;
+    const t = setTimeout(() => setNow(Date.now()), Math.min(at + 200, 2 ** 31 - 1));
+    return () => clearTimeout(t);
+  }, [openUntil, session?.thread?.openReplies]);
   // Read once per session rather than subscribed: the composer owns the text while it is typed.
   const initialDraft = useMemo(() => (activeSessionId ? (appStore.getState().drafts[activeSessionId] ?? '') : ''), [activeSessionId]);
   // `requireCharacterSession` keeps a conversation open, so the last one may not be deleted either.
@@ -109,6 +119,7 @@ export function ChatView() {
   }
 
   const characterName = character?.name ?? session.characterRef.split('/').pop() ?? 'Character';
+  const readOnly = threadReadOnly(session.thread, now);
   const running = runtime.turnId !== null;
   const showTraffic = settings?.debug.showModelTraffic === true;
 
@@ -256,6 +267,7 @@ export function ChatView() {
         onUnqueue={onUnqueue}
         draft={initialDraft}
         onDraftChange={(text) => setDraft(session.id, text)}
+        {...(readOnly ? { readOnly: 'Read only. You can write here when you are asked something.' } : {})}
       />
       {confirmReset ? (
         <ConfirmDialog

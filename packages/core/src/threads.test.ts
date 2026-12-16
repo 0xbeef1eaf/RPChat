@@ -108,6 +108,37 @@ describe('sdk.chat.threads', () => {
   });
 });
 
+describe('read-only threads', () => {
+  it('lock refuses the user there; an opening lets one answer in, then it locks again; status and list show it', async () => {
+    t = await createTestEngine({ script: [{ text: 'a' }, { text: 'b' }] });
+    await t.engine.packs.install(MINIMAL_DIR);
+    const main = await t.engine.sessions.create({ characterRef: ECHO_REF });
+    const ctx = ctxFor(main.id);
+    await value(invoke(ctx, 'chat', 'threads.create', { id: 'girls', title: 'the girls ♡' }));
+    const thread = await threadSession(main.id, 'girls');
+    expect(await value(invoke(ctx, 'chat', 'threads.lock', 'girls'))).toEqual({ locked: false, readOnly: false });
+    expect(await value(invoke(ctx, 'chat', 'threads.lock', 'girls', true))).toEqual({ locked: true, readOnly: true });
+    await expect(t.engine.chat.send(thread.id, 'hi')).rejects.toMatchObject({ code: 'PERMISSION_DENIED', details: { reason: 'read-only' } });
+
+    // A question opens it for one answer.
+    await value(invoke(ctx, 'chat', 'say', 'what do you think, cutie?', { threadId: 'girls', unlockFor: { replies: 1, ms: 60000 } }));
+    const open = await value<Record<string, unknown>>(invoke(ctx, 'chat', 'threads.lock', 'girls'));
+    expect(open).toMatchObject({ locked: true, readOnly: false, replies: 1, question: 'what do you think, cutie?' });
+    const listed = await value<Array<Record<string, unknown>>>(invoke(ctx, 'chat', 'threads.list'));
+    expect(listed[0]).toMatchObject({ id: 'girls', threadId: 'girls', readOnly: false, lock: { locked: true, replies: 1 } });
+    await t.engine.chat.send(thread.id, 'cute');
+    expect(await value(invoke(ctx, 'chat', 'threads.lock', 'girls'))).toEqual({ locked: true, readOnly: true });
+    await expect(t.engine.chat.send(thread.id, 'more')).rejects.toMatchObject({ details: { reason: 'read-only' } });
+
+    // Time runs out too.
+    await value(invoke(ctx, 'chat', 'threads.lock', 'girls', false, { ms: 60000, replies: 5 }));
+    t.clock.advance(61000);
+    expect(await value(invoke(ctx, 'chat', 'threads.lock', 'girls'))).toEqual({ locked: true, readOnly: true });
+    expect(await value(invoke(ctx, 'chat', 'threads.lock', 'girls', false))).toEqual({ locked: false, readOnly: false });
+    expect((await threadSession(main.id, 'girls')).thread).not.toHaveProperty('openUntil');
+  });
+});
+
 describe('thread prompts', () => {
   const LIB = {
     'characters/luna/lib/fns.ts': ['/** At work. */', 'export async function quietOrder() { return 1; }', '/** Free time. */', 'export async function game() { return 2; }'].join('\n'),

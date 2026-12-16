@@ -22,7 +22,7 @@ import { characterScope } from '../handlers/state.js';
 import { providerLabel } from './exchanges.js';
 import { LIB_STATE_KEY } from './library.js';
 import type { LibraryService } from './library.js';
-import { acceptsWakes, threadIdOf } from './threads.js';
+import { acceptsWakes, threadIdOf, type ThreadService } from './threads.js';
 
 export interface ChatServiceOptions {
   storage: Pick<Storage, 'state'>;
@@ -38,6 +38,8 @@ export interface ChatServiceOptions {
   emitter: EngineEmitter;
   now: Clock;
   logger: Logger;
+  /** Read-only threads (`sdk.chat.threads.lock`): refuses the user's messages there, counts answers. */
+  threads?: Pick<ThreadService, 'admitUserMessage'>;
   promptBuilder?: PromptBuilder;
   locale?: string;
   /** When present, memories are injected into the prompt and consolidated every `settings.memory.consolidateEveryTurns` turns. */
@@ -188,6 +190,7 @@ export class ChatService {
     }
     const session = await this.o.sessions.require(sessionId);
     this.requireCharacter(session); // fail fast (NOT_FOUND) before queueing
+    await this.o.threads?.admitUserMessage(session);
     return new Promise<void>((resolve, reject) => {
       const pending = this.pending.get(sessionId) ?? [];
       const queued: PendingMessage = { id: randomUUID(), sessionId, text, queuedAt: this.o.now().toISOString(), settle: { resolve, reject } };

@@ -33,7 +33,13 @@ export function decodeCursor(text: string | null | undefined): SyncCursor | null
 
 const clip = (s: string, max: number): string => (s.length > max ? s.slice(0, max) : s);
 
-export function wireSession(s: Session): WireSession {
+/**
+ * A phone app that knows read-only threads offers this marker ability; older apps reject unknown
+ * fields, so they get threads without the lock (the server still refuses their messages there).
+ */
+export const THREAD_LOCK_MARKER = 'read-only-threads';
+
+export function wireSession(s: Session, opts: { threadLocks?: boolean } = {}): WireSession {
   return {
     id: s.id,
     characterRef: clip(s.characterRef, 200),
@@ -42,17 +48,18 @@ export function wireSession(s: Session): WireSession {
     updatedAt: s.updatedAt,
     messageCount: Math.max(0, Math.floor(s.messageCount ?? 0)),
     ...(s.lastMessagePreview ? { lastMessagePreview: clip(s.lastMessagePreview, 500) } : {}),
-    ...(s.parentId && s.thread ? { parentId: s.parentId, thread: wireThread(s.thread) } : {}),
+    ...(s.parentId && s.thread ? { parentId: s.parentId, thread: wireThread(s.thread, opts.threadLocks === true) } : {}),
   };
 }
 
-function wireThread(t: NonNullable<Session['thread']>): NonNullable<WireSession['thread']> {
+function wireThread(t: NonNullable<Session['thread']>, locks: boolean): NonNullable<WireSession['thread']> {
   return {
     id: clip(t.id, 48),
     title: clip(t.title, 200) || t.id,
     ...(t.icon ? { icon: clip(t.icon, 32) } : {}),
     ...(t.archived ? { archived: true } : {}),
     ...(t.muted ? { muted: true } : {}),
+    ...(locks && t.locked ? { locked: true, ...(t.openUntil ? { openUntil: t.openUntil } : {}), ...(t.openReplies !== undefined ? { openReplies: t.openReplies } : {}), ...(t.openQuestion ? { openQuestion: clip(t.openQuestion, 200) } : {}) } : {}),
   };
 }
 
@@ -109,6 +116,8 @@ export interface SyncInput {
   journal: { changedAt(id: string): number | undefined; removedSince(since: number, sessionId?: string): string[]; sessionsRemovedSince(since: number): string[] };
   sessionId?: string;
   now: number;
+  /** The phone shows read-only threads (it offers `THREAD_LOCK_MARKER`). */
+  threadLocks?: boolean;
 }
 
 export type SyncBatchBody = Omit<SyncBatchFrame, 'seq' | 'ack'>;
@@ -136,7 +145,7 @@ export async function syncPage(input: SyncInput): Promise<SyncBatchBody> {
   const sessions = input.sessions.filter((s) => !input.sessionId || s.id === input.sessionId).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
   const items: Item[] = [];
-  for (const s of sessions) if (full || Date.parse(s.updatedAt) >= since) items.push({ k: 's', v: wireSession(s) });
+  for (const s of sessions) if (full || Date.parse(s.updatedAt) >= since) items.push({ k: 's', v: wireSession(s, { threadLocks: input.threadLocks === true }) });
   if (!full) {
     for (const id of input.journal.sessionsRemovedSince(since)) if (!input.sessionId || id === input.sessionId) items.push({ k: 'x', v: id });
     for (const id of input.journal.removedSince(since, input.sessionId)) items.push({ k: 'r', v: id });
