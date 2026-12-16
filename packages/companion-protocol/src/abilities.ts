@@ -4,7 +4,7 @@
  * (`apps/companion/lib/src/core/driving_guard.dart` keeps the same list). Both answer
  * `PERMISSION_DENIED` with `details.reason: "driving"`.
  */
-export const DRIVING_BLOCKED_ABILITIES: readonly string[] = ['audio', 'capture', 'overlay', 'record', 'toys', 'vibrate'];
+export const DRIVING_BLOCKED_ABILITIES: readonly string[] = ['alert', 'app-block', 'audio', 'capture', 'overlay', 'pip', 'record', 'screenshot', 'system-settings', 'torch', 'toys', 'vibrate'];
 
 /**
  * Methods that turn something off or only read its state. They stay allowed while driving, so a

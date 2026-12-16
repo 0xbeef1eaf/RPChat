@@ -519,6 +519,10 @@ interface CalendarEvent {
  * (a notification disappeared from a paired phone — tapped, dismissed, or cancelled by its app when read; id matches the
  * earlier phone-notification event or sdk.phone.notifications(); times are ISO; every character gets it; filter
  * { app?, packageName?, title?, text? } case-insensitive substrings, { id?, reason?, category?, device? } exact);
+ * 'phone-app-opened' { characterRef, package, app, device } (an app on your sdk.phone.watchApps list came to the front;
+ * only you get it; filter { package? }); 'phone-app-blocked' { characterRef, package, app, device } (the user opened an
+ * app you blocked with sdk.phone.blockApps and was sent home); 'phone-apps-unblocked' { characterRef, reason: 'time' |
+ * 'stopped' | 'safe-stop' | 'driving' | 'switched-off', device } (your block ended). Only you get them;
  * 'calendar-edit' { characterRef, kind: 'block' | 'override', id?, change, by: 'phone' | 'desktop', device? } (the user
  * changed your week grid from sdk.calendar.setWeek on their phone: a block moved or resized (change { day, start, end }
  * or { remove: true }, id is the block's id), or a one-off change added, moved or removed (change { from, until,
@@ -606,6 +610,9 @@ type HostEventName =
   | 'phone-driving-ended'
   | 'phone-notification'
   | 'phone-notification-removed'
+  | 'phone-app-opened'
+  | 'phone-app-blocked'
+  | 'phone-apps-unblocked'
   | 'calendar-edit'
   | 'calendar-answer'
   | 'calendar-deleted'

@@ -75,8 +75,8 @@ function phoneAbilities(abilities: string[]): string[] {
   if (has('capture')) out.add('camera-ask');
   if (has('record')) out.add('voice-ask');
   if (has('voice-call')) out.add('voice-call');
-  for (const a of ['wallpaper', 'toys', 'lock', 'location', 'vibrate', 'alarm', 'focus', 'health', 'calendar', 'todo', 'media-control', 'widget']) if (has(a)) out.add(a);
-  if (['vibrate', 'alarm', 'focus', 'health', 'capture', 'overlay', 'phone-notifications', 'widget'].some(has)) out.add('phone');
+  for (const a of ['wallpaper', 'toys', 'lock', 'location', 'vibrate', 'alarm', 'focus', 'health', 'calendar', 'todo', 'media-control', 'widget', 'usage', 'alert', 'system-settings', 'torch', 'screenshot', 'app-block']) if (has(a)) out.add(a);
+  if (['vibrate', 'alarm', 'focus', 'health', 'capture', 'overlay', 'phone-notifications', 'widget', 'usage', 'alert', 'system-settings', 'torch', 'screenshot', 'app-block'].some(has)) out.add('phone');
   return [...out];
 }
 

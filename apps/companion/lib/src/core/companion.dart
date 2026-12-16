@@ -25,6 +25,7 @@ import '../health/health_source.dart';
 import '../device/home_widget.dart';
 import '../device/media_remote.dart';
 import '../device/phone_actions.dart';
+import '../device/phone_extras.dart';
 import '../media/capture_service.dart';
 import '../media/media.dart';
 import '../media/uploader.dart';
@@ -42,6 +43,11 @@ import '../todo/todo_model.dart';
 import '../toys/ble.dart';
 import '../toys/toy_manager.dart';
 import '../abilities/audio.dart';
+import '../abilities/usage.dart';
+import '../abilities/torch.dart';
+import '../abilities/system_settings.dart';
+import '../abilities/app_block.dart';
+import '../abilities/alert.dart';
 import '../abilities/capture.dart';
 import '../abilities/record.dart';
 import '../abilities/focus.dart';
@@ -153,6 +159,7 @@ class Companion extends ChangeNotifier {
     this.phone = const PlatformPhoneActions(),
     this.mediaRemote,
     this.homeWidget,
+    this.extras,
     Transport? transport,
     MobileTailnet? tailnet,
     this.timings = const ConnectionTimings(),
@@ -191,6 +198,10 @@ class Companion extends ChangeNotifier {
 
   /// The home-screen widget (`widget`). Null: no such ability.
   final HomeWidget? homeWidget;
+
+  /// App usage, full-screen alerts, system settings, the torch, screenshots and app blocking.
+  /// Null: none of those abilities.
+  final PhoneExtras? extras;
 
   /// The toys paired over Bluetooth (Toys screen; the `toys` ability).
   final ToyManager toys;
@@ -357,6 +368,12 @@ class Companion extends ChangeNotifier {
       applyPolicy: applyPolicy,
       mediaRemote: mediaRemote,
       homeWidget: homeWidget,
+      extras: extras,
+      uploadFile: (path, mime) async {
+        final id = newUploadId();
+        await uploads.upload(id: id, data: await File(path).readAsBytes(), mime: mime, purpose: UploadPurpose.file);
+        return id;
+      },
       activePhoneNotifications: switch (sensors) { final s? => s.activeNotifications, null => null },
       phoneNotificationsReady: () => sensors?.notificationMode == NotificationForwardMode.active,
     )),
@@ -1570,6 +1587,7 @@ class Companion extends ChangeNotifier {
     if (changed.contains('cameraCaptures') && !settings.anyAllowedFor('capture')) await _safe(() async => calls.find<CaptureAbility>()?.onSafeStop(), null);
     if (changed.contains('voiceRequests') && !settings.anyAllowedFor('record')) await _safe(() async => calls.find<RecordAbility>()?.onSafeStop(), null);
     if (changed.contains('voiceRequests') && !settings.anyAllowedFor('record')) await _safe(() async => calls.find<VoiceCallAbility>()?.onSafeStop(), null);
+    await _extrasOff();
   }
 
   // ---- Settings ----
@@ -1696,6 +1714,8 @@ class Companion extends ChangeNotifier {
         if (!settings.anyAllowedFor('capture')) await _safe(() async => calls.find<CaptureAbility>()?.onSafeStop(), null);
       case 'record':
         if (!settings.anyAllowedFor('record')) await _safe(() async => calls.find<RecordAbility>()?.onSafeStop(), null);
+      case 'usage' || 'alert' || 'system-settings' || 'torch' || 'app-block':
+        await _extrasOff();
       case 'widget':
         // Off for everyone clears the widgets; off for one character hides its pack widgets.
         if (!settings.anyAllowedFor('widget')) {
@@ -1789,8 +1809,22 @@ class Companion extends ChangeNotifier {
     bool? mediaControl,
     bool? widget,
     bool? neutralWidget,
+    bool? usage,
+    bool? alerts,
+    bool? systemSettings,
+    bool? torch,
+    bool? screenshot,
+    bool? appBlock,
+    int? appBlockMaxMs,
   }) async {
     await settings.update(
+      phoneUsage: usage,
+      phoneAlerts: alerts,
+      phoneSystemSettings: systemSettings,
+      phoneTorch: torch,
+      phoneScreenshot: screenshot,
+      phoneAppBlock: appBlock,
+      appBlockMaxMs: appBlockMaxMs,
       phoneMediaControl: mediaControl,
       phoneWidget: widget,
       neutralWidget: neutralWidget,
@@ -1806,10 +1840,20 @@ class Companion extends ChangeNotifier {
     if (focus == false && !settings.phoneFocus) await _safe(() async => calls.find<FocusAbility>()?.onSafeStop(), null);
     if (overlay == false && !settings.phoneOverlay) await _safe(() async => calls.find<OverlayAbility>()?.onSafeStop(), null);
     if (vibrate == false && !settings.phoneVibrate) await _safe(() async => calls.find<VibrateAbility>()?.onSafeStop(), null);
+    await _extrasOff();
     // Off clears the widget; the neutral card takes over (or lets go) at once.
     if (widget == false && !settings.anyAllowedFor('widget')) await _safe(() async => calls.find<WidgetAbility>()?.turnedOff(), null);
     if (neutralWidget != null) await _safe(() async => calls.find<WidgetAbility>()?.refresh(), null);
     await _offerAbilitiesAgain();
+  }
+
+  /// Ends what an extra ability left running once no character may use it any more.
+  Future<void> _extrasOff() async {
+    if (!settings.anyAllowedFor('alert')) await _safe(() async => calls.find<AlertAbility>()?.onSafeStop(), null);
+    if (!settings.anyAllowedFor('system-settings')) await _safe(() async => calls.find<SystemSettingsAbility>()?.onSafeStop(), null);
+    if (!settings.anyAllowedFor('torch')) await _safe(() async => calls.find<TorchAbility>()?.onSafeStop(), null);
+    if (!settings.anyAllowedFor('app-block')) await _safe(() async => calls.find<AppBlockAbility>()?.end('switched-off'), null);
+    calls.find<UsageAbility>()?.refresh();
   }
 
   Future<void> refreshPhoneCaps() async {
@@ -1819,6 +1863,7 @@ class Companion extends ChangeNotifier {
     } on Object {
       // Keep what was there.
     }
+    calls.find<UsageAbility>()?.refresh();
     notifyListeners();
   }
 
@@ -1894,6 +1939,14 @@ class Companion extends ChangeNotifier {
       case PermissionFix.bluetooth:
         await orAppSettings(await _safe(toys.ble.requestPermission, false));
         await _safe(() => toys.setWanted(settings.anyAllowedFor('toys')), null);
+      case PermissionFix.usageAccess:
+        await _safe(() async => extras?.open(ExtrasScreen.usage), null);
+      case PermissionFix.fullScreenAlerts:
+        await _safe(() async => extras?.open(ExtrasScreen.fullScreen), null);
+      case PermissionFix.writeSettings:
+        await _safe(() async => extras?.open(ExtrasScreen.writeSettings), null);
+      case PermissionFix.accessibility:
+        await _safe(() async => extras?.open(ExtrasScreen.accessibility), null);
     }
     await _offerAbilitiesAgain();
     await refreshPermissions();

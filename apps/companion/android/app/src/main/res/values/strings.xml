@@ -9,4 +9,5 @@
     <string name="pack_widget_pick">Show on this widget</string>
     <string name="pack_widget_newest">The newest one (changes by itself)</string>
     <string name="pack_widget_none">No character has a widget on this phone yet. The newest one will show here.</string>
+    <string name="app_block_description">Lets a character keep you out of apps you agreed to, for a limited time. It only sees which app comes to the front; Stop ends it at once.</string>
 </resources>

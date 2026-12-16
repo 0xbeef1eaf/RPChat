@@ -7,7 +7,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
  */
 export const phoneModule: CapabilityModuleSpec = {
   id: 'phone',
-  version: '1.2.0',
+  version: '1.3.0',
   title: 'Phone',
   summary: "Things only the user's paired phone (the rpchat companion app) can do: health data (steps, workouts and sleep), active phone notifications, a home-screen widget, vibration patterns, one-off alarms, Do Not Disturb, short overlays, floods of pictures and clips, a picture-in-picture video, and trusted photos and clips from its own camera.",
   permission: 'pack',
@@ -240,6 +240,74 @@ interface PhoneApi {
     /** Take your content off the widget (it then shows the next character's, or nothing). */
     clear(opts?: { device?: PhoneDevice }): Promise<{ cleared: boolean; device?: string }>;
   };
+  /**
+   * Which apps the user spent time in (needs the phone's "App usage" switch and Usage access).
+   * @param opts since: ISO time or epoch ms (default 24 h ago, at most 7 days back).
+   * @returns apps: most used first (at most 30, each ≥1 minute), minutes rounded.
+   * @example const u = await sdk.phone.usage({ since: Date.now() - 3 * 3600000 }); return u.apps.slice(0, 3);
+   */
+  usage(opts?: { since?: string | number; device?: PhoneDevice }): Promise<{ since: number; apps: Array<{ package: string; app: string; minutes: number; lastUsed: number }>; device?: string }>;
+  /** The app in front on the phone now (package null when unknown). Same switch as usage. */
+  foregroundApp(opts?: { device?: PhoneDevice }): Promise<{ package: string | null; app?: string; since?: number; device?: string }>;
+  /**
+   * Your watch list: when one of these apps comes to the front you get phone-app-opened
+   * { package, app } (only you). Replaces your list; [] clears it. At most 50 package names.
+   * @example await sdk.phone.watchApps(["com.instagram.android", "com.zhiliaoapp.musically"]);
+   */
+  watchApps(packages: string[], opts?: { device?: PhoneDevice }): Promise<{ packages: string[]; device?: string }>;
+  /**
+   * A full-screen alert, over the lock screen too, ringing unless ring: false (silent mode is
+   * respected). Up to 3 buttons; a tap raises notify-action { id: button id, notificationId: the
+   * alert's id, by: "phone" } for you alone. It closes itself after timeoutMs (default 60000,
+   * 5000..600000). Needs the phone's "Full-screen alerts" switch. Refused while driving; hushed after Stop.
+   * @example const a = await sdk.phone.alert({ title: "Kneel", text: "Now.", buttons: [{ id: "done", label: "Done" }] });
+   */
+  alert(opts: { title: string; text?: string; asset?: AssetRef | string; buttons?: Array<{ id: string; label?: string }>; timeoutMs?: number; ring?: boolean; device?: PhoneDevice }): Promise<{ id: string; timeoutMs: number; device?: string; hushed?: true }>;
+  /** Take an alert down (without an id: all of them). */
+  closeAlert(id?: string, opts?: { device?: PhoneDevice }): Promise<{ hidden: boolean; device?: string }>;
+  /**
+   * Set the screen brightness for a while (level 0..1, or auto: true), then it goes back by itself
+   * after durationMs (default 600000, at most 3600000). Needs the "Brightness, screen timeout and
+   * ringtone" switch (Modify system settings). Refused while driving; hushed after Stop.
+   */
+  brightness(opts: { level?: number; auto?: boolean; durationMs?: number; device?: PhoneDevice }): Promise<{ durationMs: number; until: number; device?: string; hushed?: true }>;
+  /** Keep the screen from sleeping for durationMs (default 1 hour, 60000..14400000), or on: false to put the timeout back. Same switch as brightness. */
+  keepScreenOn(opts?: { on?: boolean; durationMs?: number; device?: PhoneDevice }): Promise<{ durationMs?: number; until?: number; restored?: string[]; device?: string; hushed?: true }>;
+  /**
+   * Make a pack or home sound (a voice clip, say) the phone's ringtone or notification sound. The
+   * user's own comes back with restoreSettings() or Stop. Same switch as brightness.
+   * @example await sdk.phone.setSound("media/audio/ring.ogg", { kind: "ringtone", title: "Luna" });
+   */
+  setSound(asset: AssetRef | string, opts?: { kind?: "ringtone" | "notification"; title?: string; device?: PhoneDevice }): Promise<{ kind: string; device?: string; hushed?: true }>;
+  /** Put back what brightness / keepScreenOn / setSound changed (what: "all" by default). Stop does this too. */
+  restoreSettings(opts?: { what?: "all" | "brightness" | "screen" | "ringtone" | "notification"; device?: PhoneDevice }): Promise<{ restored: string[]; device?: string }>;
+  /**
+   * Blink the phone's torch: steps of { on, ms } (1..100, each 50..10000 ms), played repeat times
+   * (default once; true until stopTorch). A run never lasts over 10 minutes. Needs the "Torch"
+   * switch. Refused while driving; hushed after Stop.
+   * @example await sdk.phone.torch({ pattern: [{ on: true, ms: 200 }, { on: false, ms: 200 }], repeat: 5 });
+   */
+  torch(opts: { pattern: Array<{ on: boolean; ms: number }>; repeat?: number | true; device?: PhoneDevice }): Promise<{ durationMs: number; clamped: boolean; device?: string; hushed?: true }>;
+  /** Turn the torch off. */
+  stopTorch(opts?: { device?: PhoneDevice }): Promise<{ stopped: boolean; device?: string }>;
+  /**
+   * A screenshot of the phone. Android asks the user every time; a no throws CAPABILITY_FAILED with
+   * details.reason "declined" (ask once, do not loop). Saved under "companion/screenshots/" in
+   * your home. Needs the "Screenshots" switch. Refused while driving; hushed after Stop.
+   * @example const s = await sdk.phone.screenshot(); const seen = await sdk.vision.look(s.asset, { question: "Which app is open?" });
+   */
+  screenshot(opts?: { device?: PhoneDevice }): Promise<{ asset: AssetRef; takenAt: string; device: string } | { hushed: true; device?: string }>;
+  /**
+   * Keep the user out of these apps for durationMs (default and at most the user's own cap, 1 hour
+   * unless they changed it; at least 60000): opening one sends them home with your message and
+   * raises phone-app-blocked. It always ends: at its time, unblockApps(), Stop or the safeword, or
+   * when driving starts (phone-apps-unblocked { reason }). Settings and the phone app are never
+   * blocked. Needs the "App blocking" switch (an accessibility service). A new block replaces yours.
+   * @example await sdk.phone.blockApps({ packages: ["com.instagram.android"], durationMs: 30 * 60000, message: "Not until you have finished." });
+   */
+  blockApps(opts: { packages: string[]; durationMs?: number; message?: string; device?: PhoneDevice }): Promise<{ packages: string[]; until: number; durationMs: number; clamped: boolean; device?: string; hushed?: true }>;
+  /** End the app block now. */
+  unblockApps(opts?: { device?: PhoneDevice }): Promise<{ stopped: boolean; device?: string }>;
 }`,
   docs: `Abilities of the user's paired phone (the rpchat companion app).
 
@@ -253,7 +321,7 @@ interface PhoneApi {
 - \`vibrate\` uses the same steps as \`sdk.toys.pattern\`, so the pulse code works on a toy or the phone alike.
 - \`alarm\` labels show on the phone's screen when it rings: keep them discreet.
 - \`flash\` is for private moments only. Check the user's situation before using it. \`widget.set\` puts a title, a line and a pack picture on the companion's home-screen widget, one per character: the widget shows whoever set theirs last, and clears yours at \`until\`. Anyone who sees the home screen sees it, so keep it discreet. The user's "Neutral widget" setting swaps picture and text for a neutral card that shows only your \`discreet\` title and line. With \`tapAction\` a tap raises \`message-button\` (\`{ id: buttonId, label, kind: "companion", messageId: widgetId, characterRef }\`) for you alone (one per tap: a repeat within 2 seconds is dropped); without it a tap opens the app. Stop clears every widget. Off for a character when the user turns "Home screen widget" off.
-- Wallpaper is \`sdk.wallpaper.set(asset, { device: "phone", screen })\`.
+- Wallpaper is \`sdk.wallpaper.set(asset, { device: "phone", screen })\`. Each of \`usage\`/\`foregroundApp\`/\`watchApps\`, \`alert\`, \`brightness\`/\`keepScreenOn\`/\`setSound\`, \`torch\`, \`screenshot\` and \`blockApps\` has its own switch and permission on the phone (\`details.reason: "ability-off"\` without them); all but usage are refused while driving and hushed after Stop, and Stop undoes them (alerts closed, settings and sounds put back, torch off, apps unblocked). Usage and screenshots are private: use them for what the user agreed to.
 
 \`\`\`ts
 const phone = (await sdk.presence.status()).devices.find((d) => d.online);
@@ -275,5 +343,19 @@ return { steps: h.steps?.total, workouts: h.workouts?.length };
     notifications: { description: "Read the active notifications currently on the user's phone.", dangerous: true },
     'widget.set': { description: "Show a title, a line and a picture on the companion's home-screen widget." },
     'widget.clear': { description: "Take your content off the companion's home-screen widget." },
+    usage: { description: "Read which apps the user spent time in on their phone.", dangerous: true },
+    foregroundApp: { description: "See which app is in front on the user's phone.", dangerous: true },
+    watchApps: { description: "Be told when chosen apps open on the user's phone.", dangerous: true },
+    alert: { description: "Show a full-screen alert with buttons on the user's phone, over the lock screen too.", dangerous: true },
+    closeAlert: { description: 'Take a full-screen alert down.' },
+    brightness: { description: "Set the user's phone screen brightness for a while.", dangerous: true },
+    keepScreenOn: { description: "Keep the user's phone screen from sleeping for a while.", dangerous: true },
+    setSound: { description: "Make a sound the ringtone or notification sound of the user's phone.", dangerous: true },
+    restoreSettings: { description: 'Put back brightness, screen timeout and sounds changed on the phone.' },
+    torch: { description: "Blink the torch of the user's phone.", dangerous: true },
+    stopTorch: { description: "Turn the phone's torch off." },
+    screenshot: { description: "Ask for a screenshot of the user's phone (Android asks them each time).", dangerous: true },
+    blockApps: { description: "Keep the user out of chosen apps on their phone for a while.", dangerous: true },
+    unblockApps: { description: 'End an app block on the phone.' },
   },
 };

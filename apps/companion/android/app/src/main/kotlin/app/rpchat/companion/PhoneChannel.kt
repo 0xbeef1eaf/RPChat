@@ -173,7 +173,7 @@ object PhoneChannel {
             "exactAlarms" to exact,
             "wallpaper" to (wm.isWallpaperSupported && wm.isSetWallpaperAllowed),
             "wallpaperFileAccess" to wallpaperFileAccess(),
-        )
+        ) + ExtrasChannel.caps(context)
     }
 
     private fun nm(context: Context) = context.getSystemService(NotificationManager::class.java)

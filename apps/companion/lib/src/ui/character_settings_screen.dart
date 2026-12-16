@@ -202,6 +202,14 @@ class CharacterSettingsScreen extends StatelessWidget {
                 title: 'Bluetooth toys',
                 subtitle: 'Control toys paired with this phone.',
               ),
+              if (core.extras != null) ...[
+                _PermTile(characterRef: characterRef, ability: 'usage', title: 'App usage', subtitle: 'See which apps you use, and when watched ones open.'),
+                _PermTile(characterRef: characterRef, ability: 'alert', title: 'Full-screen alerts', subtitle: 'Alerts with buttons, over the lock screen too.'),
+                _PermTile(characterRef: characterRef, ability: 'system-settings', title: 'System settings', subtitle: 'Brightness, screen timeout, ringtone and notification sound.'),
+                _PermTile(characterRef: characterRef, ability: 'torch', title: 'Torch', subtitle: 'Blink the camera light.'),
+                _PermTile(characterRef: characterRef, ability: 'screenshot', title: 'Screenshots', subtitle: 'Ask for a screenshot (Android asks you each time).'),
+                _PermTile(characterRef: characterRef, ability: 'app-block', title: 'App blocking', subtitle: 'Keep you out of chosen apps for a while.'),
+              ],
             ],
           ),
         );

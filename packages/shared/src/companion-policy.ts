@@ -43,6 +43,13 @@ export const COMPANION_POLICY_SETTINGS = [
   { key: 'phoneWallpaper', kind: 'boolean', label: 'Wallpaper', fallback: false },
   { key: 'wallpaperLockScreen', kind: 'boolean', label: 'Lock screen wallpaper', fallback: false },
   { key: 'phoneMediaControl', kind: 'boolean', label: 'Control music players', fallback: false },
+  { key: 'phoneUsage', kind: 'boolean', label: 'App usage', fallback: false },
+  { key: 'phoneAlerts', kind: 'boolean', label: 'Full-screen alerts', fallback: false },
+  { key: 'phoneSystemSettings', kind: 'boolean', label: 'Brightness, screen timeout and ringtone', fallback: false },
+  { key: 'phoneTorch', kind: 'boolean', label: 'Torch', fallback: false },
+  { key: 'phoneScreenshot', kind: 'boolean', label: 'Screenshots', fallback: false },
+  { key: 'phoneAppBlock', kind: 'boolean', label: 'App blocking', fallback: false },
+  { key: 'appBlockMaxMs', kind: 'number', label: 'Longest app block, ms', min: 60_000, max: 8 * 3_600_000, fallback: 3_600_000 },
   { key: 'phoneWidget', kind: 'boolean', label: 'Home screen widget', fallback: true },
   { key: 'neutralWidget', kind: 'boolean', label: 'Neutral widget', fallback: false },
   { key: 'phoneToys', kind: 'boolean', label: 'Bluetooth toys', fallback: false },
@@ -79,6 +86,12 @@ export const COMPANION_ABILITY_SETTING: Readonly<Record<string, CompanionPolicyS
   overlay: 'phoneOverlay',
   toys: 'phoneToys',
   lock: 'phoneLock',
+  usage: 'phoneUsage',
+  alert: 'phoneAlerts',
+  'system-settings': 'phoneSystemSettings',
+  torch: 'phoneTorch',
+  screenshot: 'phoneScreenshot',
+  'app-block': 'phoneAppBlock',
 };
 
 /** `companion.deviceOwner`: what the phone app does with Android's device-owner powers. */

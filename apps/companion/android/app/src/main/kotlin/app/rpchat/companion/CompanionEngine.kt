@@ -19,6 +19,7 @@ object CompanionEngine {
         SensorsChannel.attach(app, engine.dartExecutor.binaryMessenger)
         CalendarChannel.attach(app, engine.dartExecutor.binaryMessenger)
         PhoneChannel.attach(app, engine.dartExecutor.binaryMessenger)
+        ExtrasChannel.attach(app, engine.dartExecutor.binaryMessenger)
         MediaRemoteChannel.attach(app, engine.dartExecutor.binaryMessenger)
         WidgetChannel.attach(app, engine.dartExecutor.binaryMessenger)
         SpeechChannel.attach(app, engine.dartExecutor.binaryMessenger)

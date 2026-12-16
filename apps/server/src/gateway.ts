@@ -958,6 +958,15 @@ export class ClientGateway {
     while (this.phoneMedia.size > 500) this.phoneMedia.delete(this.phoneMedia.keys().next().value!);
   }
 
+  /**
+   * A full-screen alert's buttons (`sdk.phone.alert`), kept like a notification the phone showed:
+   * a tap comes back as `notify-action { notificationId: alertId, actionId }` and raises
+   * `notify-action` for that character.
+   */
+  rememberAlert(deviceId: string, alertId: string, characterRef: string, actions: Array<{ id: string; label: string }>): void {
+    this.stateStore.rememberNotification(deviceId, alertId, { characterRef, actions, at: new Date(this.now()).toISOString() });
+  }
+
   rememberWidgetTap(deviceId: string, widgetId: string, characterRef: string, action: { id: string; label: string }): void {
     this.stateStore.rememberNotification(deviceId, widgetId, {
       characterRef,
