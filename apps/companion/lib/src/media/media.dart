@@ -9,12 +9,15 @@ const maxOverlayChars = 120;
 /// The longest clip a capture may ask for.
 const maxCaptureSeconds = 60;
 
+/// The longest countdown before a shot a request may suggest (`capture.take` `args.countdownSeconds`).
+const maxCountdownSeconds = 30;
+
 /// The longest voice message.
 const maxVoiceDuration = Duration(minutes: 5);
 
 /// A `capture.take` request, or the composer's camera button (a photo, no overlay).
 class CaptureRequest {
-  const CaptureRequest({this.video = false, this.seconds, this.front, this.overlay, this.characterRef});
+  const CaptureRequest({this.video = false, this.seconds, this.front, this.overlay, this.characterRef, this.countdownSeconds});
 
   final bool video;
 
@@ -29,6 +32,10 @@ class CaptureRequest {
 
   /// Who asks, for the screen's title.
   final String? characterRef;
+
+  /// The countdown the pack suggests for this request, in seconds (0: none; null: the user's own
+  /// choice). The user can still change it on the camera screen.
+  final int? countdownSeconds;
 
   /// Parses `capture.take` args. Throws [FormatException] with a message for the desktop.
   factory CaptureRequest.fromArgs(Map<String, Object?> args) {
@@ -47,12 +54,15 @@ class CaptureRequest {
     final o = args['overlay'];
     if (o != null && (o is! String || o.length > maxOverlayChars)) throw const FormatException('overlay must be a string of at most 120 characters');
     final ref = args['characterRef'];
+    final cd = args['countdownSeconds'];
+    if (cd != null && (cd is! num || cd.round() < 0 || cd.round() > maxCountdownSeconds)) throw const FormatException('countdownSeconds must be 0..30');
     return CaptureRequest(
       video: video,
       seconds: video ? seconds : null,
       front: f == null ? null : f == 'front',
       overlay: (o as String?)?.trim().isEmpty ?? true ? null : (o as String).trim(),
       characterRef: ref is String ? ref : null,
+      countdownSeconds: (cd as num?)?.round(),
     );
   }
 }
