@@ -28,8 +28,6 @@ function setup(dir: string) {
     },
   };
   const events: HostEvent[] = [];
-  const proofs: Array<[string, string, Json, string]> = [];
-  const missed: Array<[string, string, string]> = [];
   const make = () =>
     new CameraService({
       dir,
@@ -37,15 +35,9 @@ function setup(dir: string) {
       presence: presence as never,
       homeDir: () => dir,
       emit: (e) => events.push(e),
-      onTodoProof: async (ref, item, asset, device) => {
-        proofs.push([ref, item, asset, device]);
-      },
-      onTodoProofMissed: async (ref, item, reason) => {
-        missed.push([ref, item, reason]);
-      },
       logger,
     });
-  return { devices, calls, events, proofs, missed, make, setReply: (fn: typeof reply) => (reply = fn) };
+  return { devices, calls, events, make, setReply: (fn: typeof reply) => (reply = fn) };
 }
 
 const flush = () => new Promise((r) => setImmediate(r));
@@ -64,7 +56,7 @@ describe('CameraService', () => {
     const t = setup(dir);
     t.devices.push({ id: 'pc', name: 'PC', kind: 'desktop', online: true, lastSeen: null, abilities: ['webcam', 'ui'] });
     const cam = t.make();
-    const r = cam.ask('p/c', 's1', { id: 'outfit', reason: 'Show me' }, { todo: 'item1' });
+    const r = cam.ask('p/c', 's1', { id: 'outfit', reason: 'Show me' });
     expect(r).toMatchObject({ device: 'pc', online: true });
     await flush();
     expect(t.calls[0]).toMatchObject({ device: 'pc', module: 'ui', method: 'notify' });
@@ -76,7 +68,6 @@ describe('CameraService', () => {
     expect(t.calls[1]).toMatchObject({ module: 'webcam', method: 'takeImage' });
     expect(t.events.map((e) => e.name)).toEqual(['camera-taken']);
     expect(t.events[0]!.data).toMatchObject({ characterRef: 'p/c', id: 'outfit', device: 'pc', asset: { path: 'webcam/a.jpg' } });
-    expect(t.proofs).toEqual([['p/c', 'item1', { source: 'home', path: 'webcam/a.jpg' }, 'pc']]);
     expect(cam.pending('p/c')).toEqual([]);
   });
 
@@ -84,12 +75,9 @@ describe('CameraService', () => {
     const t = setup(dir);
     t.devices.push({ id: 'pc', name: 'PC', kind: 'desktop', online: true, lastSeen: null, abilities: ['webcam'] });
     const cam = t.make();
-    const r = cam.ask('p/c', 's1', { id: 'x', reason: 'r' }, { todo: 'item1' });
+    const r = cam.ask('p/c', 's1', { id: 'x', reason: 'r' });
     expect(await cam.onNotifyAction(`camera-decline:${r.requestId}`)).toBe(true);
     expect(t.events.map((e) => [e.name, (e.data as { id: string }).id])).toEqual([['camera-declined', 'x']]);
-    await flush();
-    // A to-do proof that is not coming: its done hook can run.
-    expect(t.missed).toEqual([['p/c', 'item1', 'declined']]);
     expect(await cam.onNotifyAction('something-else')).toBe(false);
   });
 
