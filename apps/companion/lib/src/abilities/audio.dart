@@ -132,6 +132,9 @@ class AudioAbility with AbilityHooks implements Ability {
     await stop(null, AudioEndReason.stopped);
   }
 
+  /// Throws when the rules forbid sound now (for a PiP clip with sound too).
+  Future<void> checkSound() => _check();
+
   /// Throws when the rules forbid playing now. Returns where sound goes.
   Future<String> _check() async {
     if (!rules.on()) throw const AbilityError(ErrorCodes.permissionDenied, 'audio from the server is switched off on the phone');

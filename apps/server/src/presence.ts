@@ -69,6 +69,8 @@ function phoneAbilities(abilities: string[]): string[] {
   const out = new Set<string>();
   if (has('notifications')) for (const a of ['ui', 'notify']) out.add(a);
   if (has('overlay')) for (const a of ['overlay', 'image', 'media']) out.add(a);
+  // Windows that play clips (flood videos, picture in picture) came with the same release as `pip`.
+  if (has('pip')) for (const a of ['video', 'pip']) out.add(a);
   if (has('audio')) for (const a of ['audio', 'media']) out.add(a);
   if (has('capture')) out.add('camera-ask');
   if (has('record')) out.add('voice-ask');
@@ -83,6 +85,8 @@ function phoneGuardAbility(ability: string): string {
   switch (ability) {
     case 'image':
     case 'overlay':
+    case 'video':
+    case 'pip':
       return 'overlay';
     case 'media':
       return 'audio';
@@ -281,7 +285,7 @@ export class ServerPresenceProvider implements SensesProvider {
       // An ask waits for the phone: offline only delays it.
       if (!online && a !== 'camera-ask' && a !== 'voice-ask') why = 'offline';
       else if (online && p?.driving === true && PHONE_DRIVING_BLOCKED.has(phoneGuardAbility(a))) why = 'driving';
-      else if (online && p?.onCall === true && (a === 'overlay' || a === 'image' || a === 'voice-ask' || a === 'media-control' || a === 'voice-call')) why = 'call';
+      else if (online && p?.onCall === true && (a === 'overlay' || a === 'image' || a === 'video' || a === 'pip' || a === 'voice-ask' || a === 'media-control' || a === 'voice-call')) why = 'call';
       if (why) blocked[a] = why;
       else can.push(a);
     }

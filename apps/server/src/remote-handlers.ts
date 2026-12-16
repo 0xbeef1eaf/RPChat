@@ -18,7 +18,7 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CaptureOptions, NotificationCard, OwnCalendarStore, SensesProvider, TodoStore } from '@rp/core';
-import { CONTROL_SETTLE_MS, CalendarHandler, LocationHandler, LockHandler, PhoneHandler, TodoHandler, checkMediaUri, cleanNowPlaying, parseControlRequest } from '@rp/core';
+import { CONTROL_SETTLE_MS, CalendarHandler, LocationHandler, LockHandler, PhoneHandler, TodoHandler, checkMediaUri, cleanNowPlaying, parseControlRequest, phoneDevice } from '@rp/core';
 import { mimeFor, normalizeRelativePath, resolveAssetPath } from '@rp/pack';
 import type {
   ActionContext,
@@ -31,7 +31,7 @@ import type {
 import { RpError, parseCharacterRef } from '@rp/shared';
 import { CameraHandler, type CameraService } from './camera.js';
 import { matchTranscript } from './transcript-match.js';
-import { assetFile, closePhoneMedia, deviceOption, withoutDevice, phoneAudio, phoneOverlay, type AssetFiles } from './routing.js';
+import { assetFile, closeAllPhoneMedia, closePhoneMedia, deviceOption, withoutDevice, phoneAudio, phoneFlood, phoneOverlay, phonePip, type AssetFiles } from './routing.js';
 import type { ClientGateway } from './gateway.js';
 import type { ServerPresenceProvider } from './presence.js';
 import type { SpeechService } from './speech.js';
@@ -177,7 +177,7 @@ function abilityFor(moduleId: string, method: string): string {
 }
 
 /** Calls that may run on a phone too; everything else needs a desktop. */
-const PHONE_CAPABLE = new Set(['ui.notify', 'media.showImage', 'media.overlay', 'media.playAudio', 'media.control', 'media.openUri', 'wallpaper.set', 'wallpaper.restore']);
+const PHONE_CAPABLE = new Set(['ui.notify', 'media.showImage', 'media.overlay', 'media.playVideo', 'media.playAudio', 'media.control', 'media.openUri', 'wallpaper.set', 'wallpaper.restore']);
 
 function originOf(context: ActionContext): NonNullable<NotificationCard['origin']> {
   switch (context.trigger.kind) {
@@ -260,6 +260,11 @@ export class RemoteDesktopHandler implements CapabilityHandler {
 
     // A media handle that lives on a phone closes there.
     if (this.moduleId === 'media' && method === 'close' && (await closePhoneMedia(gw, args[0]))) return;
+    // closeAll: the character's phone windows too, then the desktop as before.
+    if (this.moduleId === 'media' && method === 'closeAll') {
+      await closeAllPhoneMedia(gw, context);
+      if (!gw.hasDesktopClient('media')) return;
+    }
 
     // The tray menu outlives the desktop connection: remember it, then pass it on if a desktop is there.
     if (this.moduleId === 'ui' && method === 'tray.setMenu' && this.opts.trayMenus) {
@@ -277,7 +282,7 @@ export class RemoteDesktopHandler implements CapabilityHandler {
 
     const target = this.route(method, args, context);
     if (target?.kind === 'phone') {
-      if (this.moduleId === 'media' && (method === 'showImage' || method === 'overlay')) return phoneOverlay(gw, target.id, method, args, context, this.files());
+      if (this.moduleId === 'media' && (method === 'showImage' || method === 'overlay' || method === 'playVideo')) return phoneOverlay(gw, target.id, method, args, context, this.files());
       if (this.moduleId === 'media' && method === 'playAudio') return phoneAudio(gw, target.id, args, context, this.files());
       if (this.moduleId === 'wallpaper' && (method === 'set' || method === 'restore')) return this.phoneWallpaper(gw, target.id, method, args, context);
       if (this.moduleId === 'media' && method === 'control') return this.phoneMediaControl(gw, target.id, args, context);
@@ -480,10 +485,18 @@ export function serverPhoneHandler(
   camera: CameraService,
   packRoot: (packId: string) => string | undefined,
   allowNotify: (ref: string) => boolean,
-): PhoneHandler {
+  homeDir?: (characterRef: string) => string,
+): CapabilityHandler {
   const gw = (): ClientGateway => readyGateway(gateway);
   const phoneId = (device: string): string => onlinePhoneId(gw(), device);
-  return new PhoneHandler({
+  const files: AssetFiles = {
+    packRoot,
+    homeDir: (ref) => {
+      if (!homeDir) throw new RpError('CAPABILITY_FAILED', 'home files are not available here');
+      return homeDir(ref);
+    },
+  };
+  const base = new PhoneHandler({
     call: (device, ability, method, args, timeoutMs) => gw().call(phoneId(device), ability, method, args, timeoutMs),
     shareAsset: (device, packId, asset) => {
       const id = phoneId(device);
@@ -501,6 +514,20 @@ export function serverPhoneHandler(
     capture: (device, characterRef, opts) => camera.phoneCapture(gw(), phoneId(device), characterRef, opts),
     widgetTap: (device, widgetId, characterRef, action) => gw().rememberWidgetTap(phoneId(device), widgetId, characterRef, action),
   });
+  // flood and pip open windows like media.showImage/playVideo on the phone (pack or home files).
+  return {
+    moduleId: base.moduleId,
+    async invoke(method: string, args: Json[], context: ActionContext): Promise<Json | void> {
+      if (method !== 'flood' && method !== 'pip') return base.invoke(method, args, context);
+      const optsArg = method === 'flood' ? args[0] : args[1];
+      const opts = optsArg && typeof optsArg === 'object' && !Array.isArray(optsArg) ? (optsArg as Record<string, Json>) : {};
+      const device = phoneDevice(opts.device);
+      // The quiet window after Stop, as for flash.
+      if (!allowNotify(`${context.packId}/${context.characterId}`)) return method === 'flood' ? { items: [], hushed: true } : { id: '', kind: 'video', asset: '', state: 'closed', hushed: true };
+      const id = phoneId(device);
+      return method === 'flood' ? phoneFlood(gw(), id, args, context, files) : phonePip(gw(), id, args, context, files);
+    },
+  };
 }
 
 // ---- Remote Phone Proxy Handler ---------------------------------------------
@@ -1068,7 +1095,7 @@ export function buildServerHostHandlers(opts: {
     serverLockHandler(opts.gateway, opts.todo, opts.camera),
     opts.calendar,
     serverLocationHandler(opts.gateway),
-    ...(opts.camera ? [new CameraHandler(opts.camera), serverPhoneHandler(opts.gateway, opts.camera, opts.packRoot, opts.allowNotify)] : []),
+    ...(opts.camera ? [new CameraHandler(opts.camera), serverPhoneHandler(opts.gateway, opts.camera, opts.packRoot, opts.allowNotify, (ref) => opts.files.homeDir(ref))] : []),
     new ServerMessagingHandler({
       gateway: opts.gateway,
       characterName: opts.characterName,

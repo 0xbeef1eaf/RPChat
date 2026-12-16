@@ -111,7 +111,7 @@ class PhoneActionsSettings extends StatelessWidget {
         key: const Key('setting-overlay'),
         secondary: const Icon(Icons.flash_on_outlined),
         title: const Text('Overlays'),
-        subtitle: const Text('A picture or words over other apps for a few seconds. Never during a call.'),
+        subtitle: const Text('Pictures, muted clips or words over other apps, and a small video you can drag and close. Never during a call.'),
         value: s.phoneOverlay,
         onChanged: unlessPinned(core, 'phoneOverlay', (on) => core.setPhoneAbilities(overlay: on)),
       ),

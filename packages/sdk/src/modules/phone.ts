@@ -7,9 +7,9 @@ import type { CapabilityModuleSpec } from '@rp/shared';
  */
 export const phoneModule: CapabilityModuleSpec = {
   id: 'phone',
-  version: '1.1.0',
+  version: '1.2.0',
   title: 'Phone',
-  summary: "Things only the user's paired phone (the rpchat companion app) can do: health data (steps, workouts and sleep), active phone notifications, a home-screen widget, vibration patterns, one-off alarms, Do Not Disturb, short overlays, and trusted photos and clips from its own camera.",
+  summary: "Things only the user's paired phone (the rpchat companion app) can do: health data (steps, workouts and sleep), active phone notifications, a home-screen widget, vibration patterns, one-off alarms, Do Not Disturb, short overlays, floods of pictures and clips, a picture-in-picture video, and trusted photos and clips from its own camera.",
   permission: 'pack',
   apiTypeName: 'PhoneApi',
   typings: `/** Which paired phone: "phone" (the default: the one seen most recently) or a device id or name from sdk.presence.status().devices. */
@@ -166,6 +166,42 @@ interface PhoneApi {
    */
   flash(content: { asset?: AssetRef | string; text?: string; durationMs?: number; opacity?: number }, opts?: { device?: PhoneDevice }): Promise<{ durationMs: number; clamped: boolean; opacity: number; device?: string; hushed?: true }>;
   /**
+   * Several windows at once over whatever is on the phone's screen, each a pack or home picture or
+   * clip (a clip plays muted; told apart by its file type). Each item has its own place and size;
+   * without one it lands at a random spot. The shared options are each item's defaults. Windows are
+   * click-through (opacity ≤0.8, so the user can keep using the phone) unless tapToClose: then a tap
+   * on one closes it (media-closed reason "click"). They stay durationMs (default 5000, at most
+   * 60000; a clip ends sooner unless loop). The phone keeps 10 windows: more close the oldest
+   * (evicted). Close one with sdk.media.close(handle), all of yours with sdk.media.closeAll().
+   * Off with the phone's Overlays switch; refused while driving or on a call; hushed after Stop.
+   * @param opts items: 1..10, each { asset, position?, x?, y?, width?, durationMs?, opacity?, tapToClose?, loop? }.
+   *   position: "random" (default), "center", "top-left", "top-right", "bottom-left", "bottom-right";
+   *   or x/y: the window's top-left corner (0..1 a fraction of the screen, more dp). width: up to 1 a
+   *   fraction of the screen width (default 0.5), more is dp.
+   * @returns items: one media handle per window shown, in order (id, kind, device…); failed: items
+   *   that could not be shown ({ index, error }).
+   * @example await sdk.phone.flood({ items: [{ asset: "media/images/a.png", position: "top-left", width: 0.4 }, { asset: "media/video/b.mp4", x: 0.7, y: 0.6, width: 0.5 }], durationMs: 8000 });
+   */
+  flood(opts: {
+    items: Array<{ asset: AssetRef | string; position?: "random" | "center" | "top-left" | "top-right" | "bottom-left" | "bottom-right"; x?: number; y?: number; width?: number; durationMs?: number; opacity?: number; tapToClose?: boolean; loop?: boolean }>;
+    durationMs?: number;
+    opacity?: number;
+    tapToClose?: boolean;
+    loop?: boolean;
+    device?: PhoneDevice;
+  }): Promise<{ items: MediaHandle[]; device?: string; failed?: Array<{ index: number; error: string }>; hushed?: true }>;
+  /**
+   * Picture in picture: a pack or home clip in a small window that stays over other apps while the
+   * user uses the phone. They can drag it and close it (✕, media-closed reason "click"); you close it
+   * with sdk.media.close(handle). One at a time: a new one replaces it. Muted by default; with
+   * muted: false the phone's audio rules apply (headphones unless the speaker is allowed, nothing in
+   * silent mode: CAPABILITY_FAILED details.reason "headphones" / "silent"). Loops by default; with
+   * loop: false it closes at the end (reason "ended"). Same switch and guards as flood.
+   * @param opts position (default "bottom-right"), x/y, width (default 0.4) as for flood.
+   * @example const pip = await sdk.phone.pip("media/video/tease.mp4", { muted: false, width: 0.45 });
+   */
+  pip(asset: AssetRef | string, opts?: { muted?: boolean; loop?: boolean; position?: "random" | "center" | "top-left" | "top-right" | "bottom-left" | "bottom-right"; x?: number; y?: number; width?: number; device?: PhoneDevice }): Promise<MediaHandle & { muted?: boolean; hushed?: true }>;
+  /**
    * Ask the user for a photo or a short clip from the companion's own camera screen. There is no
    * gallery: it is taken now. The user sees your overlay text in the viewfinder, takes the shot and
    * confirms it. The phone signs the file's hash, the time, its own id and (when it shares it) the
@@ -213,7 +249,7 @@ interface PhoneApi {
 - \`notifications\` reads the active notifications currently on the phone (opt-in on Android; newest first, at most 50). Live incoming notifications fire \`phone-notification\`, and tapped/dismissed/cleared ones fire \`phone-notification-removed\` with matching \`id\` and \`reason\`. They are private: respect the user's trust and do not repeat sensitive codes or private messages to anyone else.
 - \`capture\` asks the user to take a photo or clip now, with the app's own camera. It cannot come from the gallery. The phone signs it and this app checks the signature before saving it under \`companion/\` in your home. \`sdk.vision.meta(asset)\` shows the signed time, place and phone again later (\`capture\`). The signature proves which phone made these bytes and when, not what was in front of the camera: use \`overlay\` for a fresh code word or gesture, and check it with \`sdk.vision.look\`. The user may cancel (\`details.reason: "cancelled"\`): ask once, do not loop.
 - **Safety lives on the phone.** It refuses everything while the user is driving (\`details.reason: "driving"\`), caps vibration time itself, and its Stop button stops vibration, takes overlays down, ends Do Not Disturb and puts the wallpaper back.
-- **After Stop** the host keeps you quiet for 15 minutes: \`vibrate\`, \`alarm\` and \`flash\` return \`{ hushed: true }\` and do nothing.
+- **After Stop** the host keeps you quiet for 15 minutes: \`vibrate\`, \`alarm\`, \`flash\`, \`flood\` and \`pip\` return \`{ hushed: true }\` and do nothing. \`flood\` fills the phone's screen with several pictures or muted clips at once, the way overlays flood the desktop; \`pip\` keeps one small video of you over other apps that the user can drag and close. Both need the phone's Overlays switch and a recent phone app (\`details.reason: "update-app"\` otherwise). \`sdk.media.showImage\` and \`playVideo\` with \`device: "phone"\` and a \`position\`/\`x\`/\`y\`/\`width\` open the same windows one at a time.
 - \`vibrate\` uses the same steps as \`sdk.toys.pattern\`, so the pulse code works on a toy or the phone alike.
 - \`alarm\` labels show on the phone's screen when it rings: keep them discreet.
 - \`flash\` is for private moments only. Check the user's situation before using it. \`widget.set\` puts a title, a line and a pack picture on the companion's home-screen widget, one per character: the widget shows whoever set theirs last, and clears yours at \`until\`. Anyone who sees the home screen sees it, so keep it discreet. The user's "Neutral widget" setting swaps picture and text for a neutral card that shows only your \`discreet\` title and line. With \`tapAction\` a tap raises \`message-button\` (\`{ id: buttonId, label, kind: "companion", messageId: widgetId, characterRef }\`) for you alone (one per tap: a repeat within 2 seconds is dropped); without it a tap opens the app. Stop clears every widget. Off for a character when the user turns "Home screen widget" off.
@@ -233,6 +269,8 @@ return { steps: h.steps?.total, workouts: h.workouts?.length };
     cancelAlarm: { description: 'Cancel an alarm set on the phone.' },
     focus: { description: "Turn Do Not Disturb on or off on the user's phone.", dangerous: true },
     flash: { description: "Show a short overlay above other apps on the user's phone.", dangerous: true },
+    flood: { description: "Show several pictures or muted clips at once above other apps on the user's phone.", dangerous: true },
+    pip: { description: "Show a small video the user can drag and close above other apps on the user's phone.", dangerous: true },
     capture: { description: "Ask the user for a trusted photo or clip from their phone's own camera.", dangerous: true },
     notifications: { description: "Read the active notifications currently on the user's phone.", dangerous: true },
     'widget.set': { description: "Show a title, a line and a picture on the companion's home-screen widget." },

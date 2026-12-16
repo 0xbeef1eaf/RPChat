@@ -2,6 +2,8 @@
 /// vibrator, alarms, Do Not Disturb, the wallpaper and the overlay. Tests use a fake.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 
 /// What the phone can do right now (hardware and permissions the user granted).
@@ -103,9 +105,52 @@ abstract interface class PhoneActions {
   /// A phone or VoIP call is going on (the audio mode says so; no phone permission needed).
   Future<bool> inCall();
 
-  /// A short overlay above other apps, never touchable. [imagePath] or [text].
-  Future<void> showOverlay({String? imagePath, String? text, required int durationMs, required double opacity});
-  Future<void> hideOverlay();
+  /// A window above other apps (`OverlayWindow.kt`): [imagePath], [videoPath] (muted) or [text].
+  /// Without [placement] a picture or text fills the screen (the flash). Several stay at once, each
+  /// by its [id]; the oldest go past ten, and their ids come back. Click-through unless
+  /// [tapToClose].
+  Future<List<String>> showOverlay({
+    String? id,
+    String? characterRef,
+    String? imagePath,
+    String? videoPath,
+    String? text,
+    required int durationMs,
+    required double opacity,
+    OverlayPlacement? placement,
+    bool tapToClose = false,
+    bool loop = true,
+  });
+
+  /// The picture-in-picture player: a clip in a small window the user can drag and close (one at a time).
+  Future<void> showPip({required String id, String? characterRef, required String path, required bool muted, required bool loop, OverlayPlacement? placement});
+
+  /// Closes the window [id], every window of [characterRef], or (neither) all of them.
+  Future<void> hideOverlay({String? id, String? characterRef});
+
+  /// Windows that went away by themselves: `click` (the user), `timeout`, `ended`, `error`.
+  Stream<OverlayClosed> get overlayClosed;
+}
+
+typedef OverlayClosed = ({String id, String reason});
+
+/// Where an overlay window goes: a named [position] (`random`, `center`, `top-left`, `top-right`,
+/// `bottom-left`, `bottom-right`) or [x]/[y] (its top-left corner: ≤1 a fraction of the screen,
+/// more dp), and its [width] (≤1: a fraction of the screen width; more: dp).
+class OverlayPlacement {
+  const OverlayPlacement({this.position, this.x, this.y, this.width});
+
+  final String? position;
+  final double? x;
+  final double? y;
+  final double? width;
+
+  Map<String, Object?> toJson() => {
+        if (position != null) 'position': position,
+        if (x != null) 'x': x,
+        if (y != null) 'y': y,
+        if (width != null) 'width': width,
+      };
 }
 
 class PlatformPhoneActions implements PhoneActions {
@@ -173,9 +218,56 @@ class PlatformPhoneActions implements PhoneActions {
   Future<bool> inCall() async => await _ch.invokeMethod<bool>('inCall') ?? false;
 
   @override
-  Future<void> showOverlay({String? imagePath, String? text, required int durationMs, required double opacity}) =>
-      _ch.invokeMethod('showOverlay', {'imagePath': imagePath, 'text': text, 'durationMs': durationMs, 'opacity': opacity});
+  Future<List<String>> showOverlay({
+    String? id,
+    String? characterRef,
+    String? imagePath,
+    String? videoPath,
+    String? text,
+    required int durationMs,
+    required double opacity,
+    OverlayPlacement? placement,
+    bool tapToClose = false,
+    bool loop = true,
+  }) async {
+    final evicted = await _ch.invokeListMethod<String>('showOverlay', {
+      'id': id,
+      'characterRef': characterRef,
+      'imagePath': imagePath,
+      'videoPath': videoPath,
+      'text': text,
+      'durationMs': durationMs,
+      'opacity': opacity,
+      'placement': placement?.toJson(),
+      'tapToClose': tapToClose,
+      'loop': loop,
+    });
+    return evicted ?? const [];
+  }
 
   @override
-  Future<void> hideOverlay() => _ch.invokeMethod('hideOverlay');
+  Future<void> showPip({required String id, String? characterRef, required String path, required bool muted, required bool loop, OverlayPlacement? placement}) =>
+      _ch.invokeMethod('showPip', {'id': id, 'characterRef': characterRef, 'path': path, 'muted': muted, 'loop': loop, 'placement': placement?.toJson()});
+
+  @override
+  Future<void> hideOverlay({String? id, String? characterRef}) => _ch.invokeMethod('hideOverlay', {'id': id, 'characterRef': characterRef});
+
+  static final _closed = StreamController<OverlayClosed>.broadcast();
+  static bool _listening = false;
+
+  @override
+  Stream<OverlayClosed> get overlayClosed {
+    if (!_listening) {
+      _listening = true;
+      _ch.setMethodCallHandler((call) async {
+        if (call.method != 'overlayClosed') return null;
+        final m = (call.arguments as Map?)?.cast<String, Object?>() ?? const {};
+        final id = m['id'];
+        final reason = m['reason'];
+        if (id is String && reason is String) _closed.add((id: id, reason: reason));
+        return null;
+      });
+    }
+    return _closed.stream;
+  }
 }
