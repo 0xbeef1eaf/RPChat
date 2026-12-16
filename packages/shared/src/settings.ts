@@ -429,25 +429,8 @@ export interface StashSettings {
   enabled: boolean;
   /** Where Stash answers, e.g. http://127.0.0.1:9999. */
   url: string;
-  /**
-   * Words and phrases nothing from Stash may carry: an item whose tags, title, details, studio,
-   * performers or file path contain one (whole words, any case) is never returned.
-   */
-  deny: string[];
 }
 
-export const DEFAULT_STASH_DENY: readonly string[] = [
-  'bambi',
-  'sissy',
-  'sissification',
-  'feminization',
-  'feminisation',
-  'bbc',
-  'big black cock',
-  'tiktok',
-  'overload',
-  'happy holidaze',
-];
 
 /** Settings → Media sources → Stash: whether it is set up and what Stash says. Never the key. */
 export interface StashStatus {
@@ -464,7 +447,7 @@ export interface StashStatus {
   error?: string;
 }
 
-export const DEFAULT_STASH_SETTINGS: StashSettings = { enabled: false, url: 'http://127.0.0.1:9999', deny: [...DEFAULT_STASH_DENY] };
+export const DEFAULT_STASH_SETTINGS: StashSettings = { enabled: false, url: 'http://127.0.0.1:9999' };
 
 export interface AppSettings {
   providers: ProviderConfig[];

@@ -50,6 +50,8 @@ export interface MediaSourceQuery {
   text?: string;
   /** Tags the results should carry; how strictly is up to the source. */
   tags?: string[];
+  /** Leave out items carrying any of these tags (sources that cannot may ignore it). */
+  notTags?: string[];
   /** Only items of this kind (always one of the source's declared `kinds`). */
   kind?: MediaKind;
   /** How many results the character wants, 1..50 (default 20). Returning fewer is fine. */
@@ -67,6 +69,8 @@ export type MediaSourceSort = (typeof MEDIA_SOURCE_SORTS)[number];
 
 /** What a source knows about an item beyond its tags (any may be missing). */
 export interface RemoteMediaInfo {
+  /** The item's file path, as the source has it (also what the host serves the item from, see `RemoteMediaItem.file`). */
+  file?: string;
   title?: string;
   details?: string;
   studio?: string;
@@ -92,12 +96,6 @@ export interface RemoteMediaItem extends RemoteMediaInfo {
   height?: number;
   /** Length in milliseconds, when known (video and audio). */
   durationMs?: number;
-  /**
-   * The item's file on this machine, when the source knows it up front (a local library). The host
-   * keeps it to itself (it never reaches the character) and serves the item from it without asking
-   * `fetch`, also to phones and widget pages.
-   */
-  file?: string;
 }
 
 /**

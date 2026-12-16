@@ -2,8 +2,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { DEFAULT_STASH_DENY, type MediaSourceProvider } from '@rp/shared';
-import { STASH_SOURCE_ID, StashClient, StashSourceManager, denyMatcher, oshash, stashSort, type StashFetch } from './stash.js';
+import type { MediaSourceProvider } from '@rp/shared';
+import { STASH_SOURCE_ID, StashClient, StashSourceManager, oshash, stashSort, type StashFetch } from './stash.js';
 import { remoteFileToHome } from './media-home.js';
 
 const dirs: string[] = [];
@@ -48,20 +48,6 @@ function fakeStash(answer: (query: string, variables: Record<string, unknown>) =
   return { fetch, calls };
 }
 
-describe('denyMatcher', () => {
-  it('matches whole words in any case, phrases across separators', () => {
-    const denied = denyMatcher(DEFAULT_STASH_DENY);
-    expect(denied('Bambi Sleep - Overload')).toBe('bambi');
-    expect(denied('/media/porn/hypnotube/TikTok Edit 3.mp4')).toBe('tiktok');
-    expect(denied('big-black-cock')).toBe('big black cock');
-    expect(denied('BBC')).toBe('bbc');
-    expect(denied('Happy  Holidaze 2')).toBe('happy holidaze');
-    expect(denied('bambino')).toBeUndefined();
-    expect(denied('bbcode')).toBeUndefined();
-    expect(denied('Blowjob POV')).toBeUndefined();
-  });
-});
-
 describe('stashSort', () => {
   it('is random without text, stable with a seed, relevance with text', () => {
     expect(stashSort({}, 'video', () => 0.5)).toEqual({ sort: 'random_49999999' });
@@ -72,10 +58,10 @@ describe('stashSort', () => {
 });
 
 describe('StashClient', () => {
-  it('searches scenes with the key, the tags and the denied tags left out', async () => {
+  it('searches scenes with the key, the tags and the notTags (by name or alias) left out', async () => {
     const { fetch, calls } = fakeStash(() => ({ findScenes: { scenes: [scene('10')] } }));
-    const client = new StashClient({ url: 'http://stash:9999/', apiKey: 'k3y', deny: DEFAULT_STASH_DENY }, fetch);
-    const items = await client.search({ tags: ['bj'], limit: 5, page: 2, sort: 'random', seed: 3 });
+    const client = new StashClient({ url: 'http://stash:9999/', apiKey: 'k3y' }, fetch);
+    const items = await client.search({ tags: ['bj'], notTags: ['bambi sleep', 'sissy hypno', 'unknown'], limit: 5, page: 2, sort: 'random', seed: 3 });
     const q = calls.find((c) => c.query.includes('findScenes'))!;
     expect(q.headers.ApiKey).toBe('k3y');
     expect(q.variables.f).toEqual({ per_page: 5, page: 2, sort: 'random_3' });
@@ -100,30 +86,19 @@ describe('StashClient', () => {
     ]);
   });
 
-  it('drops anything the deny list names, wherever it says it', async () => {
-    const { fetch } = fakeStash(() => ({
-      findScenes: {
-        scenes: [
-          scene('1'),
-          scene('2', { tags: [{ name: 'Sissy' }] }),
-          scene('3', { title: 'Happy Holidaze' }),
-          scene('4', { studio: { name: 'BBC Studio' } }),
-          scene('5', { performers: [{ name: 'Bambi' }] }),
-          scene('6', { files: [{ path: '/media/porn/hypnotube/TikTok 2.mp4' }] }),
-          scene('7', { details: 'feminization training' }),
-        ],
-      },
-    }));
-    const client = new StashClient({ url: 'http://s', apiKey: 'k', deny: DEFAULT_STASH_DENY }, fetch);
-    expect((await client.search({})).map((i) => i.id)).toEqual(['scene:1']);
+  it('returns items as Stash has them, and leaves out notTags without include tags too', async () => {
+    const { fetch, calls } = fakeStash(() => ({ findScenes: { scenes: [scene('1'), scene('2', { tags: [{ name: 'Sissy Hypno' }], title: 'Bambi' })] } }));
+    const client = new StashClient({ url: 'http://s', apiKey: 'k' }, fetch);
+    expect((await client.search({})).map((i) => i.id)).toEqual(['scene:1', 'scene:2']);
+    expect((await client.search({ notTags: ['sissy hypno'] })).map((i) => i.id)).toEqual(['scene:1']);
+    expect(calls.filter((c) => c.query.includes('findScenes')).at(-1)!.variables.s).toEqual({ tags: { value: ['3'], modifier: 'EXCLUDES', depth: 0 } });
   });
 
-  it('finds nothing for safe tags, unknown tags or denied words', async () => {
+  it('finds nothing for safe tags or unknown tags', async () => {
     const { fetch, calls } = fakeStash(() => ({ findScenes: { scenes: [scene('1')] } }));
-    const client = new StashClient({ url: 'http://s', apiKey: 'k', deny: DEFAULT_STASH_DENY }, fetch);
+    const client = new StashClient({ url: 'http://s', apiKey: 'k' }, fetch);
     expect(await client.search({ tags: ['selfie'] })).toEqual([]);
     expect(await client.search({ tags: ['no such tag'] })).toEqual([]);
-    expect(await client.search({ text: 'bambi' })).toEqual([]);
     expect(calls.some((c) => c.query.includes('findScenes'))).toBe(false);
   });
 
@@ -136,7 +111,7 @@ describe('StashClient', () => {
         ],
       },
     }));
-    const client = new StashClient({ url: 'http://s', apiKey: 'k', deny: [] }, fetch);
+    const client = new StashClient({ url: 'http://s', apiKey: 'k' }, fetch);
     const items = await client.search({ kind: 'image', text: 'x' });
     expect(calls.find((c) => c.query.includes('findImages'))!.variables.f).toEqual({ per_page: 20, page: 1, q: 'x' });
     expect(items.map((i) => [i.id, i.kind, i.description])).toEqual([
@@ -152,14 +127,14 @@ describe('StashClient', () => {
     const hash = await oshash(file);
     expect(hash).toMatch(/^[0-9a-f]{16}$/);
     const { fetch, calls } = fakeStash((query, v) => (query.includes('findSceneByHash') ? { findSceneByHash: (v.h as { oshash: string }).oshash === hash ? scene('42') : null } : {}));
-    const client = new StashClient({ url: 'http://s', apiKey: 'k', deny: [] }, fetch);
+    const client = new StashClient({ url: 'http://s', apiKey: 'k' }, fetch);
     expect((await client.lookup(file))?.id).toBe('scene:42');
     expect(calls[0]!.variables.h).toEqual({ oshash: hash });
     expect(await client.lookup(path.join(dir, 'notes.txt'))).toBeNull();
   });
 
   it('reports HTTP and GraphQL errors with the reason', async () => {
-    const client = new StashClient({ url: 'http://s', apiKey: 'bad', deny: [] }, async () => ({ ok: false, status: 401, json: async () => ({}) }));
+    const client = new StashClient({ url: 'http://s', apiKey: 'bad' }, async () => ({ ok: false, status: 401, json: async () => ({}) }));
     await expect(client.status()).rejects.toThrow(/401.*API key/);
   });
 });
@@ -171,7 +146,7 @@ describe('StashSourceManager', () => {
       register: (info: { id: string }, _p: MediaSourceProvider) => void registered.push(`+${info.id}`),
       unregister: (id: string) => (registered.push(`-${id}`), true),
     };
-    let settings = { stash: { enabled: true, url: 'http://s', deny: ['bambi'] } };
+    let settings = { stash: { enabled: true, url: 'http://s' } };
     const store = new Map<string, string>();
     const secrets = {
       get: async (o: string, n: string) => store.get(`${o}/${n}`),
@@ -186,14 +161,14 @@ describe('StashSourceManager', () => {
     expect(registered).toEqual([`+${STASH_SOURCE_ID}`]);
     await m.refresh();
     expect(registered).toHaveLength(1);
-    settings = { stash: { ...settings.stash, deny: ['bambi', 'sissy'] } };
+    settings = { stash: { ...settings.stash, url: 'http://s2' } };
     await m.refresh();
     expect(registered).toEqual([`+${STASH_SOURCE_ID}`, `-${STASH_SOURCE_ID}`, `+${STASH_SOURCE_ID}`]);
     settings = { stash: { ...settings.stash, enabled: false } };
     await m.refresh();
     expect(registered.at(-1)).toBe(`-${STASH_SOURCE_ID}`);
     const status = await m.status();
-    expect(status).toEqual({ enabled: false, url: 'http://s', hasKey: true, registered: false });
+    expect(status).toEqual({ enabled: false, url: 'http://s2', hasKey: true, registered: false });
     expect(JSON.stringify(status)).not.toContain('key"');
   });
 });

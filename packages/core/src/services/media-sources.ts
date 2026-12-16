@@ -26,6 +26,7 @@ const MEDIA_KINDS: ReadonlySet<string> = new Set<MediaKind>(['image', 'video', '
 const PLUGIN_ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/;
 const QUERY_TEXT_MAX = 500;
 const QUERY_TAGS_MAX = 20;
+const QUERY_NOT_TAGS_MAX = 200;
 
 /** What the dispatcher needs to accept a remote asset argument. */
 export interface RemoteAssetLookup {
@@ -270,6 +271,11 @@ export function normaliseQuery(raw: unknown, info: Pick<MediaSourceInfo, 'id' | 
     const tags = [...new Set((q.tags as string[]).map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0))].slice(0, QUERY_TAGS_MAX);
     if (tags.length > 0) out.tags = tags;
   }
+  if (q.notTags !== undefined && q.notTags !== null) {
+    if (!Array.isArray(q.notTags) || !q.notTags.every((t) => typeof t === 'string')) throw new RpError('INVALID_ARGUMENT', 'query.notTags must be an array of strings');
+    const notTags = [...new Set((q.notTags as string[]).map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0))].slice(0, QUERY_NOT_TAGS_MAX);
+    if (notTags.length > 0) out.notTags = notTags;
+  }
   if (q.kind !== undefined && q.kind !== null) {
     if (typeof q.kind !== 'string' || !MEDIA_KINDS.has(q.kind)) throw new RpError('INVALID_ARGUMENT', 'query.kind must be one of image, video, audio');
     if (!info.kinds.includes(q.kind as MediaKind)) {
@@ -319,6 +325,8 @@ function toRemoteRef(info: MediaSourceInfo, raw: unknown, kind: MediaKind | unde
   if (title) ref.title = title;
   const details = text(item.details, 1000);
   if (details) ref.details = details;
+  const file = text(item.file, 2000);
+  if (file) ref.file = file;
   const studio = text(item.studio, 200);
   if (studio) ref.studio = studio;
   if (Array.isArray(item.performers)) {

@@ -1,16 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { DEFAULT_STASH_DENY, DEFAULT_STASH_SETTINGS, type AppSettings, type StashSettings, type StashStatus } from '@rp/shared';
+import { DEFAULT_STASH_SETTINGS, type AppSettings, type StashSettings, type StashStatus } from '@rp/shared';
 import { api, errorMessage } from '../../api';
 import { toast } from '../../store/actions';
 
 interface StashSectionProps {
   settings: AppSettings;
   onPatch: (patch: Partial<AppSettings>) => Promise<boolean>;
-}
-
-/** One deny entry per line, trimmed and lower-cased, without duplicates or blank lines. */
-export function parseDenyList(text: string): string[] {
-  return [...new Set(text.split('\n').map((l) => l.trim().toLowerCase()).filter((l) => l.length > 0))];
 }
 
 function statusText(s: StashStatus | null): string {
@@ -31,9 +26,6 @@ export function StashSection({ settings, onPatch }: StashSectionProps) {
   const patch = (p: Partial<StashSettings>) => onPatch({ stash: { ...stash, ...p } });
   const [status, setStatus] = useState<StashStatus | null>(null);
   const [key, setKey] = useState('');
-  const [deny, setDeny] = useState(stash.deny.join('\n'));
-
-  useEffect(() => setDeny(stash.deny.join('\n')), [stash.deny]);
 
   const load = useCallback(async () => {
     try {
@@ -45,7 +37,7 @@ export function StashSection({ settings, onPatch }: StashSectionProps) {
 
   useEffect(() => {
     void load();
-  }, [load, stash.enabled, stash.url, stash.deny]);
+  }, [load, stash.enabled, stash.url]);
 
   const saveKey = async (value: string | null) => {
     try {
@@ -61,7 +53,7 @@ export function StashSection({ settings, onPatch }: StashSectionProps) {
     <div className="stack" style={{ gap: 16 }}>
       <p className="muted small">
         Lets characters search your Stash library through <code>sdk.mediaSources</code> (source <code>rpchat.stash/library</code>): scenes and pictures with their titles, studios, performers and tags, played straight from
-        the files on the server. Everything from it counts as explicit.
+        the files on the server. Everything from it counts as explicit; what a character leaves out is up to its pack.
       </p>
 
       <label className="row" style={{ gap: 8 }}>
@@ -105,20 +97,6 @@ export function StashSection({ settings, onPatch }: StashSectionProps) {
           </div>
           <span className="field-hint">Stash → Settings → Security → API key. Kept encrypted on the server; it never comes back here.</span>
         </div>
-      </div>
-
-      <div className="field">
-        <label htmlFor="stash-deny">Never show</label>
-        <textarea id="stash-deny" rows={8} value={deny} onChange={(e) => setDeny(e.target.value)} onBlur={() => {
-          const next = parseDenyList(deny);
-          if (next.join('\n') !== stash.deny.join('\n')) void patch({ deny: next });
-        }} />
-        <span className="field-hint">
-          One word or phrase per line. Anything whose tags, title, details, studio, performers or file path contain one (whole words, any case) never reaches a character.{' '}
-          <button type="button" className="btn btn-sm btn-ghost" onClick={() => void patch({ deny: [...new Set([...stash.deny, ...DEFAULT_STASH_DENY])] })}>
-            Add the defaults back
-          </button>
-        </span>
       </div>
     </div>
   );
