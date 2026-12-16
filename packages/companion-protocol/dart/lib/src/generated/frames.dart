@@ -986,13 +986,15 @@ final class MessageError {
 }
 
 final class MessageButton {
-  const MessageButton({required this.id, required this.label});
+  const MessageButton({required this.id, required this.label, this.open});
 
   final String id;
 
   final String label;
 
-  static const _keys = <String>{'id', 'label'};
+  final ButtonOpen? open;
+
+  static const _keys = <String>{'id', 'label', 'open'};
   static const _required = <String>{'id', 'label'};
 
   factory MessageButton.fromJson(Object? json, [String path = r'$']) {
@@ -1000,12 +1002,41 @@ final class MessageButton {
     return MessageButton(
       id: checkString(m['id'], '$path.id', pattern: r'^[A-Za-z0-9_.:-]{1,48}$'),
       label: checkString(m['label'], '$path.label', minLength: 1, maxLength: 40),
+      open: m.containsKey('open') ? ButtonOpen.fromJson(m['open'], '$path.open') : null,
     );
   }
 
   Map<String, Object?> toJson() => <String, Object?>{
         'id': id,
         'label': label,
+        if (open != null) 'open': open!.toJson(),
+      };
+}
+
+/// A tap opens this widget page in the app at once (sent only to a phone offering widget-links), then posts message to it.
+final class ButtonOpen {
+  const ButtonOpen({required this.id, this.message});
+
+  /// The page's id (widget.pageSet id).
+  final String id;
+
+  /// Posted to the page once it loads.
+  final Object? message;
+
+  static const _keys = <String>{'id', 'message'};
+  static const _required = <String>{'id'};
+
+  factory ButtonOpen.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return ButtonOpen(
+      id: checkString(m['id'], '$path.id', minLength: 1, maxLength: 128),
+      message: m.containsKey('message') ? checkJson(m['message'], '$path.message') : null,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'id': id,
+        if (message != null) 'message': message!,
       };
 }
 
@@ -1352,16 +1383,19 @@ final class CaptureProof {
 
 /// The user tapped a button under a message card.
 final class ButtonEventData extends EventData {
-  const ButtonEventData({required this.messageId, required this.buttonId});
+  const ButtonEventData({required this.messageId, required this.buttonId, this.opened});
 
   final String messageId;
 
   final String buttonId;
 
+  /// The tap opened the button's widget page (MessageButton.open) in the app.
+  final bool? opened;
+
   @override
   EventName get name => EventName.button;
 
-  static const _keys = <String>{'messageId', 'buttonId'};
+  static const _keys = <String>{'messageId', 'buttonId', 'opened'};
   static const _required = <String>{'messageId', 'buttonId'};
 
   factory ButtonEventData.fromJson(Object? json, [String path = r'$']) {
@@ -1369,6 +1403,7 @@ final class ButtonEventData extends EventData {
     return ButtonEventData(
       messageId: checkString(m['messageId'], '$path.messageId', minLength: 1, maxLength: 128),
       buttonId: checkString(m['buttonId'], '$path.buttonId', pattern: r'^[A-Za-z0-9_.:-]{1,48}$'),
+      opened: m.containsKey('opened') ? checkBool(m['opened'], '$path.opened') : null,
     );
   }
 
@@ -1376,6 +1411,7 @@ final class ButtonEventData extends EventData {
   Map<String, Object?> toJson() => <String, Object?>{
         'messageId': messageId,
         'buttonId': buttonId,
+        if (opened != null) 'opened': opened!,
       };
 }
 

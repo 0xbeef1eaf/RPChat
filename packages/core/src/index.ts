@@ -82,7 +82,7 @@ export type { RankContext, ScoredMemory } from './memory/rank.js';
 export { MemoryHandler, toSdkMemory, MEMORY_LIST_DEFAULT, MEMORY_LIST_MAX } from './handlers/memory.js';
 export type { TimerFireHandler } from './services/timers.js';
 
-export { ChatHandler, type ChatAttachmentResolver } from './handlers/chat.js';
+export { ChatHandler, parseButtonOpen, parseChatButtons, type ChatAttachmentResolver } from './handlers/chat.js';
 export { PackHandler } from './handlers/pack.js';
 export { StateHandler, STATE_MAX_KEYS, STATE_MAX_VALUE_BYTES, characterScope, sessionScope } from './handlers/state.js';
 export { TimersHandler, timerInfo, TIMER_MAX_DELAY_MS, TIMER_MIN_DELAY_MS } from './handlers/timers.js';

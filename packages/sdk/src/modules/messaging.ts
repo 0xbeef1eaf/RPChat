@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const messagingModule: CapabilityModuleSpec = {
   id: 'messaging',
-  version: '2.1.0',
+  version: '2.2.0',
   title: 'Messaging',
   summary: "Message the user on their paired phone (the companion app), or as a desktop notification when no phone is connected.",
   permission: 'pack',
@@ -19,8 +19,9 @@ interface MessageOptions {
    * Up to 8 buttons under the message. On the phone all of them are tappable under the message in
    * your chat, and the notification carries the first 2, then Reply. A label (up to 40 characters) wraps rather
    * than being cut. On a desktop notification the labels are listed under the text instead.
+   * open { widget, message? }: a tap on the phone opens that widget's phone page at once (as for sdk.chat.say).
    */
-  buttons?: Array<{ id: string; label: string }>;
+  buttons?: Array<{ id: string; label: string; open?: { widget: string; message?: Json } }>;
   /**
    * Which of your chat threads (sdk.chat.threads) this belongs to; null is the main conversation.
    * Default: the conversation this code runs in. A muted thread sends nothing (ok: false, muted: true).

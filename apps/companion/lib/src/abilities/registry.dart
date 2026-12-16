@@ -40,6 +40,7 @@ import 'overlay.dart';
 import 'phone_notifications.dart';
 import 'policy.dart';
 import 'read_only_threads.dart';
+import 'widget_links.dart';
 import 'record.dart';
 import 'screenshot.dart';
 import 'system_settings.dart';
@@ -220,6 +221,7 @@ List<Ability> buildAbilities(AbilityContext ctx) {
       overlay,
       PipAbility(overlay: overlay, soundCheck: audio.checkSound),
       ReadOnlyThreadsMarker(),
+      WidgetLinksMarker(),
       TodoAbility(model: ctx.todo),
       if (ctx.toys case final toys?)
         ToysAbility(

@@ -11,7 +11,8 @@
       "required": ["messageId", "buttonId"],
       "properties": {
         "messageId": { "$ref": "defs.json#/$defs/Id" },
-        "buttonId": { "$ref": "defs.json#/$defs/ButtonId" }
+        "buttonId": { "$ref": "defs.json#/$defs/ButtonId" },
+        "opened": { "description": "The tap opened the button's widget page (MessageButton.open) in the app.", "type": "boolean" }
       }
     },
     "notify-action": {

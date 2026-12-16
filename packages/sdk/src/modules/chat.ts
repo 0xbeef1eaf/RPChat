@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const chatModule: CapabilityModuleSpec = {
   id: 'chat',
-  version: '1.3.0',
+  version: '1.4.0',
   title: 'Chat',
   summary: 'Emote, post messages with buttons, set your status line, read older messages, open side threads.',
   permission: 'trusted',
@@ -24,10 +24,12 @@ interface ChatApi {
    * @param opts buttons: up to 8 { id, label } (id: 1-48 letters, digits or _ . : -; label up to 40 characters).
    *   threadId: post it in one of your threads (null: the main conversation). Default: this conversation.
    *   attach: up to 4 pictures, sounds or videos (AssetRef or path, e.g. a generated file), shown in the bubble.
+   *   A button's open { widget, message? }: on the phone a tap opens that widget's phone page at once and posts message to it;
+   *   message-button still fires, with open, opened (true when the phone opened it), by and device.
    * @returns The message id (to match taps) and the thread it went to (null: the main conversation).
    * @example await sdk.chat.say("Ready for the next round?", { buttons: [{ id: "yes", label: "Yes" }, { id: "later", label: "Later" }] });
    */
-  say(text: string, opts?: { buttons?: Array<{ id: string; label: string }>; threadId?: string | null; attach?: Array<AssetRef | string>; unlockFor?: true | { replies?: number; ms?: number } }): Promise<{ messageId: string; threadId: string | null; attached?: number }>;
+  say(text: string, opts?: { buttons?: Array<{ id: string; label: string; open?: { widget: string; message?: Json } }>; threadId?: string | null; attach?: Array<AssetRef | string>; unlockFor?: true | { replies?: number; ms?: number } }): Promise<{ messageId: string; threadId: string | null; attached?: number }>;
   /**
    * Side threads next to the main conversation (at most 8 active). Each is its own conversation in
    * the app and on the phone: its own history, history summary and sdk.state.session values. Your
