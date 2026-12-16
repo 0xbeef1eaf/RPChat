@@ -281,13 +281,27 @@ void main() {
       expect(a.changed, isEmpty);
     });
 
-    test('when Android will not hand over the old one, restore puts the default back', () async {
+    test('when Android will not hand over the old one, the wallpaper is not changed', () async {
       phone.canSaveWallpaper = false;
       final a = make();
+      final e = await refused(a.call('set', {'blob': 'asset:t1'}));
+      expect(e.code, ErrorCodes.capabilityFailed);
+      expect(e.details, {'reason': 'cannot-save-wallpaper', 'screen': 'home'});
+      expect(phone.wallpapers, isEmpty);
+      expect(phone.wallpaperOf['home'], 'original-home');
+      expect(a.changed, isEmpty);
+      expect(await a.call('restore', {}), {'restored': <String, String>{}});
+    });
+
+    test('a restore with no saved copy leaves the wallpaper alone', () async {
+      final a = make();
       await a.call('set', {'blob': 'asset:t1'});
+      phone.saved.clear();
       expect(await a.call('restore', {}), {
-        'restored': {'home': 'default'}
+        'restored': {'home': 'unknown'}
       });
+      expect(phone.wallpaperOf['home'], isNot('default'));
+      expect(a.changed, isEmpty);
     });
 
     test('the lock screen needs its own switch', () async {

@@ -8,6 +8,7 @@ import android.content.Intent
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.VibrationEffect
@@ -88,6 +89,16 @@ object PhoneChannel {
                         null
                     }
                     "restoreWallpaper" -> background(result) { restoreWallpaper(context, call.argument<String>("screen") ?: "home") }
+                    "wallpaperFileAccess" -> result.success(wallpaperFileAccess())
+                    "openWallpaperFileAccess" -> {
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            context.startActivity(
+                                Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}"))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                        result.success(null)
+                    }
                     "inCall" -> {
                         val mode = context.getSystemService(AudioManager::class.java).mode
                         result.success(mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION || mode == AudioManager.MODE_RINGTONE)
@@ -136,6 +147,7 @@ object PhoneChannel {
             "canDrawOverlays" to Settings.canDrawOverlays(context),
             "exactAlarms" to exact,
             "wallpaper" to (wm.isWallpaperSupported && wm.isSetWallpaperAllowed),
+            "wallpaperFileAccess" to wallpaperFileAccess(),
         )
     }
 
@@ -155,11 +167,19 @@ object PhoneChannel {
         else -> WallpaperManager.FLAG_SYSTEM
     }
 
+    /**
+     * The app may read the current wallpaper (to put it back later): Android 13+ asks for "All
+     * files access" (MANAGE_EXTERNAL_STORAGE) for that; on 11 and 12 it helps too; older versions
+     * hand it over to any app that may set it.
+     */
+    private fun wallpaperFileAccess(): Boolean = Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
+
     private fun backup(context: Context, screen: String) = File(File(context.filesDir, "wallpaper").apply { mkdirs() }, "$screen.img")
 
     /**
-     * A copy of one screen's current wallpaper. Android may refuse to hand it over (newer
-     * versions keep it from apps), and a live wallpaper has no file: false then.
+     * A copy of one screen's current wallpaper. Android may refuse to hand it over (13 and later
+     * without "All files access"), and a live wallpaper has no file: false then, and an older copy
+     * is dropped (it is not what the screen shows now).
      */
     private fun saveWallpaper(context: Context, screen: String): Boolean {
         val wm = WallpaperManager.getInstance(context)
@@ -167,15 +187,22 @@ object PhoneChannel {
             val flag = if (screen == "lock") WallpaperManager.FLAG_LOCK else WallpaperManager.FLAG_SYSTEM
             // A lock screen that shows the home wallpaper has no file of its own.
             val pfd = wm.getWallpaperFile(flag) ?: if (screen == "lock") wm.getWallpaperFile(WallpaperManager.FLAG_SYSTEM) else null
-            if (pfd == null) return false
+            if (pfd == null) {
+                backup(context, screen).delete()
+                return false
+            }
             pfd.use { p -> FileInputStream(p.fileDescriptor).use { input -> backup(context, screen).outputStream().use { input.copyTo(it) } } }
             true
         } catch (e: SecurityException) {
+            backup(context, screen).delete()
             false
         }
     }
 
-    /** Puts one screen back: "saved" from the copy, or "default" (the phone's own). */
+    /**
+     * Puts one screen back: "saved" from the copy made before the change, else "unknown": the
+     * wallpaper is left as it is, never cleared to the phone's stock one.
+     */
     private fun restoreWallpaper(context: Context, screen: String): String {
         val wm = WallpaperManager.getInstance(context)
         val flag = if (screen == "lock") WallpaperManager.FLAG_LOCK else WallpaperManager.FLAG_SYSTEM
@@ -185,7 +212,6 @@ object PhoneChannel {
             f.delete()
             return "saved"
         }
-        wm.clear(flag)
-        return "default"
+        return "unknown"
     }
 }
