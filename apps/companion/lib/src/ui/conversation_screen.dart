@@ -496,6 +496,15 @@ class MessageBubble extends StatelessWidget {
             padding: const EdgeInsets.only(top: 6),
             child: Wrap(spacing: 6, runSpacing: 4, children: [
               for (final b in buttons)
+                if (tappedButton(buttons, b))
+                  // The server leaves only the button the user tapped, as "✓ label".
+                  FilledButton.tonal(
+                    key: Key('button-${message.id}-${b.id}'),
+                    onPressed: null,
+                    style: FilledButton.styleFrom(disabledBackgroundColor: scheme.secondaryContainer, disabledForegroundColor: scheme.onSecondaryContainer),
+                    child: Text(b.label, softWrap: true, textAlign: TextAlign.center),
+                  )
+                else
                 OutlinedButton(
                   key: Key('button-${message.id}-${b.id}'),
                   onPressed: () async {
@@ -512,6 +521,9 @@ class MessageBubble extends StatelessWidget {
     );
   }
 }
+
+/// A button the user already tapped: after a tap the server sends that one alone, labelled "✓ …".
+bool tappedButton(List<MessageButton> buttons, MessageButton b) => buttons.length == 1 && b.label.startsWith('✓ ');
 
 class StreamingBubble extends StatelessWidget {
   const StreamingBubble({super.key, required this.text, this.characterRef});

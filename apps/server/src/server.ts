@@ -516,6 +516,14 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
   // card in any chat) also answers the notification's card in the conversation.
   const rawEmitHostEvent = engine.hostEvents.emit.bind(engine.hostEvents);
   engine.hostEvents.emit = (event) => {
+    if (event.name === 'message-button') {
+      // The tap goes into the chat first ("✓ label"), so the character's answer comes after it.
+      void notificationCards
+        .buttonTapped(event)
+        .catch((err: unknown) => logger.warn('[chat] could not mark a button tap', err))
+        .finally(() => rawEmitHostEvent(event));
+      return;
+    }
     rawEmitHostEvent(event);
     if (event.name === 'notify-action') {
       void notificationCards.answered(event).catch((err: unknown) => logger.warn('[ui] could not mark a notification answered', err));
