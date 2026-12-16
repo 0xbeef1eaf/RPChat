@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { mimeFor, resolveAssetPath } from '@rp/pack';
 import type { ActionContext, Json } from '@rp/shared';
-import { RpError } from '@rp/shared';
+import { RpError, parseAssetSource } from '@rp/shared';
 import type { ClientGateway } from './gateway.js';
 
 /** The phone overlay's limits (companion `overlay.dart`). */
@@ -50,12 +50,19 @@ export function withoutDevice(args: Json[]): Json[] {
   });
 }
 
-/** The file behind a pack asset path or an `AssetRef` (`source: 'pack' | 'home'`). */
+/**
+ * The file behind a pack asset path, a `home:<path>` string (what the dispatcher makes of a home
+ * `AssetRef`) or an `AssetRef` (`source: 'pack' | 'home'`).
+ */
 export function assetFile(asset: unknown, context: ActionContext, files: AssetFiles): { file: string; mime: string } {
   let source = 'pack';
   let rel: string | undefined;
-  if (typeof asset === 'string') rel = asset;
-  else if (asset && typeof asset === 'object' && typeof (asset as { path?: unknown }).path === 'string') {
+  if (typeof asset === 'string') {
+    const parsed = parseAssetSource(asset);
+    if (parsed.source === 'remote') throw new RpError('INVALID_ARGUMENT', 'a remote media item cannot be sent to a phone');
+    source = parsed.source;
+    rel = parsed.path;
+  }  else if (asset && typeof asset === 'object' && typeof (asset as { path?: unknown }).path === 'string') {
     rel = (asset as { path: string }).path;
     source = typeof (asset as { source?: unknown }).source === 'string' ? (asset as { source: string }).source : 'pack';
   }
