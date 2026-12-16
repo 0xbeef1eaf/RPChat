@@ -131,6 +131,45 @@ describe('CameraService', () => {
     expect(cam.pending('p/c')).toEqual([]);
   });
 
+  describe('countdownSeconds', () => {
+    it('is checked, kept on the stored ask, and survives a restart', () => {
+      const t = setup(dir);
+      t.devices.push({ id: 'ph', name: 'Pixel', kind: 'phone', online: false, lastSeen: null, abilities: ['capture'] });
+      const cam = t.make();
+      for (const bad of [-1, 31, 2.5, '3', true]) {
+        expect(() => cam.ask('p/c', 's1', { id: 'x', reason: 'r', countdownSeconds: bad })).toThrow(/countdownSeconds must be a whole number from 0 to 30/);
+      }
+      cam.ask('p/c', 's1', { id: 'a', reason: 'r', countdownSeconds: 5 });
+      cam.ask('p/c', 's1', { id: 'b', reason: 'r', countdownSeconds: 0 });
+      cam.ask('p/c', 's1', { id: 'c', reason: 'r' });
+      const kept = t.make().pending('p/c');
+      expect(kept.map((a) => a.countdownSeconds)).toEqual([5, 0, undefined]);
+    });
+
+    const deliver = async (abilities: string[], countdownSeconds?: number) => {
+      const t = setup(fs.mkdtempSync(path.join(dir, 'd-')));
+      t.devices.push({ id: 'ph', name: 'Pixel', kind: 'phone', online: true, lastSeen: null, abilities });
+      t.setReply(async () => {
+        throw new RpError('CAPABILITY_FAILED', 'gone', { reason: 'device-offline' } as never);
+      });
+      t.make().ask('p/c', 's1', { id: 'a', reason: 'r', ...(countdownSeconds !== undefined ? { countdownSeconds } : {}) });
+      await flush();
+      return t.calls[0]!.body as Record<string, unknown>;
+    };
+
+    it('goes in capture.take to a phone offering capture-countdown', async () => {
+      expect(await deliver(['capture', 'capture-countdown'], 10)).toMatchObject({ kind: 'photo', countdownSeconds: 10 });
+      expect(await deliver(['capture', 'capture-countdown'], 0)).toMatchObject({ countdownSeconds: 0 });
+      expect(await deliver(['capture', 'capture-countdown'])).not.toHaveProperty('countdownSeconds');
+    });
+
+    it('is left out for a phone without the marker (its decoding is strict)', async () => {
+      const body = await deliver(['capture'], 10);
+      expect(body).toMatchObject({ kind: 'photo', reason: 'r' });
+      expect(body).not.toHaveProperty('countdownSeconds');
+    });
+  });
+
   describe('capture (awaited)', () => {
     const ctx = (trigger: ActionContext['trigger'] = { kind: 'sandbox', runId: 'r' }): ActionContext => ({ packId: 'p', characterId: 'c', sessionId: 's1', packRoot: '/x', trigger });
 

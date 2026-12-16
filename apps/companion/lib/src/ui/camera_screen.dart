@@ -1,19 +1,25 @@
 /// The companion's own camera screen for trusted captures. There is no gallery and no import:
 /// the file comes straight from the camera into the app's private storage. The desktop's
 /// overlay text is shown over the viewfinder; it is not burned into the file.
+///
+/// A countdown (off / 3 / 5 / 10 s, remembered in the settings; a request may suggest its own) runs
+/// before the shot or the recording, for hands-free poses. While the screen is open the volume keys
+/// (and Bluetooth selfie remotes, which send volume-up) are the shutter.
 library;
 
 import 'dart:async';
 import 'dart:io';
 
 import 'package:camera/camera.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../device/volume_keys.dart';
 import '../media/media.dart';
 
 /// Opens [CameraScreen] on the app's navigator and moves the result into the app's media folder.
 class NavigatorCaptureUi implements CaptureUi {
-  NavigatorCaptureUi(this.navigator, {required this.newPath, this.characterName});
+  NavigatorCaptureUi(this.navigator, {required this.newPath, this.characterName, this.countdown, this.setCountdown});
 
   final GlobalKey<NavigatorState> navigator;
 
@@ -22,6 +28,10 @@ class NavigatorCaptureUi implements CaptureUi {
 
   /// The character's name for a ref, for the screen's title.
   final String? Function(String? ref)? characterName;
+
+  /// The user's remembered countdown in seconds, and where a new pick is kept.
+  final int Function()? countdown;
+  final void Function(int seconds)? setCountdown;
 
   Route<CapturedMedia>? _open;
 
@@ -39,7 +49,12 @@ class NavigatorCaptureUi implements CaptureUi {
     if (nav == null) return null;
     final route = _open = MaterialPageRoute<CapturedMedia>(
       fullscreenDialog: true,
-      builder: (_) => CameraScreen(request: request, who: characterName?.call(request.characterRef)),
+      builder: (_) => CameraScreen(
+        request: request,
+        who: characterName?.call(request.characterRef),
+        countdown: countdown?.call() ?? 0,
+        onCountdownChanged: setCountdown,
+      ),
     );
     final CapturedMedia? shot;
     try {
@@ -62,10 +77,25 @@ class NavigatorCaptureUi implements CaptureUi {
   }
 }
 
+/// The countdowns the camera screen offers, in seconds (0: none).
+const countdownChoices = [0, 3, 5, 10];
+
 class CameraScreen extends StatefulWidget {
-  const CameraScreen({super.key, required this.request, this.who, this.cameras});
+  const CameraScreen({super.key, required this.request, this.who, this.cameras, this.countdown = 0, this.onCountdownChanged, this.volumeKeys, this.tick});
   final CaptureRequest request;
   final String? who;
+
+  /// The user's remembered countdown in seconds (the request's own suggestion wins).
+  final int countdown;
+
+  /// The user picked another countdown on this screen.
+  final void Function(int seconds)? onCountdownChanged;
+
+  /// The volume keys as a shutter (default: [VolumeKeys.platform]).
+  final VolumeKeys? volumeKeys;
+
+  /// Each second of the countdown (default: a click and a light haptic).
+  final void Function()? tick;
 
   /// Tests: the cameras to offer instead of asking the plugin.
   final Future<List<CameraDescription>> Function()? cameras;
@@ -86,12 +116,73 @@ class _CameraScreenState extends State<CameraScreen> {
   int _left = 0;
   Timer? _timer;
 
+  /// The countdown picked for this shot, in seconds (0: none).
+  late int _countdown;
+
+  /// Seconds left of a running countdown (null: none running).
+  int? _counting;
+  Timer? _countTimer;
+
+  late final VolumeKeys _keys;
+  StreamSubscription<String>? _keySub;
+
   CaptureRequest get r => widget.request;
+
+  /// The choices the countdown button steps through (with the request's own, if it is another).
+  List<int> get _countdownChoices => ({...countdownChoices, _countdown}.toList()..sort());
 
   @override
   void initState() {
     super.initState();
+    _countdown = (r.countdownSeconds ?? widget.countdown).clamp(0, maxCountdownSeconds);
+    _keys = widget.volumeKeys ?? VolumeKeys.platform;
+    _keySub = _keys.presses.listen((_) => _volumeKey());
+    unawaited(_keys.setEnabled(true));
     unawaited(_open());
+  }
+
+  /// A volume key (or a selfie remote): the shutter, while the viewfinder is up.
+  void _volumeKey() {
+    if (!mounted || _taken != null || _error != null || _controller == null || _busy || _switching) return;
+    unawaited(_shutter());
+  }
+
+  void _nextCountdown() {
+    final choices = _countdownChoices;
+    final next = choices[(choices.indexOf(_countdown) + 1) % choices.length];
+    setState(() => _countdown = next);
+    widget.onCountdownChanged?.call(next);
+  }
+
+  void _tick() {
+    final t = widget.tick;
+    if (t != null) return t();
+    unawaited(HapticFeedback.selectionClick());
+    unawaited(SystemSound.play(SystemSoundType.click));
+  }
+
+  void _startCountdown() {
+    setState(() => _counting = _countdown);
+    _tick();
+    _countTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) return t.cancel();
+      final left = (_counting ?? 0) - 1;
+      if (left <= 0) {
+        t.cancel();
+        _countTimer = null;
+        setState(() => _counting = null);
+        unawaited(_fire());
+        return;
+      }
+      setState(() => _counting = left);
+      _tick();
+    });
+  }
+
+  void _cancelCountdown() {
+    _countTimer?.cancel();
+    _countTimer = null;
+    setState(() => _counting = null);
   }
 
   Future<void> _open() async {
@@ -128,7 +219,7 @@ class _CameraScreenState extends State<CameraScreen> {
   /// The front/back button: closes this camera and opens the one facing the other way.
   Future<void> _flip() async {
     final old = _controller;
-    if (old == null || _busy || _recording || _switching) return;
+    if (old == null || _busy || _recording || _switching || _counting != null) return;
     setState(() {
       _switching = true;
       _controller = null;
@@ -148,13 +239,27 @@ class _CameraScreenState extends State<CameraScreen> {
   @override
   void dispose() {
     _timer?.cancel();
+    _countTimer?.cancel();
+    unawaited(_keySub?.cancel());
+    unawaited(_keys.setEnabled(false));
     unawaited(_controller?.dispose());
     super.dispose();
   }
 
+  /// The shutter (button or volume key): cancels a running countdown, stops a recording, or
+  /// starts the countdown (when one is picked) or the shot.
   Future<void> _shutter() async {
+    if (_controller == null || _busy) return;
+    if (_counting != null) return _cancelCountdown();
+    if (_recording) return _stopVideo();
+    if (_countdown > 0) return _startCountdown();
+    return _fire();
+  }
+
+  /// Takes the photo, or starts the recording.
+  Future<void> _fire() async {
     final c = _controller;
-    if (c == null || _busy) return;
+    if (c == null || _busy || !mounted) return;
     if (!r.video) {
       setState(() => _busy = true);
       final at = DateTime.now().millisecondsSinceEpoch;
@@ -168,7 +273,7 @@ class _CameraScreenState extends State<CameraScreen> {
       }
       return;
     }
-    if (_recording) return _stopVideo();
+    if (_recording) return;
     final at = DateTime.now().millisecondsSinceEpoch;
     try {
       await c.startVideoRecording();
@@ -293,6 +398,14 @@ class _CameraScreenState extends State<CameraScreen> {
         child: Stack(fit: StackFit.expand, children: [
           if (c != null && c.value.isInitialized) Center(child: CameraPreview(c)) else const Center(child: CircularProgressIndicator()),
           _overlay(),
+          if (_counting case final n?)
+            Center(
+              child: Text(
+                '$n',
+                key: const Key('camera-countdown'),
+                style: const TextStyle(color: Colors.white, fontSize: 144, fontWeight: FontWeight.w700, shadows: [Shadow(blurRadius: 12)]),
+              ),
+            ),
           if (_recording)
             Positioned(
               bottom: 16,
@@ -305,14 +418,23 @@ class _CameraScreenState extends State<CameraScreen> {
       Padding(
         padding: const EdgeInsets.all(16),
         child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-          // Same width on the left, so the shutter stays in the middle.
-          const SizedBox(width: 64),
+          // Same width on both sides, so the shutter stays in the middle.
+          SizedBox(
+            width: 64,
+            child: TextButton.icon(
+              key: const Key('camera-timer'),
+              style: TextButton.styleFrom(foregroundColor: Colors.white, padding: EdgeInsets.zero),
+              onPressed: _busy || _recording || _counting != null ? null : _nextCountdown,
+              icon: Icon(_countdown == 0 ? Icons.timer_off_outlined : Icons.timer_outlined),
+              label: Text(_countdown == 0 ? 'Off' : '${_countdown}s'),
+            ),
+          ),
           IconButton.filled(
             key: const Key('camera-shutter'),
             iconSize: 40,
-            tooltip: r.video ? (_recording ? 'Stop' : 'Record') : 'Take the photo',
+            tooltip: _counting != null ? 'Cancel the countdown' : (r.video ? (_recording ? 'Stop' : 'Record') : 'Take the photo'),
             onPressed: c == null || _busy ? null : _shutter,
-            icon: Icon(r.video ? (_recording ? Icons.stop : Icons.fiber_manual_record) : Icons.camera_alt),
+            icon: Icon(_counting != null ? Icons.close : (r.video ? (_recording ? Icons.stop : Icons.fiber_manual_record) : Icons.camera_alt)),
           ),
           SizedBox(
             width: 64,
@@ -322,7 +444,7 @@ class _CameraScreenState extends State<CameraScreen> {
                     color: Colors.white,
                     iconSize: 32,
                     tooltip: _lens == CameraLensDirection.front ? 'Use the back camera' : 'Use the front camera',
-                    onPressed: c == null || _busy || _recording || _switching ? null : _flip,
+                    onPressed: c == null || _busy || _recording || _switching || _counting != null ? null : _flip,
                     icon: const Icon(Icons.cameraswitch),
                   )
                 : null,

@@ -672,7 +672,7 @@ The design is §7.2. What was built:
   with `upload.ack { offset, complete }` or `upload.error`. 32 KiB chunks, 64 MiB at most, 8 chunks in
   flight. They resume after a reconnect or a desktop restart. The desktop keeps them in
   `userData/companion/uploads/` for a day at most.
-- **Trusted capture** (§6.2): `sdk.phone.capture({ kind, seconds?, facing?, overlay?, timeoutMs?, device? })`
+- **Trusted capture** (§6.2): `sdk.phone.capture({ kind, seconds?, facing?, overlay?, countdownSeconds?, timeoutMs?, device? })`
   calls `capture.take` and waits up to 5 minutes. The app's own camera screen shows the overlay; the
   user takes, checks and sends, or cancels (`reason: 'cancelled'`). The phone signs
   `{ sha256, takenAt, deviceId, location? }` with an **Ed25519** key kept next to its static key and
@@ -692,6 +692,27 @@ The design is §7.2. What was built:
 - **Not yet:** a dropped connection fails a
   `capture.take` in progress; the pack asks again. Photos sent from the phone are not pruned from its
   storage yet.
+
+### Countdown and volume-key shutter (built)
+
+- **Countdown.** The camera screen has a timer button: off / 3 / 5 / 10 s. The phone keeps the
+  user's choice in its settings (`captureCountdownSeconds`). A pack may suggest one per request with
+  `countdownSeconds` (whole seconds 0..30, 0 = off) on `sdk.camera.ask`, `sdk.camera.capture` and
+  `sdk.phone.capture`; the server checks it, keeps it on the stored camera ask, and sends it in
+  `capture.take`. The suggestion is pre-selected for that request (a value outside the choices is
+  offered too); the user can still change it, and a new pick becomes their remembered choice. With
+  no suggestion the remembered choice applies. The screen shows the number large and clicks (plus a
+  light haptic) each second, then takes the photo or starts the recording. The shutter during the
+  countdown cancels it.
+- **Wire gate.** Phones that take `countdownSeconds` offer the `capture-countdown` marker in
+  `hello.abilities`; the server leaves the field out of `capture.take` for other phones.
+- **Volume keys.** While the camera screen is open, both volume keys are the shutter: a photo (or
+  the countdown, when one is set); in video mode the first press starts the recording (after the
+  countdown) and a second one stops it early. A press during a countdown cancels it. Bluetooth
+  selfie remotes send volume-up, so they work the same way. Android's `MainActivity.dispatchKeyEvent`
+  swallows the keys (no volume change) only while Dart has enabled them on the
+  `app.rpchat.companion/volume-keys` channel (`setEnabled { on }`); each press goes to Dart as
+  `press { key: "up" | "down" }`. Elsewhere in the app the keys change the volume as usual.
 
 
 ## Voice requests (built)

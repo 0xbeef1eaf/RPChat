@@ -58,6 +58,10 @@ class Settings extends ChangeNotifier {
   bool phoneWallpaper = false;
   bool wallpaperLockScreen = false;
 
+  /// The camera screen's countdown before a shot or recording starts, in seconds (0: none). The
+  /// user picks it on the camera screen; a request may suggest another for itself.
+  int captureCountdownSeconds = 0;
+
   /// App usage: top apps, the app in front, watch lists (`usage`).
   bool phoneUsage = false;
 
@@ -358,6 +362,7 @@ class Settings extends ChangeNotifier {
       vibrateMaxMs = j['vibrateMaxMs'] as int? ?? 60000;
       phoneWallpaper = j['phoneWallpaper'] as bool? ?? false;
       wallpaperLockScreen = j['wallpaperLockScreen'] as bool? ?? false;
+      captureCountdownSeconds = ((j['captureCountdownSeconds'] as num?)?.toInt() ?? 0).clamp(0, 30);
       phoneMediaControl = j['phoneMediaControl'] as bool? ?? false;
       phoneUsage = j['phoneUsage'] as bool? ?? false;
       phoneAlerts = j['phoneAlerts'] as bool? ?? false;
@@ -423,6 +428,7 @@ class Settings extends ChangeNotifier {
     int? vibrateMaxMs,
     bool? phoneWallpaper,
     bool? wallpaperLockScreen,
+    int? captureCountdownSeconds,
     bool? phoneMediaControl,
     bool? phoneUsage,
     bool? phoneAlerts,
@@ -463,6 +469,7 @@ class Settings extends ChangeNotifier {
     this.vibrateMaxMs = vibrateMaxMs ?? this.vibrateMaxMs;
     this.phoneWallpaper = phoneWallpaper ?? this.phoneWallpaper;
     this.wallpaperLockScreen = wallpaperLockScreen ?? this.wallpaperLockScreen;
+    this.captureCountdownSeconds = (captureCountdownSeconds ?? this.captureCountdownSeconds).clamp(0, 30);
     this.phoneMediaControl = phoneMediaControl ?? this.phoneMediaControl;
     this.phoneUsage = phoneUsage ?? this.phoneUsage;
     this.phoneAlerts = phoneAlerts ?? this.phoneAlerts;
@@ -505,6 +512,7 @@ class Settings extends ChangeNotifier {
       'vibrateMaxMs': this.vibrateMaxMs,
       'phoneWallpaper': this.phoneWallpaper,
       'wallpaperLockScreen': this.wallpaperLockScreen,
+      'captureCountdownSeconds': this.captureCountdownSeconds,
       'phoneMediaControl': this.phoneMediaControl,
       'phoneUsage': this.phoneUsage,
       'phoneAlerts': this.phoneAlerts,

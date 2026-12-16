@@ -53,7 +53,13 @@ class _CompanionAppState extends State<CompanionApp> with WidgetsBindingObserver
     core.widgetPages?.openRequest.addListener(_openPageRequest);
     WidgetsBinding.instance.addPostFrameCallback((_) => _openPageRequest());
     // Trusted captures open the app's own camera screen on this navigator.
-    core.captureUi ??= NavigatorCaptureUi(_nav, newPath: core.newMediaPath, characterName: (ref) => ref == null ? null : core.chat.character(ref)?.name);
+    core.captureUi ??= NavigatorCaptureUi(
+      _nav,
+      newPath: core.newMediaPath,
+      characterName: (ref) => ref == null ? null : core.chat.character(ref)?.name,
+      countdown: () => core.settings.captureCountdownSeconds,
+      setCountdown: (s) => unawaited(core.settings.update(captureCountdownSeconds: s)),
+    );
     // Voice requests open the app's own record screen on the same navigator.
     if (core.voiceRecorder case final mic?) {
       core.recordUi ??= NavigatorRecordUi(_nav, recorder: mic, newPath: core.newMediaPath, characterName: (ref) => ref == null ? null : core.chat.character(ref)?.name);

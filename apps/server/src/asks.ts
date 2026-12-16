@@ -69,6 +69,18 @@ export function expiryOf(v: unknown): number {
   return Math.min(ASK_MAX_EXPIRY_MS, Math.max(ASK_MIN_EXPIRY_MS, Math.round(v)));
 }
 
+/** Longest countdown before a shot a pack may suggest. */
+export const ASK_COUNTDOWN_MAX_SECONDS = 30;
+
+/** `countdownSeconds`: a whole number 0..30 (0: none), or undefined when not given. */
+export function countdownOf(v: unknown): number | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > ASK_COUNTDOWN_MAX_SECONDS) {
+    throw new RpError('INVALID_ARGUMENT', `countdownSeconds must be a whole number from 0 to ${ASK_COUNTDOWN_MAX_SECONDS}`);
+  }
+  return v;
+}
+
 /** `device`: "auto" when not given. */
 export function deviceOf(v: unknown): string {
   return v === undefined || v === null ? 'auto' : str(v, 'device', 128, true)!;
