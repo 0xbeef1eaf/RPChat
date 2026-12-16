@@ -167,3 +167,11 @@ describe('wireMessage attachments', () => {
     expect(blobIdFromWire(wired)).toBe(home);
   });
 });
+
+describe('wireMessage buttons', () => {
+  it('after a tap the phone gets only the tapped button, as "✓ label"', () => {
+    const m = { id: 'm1', sessionId: 's1', role: 'assistant', content: 'kneel', createdAt: 'x', buttons: [{ id: 'done', label: 'done ♡' }, { id: 'no', label: 'not yet' }] } as ChatMessage;
+    expect(wireMessage(m).buttons).toHaveLength(2);
+    expect(wireMessage({ ...m, tapped: { id: 'done', label: 'done ♡', by: 'phone', at: 'x' } }).buttons).toEqual([{ id: 'done', label: '✓ done ♡' }]);
+  });
+});

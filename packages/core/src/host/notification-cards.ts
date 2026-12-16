@@ -69,6 +69,34 @@ export class NotificationCards {
     this.deps.updated(next);
   }
 
+  /**
+   * A `message-button` from anywhere (the app, the phone's chat, a phone notification of a chat
+   * message): the message keeps the first tap (`tapped`), and the user's short line "✓ label"
+   * goes into the history after it, so the model and `sdk.chat.history` see what they did. False
+   * when there is nothing to mark (no such message, or already tapped).
+   */
+  async buttonTapped(event: HostEvent): Promise<boolean> {
+    if (event.name !== 'message-button') return false;
+    const data = (event.data ?? {}) as Record<string, unknown>;
+    const { characterRef, messageId, id } = data;
+    if (typeof characterRef !== 'string' || typeof messageId !== 'string' || typeof id !== 'string') return false;
+    const found = await this.findBy(characterRef, (m) => m.id === messageId);
+    const button = found?.buttons?.find((b) => b.id === id);
+    if (!found || !button || found.tapped || found.notification) return false;
+    const by = data['kind'] === 'companion' ? 'phone' : 'desktop';
+    const next: ChatMessage = { ...found, tapped: { id, label: button.label, by, at: event.at ?? new Date().toISOString() } };
+    await this.deps.sessions.persistMessage(next);
+    this.deps.updated(next);
+    const channel = typeof data['channel'] === 'string' ? data['channel'] : '';
+    await this.deps.sessions.addMessage({
+      sessionId: found.sessionId,
+      role: 'user',
+      content: `✓ ${button.label}`,
+      ...(by === 'phone' ? { via: { kind: 'companion', channel } } : {}),
+    });
+    return true;
+  }
+
   private async target(card: NotificationCard): Promise<Session | undefined> {
     try {
       if (card.threadId !== undefined && card.sessionId) return await this.deps.resolveThread(card.sessionId, card.threadId);
@@ -84,12 +112,16 @@ export class NotificationCards {
       .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))[0];
   }
 
-  private async find(characterRef: string, notificationId: string): Promise<ChatMessage | undefined> {
+  private find(characterRef: string, notificationId: string): Promise<ChatMessage | undefined> {
+    return this.findBy(characterRef, (m) => m.notification?.notificationId === notificationId);
+  }
+
+  private async findBy(characterRef: string, match: (m: ChatMessage) => boolean): Promise<ChatMessage | undefined> {
     const sessions = (await this.deps.sessions.list()).filter((s) => s.characterRef === characterRef);
     for (const s of sessions) {
       const messages = await this.deps.sessions.messages(s.id);
       for (let i = messages.length - 1; i >= Math.max(0, messages.length - LOOKBACK); i--) {
-        if (messages[i]?.notification?.notificationId === notificationId) return messages[i];
+        if (messages[i] && match(messages[i]!)) return messages[i];
       }
     }
     return undefined;

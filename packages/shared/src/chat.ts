@@ -43,6 +43,11 @@ export interface ChatMessage {
    */
   buttons?: ChatButton[];
   /**
+   * The button the user tapped (the first tap only: the others are gone after it). The chat shows
+   * it as "✓ label", and a user line "✓ label" follows the message in the history.
+   */
+  tapped?: { id: string; label: string; by: 'desktop' | 'phone'; at: string };
+  /**
    * A character's structured question (`sdk.ui.confirm` / `choose` / `ask`) and its answer,
    * persisted in the conversation so it stays shown after the prompt window closes.
    */
