@@ -312,7 +312,7 @@ next).
 | Audio | `sdk.media.playAudio(asset, { device: "phone", fadeOutMs? })`, `playPlaylist` too | **Built (M5, "Audio on the phone" below).** headphones-only by default; respects silent mode; volume cap |
 | TTS voice | `sdk.voice.speak(text, { device: "phone" })` | **Built (M5).** synthesised on the server, played on the phone (same rules as audio) |
 | Vibration patterns | `sdk.phone.vibrate(steps, { repeat? })` | **built**; the pulse code; same step format as `sdk.toys.pattern`; capped by the phone |
-| Wallpaper | `sdk.wallpaper.set(asset, { device: "phone", screen: "home" \| "lock" \| "both" })` | **built**; Android only; the lock screen has its own switch, off by default; `restore({ device })` puts the old one back |
+| Wallpaper | `sdk.wallpaper.set(asset, { device: "phone", screen: "home" \| "lock" \| "both" })` | **built**; Android only; the lock screen has its own switch, off by default; `restore({ device })` puts the old one back. The old one is saved first (Android 13+ needs "All files access", asked for when the switch is turned on); when it cannot be saved, `set` fails with `cannot-save-wallpaper` and changes nothing, and a restore with no copy leaves the wallpaper alone (`unknown`), never resetting to the stock one |
 | Alarms | `sdk.phone.alarm({ at, label })`, `cancelAlarm(id)` | **built**; opt-in; the label is discreet |
 | Do Not Disturb | `sdk.phone.focus({ on, untilMs })` | **built**; Android with notification-policy access |
 | Overlays | `sdk.phone.flash({ asset \| text, durationMs?, opacity? })` | **built**; Android "draw over other apps"; off by default, private situations only, never while driving or on a call |
