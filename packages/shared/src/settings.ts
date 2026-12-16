@@ -421,8 +421,55 @@ export const DEFAULT_COMPANION_SETTINGS: CompanionSettings = {
   cloudflareZone: '',
 };
 
+/**
+ * The user's Stash (stashapp) library as a media source (`rpchat.stash/library`), run by the server.
+ * The API key is not here: it is kept encrypted on the server (`stash:setApiKey`).
+ */
+export interface StashSettings {
+  enabled: boolean;
+  /** Where Stash answers, e.g. http://127.0.0.1:9999. */
+  url: string;
+  /**
+   * Words and phrases nothing from Stash may carry: an item whose tags, title, details, studio,
+   * performers or file path contain one (whole words, any case) is never returned.
+   */
+  deny: string[];
+}
+
+export const DEFAULT_STASH_DENY: readonly string[] = [
+  'bambi',
+  'sissy',
+  'sissification',
+  'feminization',
+  'feminisation',
+  'bbc',
+  'big black cock',
+  'tiktok',
+  'overload',
+  'happy holidaze',
+];
+
+/** Settings → Media sources → Stash: whether it is set up and what Stash says. Never the key. */
+export interface StashStatus {
+  enabled: boolean;
+  url: string;
+  hasKey: boolean;
+  /** Whether the source is on (`rpchat.stash/library`). */
+  registered: boolean;
+  /** Whether Stash answered (only when registered). */
+  ok?: boolean;
+  version?: string;
+  scenes?: number;
+  images?: number;
+  error?: string;
+}
+
+export const DEFAULT_STASH_SETTINGS: StashSettings = { enabled: false, url: 'http://127.0.0.1:9999', deny: [...DEFAULT_STASH_DENY] };
+
 export interface AppSettings {
   providers: ProviderConfig[];
+  /** The user's Stash library as a media source. */
+  stash: StashSettings;
   /** Id of the provider used when a session has no override. */
   defaultProviderId?: string;
   /** Which model describes images (`sdk.vision`, `sdk.screen.look`), and whether it must be local. */
@@ -620,6 +667,7 @@ export interface AppSettings {
 
 export const DEFAULT_SETTINGS: Omit<AppSettings, 'runLimits'> & { runLimits?: RunLimits } = {
   providers: [],
+  stash: DEFAULT_STASH_SETTINGS,
   vision: DEFAULT_VISION_SETTINGS,
   images: DEFAULT_IMAGE_GEN_SETTINGS,
   videos: DEFAULT_VIDEO_GEN_SETTINGS,

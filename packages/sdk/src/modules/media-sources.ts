@@ -17,7 +17,7 @@ export function mediaSourcesModule(sources: readonly MediaSourceInfo[]): Capabil
   const show = kind === 'image' ? 'showImage(pick, { durationMs: 8000 })' : kind === 'video' ? 'playVideo(pick)' : 'playAudio(pick)';
   return {
     id: MEDIA_SOURCES_MODULE_ID,
-    version: '1.0.0',
+    version: '1.1.0',
     title: 'Remote media sources',
     summary: 'Search pictures, video and sound outside your pack (photo libraries, image sites, …) that the user\'s plugins connect.',
     permission: 'pack',
@@ -38,12 +38,21 @@ interface MediaSourcesApi {
    * Search one source. Throws NOT_FOUND for a source that is not there (any more).
    * @param source A source id from list(). Right now: ${lines.length > 0 ? lines.join('; ') : 'none'}.
    * @param query text: what you are looking for, in plain words; tags: tags the results should carry;
-   *   kind: only this kind; limit: 1..50, default 20; page: 1-based, for more results of the same search.
+   *   kind: only this kind; limit: 1..50, default 20; page: 1-based, for more results of the same search;
+   *   sort: 'relevance' | 'random' | 'newest' | 'rating' | 'most-played' (sources may ignore it); seed: with
+   *   'random', the same seed keeps the same shuffle across pages.
    * @returns AssetRefs with source 'remote', best matches first as the source ranks them; empty when nothing matched.
-   *   Pass one to sdk.media.showImage/playVideo/playAudio/overlay.
+   *   They may carry title, details, studio and performers. Pass one to sdk.media.*, sdk.phone.flood/pip or
+   *   sdk.widgets.assetUrl (where the source serves local files).
    * @example const [pic] = await sdk.mediaSources.search(${JSON.stringify(example?.id ?? 'com.example.photos/albums')}, { text: "beach at sunset", kind: ${JSON.stringify(kind)}, limit: 5 });
    */
-  search(source: string, query?: { text?: string; tags?: string[]; kind?: 'image' | 'video' | 'audio'; limit?: number; page?: number }): Promise<AssetRef[]>;
+  search(source: string, query?: { text?: string; tags?: string[]; kind?: 'image' | 'video' | 'audio'; limit?: number; page?: number; sort?: 'relevance' | 'random' | 'newest' | 'rating' | 'most-played'; seed?: number }): Promise<AssetRef[]>;
+  /**
+   * The item of a source that is the same media as one of your pack or home files (matched by content),
+   * with what the source knows about it: its tags, title, studio, performers. Null when no source has it.
+   * @example const known = await sdk.mediaSources.lookup("media/videos/clip.mp4"); if (known) log(known.tags);
+   */
+  lookup(asset: string | AssetRef): Promise<AssetRef | null>;
 }`,
     docs: `Media from outside your pack, through the user's plugins. Sources right now:
 
@@ -53,6 +62,7 @@ ${lines.length > 0 ? lines.map((l) => `- ${l}`).join('\n') : '- (none)'}
 - \`search\` returns AssetRefs (\`source: 'remote'\`, \`path\` "<source>/<item>"); hand one straight to \`sdk.media\`. The first show downloads it, so a big video takes a moment.
 - Keep queries short and concrete. An empty result is an answer: say so, or try other words once — do not loop.
 - Remote refs are good for this session; search again rather than storing them for later.
+- \`sort: 'random'\` (with a \`seed\` to page through one shuffle) for variety; \`lookup(asset)\` tells you what a source knows about one of your own files.
 
 \`\`\`ts
 const [pick] = await sdk.mediaSources.search(${JSON.stringify(example?.id ?? 'com.example.photos/albums')}, { text: "cozy rainy evening", kind: ${JSON.stringify(kind)}, limit: 5 });
@@ -61,6 +71,7 @@ if (pick) await sdk.media.${show};
     methods: {
       list: { description: 'List the remote media sources plugins provide.' },
       search: { description: 'Search one remote media source for images, video or audio.' },
+      lookup: { description: 'Find what a remote media source knows about one of your pack or home files.' },
     },
   };
 }

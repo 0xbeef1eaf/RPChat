@@ -19,6 +19,7 @@ import { PermissionsSection } from '../components/settings/PermissionsSection';
 import { ManagedBadge, useManaged } from '../components/settings/Managed';
 import { UpdatesSection } from '../components/settings/UpdatesSection';
 import { SensesSection } from '../components/settings/SensesSection';
+import { StashSection } from '../components/settings/StashSection';
 import { ToysSection } from '../components/settings/ToysSection';
 import { ServerSection } from '../components/settings/ServerSection';
 import { ServerPolicySection } from '../components/settings/ServerPolicySection';
@@ -308,6 +309,7 @@ const NAV_GROUPS: readonly SettingsNavGroup[] = [
       { id: 'engine', label: 'Engine & memory' },
       { id: 'permissions', label: 'Permissions' },
       { id: 'integrations', label: 'Integrations' },
+      { id: 'media-sources', label: 'Media sources' },
       { id: 'updates', label: 'Updates' },
     ],
   },
@@ -322,7 +324,7 @@ const NAV_GROUPS: readonly SettingsNavGroup[] = [
   },
 ];
 
-const SERVER_SCOPED_TABS: ReadonlySet<SettingsTab> = new Set(['providers', 'engine', 'permissions', 'integrations', 'updates']);
+const SERVER_SCOPED_TABS: ReadonlySet<SettingsTab> = new Set(['providers', 'engine', 'permissions', 'integrations', 'media-sources', 'updates']);
 
 export function SettingsView() {
   const settings = useAppState((s) => s.settings);
@@ -773,6 +775,13 @@ export function SettingsView() {
         <section className="section">
           <h2>Permissions</h2>
           <PermissionsSection settings={settings} onPatch={patchSettings} />
+        </section>
+      ) : null}
+
+      {tab === 'media-sources' ? (
+        <section className="section">
+          <h2>Stash</h2>
+          <StashSection settings={settings} onPatch={patchSettings} />
         </section>
       ) : null}
 

@@ -4,7 +4,7 @@ import type { ChatMediaItem } from './chat-media.js';
 import type { ModelInfo, ProviderConfig } from './llm.js';
 import type { DisplayBackendInfo, MediaCommand, MediaWindowEvent, MonitorInfo } from './media.js';
 import type { CharacterSummary, InstalledPackRecord, MediaManifest, PackManifest, TagSummary } from './pack.js';
-import type { AppSettings, CommandTemplate, CommandTemplates, ToysStatus } from './settings.js';
+import type { AppSettings, CommandTemplate, CommandTemplates, StashStatus, ToysStatus } from './settings.js';
 import type { TodoList, TodoUserAction } from './todo.js';
 import type { EmbeddingStatus, MemoryEntry, MemoryImportance } from './memory.js';
 import type { EventSubscription, MoodState, OwnCalendarInfo, PresenceSnapshot, RoutineEntry, RoutineStatus } from './senses.js';
@@ -292,6 +292,12 @@ export interface IpcApi {
     cancelPairing(): Promise<void>;
     /** Revoke a paired phone: its key is refused from now on and a live connection is closed. */
     revoke(deviceId: string): Promise<CompanionStatus>;
+  };
+  /** Settings → Media sources → Stash (run by the server; the key is write-only). */
+  stash: {
+    status(): Promise<StashStatus>;
+    /** Set the API key (null removes it); answers the new status. Server admins only. */
+    setApiKey(key: string | null): Promise<StashStatus>;
   };
   /** Settings → Toys (`sdk.toys`: toys paired with the phone companion over Bluetooth). */
   toys: {

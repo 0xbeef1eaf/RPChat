@@ -351,6 +351,12 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
       cancelPairing: async () => undefined,
       revoke: async () => NO_COMPANION,
     },
+    stash: {
+      status: async () => ({ enabled: false, url: '', hasKey: false, registered: false, ok: false, error: 'Stash runs on the rpchat server: connect this desktop to it' }),
+      setApiKey: async () => {
+        throw new RpError('CAPABILITY_FAILED', 'Stash runs on the rpchat server: connect this desktop to it');
+      },
+    },
     toys: {
       status: () => services.toys.status(),
       stopAll: () => services.toys.stopAll(),

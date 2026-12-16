@@ -50,7 +50,8 @@ import { InputHandler } from './capabilities/input.js';
 import { MediaControl } from './capabilities/media-control.js';
 import { MediaHandler, MediaManager } from './capabilities/media.js';
 import type { MediaRecord } from './capabilities/media.js';
-import { REMOTE_MEDIA_DIRNAME, REMOTE_MEDIA_PACK_ID, RemoteMediaCache } from './capabilities/remote-media.js';
+import { REMOTE_MEDIA_DIRNAME, REMOTE_MEDIA_PACK_ID } from './capabilities/remote-media.js';
+import type { RemoteMediaFiles } from './capabilities/remote-media.js';
 import { ScreenHandler } from './capabilities/screen.js';
 import { SystemHandler } from './capabilities/system.js';
 import { TrayMenuStore } from './capabilities/tray-menu.js';
@@ -332,13 +333,21 @@ export async function createDesktopClient(opts: CreateDesktopClientOptions): Pro
 
   // ---- local capability handlers ---------------------------------------------
   const video = new VideoCompat({ cacheDir: videoCacheDir, logger });
-  const remote = new RemoteMediaCache({
-    dir: remoteMediaDir,
-    locate: async () => {
-      throw new RpError('CAPABILITY_FAILED', 'Remote media sources are resolved on the server');
+  // A remote item comes through the server: one it can serve (a local library such as Stash) is
+  // linked into the character's home there and fetched like any home file, then shown from it.
+  const remote: RemoteMediaFiles = {
+    file: async (assetPath, context) => {
+      if (!server.isConnected()) throw new RpError('CAPABILITY_FAILED', 'Not connected to the rpchat server');
+      const ref = `${context.packId}/${context.characterId}`;
+      const { path: rel } = await server.rpc<{ path: string }>('mediaSources:toHome', assetPath, ref);
+      // The name is the item's digest, so a copy already here is the same item: no second download.
+      const here = path.join(homes.dirFor(ref), rel);
+      const cached = await fs.promises.stat(here).then((st) => st.isFile() && st.size > 0).catch(() => false);
+      const file = cached ? here : await server.ensureCachedHomeAsset(ref, rel, homes.dirFor(ref));
+      if (!file) throw new RpError('CAPABILITY_FAILED', `Could not fetch "${assetPath}" from the server`);
+      return { file, url: assetUrl(homes.host(ref), rel) };
     },
-    logger,
-  });
+  };
   const media = new MediaManager({
     backend: () => backend,
     audioWindow: () => windows.audioWindow(),

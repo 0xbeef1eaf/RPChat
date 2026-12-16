@@ -84,6 +84,7 @@ export function mergeSettings(stored: Partial<AppSettings> | undefined, base: Ap
   else if (!merged.vision || typeof merged.vision !== 'object') merged.vision = { ...base.vision };
   merged.vision = { ...merged.vision, maxImagePx: clampVisionMaxImagePx(merged.vision.maxImagePx) };
   merged.images = stored.images && typeof stored.images === 'object' ? { ...base.images, ...stored.images } : { ...base.images };
+  merged.stash = mergeStash(stored.stash, base.stash);
   merged.videos = clampVideoGenSettings(stored.videos);
   const storedToys = stored.toys && typeof stored.toys === 'object' ? stored.toys : undefined;
   // The caps are safety limits: a hand-edited file must not be able to lift them out of range.
@@ -111,4 +112,14 @@ export function mergeSettings(stored: Partial<AppSettings> | undefined, base: Ap
     delete (merged.permissions as { moduleAllow?: unknown }).moduleAllow;
   }
   return merged;
+}
+
+/** Stash settings from a stored file: known fields only; a missing deny list is the default one. */
+function mergeStash(raw: unknown, base: AppSettings['stash']): AppSettings['stash'] {
+  const s = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Partial<AppSettings['stash']>) : {};
+  return {
+    enabled: typeof s.enabled === 'boolean' ? s.enabled : base.enabled,
+    url: typeof s.url === 'string' && s.url.trim().length > 0 ? s.url.trim() : base.url,
+    deny: Array.isArray(s.deny) ? [...new Set(s.deny.filter((d): d is string => typeof d === 'string').map((d) => d.trim().toLowerCase()).filter((d) => d.length > 0))].slice(0, 500) : [...base.deny],
+  };
 }

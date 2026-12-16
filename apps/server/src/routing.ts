@@ -34,6 +34,21 @@ export interface AssetFiles {
   homeDir(characterRef: string): string;
 }
 
+/**
+ * The local file of a remote media item (`remote:<path>` or a remote AssetRef) a recent search
+ * returned, set once by the server (its media sources). Remote items without one stay refused.
+ */
+let remoteFileOf: ((assetPath: string) => string | undefined) | undefined;
+export function setRemoteFileResolver(resolve: ((assetPath: string) => string | undefined) | undefined): void {
+  remoteFileOf = resolve;
+}
+
+function remoteFile(rel: string): { file: string; mime: string } {
+  const file = remoteFileOf?.(rel);
+  if (!file) throw new RpError('INVALID_ARGUMENT', 'this remote media item cannot be sent to a phone (search its source again, or it is not a local file)', { path: rel, source: 'remote' });
+  return { file, mime: mimeFor(file) };
+}
+
 /** The `device` option of a call: the first object argument's `device`, if any. */
 export function deviceOption(args: Json[]): string | undefined {
   for (const a of args) {
@@ -66,7 +81,7 @@ export function assetFile(asset: unknown, context: ActionContext, files: AssetFi
   let rel: string | undefined;
   if (typeof asset === 'string') {
     const parsed = parseAssetSource(asset);
-    if (parsed.source === 'remote') throw new RpError('INVALID_ARGUMENT', 'a remote media item cannot be sent to a phone');
+    if (parsed.source === 'remote') return remoteFile(parsed.path);
     source = parsed.source;
     rel = parsed.path;
   }  else if (asset && typeof asset === 'object' && typeof (asset as { path?: unknown }).path === 'string') {
@@ -74,6 +89,7 @@ export function assetFile(asset: unknown, context: ActionContext, files: AssetFi
     source = typeof (asset as { source?: unknown }).source === 'string' ? (asset as { source: string }).source : 'pack';
   }
   if (!rel) throw new RpError('INVALID_ARGUMENT', 'an asset path or AssetRef is required');
+  if (source === 'remote') return remoteFile(rel);
   if (source === 'home') {
     const home = files.homeDir(`${context.packId}/${context.characterId}`);
     const file = path.resolve(home, rel);
@@ -86,10 +102,7 @@ export function assetFile(asset: unknown, context: ActionContext, files: AssetFi
 }
 
 function share(gw: ClientGateway, deviceId: string, file: string, mime: string): string {
-  return gw.shareBlob(deviceId, async () => {
-    const buf = await fs.promises.readFile(file).catch(() => undefined);
-    return buf ? { data: new Uint8Array(buf), mime } : undefined;
-  }).blob;
+  return gw.shareFile(deviceId, file, mime).blob;
 }
 
 /** Where a phone window goes (companion `overlay.dart`). */

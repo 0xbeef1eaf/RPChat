@@ -28,6 +28,36 @@ function provider(items: unknown[], location: unknown = { url: 'https://photos.e
 }
 
 describe('MediaSourceService', () => {
+  it('passes sort and seed on, keeps title/details/studio/performers, and serves local files', async () => {
+    const service = new MediaSourceService({ logger });
+    const p = provider([{ id: 'scene:1', kind: 'video', file: '/lib/1.mp4', title: '  A  title ', details: 'Long.', studio: 'S', performers: ['Ann', 'Ann', '', 4], tags: ['pov'] }]);
+    service.register(ALBUMS, p);
+    const [ref] = await service.search(ALBUMS.id, { sort: 'random', seed: 12 }, ctx);
+    expect(p.queries).toEqual([{ limit: 20, sort: 'random', seed: 12 }]);
+    expect(ref).toMatchObject({ path: `${ALBUMS.id}/scene:1`, title: 'A title', details: 'Long.', studio: 'S', performers: ['Ann'] });
+    expect(ref).not.toHaveProperty('file');
+    expect(service.localFile(`${ALBUMS.id}/scene:1`)).toBe('/lib/1.mp4');
+    expect((await service.locate(`${ALBUMS.id}/scene:1`, ctx)).location).toEqual({ file: '/lib/1.mp4' });
+    await expect(service.search(ALBUMS.id, { sort: 'shuffle' }, ctx)).rejects.toThrow(/sort/);
+    await expect(service.search(ALBUMS.id, { seed: -1 }, ctx)).rejects.toThrow(/seed/);
+    service.unregister(ALBUMS.id);
+    expect(service.localFile(`${ALBUMS.id}/scene:1`)).toBeUndefined();
+  });
+
+  it('looks a pack or home file up in the sources that can', async () => {
+    const service = new MediaSourceService({ logger });
+    const seen: string[] = [];
+    service.register(ALBUMS, { ...provider([]), lookup: (file) => (seen.push(file), file.endsWith('known.mp4') ? { id: 'scene:9', kind: 'video', file: '/lib/9.mp4', tags: ['pov'] } : null) });
+    await expect(service.lookup('media/known.mp4', ctx)).rejects.toThrow(/cannot look files up/);
+    service.setAssetFileResolver((asset) => (typeof asset === 'string' && !asset.includes('missing') ? `/pack/${asset}` : undefined));
+    expect(await service.lookup('media/known.mp4', ctx)).toMatchObject({ source: 'remote', path: `${ALBUMS.id}/scene:9`, tags: ['pov'] });
+    expect(service.localFile(`${ALBUMS.id}/scene:9`)).toBe('/lib/9.mp4');
+    expect(await service.lookup('media/other.mp4', ctx)).toBeNull();
+    expect(seen).toEqual(['/pack/media/known.mp4', '/pack/media/other.mp4']);
+    await expect(service.lookup('media/missing.mp4', ctx)).rejects.toThrow(/no such file/);
+    await expect(service.lookup('remote:a/b/c', ctx)).rejects.toThrow(/pack and home files/);
+  });
+
   it('checks what a provider returns and remembers the results', async () => {
     const service = new MediaSourceService({ logger });
     const p = provider([
@@ -129,7 +159,7 @@ describe('sdk.mediaSources in the engine', () => {
     expect(() => t!.engine.capabilities.register({ id: 'mediaSources' } as never, new RecordingHandler('mediaSources'))).toThrow(/reserved/);
 
     t.engine.mediaSources.register(ALBUMS, provider([{ id: 'beach.jpg', kind: 'image', mime: 'image/jpeg' }, { id: 'clip', kind: 'video' }]));
-    expect(t.engine.capabilities.list().find((c) => c.id === 'mediaSources')?.methods.map((m) => m.name)).toEqual(['list', 'search']);
+    expect(t.engine.capabilities.list().find((c) => c.id === 'mediaSources')?.methods.map((m) => m.name)).toEqual(['list', 'search', 'lookup']);
     await t.engine.chat.send(session.id, 'show me the beach');
     const system = t.provider.requests.at(-1)!.system;
     expect(system).toContain('## sdk.mediaSources');

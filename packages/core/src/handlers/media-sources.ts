@@ -19,6 +19,8 @@ export class MediaSourcesHandler implements CapabilityHandler {
         return this.sources.list().map((s) => ({ id: s.id, title: s.title, description: s.description, kinds: s.kinds }));
       case 'search':
         return (await this.sources.search(args[0], args[1], context)) as unknown as Json;
+      case 'lookup':
+        return (await this.sources.lookup(args[0], context)) as unknown as Json;
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.mediaSources.${method}`);
     }

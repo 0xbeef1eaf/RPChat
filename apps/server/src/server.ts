@@ -42,7 +42,9 @@ import { GpuQueue } from './comfy.js';
 import { ImageGenService } from './images.js';
 import { VideoJoinService } from './video-join.js';
 import { VideoGenService } from './videos.js';
-import { assetFile } from './routing.js';
+import { assetFile, setRemoteFileResolver } from './routing.js';
+import { StashSourceManager } from './stash.js';
+import { remoteFileToHome } from './media-home.js';
 import { handleSendMedia } from './phone-media.js';
 import { SpeechService, type SpeechServiceOptions } from './speech.js';
 import { ServerFilesStore, ServerPresenceProvider, buildServerHostHandlers, serverCalendarHandler } from './remote-handlers.js';
@@ -426,8 +428,16 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     logger,
   });
 
+  /** A remote item's local file (a Stash scene) linked into the character's home: its home path. */
+  const remoteToHome = async (assetPath: string, ref: string): Promise<string> => {
+    const file = engine.mediaSources.localFile(assetPath);
+    if (!file) throw new RpError('NOT_FOUND', `"${assetPath}" is not a local media item of a recent search; search its source again`, { path: assetPath, source: 'remote' });
+    return remoteFileToHome(assetPath, file, files.homeDir(ref));
+  };
+
   const hostHandlers = buildServerHostHandlers({
     phoneWidgets,
+    remoteToHome: (assetPath, context) => remoteToHome(assetPath, `${context.packId}/${context.characterId}`),
     packAssetPath: (packId, asset) => {
       const pack = engine.packs.tryGetLoaded(packId);
       if (!pack) return undefined;
@@ -513,6 +523,16 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
       return found.map((a) => chatAttachment(a, context.packId, ref));
     },
   });
+
+  // sdk.mediaSources: lookup reads pack and home files; phones and widget pages get local remote items.
+  engine.mediaSources.setAssetFileResolver((asset, context) => {
+    if (typeof asset !== 'string') return undefined;
+    const home = asset.startsWith(HOME_ASSET_PREFIX);
+    return assetFile(home ? { source: 'home', path: asset.slice(HOME_ASSET_PREFIX.length) } : asset, context, { packRoot, homeDir: (r) => files.homeDir(r) }).file;
+  });
+  setRemoteFileResolver((assetPath) => engine.mediaSources.localFile(assetPath));
+  const stash = new StashSourceManager({ sources: engine.mediaSources, settings: () => engine.settings.get(), secrets, logger });
+  void stash.refresh();
 
   // Which character a phone's chat on screen belongs to (presence chatOpen): sessions are cached and
   // refreshed on a miss, at most every 10 s.
@@ -664,7 +684,12 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     calendarOwner,
     permissionPrompts,
     logger,
-    onSettingsChanged: pushConfigToClients,
+    onSettingsChanged: async () => {
+      await pushConfigToClients();
+      await stash.refresh();
+    },
+    stash,
+    remoteToHome,
     createPairingInvite,
     revokeClient,
     tailnetAdmin: () => tailnetAdmin,
