@@ -68,7 +68,7 @@ export interface TodoItem {
   snoozedUntil?: string;
   /** When it was ticked or declined, and where. */
   closedAt?: string;
-  closedBy?: 'desktop' | 'phone' | 'character';
+  closedBy?: 'desktop' | 'phone' | 'character' | 'pack';
   /** The proof photo, in the character's home folder (`source: 'home'`). */
   proofAsset?: { source: 'home'; path: string };
   /** Ticked without the proof it asked for (the phone has no camera support yet). */
@@ -78,6 +78,16 @@ export interface TodoItem {
    * `hooks` (their names) instead.
    */
   on?: Partial<Record<TodoHook, TodoHookCode>>;
+  /** The pack's own data for the item: never shown to the user, never sent to the phone. */
+  data?: Json;
+  /** Hidden until then (not shown, counted or reminded anywhere); `todo-shown` when it appears. */
+  showAt?: string;
+  /** When it appeared (`showAt` passed). */
+  shownAt?: string;
+  /** `due` is `showAt` plus this (kept in step when `showAt` moves). */
+  dueAfterShowMs?: number;
+  /** A counted item ("3 / 10"): each tick counts one; the last one closes it. */
+  progress?: { done: number; of: number };
   /** The names of the item's hooks, as `list()` shows them. */
   hooks?: TodoHook[];
   /** Closed as `failed` this long after it fell due (snoozes push it back) while still open. */
@@ -85,7 +95,7 @@ export interface TodoItem {
   /** When the `overdue` moment passed (it is marked once per due time). */
   overdueAt?: string;
   /** Internal: a `done` hook waiting for the proof photo, and who ticked it. */
-  proofHookWaits?: { by: 'desktop' | 'phone'; device?: string };
+  proofHookWaits?: { by: 'desktop' | 'phone' | 'pack'; device?: string };
   /** The last few hook runs, newest last. */
   hookRuns?: TodoHookRun[];
 }

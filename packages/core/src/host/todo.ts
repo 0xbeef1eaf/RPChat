@@ -41,12 +41,20 @@ export const TODO_FAIL_AFTER_MAX_MS = 30 * 24 * 60 * 60_000;
 export const TODO_HOOK_INPUT_MAX_BYTES = 16 * 1024;
 /** Hook runs kept on an item. */
 export const TODO_HOOK_RUNS_KEEP = 5;
+/** An item's `data`, as JSON. */
+export const TODO_DATA_MAX_BYTES = 8 * 1024;
+/** A counted item's `progress.of`. */
+export const TODO_PROGRESS_MAX = 1000;
+/** The longest `dueAfterShowMs`: a year. */
+export const TODO_DUE_AFTER_SHOW_MAX_MS = 365 * 24 * 60 * 60_000;
+/** A proof the pack hands `complete`: a path in the character's home. */
+const PROOF_PATH_MAX = 1024;
 const TODO_HOOK_ERROR_MAX = 300;
 /** setTimeout's ceiling (about 24.8 days): a later deadline is re-checked then. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
-/** Where an action came from. */
-export type TodoActor = 'desktop' | 'phone';
+/** Where an action came from: the user in the app or on the phone, or the pack acting for them (`asUser`). */
+export type TodoActor = 'desktop' | 'phone' | 'pack';
 
 /** One character's list as stored. */
 interface TodoFile {
@@ -167,6 +175,34 @@ export function parseHooks(v: unknown, base?: TodoItem['on']): TodoItem['on'] {
   return Object.keys(out).length ? out : undefined;
 }
 
+export function parseData(v: unknown): Json | undefined {
+  if (v === undefined || v === null) return undefined;
+  const json = JSON.stringify(v);
+  if (json === undefined) throw new RpError('INVALID_ARGUMENT', 'data must be JSON');
+  if (Buffer.byteLength(json, 'utf8') > TODO_DATA_MAX_BYTES) throw new RpError('INVALID_ARGUMENT', `data must be at most ${TODO_DATA_MAX_BYTES} bytes of JSON`, { limit: TODO_DATA_MAX_BYTES });
+  return JSON.parse(json) as Json;
+}
+
+export function parseProgress(v: unknown): TodoItem['progress'] {
+  if (v === undefined || v === null) return undefined;
+  const p = obj(v, 'progress');
+  const of = int(p['of'], 'progress.of', 1, TODO_PROGRESS_MAX);
+  if (of === undefined) throw new RpError('INVALID_ARGUMENT', 'progress.of is required');
+  const done = int(p['done'], 'progress.done', 0, of) ?? 0;
+  return { done, of };
+}
+
+/** A proof photo the pack passes to `complete(id, { proof })`: `{ source: 'home', path }`. */
+export function parseProofAsset(v: unknown): { source: 'home'; path: string } | undefined {
+  if (v === undefined || v === null) return undefined;
+  const p = obj(v, 'proof');
+  const raw = p['path'];
+  if (p['source'] !== 'home' || typeof raw !== 'string' || !raw.trim() || raw.length > PROOF_PATH_MAX) throw new RpError('INVALID_ARGUMENT', 'proof must be { source: "home", path } (a file in your home)');
+  const path = raw.trim().replace(/^\/+/, '');
+  if (path.split('/').some((seg) => seg === '..')) throw new RpError('INVALID_ARGUMENT', 'proof.path must stay inside your home');
+  return { source: 'home', path };
+}
+
 /** The fields `add` and `update` set, checked. Only keys present in `raw` are returned. */
 export function parseFields(raw: Record<string, unknown>, full: boolean, base?: TodoItem['on']): Partial<TodoItem> {
   const out: Partial<TodoItem> = {};
@@ -189,10 +225,34 @@ export function parseFields(raw: Record<string, unknown>, full: boolean, base?: 
   if (has('snooze')) optional('snooze', parseSnooze(raw['snooze']));
   if (has('failAfterMs')) optional('failAfterMs', int(raw['failAfterMs'], 'failAfterMs', 0, TODO_FAIL_AFTER_MAX_MS));
   if (has('on')) optional('on', parseHooks(raw['on'], full ? undefined : base));
+  if (has('data')) optional('data', parseData(raw['data']));
+  if (has('showAt')) optional('showAt', parseDue(raw['showAt']));
+  if (has('dueAfterShowMs')) optional('dueAfterShowMs', int(raw['dueAfterShowMs'], 'dueAfterShowMs', 0, TODO_DUE_AFTER_SHOW_MAX_MS));
+  if (has('progress')) optional('progress', parseProgress(raw['progress']));
   return out;
 }
 
-const UPDATABLE = new Set(['title', 'notes', 'due', 'steps', 'proof', 'locked', 'discreetTitle', 'snooze', 'failAfterMs', 'on']);
+const UPDATABLE = new Set(['title', 'notes', 'due', 'steps', 'proof', 'locked', 'discreetTitle', 'snooze', 'failAfterMs', 'on', 'data', 'showAt', 'dueAfterShowMs', 'progress']);
+
+/** Not shown yet: `showAt` is still ahead. Hidden items are not shown, counted or reminded anywhere. */
+export function hiddenAt(i: TodoItem, nowMs: number): boolean {
+  return i.showAt !== undefined && Date.parse(i.showAt) > nowMs;
+}
+
+/**
+ * After `add` / `update` set fields: `due` follows `showAt` + `dueAfterShowMs`; a new due time or a
+ * `showAt` moved into the future starts `overdue` / `todo-shown` over.
+ */
+function settleTimes(item: TodoItem, before: Pick<TodoItem, 'due' | 'showAt'>, nowMs: number): void {
+  if (item.dueAfterShowMs !== undefined && item.showAt) item.due = new Date(Date.parse(item.showAt) + item.dueAfterShowMs).toISOString();
+  if (item.due !== before.due) delete item.overdueAt;
+  if (item.showAt !== before.showAt) {
+    // Shown now (or never hidden): no todo-shown for it. Ahead: hidden until then, then todo-shown.
+    if (item.showAt && Date.parse(item.showAt) > nowMs) delete item.shownAt;
+    else if (item.showAt) item.shownAt ??= new Date(nowMs).toISOString();
+    else delete item.shownAt;
+  }
+}
 
 /** An item as the pack and the clients see it: the hooks' names, never their code. */
 export function publicItem(i: TodoItem): TodoItem {
@@ -207,17 +267,21 @@ export function publicItem(i: TodoItem): TodoItem {
 /** When an open item falls due: its due time, pushed back by a snooze. */
 export function effectiveDueMs(i: TodoItem): number | undefined {
   if (!i.due) return undefined;
-  const due = Date.parse(i.due);
+  let due = Date.parse(i.due);
   const until = i.snoozedUntil ? Date.parse(i.snoozedUntil) : NaN;
-  return Number.isFinite(until) && until > due ? until : due;
+  if (Number.isFinite(until) && until > due) due = until;
+  // Nothing is due before it is shown.
+  const show = i.showAt ? Date.parse(i.showAt) : NaN;
+  return Number.isFinite(show) && show > due ? show : due;
 }
 
 /** The next moment the store's clock has to look at this item, if any. */
 export function nextDeadline(i: TodoItem): number | undefined {
   if (i.status !== 'open') return undefined;
-  const due = effectiveDueMs(i);
-  if (due === undefined) return undefined;
   const at: number[] = [];
+  if (i.showAt && !i.shownAt) at.push(Date.parse(i.showAt));
+  const due = effectiveDueMs(i);
+  if (due === undefined) return at.length ? Math.min(...at) : undefined;
   if (i.on?.overdue && !i.overdueAt) at.push(due);
   if (i.failAfterMs !== undefined) at.push(due + i.failAfterMs);
   return at.length ? Math.min(...at) : undefined;
@@ -340,6 +404,13 @@ export class TodoStore {
         let changed = false;
         for (const item of file.items) {
           if (item.status !== 'open') continue;
+          if (item.showAt && !item.shownAt && now >= Date.parse(item.showAt)) {
+            item.shownAt = new Date(now).toISOString();
+            changed = true;
+            const ref = file.characterRef;
+            const itemId = item.id;
+            fire.push(() => this.emit('todo-shown', { characterRef: ref, id: itemId }));
+          }
           const due = effectiveDueMs(item);
           if (due === undefined) continue;
           if (item.on?.overdue && !item.overdueAt && now >= due) {
@@ -491,21 +562,30 @@ export class TodoStore {
   }
 
   /** One character's list, sorted. Expired snoozes are shown as plain open items. */
-  async list(ref: string, opts: { open?: boolean } = {}): Promise<TodoList> {
+  /**
+   * One character's list as the user sees it (the app, the phone): items not shown yet (`showAt`)
+   * are left out unless `hidden` (the pack's own `list()`).
+   */
+  async list(ref: string, opts: { open?: boolean; hidden?: boolean } = {}): Promise<TodoList> {
     const file = await this.load(ref);
-    const items = sortItems(file.items).filter((i) => !opts.open || i.status === 'open');
+    const now = this.now();
+    const items = sortItems(file.items).filter((i) => (!opts.open || i.status === 'open') && (opts.hidden || !hiddenAt(i, now)));
     return { characterRef: ref, items: items.map(publicItem) };
   }
 
-  /** Every character with a list (open or closed items). */
+  /** Every character with a list (open or closed items), as the user sees them. */
   async all(): Promise<TodoList[]> {
     await this.scan();
-    return [...this.files.values()].filter((f) => f.items.length > 0).map((f) => ({ characterRef: f.characterRef, items: sortItems(f.items).map(publicItem) }));
+    const now = this.now();
+    return [...this.files.values()]
+      .map((f) => ({ characterRef: f.characterRef, items: sortItems(f.items.filter((i) => !hiddenAt(i, now))).map(publicItem) }))
+      .filter((l) => l.items.length > 0);
   }
 
-  /** How many open items a character has (the tray count). */
+  /** How many open items a character has (the tray count); hidden ones do not count. */
   async openCount(ref: string): Promise<number> {
-    return (await this.load(ref)).items.filter((i) => i.status === 'open').length;
+    const now = this.now();
+    return (await this.load(ref)).items.filter((i) => i.status === 'open' && !hiddenAt(i, now)).length;
   }
 
   // ---- the pack's side ----
@@ -520,8 +600,9 @@ export class TodoStore {
       const existing = file.items.find((i) => i.id === itemId);
       const now = this.iso();
       if (existing) {
-        if (existing.due !== fields.due) delete existing.overdueAt;
+        const before = { due: existing.due, showAt: existing.showAt };
         Object.assign(existing, fields, { updatedAt: now });
+        settleTimes(existing, before, this.now());
         clean(existing);
         await this.save(file);
         return { id: itemId, created: false };
@@ -529,7 +610,9 @@ export class TodoStore {
       if (file.items.filter((i) => i.status === 'open').length >= TODO_OPEN_MAX) {
         throw new RpError('INVALID_ARGUMENT', `at most ${TODO_OPEN_MAX} open to-do items per character; complete or remove some first`);
       }
-      const item = clean<TodoItem>({ proof: 'none', locked: false, ...fields, id: itemId, title: fields.title!, status: 'open', createdAt: now, updatedAt: now, snoozedTimes: 0 });
+      const item: TodoItem = { proof: 'none', locked: false, ...fields, id: itemId, title: fields.title!, status: 'open', createdAt: now, updatedAt: now, snoozedTimes: 0 };
+      settleTimes(item, { due: undefined, showAt: undefined }, this.now());
+      clean(item);
       file.items.push(item);
       await this.save(file);
       return { id: itemId, created: true };
@@ -545,9 +628,10 @@ export class TodoStore {
       const item = file.items.find((i) => i.id === iid);
       if (!item) throw new RpError('NOT_FOUND', `No to-do item "${iid}"`);
       const fields = parseFields(raw, false, item.on);
-      // A new due time is overdue again once it passes.
-      if ('due' in fields && fields.due !== item.due) delete item.overdueAt;
+      const before = { due: item.due, showAt: item.showAt };
       Object.assign(item, fields, { updatedAt: this.iso() });
+      // `due` follows a moved `showAt`; a new due time is overdue again once it passes.
+      settleTimes(item, before, this.now());
       // A new snooze rule starts its count over.
       if ('snooze' in raw) item.snoozedTimes = 0;
       clean(item);
@@ -575,8 +659,22 @@ export class TodoStore {
     });
   }
 
-  /** The character ticks an item itself (no event: it already knows). */
-  complete(ref: string, itemId: unknown): Promise<{ completed: boolean }> {
+  /**
+   * The character ticks an item itself (no event: it already knows). With `asUser` it ticks it for
+   * the user (the pack's own buttons): exactly a tap in the app, with `by: 'pack'`: a counted item
+   * counts one, `todo-done` and the done hook fire, `proof` (a home file) is its photo.
+   */
+  complete(ref: string, itemId: unknown, opts?: unknown): Promise<{ completed: boolean; progress?: { done: number; of: number } }> {
+    const o = opts === undefined || opts === null ? {} : obj(opts, 'opts');
+    const proof = parseProofAsset(o['proof']);
+    if (o['asUser'] === true) {
+      const iid = id(itemId, 'id');
+      return this.serial(async () => {
+        const item = await this.actNow(ref, iid, 'done', { by: 'pack' }, proof);
+        return { completed: item.status === 'done', ...(item.progress ? { progress: { ...item.progress } } : {}) };
+      });
+    }
+    if (proof) throw new RpError('INVALID_ARGUMENT', 'proof goes with asUser: true');
     return this.serial(async () => {
       const iid = id(itemId, 'id');
       const file = await this.load(ref);
@@ -588,6 +686,34 @@ export class TodoStore {
       delete item.snoozedUntil;
       await this.save(file);
       return { completed: true };
+    });
+  }
+
+  /**
+   * The character closes an item as declined. With `asUser` it is the user's "can't do it" (the
+   * pack's own buttons): `todo-declined` and the declined hook fire, with `by: 'pack'`.
+   */
+  decline(ref: string, itemId: unknown, opts?: unknown): Promise<{ declined: boolean }> {
+    const o = opts === undefined || opts === null ? {} : obj(opts, 'opts');
+    const iid = id(itemId, 'id');
+    return this.serial(async () => {
+      if (o['asUser'] === true) {
+        const file = await this.load(ref);
+        const item = file.items.find((i) => i.id === iid);
+        if (!item) throw new RpError('NOT_FOUND', `No to-do item "${iid}"`);
+        if (item.status !== 'open') return { declined: false };
+        await this.actNow(ref, iid, 'decline', { by: 'pack' });
+        return { declined: true };
+      }
+      const file = await this.load(ref);
+      const item = file.items.find((i) => i.id === iid);
+      if (!item) throw new RpError('NOT_FOUND', `No to-do item "${iid}"`);
+      if (item.status !== 'open') return { declined: false };
+      const now = this.iso();
+      Object.assign(item, { status: 'declined', closedAt: now, closedBy: 'character', updatedAt: now });
+      delete item.snoozedUntil;
+      await this.save(file);
+      return { declined: true };
     });
   }
 
@@ -612,10 +738,17 @@ export class TodoStore {
    * `proofPending` comes from the phone, which cannot take the photo yet.
    */
   act(ref: string, itemId: string, action: TodoUserAction, opts: TodoActOptions): Promise<TodoItem> {
-    return this.serial(async () => {
+    return this.serial(() => this.actNow(ref, itemId, action, opts));
+  }
+
+  /** [act], on the serial chain already. `givenProof`: the photo the pack passed (`complete` asUser). */
+  private async actNow(ref: string, itemId: string, action: TodoUserAction, opts: TodoActOptions, givenProof?: { source: 'home'; path: string }): Promise<TodoItem> {
+    {
       const file = await this.load(ref);
       const item = file.items.find((i) => i.id === itemId);
       if (!item) throw new RpError('NOT_FOUND', 'That to-do item is gone');
+      // The user cannot act on what they cannot see yet; the pack may.
+      if (opts.by !== 'pack' && hiddenAt(item, this.now())) throw new RpError('NOT_FOUND', 'That to-do item is not shown yet');
       const base = { characterRef: ref, id: item.id, by: opts.by, ...(opts.device ? { device: opts.device } : {}) };
       const now = this.now();
       if (action === 'open') {
@@ -626,10 +759,28 @@ export class TodoStore {
       if (item.status !== 'open') throw new RpError('INVALID_ARGUMENT', 'That item is already closed');
       switch (action) {
         case 'done': {
+          // A counted item: every tick but the last counts one and keeps it open.
+          const counted = item.progress;
+          if (counted && counted.done + 1 < counted.of) {
+            counted.done += 1;
+            item.updatedAt = new Date(now).toISOString();
+            await this.save(file);
+            this.emit('todo-done', { ...base, progress: { done: counted.done, of: counted.of } });
+            return publicItem(item);
+          }
+          if (counted) counted.done = counted.of;
+          const progress: Record<string, Json> = counted ? { progress: { done: counted.of, of: counted.of } } : {};
+          const byPack: boolean = opts.by === 'pack';
           let proof: { source: 'home'; path: string } | undefined;
           let proofPending = false;
           const wantsPhoto = item.proof === 'webcam' || item.proof === 'photo';
-          if (wantsPhoto && this.deps.askProof) {
+          if (givenProof) {
+            // The pack ticks it for the user with the photo it already has.
+            proof = givenProof;
+          } else if (wantsPhoto && byPack) {
+            // The pack ticks it without a photo: nobody is asked; it stays owed.
+            proofPending = true;
+          } else if (wantsPhoto && this.deps.askProof) {
             // Asked on the device it was ticked on, answered later (`attachProof`).
             proofPending = true;
           } else if (item.proof === 'webcam') {
@@ -646,9 +797,9 @@ export class TodoStore {
           if (proof) item.proofAsset = proof;
           if (proofPending) item.proofPending = true;
           await this.save(file);
-          this.emit('todo-done', { ...base, ...(proof ? { proof } : {}), ...(proofPending ? { proofPending: true } : {}) });
+          this.emit('todo-done', { ...base, ...(proof ? { proof } : {}), ...(proofPending ? { proofPending: true } : {}), ...progress });
           const hookExtra = { by: opts.by, device: opts.device };
-          if (wantsPhoto && proofPending && this.deps.askProof) {
+          if (wantsPhoto && proofPending && this.deps.askProof && !byPack) {
             const ask = this.deps.askProof;
             const from = { by: opts.by, ...(opts.deviceId ? { deviceId: opts.deviceId } : {}) };
             const target = { id: item.id, title: item.title };
@@ -699,7 +850,7 @@ export class TodoStore {
         default:
           throw new RpError('INVALID_ARGUMENT', `Unknown to-do action "${String(action)}"`);
       }
-    });
+    }
   }
 
   /** The user deletes an item. Locked items cannot be deleted. Raises no event. */
@@ -775,7 +926,7 @@ export class TodoStore {
     });
   }
 
-  private emit(name: 'todo-done' | 'todo-snoozed' | 'todo-declined' | 'todo-opened' | 'todo-proof', data: Record<string, Json>): void {
+  private emit(name: 'todo-done' | 'todo-snoozed' | 'todo-declined' | 'todo-opened' | 'todo-proof' | 'todo-shown', data: Record<string, Json>): void {
     this.deps.emit({ name, data, at: this.iso() });
   }
 }
@@ -795,14 +946,16 @@ export class TodoHandler implements CapabilityHandler {
       case 'update':
         return (await this.store.update(ref, args[0], args[1])) as unknown as Json;
       case 'complete':
-        return this.store.complete(ref, args[0]);
+        return this.store.complete(ref, args[0], args[1]);
+      case 'decline':
+        return this.store.decline(ref, args[0], args[1]);
       case 'fail':
         return this.store.fail(ref, args[0], args[1]);
       case 'remove':
         return this.store.remove(ref, args[0]);
       case 'list': {
         const opts = args[0] && typeof args[0] === 'object' && !Array.isArray(args[0]) ? (args[0] as Record<string, Json>) : {};
-        return (await this.store.list(ref, { open: opts['open'] === true })).items as unknown as Json;
+        return (await this.store.list(ref, { open: opts['open'] === true, hidden: true })).items as unknown as Json;
       }
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.todo.${method}`);

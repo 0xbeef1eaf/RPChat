@@ -77,6 +77,21 @@ void main() {
       expect(await m.apply(ref, 'nap', TodoActionKind.snooze, now), 'No snoozes left.');
     });
 
+    test('a counted item counts a tick and stays; the last tick takes it off', () async {
+      final m = TodoModel(MemoryDocStore());
+      final now = DateTime.utc(2026, 12, 6, 10);
+      await m.sync(ref, [entry('reps', extra: {'progress': {'done': 8, 'of': 10}})]);
+      expect(m.find(ref, 'reps')!.progressText, '8 / 10');
+      expect(m.find(ref, 'reps')!.toWire()['progress'], {'done': 8, 'of': 10});
+      expect(await m.apply(ref, 'reps', TodoActionKind.done, now), isNull);
+      expect(m.find(ref, 'reps')!.progressText, '9 / 10');
+      expect(m.find(ref, 'reps')!.tickCounts, isFalse);
+      expect(await m.apply(ref, 'reps', TodoActionKind.done, now), isNull);
+      expect(m.find(ref, 'reps'), isNull);
+      // A bad count is ignored: a plain item.
+      expect(entry('bad', extra: {'progress': {'done': 11, 'of': 10}}).counted, isFalse);
+    });
+
     test('done and decline take it off the phone at once; open leaves it', () async {
       final m = TodoModel(MemoryDocStore());
       final now = DateTime.utc(2026, 12, 6, 10);
