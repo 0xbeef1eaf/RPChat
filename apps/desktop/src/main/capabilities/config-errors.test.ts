@@ -233,13 +233,13 @@ describe('calendar', () => {
 
 describe('messaging', () => {
   it('send: an unknown channel names the ones there are', async () => {
-    await expect(new MessagingHandler({}).invoke('send', ['telegram', 'hi'], ctx)).rejects.toMatchObject({
+    await expect(new MessagingHandler({}).invoke('send', ['pager', 'hi'], ctx)).rejects.toMatchObject({
       code: 'NOT_FOUND',
-      message: 'No messaging channel named "telegram": nothing can take a message right now',
+      message: 'No messaging channel named "pager": nothing can take a message right now',
     });
-    await expect(new MessagingHandler({ desktop: async () => undefined }).invoke('send', ['telegram', 'hi'], ctx)).rejects.toMatchObject({
+    await expect(new MessagingHandler({ desktop: async () => undefined }).invoke('send', ['pager', 'hi'], ctx)).rejects.toMatchObject({
       code: 'NOT_FOUND',
-      message: 'No messaging channel named "telegram" (available: desktop)',
+      message: 'No messaging channel named "pager" (available: desktop)',
     });
   });
 });

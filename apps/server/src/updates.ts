@@ -100,6 +100,8 @@ export interface ServerUpdateManagerOptions {
   sendEventToClient?: (clientId: string, event: string, data: unknown) => void;
   /** Called after the server install directory has been swapped; should stop cleanly and exit so systemd restarts. */
   onRestart?: (newVersion: string) => Promise<void> | void;
+  /** Why the server must not restart now (a pack install is open), or undefined. Self-updates wait. */
+  holdRestart?: () => string | undefined;
   logger?: Logger;
   now?: () => Date;
   fetchImpl?: typeof fetch;
@@ -575,6 +577,12 @@ export class ServerUpdateManager {
       // 2. Self-update the server if it is behind and self-update is enabled & supported.
       const serverBehind = compareVersions(release.version, this.opts.currentVersion) > 0;
       if (wantServer && serverBehind) {
+        const hold = this.opts.holdRestart?.();
+        if (hold) {
+          this.logger.info(`[updates] server self-update to v${release.version} waits: ${hold}`);
+          this.state = 'pending';
+          return await this.emitStatus();
+        }
         if (!this.canSelfUpdateFlag) {
           this.logger.info(`[updates] skipping server self-update (${this.selfUpdateReason ?? 'unsupported'})`);
           this.state = 'pending';

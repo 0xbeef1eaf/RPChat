@@ -1154,7 +1154,7 @@ is set, so:
    ```
 
    Every line is one that has to go: Google, Samsung, Xiaomi, Microsoft/Outlook, WhatsApp
-   Business, Signal, Telegram, a mail app's own, … Apps that keep their login inside themselves
+   Business, Signal, a mail app's own, … Apps that keep their login inside themselves
    (most messengers, banking apps) are not listed and are not touched.
 4. **Remove them** in Settings → Passwords & accounts (Accounts on Samsung). Removing a Google
    account takes its synced copies off the phone — contacts, calendar, Gmail, Keep — and puts them
