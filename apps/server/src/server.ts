@@ -589,6 +589,10 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
       gateway?.sendEventToClient(clientId, event, data);
     },
     logger,
+    holdRestart: () => {
+      const open = policy.packInstallOpening();
+      return open ? `a pack install is open (by ${open.by}, until ${open.until})` : undefined;
+    },
     ...(typeof opts.updates === 'object' ? opts.updates : {}),
   });
 

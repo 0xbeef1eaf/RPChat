@@ -153,6 +153,8 @@ export const ADMIN_ONLY_RPC_METHODS: ReadonlySet<string> = new Set([
   'server:setClientAdmin',
   'server:setPolicy',
   'server:clearPolicy',
+  'server:openPackInstall',
+  'server:closePackInstall',
   'server:tailnetDevices',
   'server:tailnetApprove',
   'server:tailnetDelete',
@@ -618,6 +620,19 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
     'server:setPolicy': async (args) => {
       policy.setPolicy(requireString(args[0], 'text'));
       return policy.status();
+    },
+    // A frozen pack store opened for one install, in memory only: closed by closePackInstall, when
+    // forMs runs out, or by any restart, and the server does not self-update while it is open.
+    'server:openPackInstall': async (args, client) => {
+      const o = args[0] && typeof args[0] === 'object' ? (args[0] as { forMs?: unknown }) : {};
+      const opening = policy.openPackInstall(`${client.name} (${client.id})`, o.forMs === undefined ? undefined : (o.forMs as number));
+      if (opening) logger.info(`[policy] pack store opened for an install by ${opening.by} until ${opening.until}`);
+      return { open: opening !== null, alreadyAllowed: opening === null, ...(opening ? { until: opening.until } : {}) };
+    },
+    'server:closePackInstall': async (_args, client) => {
+      const closed = policy.closePackInstall();
+      if (closed) logger.info(`[policy] pack store closed again by ${client.name} (${client.id})`);
+      return { closed };
     },
     'server:clearPolicy': async () => {
       policy.clearPolicy();

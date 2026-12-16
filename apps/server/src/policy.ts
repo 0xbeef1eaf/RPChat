@@ -34,9 +34,24 @@ export interface ServerPolicyState {
   error?: string;
 }
 
+/** The longest a pack-install opening lasts (`server:openPackInstall`); the default is 10 minutes. */
+export const PACK_INSTALL_OPEN_MAX_MS = 30 * 60_000;
+export const PACK_INSTALL_OPEN_DEFAULT_MS = 10 * 60_000;
+
+export interface PackInstallOpening {
+  until: string;
+  by: string;
+}
+
 export class ServerPolicyService {
   private state: ServerPolicyState;
   private readonly listeners = new Set<(state: ServerPolicyState) => void>();
+  /**
+   * A short opening of a frozen pack store (`allowPackInstall: false`) for one install: held in
+   * memory only, never written to policy.json, so a restart, a crash or the time running out all
+   * close it again.
+   */
+  private packInstall: { until: number; by: string; timer: ReturnType<typeof setTimeout> } | undefined;
 
   constructor(private readonly file: string) {
     this.state = this.loadFromDisk(1);
@@ -78,6 +93,42 @@ export class ServerPolicyService {
       ...(this.state.managedBy ? { managedBy: this.state.managedBy } : {}),
       ...(this.state.companionPolicy ? { companionPolicy: this.state.companionPolicy } : {}),
     };
+  }
+
+  /**
+   * Opens a frozen pack store for `forMs` (default 10 min, at most 30) without touching the policy
+   * file. Opening again moves the end. Returns null when the policy already allows installs.
+   */
+  openPackInstall(by: string, forMs?: number, now = Date.now()): PackInstallOpening | null {
+    if (forMs !== undefined && (typeof forMs !== 'number' || !Number.isFinite(forMs) || forMs <= 0)) {
+      throw new RpError('INVALID_ARGUMENT', 'forMs must be a positive number of milliseconds');
+    }
+    if (!this.packInstall && appRestrictions(this.state.policy).allowPackInstall) return null;
+    const ms = Math.min(forMs ?? PACK_INSTALL_OPEN_DEFAULT_MS, PACK_INSTALL_OPEN_MAX_MS);
+    if (this.packInstall) clearTimeout(this.packInstall.timer);
+    const timer = setTimeout(() => this.closePackInstall(), ms);
+    timer.unref?.();
+    this.packInstall = { until: now + ms, by, timer };
+    this.rebuild();
+    return { until: new Date(now + ms).toISOString(), by };
+  }
+
+  /** Ends the opening (no-op when there is none). Returns whether one was open. */
+  closePackInstall(): boolean {
+    if (!this.packInstall) return false;
+    clearTimeout(this.packInstall.timer);
+    this.packInstall = undefined;
+    this.rebuild();
+    return true;
+  }
+
+  packInstallOpening(): PackInstallOpening | null {
+    return this.packInstall ? { until: new Date(this.packInstall.until).toISOString(), by: this.packInstall.by } : null;
+  }
+
+  private rebuild(): void {
+    this.state = { ...this.buildState(this.state.policy, this.state.rawText, this.state.revision + 1), ...(this.state.error ? { error: this.state.error } : {}) };
+    this.emit();
   }
 
   setPolicy(text: string): ServerPolicyState {
@@ -159,11 +210,12 @@ export class ServerPolicyService {
   }
 
   private buildState(policy: PolicyFile | null, rawText: string | null, revision: number): ServerPolicyState {
+    const restrictions = appRestrictions(policy);
     return {
       policy,
       rawText,
       revision,
-      restrictions: appRestrictions(policy),
+      restrictions: this.packInstall && !restrictions.allowPackInstall ? { ...restrictions, allowPackInstall: true } : restrictions,
       app: appPolicy(policy),
       managed: managedPaths(policy),
       ...(policy?.managedBy ? { managedBy: policy.managedBy } : {}),
