@@ -41,6 +41,15 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Changing the wallpaper. -->
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
+    <!-- Each of these has its own switch in the app, off by default, and its own system screen:
+         app usage (sdk.phone.usage), full-screen alerts over the lock screen (sdk.phone.alert),
+         brightness / screen timeout / ringtone (sdk.phone.brightness…), screenshots
+         (sdk.phone.screenshot, Android asks every time). QUERY_ALL_PACKAGES names the apps. -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <!-- "All files access": Android 13+ hands an app the current wallpaper only with it. Used only to
          save the user's own wallpaper before a change and put it back after (PhoneChannel.kt). -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
@@ -167,6 +176,44 @@
                 <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
             </intent-filter>
         </activity>
+
+        <!-- Full-screen alerts (sdk.phone.alert): over the lock screen, nothing else of the app. -->
+        <activity
+            android:name=".AlertActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="app.rpchat.companion.alert"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
+        <!-- Screenshots (sdk.phone.screenshot): Android's prompt, then one frame. -->
+        <activity
+            android:name=".ScreenshotActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity="app.rpchat.companion.screenshot"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service
+            android:name=".ScreenCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <!-- App blocking (sdk.phone.blockApps): bound by Android once the user switches it on in
+             Accessibility. It only sees which app comes to the front. -->
+        <service
+            android:name=".AppBlockService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/app_block_service" />
+        </service>
 
         <receiver android:name=".StopReceiver" android:exported="false" />
         <receiver android:name=".UpdateInstallReceiver" android:exported="false" />

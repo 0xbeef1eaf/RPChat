@@ -32,6 +32,7 @@ import { RpError, parseCharacterRef } from '@rp/shared';
 import { CameraHandler, type CameraService } from './camera.js';
 import { matchTranscript } from './transcript-match.js';
 import { assetFile, closeAllPhoneMedia, closePhoneMedia, deviceOption, withoutDevice, phoneAudio, phoneFlood, phoneOverlay, phonePip, type AssetFiles } from './routing.js';
+import { isPhoneExtraMethod, phoneExtra } from './phone-extras.js';
 import type { ClientGateway } from './gateway.js';
 import type { ServerPresenceProvider } from './presence.js';
 import type { SpeechService } from './speech.js';
@@ -518,6 +519,7 @@ export function serverPhoneHandler(
   return {
     moduleId: base.moduleId,
     async invoke(method: string, args: Json[], context: ActionContext): Promise<Json | void> {
+      if (isPhoneExtraMethod(method)) return phoneExtra(method, args, context, { gw, phoneId, files, allowNotify });
       if (method !== 'flood' && method !== 'pip') return base.invoke(method, args, context);
       const optsArg = method === 'flood' ? args[0] : args[1];
       const opts = optsArg && typeof optsArg === 'object' && !Array.isArray(optsArg) ? (optsArg as Record<string, Json>) : {};

@@ -58,6 +58,25 @@ class Settings extends ChangeNotifier {
   bool phoneWallpaper = false;
   bool wallpaperLockScreen = false;
 
+  /// App usage: top apps, the app in front, watch lists (`usage`).
+  bool phoneUsage = false;
+
+  /// Full-screen alerts, over the lock screen too (`alert`).
+  bool phoneAlerts = false;
+
+  /// Brightness, the screen timeout, ringtone and notification sound (`system-settings`).
+  bool phoneSystemSettings = false;
+
+  /// The camera light (`torch`).
+  bool phoneTorch = false;
+
+  /// Screenshots; Android asks every time as well (`screenshot`).
+  bool phoneScreenshot = false;
+
+  /// Blocking apps for a while (`app-block`), and the longest one block may last, ms.
+  bool phoneAppBlock = false;
+  int appBlockMaxMs = 3600000;
+
   /// Play, pause, skip and set the volume of the music player, and open music links (`media-control`).
   bool phoneMediaControl = false;
 
@@ -148,6 +167,12 @@ class Settings extends ChangeNotifier {
     'overlay': 'phoneOverlay',
     'toys': 'phoneToys',
     'lock': 'phoneLock',
+    'usage': 'phoneUsage',
+    'alert': 'phoneAlerts',
+    'system-settings': 'phoneSystemSettings',
+    'torch': 'phoneTorch',
+    'screenshot': 'phoneScreenshot',
+    'app-block': 'phoneAppBlock',
   };
 
   /// The keys a policy may pin, with how to read and write each (mirrors `COMPANION_POLICY_SETTINGS`).
@@ -174,6 +199,13 @@ class Settings extends ChangeNotifier {
     'vibrateMaxMs': (get: () => vibrateMaxMs, set: (v) => vibrateMaxMs = (v as num).round().clamp(1000, 3600000)),
     'phoneWallpaper': (get: () => phoneWallpaper, set: (v) => phoneWallpaper = v as bool),
     'wallpaperLockScreen': (get: () => wallpaperLockScreen, set: (v) => wallpaperLockScreen = v as bool),
+    'phoneUsage': (get: () => phoneUsage, set: (v) => phoneUsage = v as bool),
+    'phoneAlerts': (get: () => phoneAlerts, set: (v) => phoneAlerts = v as bool),
+    'phoneSystemSettings': (get: () => phoneSystemSettings, set: (v) => phoneSystemSettings = v as bool),
+    'phoneTorch': (get: () => phoneTorch, set: (v) => phoneTorch = v as bool),
+    'phoneScreenshot': (get: () => phoneScreenshot, set: (v) => phoneScreenshot = v as bool),
+    'phoneAppBlock': (get: () => phoneAppBlock, set: (v) => phoneAppBlock = v as bool),
+    'appBlockMaxMs': (get: () => appBlockMaxMs, set: (v) => appBlockMaxMs = (v as num).round().clamp(60000, 8 * 3600000)),
     'phoneMediaControl': (get: () => phoneMediaControl, set: (v) => phoneMediaControl = v as bool),
     'phoneWidget': (get: () => phoneWidget, set: (v) => phoneWidget = v as bool),
     'neutralWidget': (get: () => neutralWidget, set: (v) => neutralWidget = v as bool),
@@ -244,6 +276,12 @@ class Settings extends ChangeNotifier {
         'overlay' => phoneOverlay,
         'toys' => phoneToys,
         'lock' => phoneLock,
+        'usage' => phoneUsage,
+        'alert' => phoneAlerts,
+        'system-settings' => phoneSystemSettings,
+        'torch' => phoneTorch,
+        'screenshot' => phoneScreenshot,
+        'app-block' => phoneAppBlock,
         _ => true,
       };
 
@@ -321,6 +359,13 @@ class Settings extends ChangeNotifier {
       phoneWallpaper = j['phoneWallpaper'] as bool? ?? false;
       wallpaperLockScreen = j['wallpaperLockScreen'] as bool? ?? false;
       phoneMediaControl = j['phoneMediaControl'] as bool? ?? false;
+      phoneUsage = j['phoneUsage'] as bool? ?? false;
+      phoneAlerts = j['phoneAlerts'] as bool? ?? false;
+      phoneSystemSettings = j['phoneSystemSettings'] as bool? ?? false;
+      phoneTorch = j['phoneTorch'] as bool? ?? false;
+      phoneScreenshot = j['phoneScreenshot'] as bool? ?? false;
+      phoneAppBlock = j['phoneAppBlock'] as bool? ?? false;
+      appBlockMaxMs = ((j['appBlockMaxMs'] as num?)?.toInt() ?? 3600000).clamp(60000, 8 * 3600000);
       phoneWidget = j['phoneWidget'] as bool? ?? true;
       neutralWidget = j['neutralWidget'] as bool? ?? false;
       phoneAudio = j['phoneAudio'] as bool? ?? true;
@@ -379,6 +424,13 @@ class Settings extends ChangeNotifier {
     bool? phoneWallpaper,
     bool? wallpaperLockScreen,
     bool? phoneMediaControl,
+    bool? phoneUsage,
+    bool? phoneAlerts,
+    bool? phoneSystemSettings,
+    bool? phoneTorch,
+    bool? phoneScreenshot,
+    bool? phoneAppBlock,
+    int? appBlockMaxMs,
     bool? phoneWidget,
     bool? neutralWidget,
     bool? phoneAudio,
@@ -412,6 +464,13 @@ class Settings extends ChangeNotifier {
     this.phoneWallpaper = phoneWallpaper ?? this.phoneWallpaper;
     this.wallpaperLockScreen = wallpaperLockScreen ?? this.wallpaperLockScreen;
     this.phoneMediaControl = phoneMediaControl ?? this.phoneMediaControl;
+    this.phoneUsage = phoneUsage ?? this.phoneUsage;
+    this.phoneAlerts = phoneAlerts ?? this.phoneAlerts;
+    this.phoneSystemSettings = phoneSystemSettings ?? this.phoneSystemSettings;
+    this.phoneTorch = phoneTorch ?? this.phoneTorch;
+    this.phoneScreenshot = phoneScreenshot ?? this.phoneScreenshot;
+    this.phoneAppBlock = phoneAppBlock ?? this.phoneAppBlock;
+    this.appBlockMaxMs = (appBlockMaxMs ?? this.appBlockMaxMs).clamp(60000, 8 * 3600000);
     this.phoneWidget = phoneWidget ?? this.phoneWidget;
     this.neutralWidget = neutralWidget ?? this.neutralWidget;
     this.phoneAudio = phoneAudio ?? this.phoneAudio;
@@ -447,6 +506,13 @@ class Settings extends ChangeNotifier {
       'phoneWallpaper': this.phoneWallpaper,
       'wallpaperLockScreen': this.wallpaperLockScreen,
       'phoneMediaControl': this.phoneMediaControl,
+      'phoneUsage': this.phoneUsage,
+      'phoneAlerts': this.phoneAlerts,
+      'phoneSystemSettings': this.phoneSystemSettings,
+      'phoneTorch': this.phoneTorch,
+      'phoneScreenshot': this.phoneScreenshot,
+      'phoneAppBlock': this.phoneAppBlock,
+      'appBlockMaxMs': this.appBlockMaxMs,
       'phoneWidget': this.phoneWidget,
       'neutralWidget': this.neutralWidget,
       'phoneAudio': this.phoneAudio,

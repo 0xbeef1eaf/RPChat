@@ -13,6 +13,8 @@ import 'package:companion/src/device/device_owner.dart';
 import 'package:companion/src/location/location_service.dart';
 import 'package:companion/src/health/health_source.dart';
 import 'package:companion/src/device/phone_actions.dart';
+import 'package:companion/src/device/phone_extras.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:companion/src/media/media.dart';
 import 'package:companion/src/notify/notices.dart';
 import 'package:companion/src/pairing/pairing.dart';
@@ -560,4 +562,89 @@ class FakeRuntimePermissions implements RuntimePermissions {
   Future<bool> requestExactAlarms() async => false;
   @override
   Future<void> openAppSettings() async => appSettingsOpened++;
+}
+
+/// The Kotlin side of usage, alerts, system settings, torch, screenshots and app blocking, recorded.
+class FakeExtras implements PhoneExtras {
+  final List<ExtrasScreen> opened = [];
+  ForegroundApp? front;
+  List<AppUse> uses = const [];
+  final List<(List<TorchStep>, int)> torches = [];
+  int torchStops = 0;
+  ({int value, bool auto}) brightnessNow = (value: 100, auto: true);
+  int timeoutNow = 30000;
+  final Map<String, String?> soundOf = {'ringtone': 'content://user-ring', 'notification': 'content://user-ping'};
+  final List<String> deletedSounds = [];
+  int _sounds = 0;
+  final List<Map<String, Object?>> alerts = [];
+  final List<String?> dismissed = [];
+  String? screenshotPath;
+  String? screenshotError;
+  (List<String>, int, String)? block;
+  int blockClears = 0;
+  final actions = StreamController<({String id, String actionId})>.broadcast();
+  final blocked = StreamController<({String package, String app})>.broadcast();
+
+  @override
+  Stream<({String id, String actionId})> get alertActions => actions.stream;
+  @override
+  Stream<({String package, String app})> get appBlocked => blocked.stream;
+  @override
+  Future<void> open(ExtrasScreen screen) async => opened.add(screen);
+  @override
+  Future<ForegroundApp?> foregroundApp() async => front;
+  @override
+  Future<List<AppUse>> usage(int sinceMs) async => uses;
+  @override
+  Future<void> torchPlay(List<TorchStep> steps, int repeat) async => torches.add((steps, repeat));
+  @override
+  Future<void> torchStop() async => torchStops++;
+  @override
+  Future<({int value, bool auto})> brightness() async => brightnessNow;
+  @override
+  Future<void> setBrightness({int? value, required bool auto}) async => brightnessNow = (value: value ?? brightnessNow.value, auto: auto);
+  @override
+  Future<int> screenTimeout() async => timeoutNow;
+  @override
+  Future<void> setScreenTimeout(int ms) async => timeoutNow = ms;
+  @override
+  Future<SavedSound> setSound(String kind, String path, String title) async {
+    final previous = soundOf[kind];
+    final ours = 'content://ours-${_sounds++}';
+    soundOf[kind] = ours;
+    return (previous: previous, ours: ours);
+  }
+
+  @override
+  Future<void> restoreSound(String kind, String? previous, String? ours) async {
+    if (ours == null || soundOf[kind] == ours) soundOf[kind] = previous;
+    if (ours != null) deletedSounds.add(ours);
+  }
+
+  @override
+  Future<void> showAlert({
+    required String id,
+    required String title,
+    String? text,
+    String? imagePath,
+    required List<AlertButton> buttons,
+    required int timeoutMs,
+    required bool ring,
+  }) async =>
+      alerts.add({'id': id, 'title': title, 'text': text, 'imagePath': imagePath, 'buttons': buttons, 'timeoutMs': timeoutMs, 'ring': ring});
+  @override
+  Future<void> dismissAlert(String? id) async => dismissed.add(id);
+  @override
+  Future<String> screenshot() async {
+    if (screenshotError != null) throw PlatformException(code: 'FAILED', message: screenshotError);
+    return screenshotPath!;
+  }
+
+  @override
+  Future<void> blockApps(List<String> packages, int untilMs, String message) async => block = (packages, untilMs, message);
+  @override
+  Future<void> clearAppBlock() async {
+    block = null;
+    blockClears++;
+  }
 }
