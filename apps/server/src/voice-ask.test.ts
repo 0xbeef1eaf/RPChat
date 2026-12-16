@@ -256,4 +256,69 @@ describe('VoiceAskService', () => {
     const without = new ServerVoiceHandler({ character: () => undefined, files: { packRoot: () => undefined, homeDir: () => t.home }, media: { moduleId: 'media', invoke: async () => null } });
     await expect(without.invoke('ask', [{ id: 'a', reason: 'r' }], ctx)).rejects.toMatchObject({ code: 'CAPABILITY_FAILED' });
   });
+
+  describe('record (awaited)', () => {
+    const ctx = (trigger: ActionContext['trigger'] = { kind: 'sandbox', runId: 'r' }): ActionContext => ({ packId: 'p', characterId: 'c', sessionId: 's1', packRoot: '/x', trigger });
+
+    it('resolves with the transcribed recording, and voice-recorded still fires', async () => {
+      const t = setup(dir, transcript('please'));
+      t.devices.push(phone());
+      t.setReply(async () => t.phoneAnswer());
+      const svc = t.make();
+      const r = await svc.record('p/c', 's1', { reason: 'Say the magic word', maxSeconds: 10 }, ctx());
+      expect(r).toMatchObject({ text: 'please', durationMs: 4200, device: 'ph', asset: { source: 'home', mime: 'audio/mp4' }, capture: { verified: true } });
+      expect(t.calls[0]).toMatchObject({ module: 'record', method: 'take', body: { maxSeconds: 10 } });
+      expect(t.events.map((e) => [e.name, (e.data as { id: string }).id.startsWith('record:')])).toEqual([['voice-recorded', true]]);
+      expect(svc.pending('p/c')).toEqual([]);
+    });
+
+    it('resolves { declined } when the user cancels, and { expired } on cancel', async () => {
+      const t = setup(dir);
+      t.devices.push(phone());
+      t.setReply(async () => {
+        throw new RpError('CAPABILITY_FAILED', 'no', { reason: 'cancelled' } as never);
+      });
+      const svc = t.make();
+      expect(await svc.record('p/c', 's1', { reason: 'r' }, ctx())).toEqual({ declined: true });
+      expect(t.events.map((e) => e.name)).toEqual(['voice-declined']);
+      t.devices[0]!.online = false;
+      const q = svc.record('p/c', 's1', { reason: 'r' }, ctx());
+      expect(svc.cancel('p/c', svc.pending('p/c')[0]!.id)).toBe(true);
+      expect(await q).toEqual({ expired: true });
+    });
+
+    it('resolves { expired } after timeoutMs (5 minutes by default) and withdraws the ask', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      const t = setup(dir);
+      t.devices.push(phone(false));
+      const svc = t.make();
+      let out: unknown;
+      void svc.record('p/c', 's1', { reason: 'r' }, ctx()).then((r) => (out = r));
+      await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
+      expect(out).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(2);
+      expect(out).toEqual({ expired: true });
+      expect(t.events.map((e) => e.name)).toEqual(['voice-expired']);
+      expect(svc.pending('p/c')).toEqual([]);
+      expect(() => svc.record('p/c', 's1', { reason: 'r', timeoutMs: 'soon' }, ctx())).toThrow(/timeoutMs must be a number/);
+    });
+
+    it("goes to the event trigger's device by default, through sdk.voice.record", async () => {
+      const t = setup(dir);
+      t.devices.push({ ...desktop(), online: false }, phone(false));
+      const svc = t.make();
+      const handler = new ServerVoiceHandler({ character: () => undefined, files: { packRoot: () => undefined, homeDir: () => t.home }, media: { moduleId: 'media', invoke: async () => null }, asks: svc });
+      const trig = { kind: 'event', subscriptionId: 'sub', event: 'todo-ticked', device: 'ph' } as const;
+      const p = handler.invoke('record', [{ reason: 'r' }], ctx(trig));
+      void handler.invoke('record', [{ reason: 'r', device: 'pc' }], ctx(trig));
+      void handler.invoke('record', [{ reason: 'r' }], ctx());
+      expect(svc.pending('p/c').map((a) => [a.device, a.target])).toEqual([
+        ['ph', 'ph'],
+        ['pc', 'pc'],
+        ['auto', 'pc'],
+      ]);
+      svc.cancel('p/c', svc.pending('p/c')[0]!.id);
+      expect(await p).toEqual({ expired: true });
+    });
+  });
 });

@@ -35,7 +35,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   events: { permission: 'trusted', methods: ['on', 'off', 'list', 'emit'] },
   avatar: { permission: 'pack', methods: ['show', 'set', 'say', 'animate', 'moveTo', 'hide', 'state', 'expressions'] },
   widgets: { permission: 'pack', methods: ['show', 'ask', 'update', 'navigate', 'assetUrl', 'close', 'closeAll', 'list'] },
-  voice: { permission: 'pack', methods: ['speak', 'render', 'stop', 'emotions', 'transcribe', 'ask', 'pending', 'cancel', 'call', 'endCall'] },
+  voice: { permission: 'pack', methods: ['speak', 'render', 'stop', 'emotions', 'transcribe', 'ask', 'record', 'pending', 'cancel', 'call', 'endCall'] },
   desktop: {
     permission: 'pack',
     methods: ['launch', 'listWindows', 'focusWindow', 'moveWindow', 'closeWindow', 'workspace', 'currentWorkspace', 'setVolume', 'getVolume', 'setBrightness'],
@@ -51,7 +51,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   location: { permission: 'pack', methods: ['current', 'distanceFrom', 'geofence.add', 'geofence.remove', 'geofence.list'] },
   phone: { permission: 'pack', methods: ['health', 'vibrate', 'stopVibrate', 'alarm', 'cancelAlarm', 'focus', 'flash', 'flood', 'pip', 'capture', 'notifications', 'widget.set', 'widget.clear', 'usage', 'foregroundApp', 'watchApps', 'alert', 'closeAlert', 'brightness', 'keepScreenOn', 'setSound', 'restoreSettings', 'torch', 'stopTorch', 'screenshot', 'blockApps', 'unblockApps'] },
   lock: { permission: 'pack', methods: ['status', 'propose', 'setInitialTime', 'addTime', 'removeTime', 'freeze', 'unfreeze', 'setHidden', 'setSettings', 'release', 'allowHygiene', 'task', 'verify'] },
-  camera: { permission: 'pack', methods: ['ask', 'pending', 'cancel'] },
+  camera: { permission: 'pack', methods: ['ask', 'capture', 'pending', 'cancel'] },
   images: { permission: 'pack', methods: ['generate', 'status'] },
   videos: { permission: 'pack', methods: ['generate', 'join', 'status'] },
   system: {
@@ -78,8 +78,8 @@ const OVERRIDES: Record<string, { prompt?: string[]; dangerous?: string[] }> = {
   location: { dangerous: ['current'] },
   phone: { dangerous: ['health', 'vibrate', 'alarm', 'focus', 'flash', 'flood', 'pip', 'capture', 'notifications', 'usage', 'foregroundApp', 'watchApps', 'alert', 'brightness', 'keepScreenOn', 'setSound', 'torch', 'screenshot', 'blockApps'] },
   lock: { dangerous: ['propose', 'setInitialTime', 'addTime', 'removeTime', 'freeze', 'unfreeze', 'setHidden', 'setSettings', 'release', 'allowHygiene', 'task', 'verify'] },
-  camera: { dangerous: ['ask'] },
-  voice: { dangerous: ['ask', 'call'] },
+  camera: { dangerous: ['ask', 'capture'] },
+  voice: { dangerous: ['ask', 'record', 'call'] },
   system: {
     dangerous: ['openExternal', 'exec', 'readFile', 'writeFile', 'clipboardWrite', 'clipboardRead', 'vtSwitchBack', 'vtPreventSwitching', 'vtAllowSwitching'],
   },
