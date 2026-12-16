@@ -7,7 +7,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
  */
 export const phoneModule: CapabilityModuleSpec = {
   id: 'phone',
-  version: '1.3.0',
+  version: '1.4.0',
   title: 'Phone',
   summary: "Things only the user's paired phone (the rpchat companion app) can do: health data (steps, workouts and sleep), active phone notifications, a home-screen widget, vibration patterns, one-off alarms, Do Not Disturb, short overlays, floods of pictures and clips, a picture-in-picture video, and trusted photos and clips from its own camera.",
   permission: 'pack',
@@ -209,6 +209,8 @@ interface PhoneApi {
    * @param opts kind: "photo" (default) or "video"; seconds: a clip's length, 1..60 (default 10);
    *   facing: "front" or "back"; overlay: up to 120 characters shown in the viewfinder ("hold up three
    *   fingers", a code word) — not burned into the file, check for it with sdk.vision.look;
+   *   countdownSeconds: 0..30, seconds of countdown before the shot/recording (hands-free poses; 0:
+   *   none; default: the user's own choice); the user can change it on the camera screen;
    *   timeoutMs: how long to wait for the user, 10000..300000 (default 300000; the wait does not count
    *   against your action's time budget); device: which phone.
    * @returns The saved capture and its signed facts. The user cancelling throws CAPABILITY_FAILED with
@@ -216,7 +218,7 @@ interface PhoneApi {
    * @example const shot = await sdk.phone.capture({ facing: "front", overlay: "Hold up three fingers" });
    *   const seen = await sdk.vision.look(shot.asset, { question: "How many fingers are held up?", answer: { fingers: "number" } });
    */
-  capture(opts?: { kind?: "photo" | "video"; seconds?: number; facing?: "front" | "back"; overlay?: string; timeoutMs?: number; device?: PhoneDevice }): Promise<PhoneCapture>;
+  capture(opts?: { kind?: "photo" | "video"; seconds?: number; facing?: "front" | "back"; overlay?: string; countdownSeconds?: number; timeoutMs?: number; device?: PhoneDevice }): Promise<PhoneCapture>;
   /**
    * Read the active notifications currently shown on the user's phone (from other apps; rpchat's
    * own notifications, ongoing notifications and group summaries are excluded). Off by default: the

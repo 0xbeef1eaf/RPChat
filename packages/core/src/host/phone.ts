@@ -285,12 +285,15 @@ export const CAPTURE_MAX_SECONDS = 60;
 export const CAPTURE_OVERLAY_MAX = 120;
 export const CAPTURE_TIMEOUT_MIN_MS = 10_000;
 export const CAPTURE_TIMEOUT_MAX_MS = 5 * 60_000;
+export const CAPTURE_COUNTDOWN_MAX_SECONDS = 30;
 
 export interface CaptureOptions {
   kind: 'photo' | 'video';
   seconds?: number;
   facing?: 'front' | 'back';
   overlay?: string;
+  /** Seconds of countdown before the shot or recording (0: none); the user can change it on the phone. */
+  countdownSeconds?: number;
   timeoutMs: number;
 }
 
@@ -316,6 +319,13 @@ export function captureOptions(v: unknown): CaptureOptions {
     if (typeof text !== 'string') throw new RpError('INVALID_ARGUMENT', 'overlay must be a string');
     if (text.trim().length > CAPTURE_OVERLAY_MAX) throw new RpError('INVALID_ARGUMENT', `overlay must be at most ${CAPTURE_OVERLAY_MAX} characters`);
     if (text.trim()) out.overlay = text.trim();
+  }
+  const cd = o['countdownSeconds'];
+  if (cd !== undefined && cd !== null) {
+    if (typeof cd !== 'number' || !Number.isInteger(cd) || cd < 0 || cd > CAPTURE_COUNTDOWN_MAX_SECONDS) {
+      throw new RpError('INVALID_ARGUMENT', `countdownSeconds must be a whole number from 0 to ${CAPTURE_COUNTDOWN_MAX_SECONDS}`);
+    }
+    out.countdownSeconds = cd;
   }
   const t = o['timeoutMs'];
   if (t !== undefined) {

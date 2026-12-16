@@ -31,6 +31,7 @@ import {
   AskWaiters,
   awaitedAskOpts,
   checkPhoneUpload,
+  countdownOf,
   deviceOf,
   expiryOf,
   moveFile,
@@ -49,6 +50,8 @@ export const CAMERA_ASK_MIN_EXPIRY_MS = ASK_MIN_EXPIRY_MS;
 export const CAMERA_REASON_MAX = ASK_REASON_MAX;
 export const CAMERA_OVERLAY_MAX = 120;
 export const CAMERA_ASKS_PER_CHARACTER = ASKS_PER_CHARACTER;
+/** The phone ability marking a camera screen that takes `countdownSeconds` in `capture.take`. */
+export const CAPTURE_COUNTDOWN_MARKER = 'capture-countdown';
 /** Action ids of the desktop notification an ask shows. */
 const TAKE = 'camera-take:';
 const DECLINE = 'camera-decline:';
@@ -68,6 +71,8 @@ export interface CameraAsk extends OpenAsk {
   seconds?: number;
   facing?: 'front' | 'back';
   overlay?: string;
+  /** Seconds of countdown the pack suggests before the shot (the user can change it on the phone). */
+  countdownSeconds?: number;
 }
 
 /** What `sdk.camera.capture` resolves to. */
@@ -133,6 +138,7 @@ export class CameraService {
     }
     const facing = o.facing;
     if (facing !== undefined && facing !== 'front' && facing !== 'back') throw new RpError('INVALID_ARGUMENT', 'facing must be "front" or "back"');
+    const countdownSeconds = countdownOf(o.countdownSeconds);
     const expiresInMs = expiryOf(o.expiresInMs);
     const device = deviceOf(o.device);
     this.asks.checkRoom(characterRef, id, 'camera');
@@ -148,6 +154,7 @@ export class CameraService {
       ...(facing ? { facing } : {}),
       reason,
       ...(overlay ? { overlay } : {}),
+      ...(countdownSeconds !== undefined ? { countdownSeconds } : {}),
       device,
       target: target.id,
       createdAt: new Date(now).toISOString(),
@@ -205,6 +212,7 @@ export class CameraService {
         ...(a.seconds !== undefined ? { seconds: a.seconds } : {}),
         ...(a.facing ? { facing: a.facing } : {}),
         ...(a.overlay ? { overlay: a.overlay } : {}),
+        ...(a.countdownSeconds !== undefined ? { countdownSeconds: a.countdownSeconds } : {}),
         reason: a.reason,
         waitMs: remaining,
         timeoutMs: remaining + 60_000,
@@ -292,11 +300,13 @@ export class CameraService {
     gw: ClientGateway,
     deviceId: string,
     characterRef: string,
-    opts: { kind: 'photo' | 'video'; seconds?: number; facing?: 'front' | 'back'; overlay?: string; reason?: string; waitMs?: number; timeoutMs: number },
+    opts: { kind: 'photo' | 'video'; seconds?: number; facing?: 'front' | 'back'; overlay?: string; countdownSeconds?: number; reason?: string; waitMs?: number; timeoutMs: number },
   ): Promise<PhoneCapture> {
     const startedAt = this.now();
-    const { timeoutMs, ...rest } = opts;
-    const value = (await gw.call(deviceId, 'capture', 'take', { ...rest, characterRef }, timeoutMs)) as { upload?: unknown; proof?: unknown; durationMs?: unknown } | null;
+    const { timeoutMs, countdownSeconds, ...rest } = opts;
+    // Older phones refuse fields they do not know: the countdown goes only to those offering the marker.
+    const countdown = countdownSeconds !== undefined && gw.deviceList().find((d) => d.id === deviceId)?.abilities.includes(CAPTURE_COUNTDOWN_MARKER) === true;
+    const value = (await gw.call(deviceId, 'capture', 'take', { ...rest, ...(countdown ? { countdownSeconds } : {}), characterRef }, timeoutMs)) as { upload?: unknown; proof?: unknown; durationMs?: unknown } | null;
     const fail = (why: string): never => {
       this.deps.logger.warn(`[camera] refused a capture: ${why}`);
       throw new RpError('CAPABILITY_FAILED', `The capture could not be verified: ${why}`, { reason: 'unverified' });
