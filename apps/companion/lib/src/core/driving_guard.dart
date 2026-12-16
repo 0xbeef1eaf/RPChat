@@ -16,7 +16,7 @@ library;
 import '../abilities/ability.dart';
 
 /// The abilities refused while driving. Keep in sync with `packages/companion-protocol/src/abilities.ts`.
-const drivingBlockedAbilities = {'audio', 'capture', 'overlay', 'record', 'toys', 'vibrate'};
+const drivingBlockedAbilities = {'alert', 'app-block', 'audio', 'capture', 'overlay', 'pip', 'record', 'screenshot', 'system-settings', 'torch', 'toys', 'vibrate'};
 
 /// Methods that stop something or only read it: always allowed, so a buzz, overlay, sound or toy can
 /// be turned off (and the toys listed) while driving. Keep in sync with `DRIVING_ALLOWED_METHODS`.
@@ -29,7 +29,20 @@ class DrivingGuard {
   bool get active => _active;
 
   /// Set by the sensors (`PhoneSensors`), not by abilities.
-  void update(bool? driving) => _active = driving == true;
+  void update(bool? driving) {
+    final was = _active;
+    _active = driving == true;
+    if (_active && !was) {
+      for (final l in [..._onStart]) {
+        l();
+      }
+    }
+  }
+
+  final List<void Function()> _onStart = [];
+
+  /// [listener] runs each time driving starts (an app block ends then).
+  void onDrivingStarts(void Function() listener) => _onStart.add(listener);
 
   /// Throws while driving. Call it at the start of any ability that touches, buzzes, flashes or plays.
   void check(String ability) {
