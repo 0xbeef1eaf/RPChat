@@ -59,6 +59,22 @@ describe('notification cards', () => {
     expect(store.get('s1')![0]!.notification?.chosen?.id).toBe('her:yes:c1');
   });
 
+  it('a message-button marks the tapped button, adds the user\'s "✓ label" line, and only the first tap counts', async () => {
+    const { cards, store, updated } = setup([session('s1')]);
+    store.get('s1')!.push({ id: 'say1', sessionId: 's1', role: 'assistant', content: 'kneel, then tell me', createdAt: 'x', buttons: [{ id: 'done', label: 'done ♡' }, { id: 'no', label: 'not yet' }] });
+    const tap = chatButtonEvent({ characterRef: 'p/nyx' }, store.get('s1')![0]!, 'done', { kind: 'companion', channel: 'Pixel' }, '2026-12-16T10:00:00.000Z') as HostEvent;
+    expect(tap.name).toBe('message-button');
+    expect(await cards.buttonTapped(tap)).toBe(true);
+    const [said, line] = store.get('s1')!;
+    expect(said!.tapped).toEqual({ id: 'done', label: 'done ♡', by: 'phone', at: '2026-12-16T10:00:00.000Z' });
+    expect(updated).toEqual([said]);
+    expect(line).toMatchObject({ sessionId: 's1', role: 'user', content: '✓ done ♡', via: { kind: 'companion', channel: 'Pixel' } });
+    // Tapped: no second tap, and a late one (a phone notification of it) marks nothing.
+    expect(chatButtonEvent({ characterRef: 'p/nyx' }, said!, 'no', { kind: 'chat', channel: 'app' })).toBeUndefined();
+    expect(await cards.buttonTapped({ ...tap, data: { ...(tap.data as object), id: 'no' } } as HostEvent)).toBe(false);
+    expect(store.get('s1')).toHaveLength(2);
+  });
+
   it('a tap on the card on the phone is a phone notify-action', async () => {
     const { cards } = setup([session('s1')]);
     const card = await cards.add({ characterRef: 'p/nyx', sessionId: 's1', threadId: undefined, origin: 'llm', notification });
