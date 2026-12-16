@@ -75,8 +75,8 @@ export function mergeSettings(stored: Partial<AppSettings> | undefined, base: Ap
       maxQueued: { ...base.media.maxQueued, ...(stored.media.maxQueued ?? {}) },
     };
   }
-  // The external messaging channels (Telegram, Discord, Slack, webhooks, commands) are gone; an
-  // older file's `messaging` key is dropped rather than carried along.
+  // The removed outside messaging channels: an older file's `messaging` key (and any service
+  // tokens in it) is dropped rather than carried along.
   delete (merged as { messaging?: unknown }).messaging;
   if (stored.updates && typeof stored.updates === 'object') merged.updates = { ...base.updates, ...stored.updates };
   if (stored.debug && typeof stored.debug === 'object') merged.debug = { ...base.debug, ...stored.debug };

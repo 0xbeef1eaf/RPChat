@@ -85,7 +85,7 @@ interface MessagingApi {
   /** The channels that can take a message right now: "phone" while one is connected, and "desktop". */
   channels(): Promise<Array<{ name: 'phone' | 'desktop'; kind: 'companion' | 'desktop' }>>;
 }`,
-  docs: `Reach the user when they are away from the chat: a notification from you on their paired phone (the rpchat companion app), or a desktop notification when no phone is connected. Requires the \`messaging\` capability. There are no outside services (no Telegram, Discord, Slack, webhooks or commands).
+  docs: `Reach the user when they are away from the chat: a notification from you on their paired phone (the rpchat companion app), or a desktop notification when no phone is connected. Requires the \`messaging\` capability. There are no outside services.
 
 - Use \`notify(text)\`: the phone while it is connected, else the desktop. \`send("phone" | "desktop", text)\` picks one and throws NOT_FOUND when it is not connected; \`channels()\` lists what is.
 - When the user writes to you from the phone, it arrives in your chat like anything they type and the phone shows your reply — answer normally, never \`notify()\` the same words. The \`message-received\` event fires for it too. Photos and voice messages they send are saved under \`companion/\` in your home folder.

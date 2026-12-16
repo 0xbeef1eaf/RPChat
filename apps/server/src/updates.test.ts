@@ -206,6 +206,28 @@ describe('ServerUpdateManager', () => {
     expect(fs.readFileSync(path.join(installDir, 'dist', 'cli.js'), 'utf8')).toContain('old v0.1.40');
     expect(restartedTo).toBeUndefined();
 
+    // An open pack install holds the self-update: nothing is swapped and it stays pending
+    const heldMgr = new ServerUpdateManager({
+      dataDir,
+      installDir,
+      currentVersion: '0.1.40',
+      canSelfUpdate: true,
+      arch: 'x64',
+      platform: 'linux',
+      settings: async () => makeSettings({ applyMode: 'manual', updateServer: true, updateClients: false }),
+      policy: () => null,
+      clients: () => [],
+      broadcastEvent: () => undefined,
+      fetchImpl: makeFetch(),
+      holdRestart: () => 'a pack install is open',
+      onRestart: (v) => {
+        restartedTo = v;
+      },
+    });
+    expect((await heldMgr.apply({ server: true, clients: false })).state).toBe('pending');
+    expect(restartedTo).toBeUndefined();
+    expect(fs.readFileSync(path.join(installDir, 'dist', 'cli.js'), 'utf8')).toContain('old v0.1.40');
+
     // Valid SHA-256 swaps cleanly and triggers onRestart
     const goodMgr = new ServerUpdateManager({
       dataDir,

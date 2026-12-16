@@ -108,7 +108,7 @@ describe('channels and send', () => {
     expect(await h.invoke('send', ['desktop', 'Hi'], ctx)).toMatchObject({ ok: true, kind: 'desktop' });
     expect(shown).toHaveLength(1);
     expect(desktop).toHaveLength(1);
-    await expect(h.invoke('send', ['telegram', 'Hi'], ctx)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(h.invoke('send', ['pager', 'Hi'], ctx)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     await expect(setup({ phone: 'none' }).h.invoke('send', ['phone', 'Hi'], ctx)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     await expect(setup({ phone: 'fails' }).h.invoke('send', ['phone', 'Hi'], ctx)).rejects.toThrow('device-offline');
   });
