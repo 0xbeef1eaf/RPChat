@@ -221,6 +221,7 @@ export type HostEventName =
   | 'voice-call-answered'  // data: { characterRef, callId, device }  the user answered sdk.voice.call; only that character gets it
   | 'voice-call-declined'  // data: { characterRef, callId, device, reason: 'declined' | 'unanswered' | 'unreachable' | 'stopped' }  the call was not answered; only that character gets it
   | 'voice-call-ended'     // data: { characterRef, callId, device, seconds, transcript: Array<{ who: 'user' | 'character', text, at }>, reason }  an answered call is over; only that character gets it
+  | 'todo-shown'         // data: { characterRef, id }  a hidden sdk.todo item (showAt) appeared; only that character gets it
   | 'todo-proof'         // data: { characterRef, id, proof: AssetRef, device }  the photo proof of a ticked to-do item arrived after todo-done; only that character gets it
   | 'routine-changed'    // data: { from, to, label? }
   | 'browser-navigated'  // data: { tabId, url, title }   a browser tab finished loading a page (needs the browser extension)

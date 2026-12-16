@@ -109,7 +109,7 @@ class TodoTile extends StatelessWidget {
         icon: Icon(e.canTickHere ? Icons.check_box_outline_blank : Icons.desktop_windows_outlined),
         onPressed: () => tick(context, e),
       ),
-      title: Text(e.shownTitle),
+      title: Text(e.progressText == null ? e.shownTitle : '${e.shownTitle}  ·  ${e.progressText}'),
       subtitle: sub.isEmpty ? null : Text(sub),
       trailing: e.locked ? const Icon(Icons.lock_outline, size: 18) : null,
       onTap: () => openTodo(context, e),
@@ -126,7 +126,8 @@ Future<bool> tick(BuildContext context, TodoEntry e) async {
     _say(context, refusal(e, TodoActionKind.done)!);
     return false;
   }
-  if (e.proof == TodoProof.photo) {
+  // A tick that only counts one needs no photo yet: the last one does.
+  if (e.proof == TodoProof.photo && !e.tickCounts) {
     final yes = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(

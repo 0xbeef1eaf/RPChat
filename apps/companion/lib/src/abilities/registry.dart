@@ -40,6 +40,7 @@ import 'overlay.dart';
 import 'phone_notifications.dart';
 import 'policy.dart';
 import 'read_only_threads.dart';
+import 'todo_progress.dart';
 import 'widget_links.dart';
 import 'record.dart';
 import 'screenshot.dart';
@@ -223,6 +224,7 @@ List<Ability> buildAbilities(AbilityContext ctx) {
       ReadOnlyThreadsMarker(),
       WidgetLinksMarker(),
       TodoAbility(model: ctx.todo),
+      TodoProgressMarker(),
       if (ctx.toys case final toys?)
         ToysAbility(
           toys: toys,

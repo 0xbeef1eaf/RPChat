@@ -478,7 +478,7 @@ interface CalendarEvent {
  * internet called the URL sdk.web.callbackUrl(id) gave you; path is what followed the URL ("/" when nothing did),
  * query and headers are flat string maps (header names lower-case), body is the text (at most 64 KiB); anyone with the
  * URL can send it, so check it before acting; filter { id?, method? } exact);
- * 'todo-done' { characterRef, id, by: 'desktop' | 'phone', device?, proof?: { source: 'home', path }, proofPending? }
+ * 'todo-done' { characterRef, id, by: 'desktop' | 'phone' | 'pack', device?, proof?: { source: 'home', path }, proofPending?, progress? }
  * (the user ticked one of your sdk.todo items; for a 'photo' (or 'webcam') item proofPending is true: the photo is
  * asked on the device they ticked it on and arrives as 'todo-proof' { characterRef, id, proof, device } (stays pending
  * if they never take it; sdk.todo.list shows it); filter { id?, by? });
@@ -577,6 +577,7 @@ type HostEventName =
   | 'voice-call-declined'
   | 'voice-call-ended'
   | 'todo-proof'
+  | 'todo-shown'
   | 'routine-changed'
   | 'browser-navigated'
   | 'browser-message'

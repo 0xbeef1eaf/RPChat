@@ -32,11 +32,19 @@ export interface WireTodoItem {
   snooze?: TodoItem['snooze'];
   snoozedTimes: number;
   snoozedUntil?: string;
+  /** A counted item, to a phone offering [TODO_PROGRESS_ABILITY]; older ones get it in the title. */
+  progress?: { done: number; of: number };
 }
 
-export function wireItem(i: TodoItem): WireTodoItem {
-  const w: WireTodoItem = { id: i.id, title: i.title, proof: i.proof, locked: i.locked, snoozedTimes: i.snoozedTimes };
-  if (i.discreetTitle) w.discreetTitle = i.discreetTitle;
+/** The phone shows a counted item's "3 / 10" and counts a tick (`hello` marker). */
+export const TODO_PROGRESS_ABILITY = 'todo-progress';
+
+export function wireItem(i: TodoItem, opts: { progress?: boolean } = {}): WireTodoItem {
+  const counted = i.progress;
+  const title = counted && !opts.progress ? `${i.title} (${counted.done} / ${counted.of})` : i.title;
+  const w: WireTodoItem = { id: i.id, title, proof: i.proof, locked: i.locked, snoozedTimes: i.snoozedTimes };
+  if (counted && opts.progress) w.progress = { done: counted.done, of: counted.of };
+  if (i.discreetTitle) w.discreetTitle = counted && !opts.progress ? `${i.discreetTitle} (${counted.done} / ${counted.of})` : i.discreetTitle;
   if (i.notes) w.notes = i.notes.length > WIRE_NOTES_MAX ? `${i.notes.slice(0, WIRE_NOTES_MAX - 1)}…` : i.notes;
   if (i.due) w.due = i.due;
   if (i.steps?.length) w.steps = i.steps;
@@ -46,8 +54,8 @@ export function wireItem(i: TodoItem): WireTodoItem {
 }
 
 /** Pure: a list's open items in calls that each fit the budget: one `sync`, then `upsert`s. */
-export function syncCalls(list: TodoList, budget = TODO_CALL_BUDGET): Array<{ method: 'sync' | 'upsert'; args: { characterRef: string; items: WireTodoItem[] } }> {
-  const items = list.items.filter((i) => i.status === 'open').map(wireItem);
+export function syncCalls(list: TodoList, budget = TODO_CALL_BUDGET, opts: { progress?: boolean } = {}): Array<{ method: 'sync' | 'upsert'; args: { characterRef: string; items: WireTodoItem[] } }> {
+  const items = list.items.filter((i) => i.status === 'open').map((i) => wireItem(i, opts));
   const calls: Array<{ method: 'sync' | 'upsert'; args: { characterRef: string; items: WireTodoItem[] } }> = [];
   let batch: WireTodoItem[] = [];
   let size = 0;
@@ -109,6 +117,7 @@ export class TodoPhoneSync {
   }
 
   private async send(deviceId: string, list: TodoList): Promise<void> {
-    for (const c of syncCalls(list)) await this.deps.gateway.call(deviceId, TODO_ABILITY, c.method, c.args);
+    const progress = this.deps.gateway.liveDevices(TODO_PROGRESS_ABILITY).includes(deviceId);
+    for (const c of syncCalls(list, TODO_CALL_BUDGET, { progress })) await this.deps.gateway.call(deviceId, TODO_ABILITY, c.method, c.args);
   }
 }
