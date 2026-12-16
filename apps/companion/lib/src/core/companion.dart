@@ -1033,10 +1033,11 @@ class Companion extends ChangeNotifier {
 
   // ---- What the UI does ----
 
-  /// Sends a message typed on the phone. It shows as pending until a sync brings it back.
+  /// Sends a message typed on the phone. It shows as pending until a sync brings it back. Nothing
+  /// is sent or queued into a read-only thread.
   Future<void> sendText(String sessionId, String text) async {
     final t = text.trim();
-    if (t.isEmpty || _pairing == null) return;
+    if (t.isEmpty || _pairing == null || chat.readOnly(sessionId)) return;
     final id = randomId('cm-');
     await chat.addPending(PendingSend(clientMessageId: id, sessionId: sessionId, text: t, createdAt: _now()));
     await _sendReliable(SendFrame(seq: 0, sessionId: sessionId, clientMessageId: id, text: t));
@@ -1375,6 +1376,8 @@ class Companion extends ChangeNotifier {
   }
 
   Future<void> _queueMedia(_MediaOut m, String pendingText) async {
+    // Nothing goes into a read-only thread.
+    if (chat.readOnly(m.sessionId)) return;
     _mediaOut.add(m);
     _mediaLocal[m.clientMessageId] = m.path;
     await _saveMedia();

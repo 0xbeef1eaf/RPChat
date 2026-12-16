@@ -212,7 +212,8 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
           for (final m in chat.messages(widget.sessionId))
             if (m.role != MessageRole.system || m.content.isNotEmpty) MessageBubble(message: m, characterRef: ref),
           for (final e in streams.entries) StreamingBubble(key: ValueKey('stream-${e.key}'), text: e.value, characterRef: ref),
-          for (final p in chat.pending(widget.sessionId)) PendingBubble(pending: p, online: _core.online),
+          for (final p in chat.pending(widget.sessionId))
+            PendingBubble(pending: p, online: _core.online, onForget: p.refused == null ? null : () => unawaited(chat.removePending(p.clientMessageId))),
           if (typing && streams.isEmpty) TypingBubble(key: const Key('typing-indicator'), characterRef: ref, characterName: character),
         ];
         return Scaffold(
@@ -561,14 +562,6 @@ class MessageBubble extends StatelessWidget {
 
 /// A button the user already tapped: after a tap the server sends that one alone, labelled "✓ …".
 bool tappedButton(List<MessageButton> buttons, MessageButton b) => buttons.length == 1 && b.label.startsWith('✓ ');
-/// The user may not write in [t] now: locked (`sdk.chat.threads.lock`) and not open for an answer.
-bool threadReadOnly(SessionThread t, DateTime now) {
-  if (t.locked != true) return false;
-  if (t.openUntil == null && t.openReplies == null) return true;
-  final until = t.openUntil == null ? null : DateTime.tryParse(t.openUntil!);
-  if (until != null && !now.isBefore(until)) return true;
-  return t.openReplies != null && t.openReplies! <= 0;
-}
 
 class StreamingBubble extends StatelessWidget {
   const StreamingBubble({super.key, required this.text, this.characterRef});
@@ -665,15 +658,19 @@ class _TypingBubbleState extends State<TypingBubble> with SingleTickerProviderSt
 }
 
 class PendingBubble extends StatelessWidget {
-  const PendingBubble({super.key, required this.pending, required this.online});
+  const PendingBubble({super.key, required this.pending, required this.online, this.onForget});
   final PendingSend pending;
   final bool online;
+
+  /// A refused send: a tap forgets it.
+  final VoidCallback? onForget;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final status = pending.delivered ? 'Sent' : (online ? 'Sending…' : 'Waiting for the server');
-    return Opacity(
+    final refused = pending.refused;
+    final status = refused != null ? 'Not sent: $refused' : (pending.delivered ? 'Sent' : (online ? 'Sending…' : 'Waiting for the server'));
+    final bubble = Opacity(
       opacity: 0.75,
       child: _Bubble(
         mine: true,
@@ -682,12 +679,13 @@ class PendingBubble extends StatelessWidget {
           Text(pending.text, style: TextStyle(color: scheme.onPrimaryContainer)),
           const SizedBox(height: 2),
           Row(mainAxisSize: MainAxisSize.min, children: [
-            Icon(pending.delivered ? Icons.done : Icons.schedule, size: 12, color: scheme.onPrimaryContainer),
+            Icon(refused != null ? Icons.block : (pending.delivered ? Icons.done : Icons.schedule), size: 12, color: scheme.onPrimaryContainer),
             const SizedBox(width: 4),
             Text(status, key: const Key('pending-status'), style: TextStyle(fontSize: 11, color: scheme.onPrimaryContainer)),
           ]),
         ]),
       ),
     );
+    return onForget == null ? bubble : InkWell(key: const Key('pending-forget'), onTap: onForget, child: bubble);
   }
 }
