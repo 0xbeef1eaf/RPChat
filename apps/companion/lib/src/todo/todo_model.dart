@@ -66,6 +66,8 @@ class TodoEntry {
     this.snoozeMinutes,
     this.snoozedTimes = 0,
     this.snoozedUntil,
+    this.progressDone,
+    this.progressOf,
   });
 
   final String characterRef;
@@ -82,8 +84,39 @@ class TodoEntry {
   final int snoozedTimes;
   final DateTime? snoozedUntil;
 
+  /// A counted item ("3 / 10"): each tick counts one, the last one closes it.
+  final int? progressDone;
+  final int? progressOf;
+
+  bool get counted => progressDone != null && progressOf != null;
+
+  /// A tick only counts one: more are left after it.
+  bool get tickCounts => counted && progressDone! + 1 < progressOf!;
+
+  /// "3 / 10", for a counted item.
+  String? get progressText => counted ? '$progressDone / $progressOf' : null;
+
   /// What the phone shows: the discreet title wherever it is set.
   String get shownTitle => discreetTitle ?? title;
+
+  /// The same item with one more counted.
+  TodoEntry countedOne() => TodoEntry(
+        characterRef: characterRef,
+        id: id,
+        title: title,
+        discreetTitle: discreetTitle,
+        notes: notes,
+        due: due,
+        steps: steps,
+        proof: proof,
+        locked: locked,
+        snoozeMaxTimes: snoozeMaxTimes,
+        snoozeMinutes: snoozeMinutes,
+        snoozedTimes: snoozedTimes,
+        snoozedUntil: snoozedUntil,
+        progressDone: (progressDone ?? 0) + 1,
+        progressOf: progressOf,
+      );
 
   bool get canSnoozeAtAll => snoozeMaxTimes != null && snoozeMinutes != null;
   int get snoozesLeft => canSnoozeAtAll ? (snoozeMaxTimes! - snoozedTimes).clamp(0, snoozeMaxTimes!) : 0;
@@ -118,6 +151,8 @@ class TodoEntry {
       snoozeMinutes: snoozeMinutes,
       snoozedTimes: snoozedTimes + 1,
       snoozedUntil: from.add(Duration(minutes: snoozeMinutes ?? 0)),
+      progressDone: progressDone,
+      progressOf: progressOf,
     );
   }
 
@@ -127,6 +162,9 @@ class TodoEntry {
     final j = raw.cast<String, Object?>();
     final snooze = j['snooze'];
     final steps = j['steps'];
+    final progress = j['progress'];
+    final of = progress is Map ? _int(progress['of']) : null;
+    final done = progress is Map ? _int(progress['done']) : null;
     return TodoEntry(
       characterRef: characterRef,
       id: _str(j['id'], 'id'),
@@ -141,6 +179,8 @@ class TodoEntry {
       snoozeMinutes: snooze is Map ? _int(snooze['minutes']) : null,
       snoozedTimes: _int(j['snoozedTimes']) ?? 0,
       snoozedUntil: _time(j['snoozedUntil']),
+      progressDone: of != null && of > 0 && done != null && done >= 0 && done <= of ? done : null,
+      progressOf: of != null && of > 0 && done != null && done >= 0 && done <= of ? of : null,
     );
   }
 
@@ -156,6 +196,7 @@ class TodoEntry {
         if (canSnoozeAtAll) 'snooze': {'maxTimes': snoozeMaxTimes, 'minutes': snoozeMinutes},
         'snoozedTimes': snoozedTimes,
         if (snoozedUntil != null) 'snoozedUntil': snoozedUntil!.toUtc().toIso8601String(),
+        if (counted) 'progress': {'done': progressDone, 'of': progressOf},
       };
 }
 
@@ -299,6 +340,9 @@ class TodoModel extends ChangeNotifier {
     final no = refusal(e, action);
     if (no != null) return no;
     switch (action) {
+      case TodoActionKind.done when e.tickCounts:
+        // A counted item with more to go: counted, still open.
+        await upsert(characterRef, [e.countedOne()]);
       case TodoActionKind.done:
       case TodoActionKind.decline:
         await remove(characterRef, [id]);

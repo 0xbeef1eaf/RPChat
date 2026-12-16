@@ -47,7 +47,7 @@ const EXPECTED: Record<string, { permission: string; methods: string[] }> = {
   webcam: { permission: 'pack', methods: ['takeImage', 'takeVideo', 'motion'] },
   crypto: { permission: 'pack', methods: ['encrypt', 'decrypt'] },
   toys: { permission: 'pack', methods: ['list', 'vibrate', 'pattern', 'stop', 'status'] },
-  todo: { permission: 'pack', methods: ['add', 'update', 'complete', 'fail', 'remove', 'list'] },
+  todo: { permission: 'pack', methods: ['add', 'update', 'complete', 'fail', 'decline', 'remove', 'list'] },
   location: { permission: 'pack', methods: ['current', 'distanceFrom', 'geofence.add', 'geofence.remove', 'geofence.list'] },
   phone: { permission: 'pack', methods: ['health', 'vibrate', 'stopVibrate', 'alarm', 'cancelAlarm', 'focus', 'flash', 'flood', 'pip', 'capture', 'notifications', 'widget.set', 'widget.clear', 'usage', 'foregroundApp', 'watchApps', 'alert', 'closeAlert', 'brightness', 'keepScreenOn', 'setSound', 'restoreSettings', 'torch', 'stopTorch', 'screenshot', 'blockApps', 'unblockApps'] },
   lock: { permission: 'pack', methods: ['status', 'propose', 'setInitialTime', 'addTime', 'removeTime', 'freeze', 'unfreeze', 'setHidden', 'setSettings', 'release', 'allowHygiene', 'task', 'verify'] },

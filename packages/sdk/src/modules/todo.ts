@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const todoModule: CapabilityModuleSpec = {
   id: 'todo',
-  version: '1.1.0',
+  version: '1.2.0',
   title: 'To-do',
   summary: "Keep a to-do list for the user that the app shows under your name, counts in the tray and syncs to their phone.",
   permission: 'pack',
@@ -39,7 +39,8 @@ interface TodoItem {
   snoozedTimes: number;
   snoozedUntil?: string;
   closedAt?: string;
-  closedBy?: 'desktop' | 'phone' | 'character';
+  /** pack: you closed it for the user (complete/decline with asUser). */
+  closedBy?: 'desktop' | 'phone' | 'character' | 'pack';
   /** The proof photo in your home folder (pass it to sdk.vision.look or sdk.media.show). */
   proofAsset?: { source: 'home'; path: string };
   /** Ticked without the photo it asked for (the phone cannot take it yet). */
@@ -51,6 +52,27 @@ interface TodoItem {
   overdueAt?: string;
   /** The last 5 hook runs, newest last: check error when a hook seems not to work. */
   hookRuns?: Array<{ hook: TodoHookName; at: string; ok: boolean; error?: string }>;
+  /** Your own data for it (never shown to the user or sent to the phone). */
+  data?: Json;
+  /** Hidden until then: not shown, counted or reminded anywhere; 'todo-shown' { id } when it appears. */
+  showAt?: string;
+  shownAt?: string;
+  dueAfterShowMs?: number;
+  /** A counted item, shown as "3 / 10": each tick counts one, the last closes it. */
+  progress?: { done: number; of: number };
+}
+
+/**
+ * Fields add() and update() share. data: your own JSON (at most 8 KB). showAt: hidden until then
+ * (ISO or epoch ms; move it with update); nothing is due before it. dueAfterShowMs: due is showAt plus
+ * this, and moves with it. progress: { of, done? } counts ticks: each tick (or complete asUser) counts
+ * one and raises todo-done with progress; only the last closes it and runs the done hook.
+ */
+interface TodoServerFields {
+  data?: Json | null;
+  showAt?: string | number | null;
+  dueAfterShowMs?: number | null;
+  progress?: { done?: number; of: number } | null;
 }
 
 type TodoHookName = 'done' | 'snoozed' | 'overdue' | 'declined' | 'failed' | 'opened';
@@ -94,7 +116,7 @@ interface TodoApi {
     /** Close it as failed this long after it falls due (0..30 days), if still open. */
     failAfterMs?: number;
     on?: TodoHooks;
-  }): Promise<{ id: string; created: boolean }>;
+  } & TodoServerFields): Promise<{ id: string; created: boolean }>;
   /**
    * Change some fields of an item (null or undefined clears an optional one). A new snooze rule resets the count.
    * on is merged into its hooks: a null hook removes that one, on: null removes them all.
@@ -106,14 +128,21 @@ interface TodoApi {
     snooze?: { maxTimes: number; minutes: number } | null;
     failAfterMs?: number | null;
     on?: { [K in TodoHookName]?: TodoHook | null } | null;
-  }): Promise<TodoItem>;
-  /** Tick an item yourself. No event is raised. completed is false when it was already closed. */
-  complete(id: string): Promise<{ completed: boolean }>;
+  } & TodoServerFields): Promise<TodoItem>;
+  /**
+   * Tick an item yourself: no event is raised. completed is false when it was already closed.
+   * asUser: tick it for the user (your own buttons): exactly a tap in the app, with by 'pack':
+   * todo-done and the done hook fire, a counted item counts one (completed false, progress), and
+   * proof (a file in your home) is its photo; without one a photo item is ticked with proofPending.
+   */
+  complete(id: string, opts?: { asUser?: boolean; proof?: { source: 'home'; path: string } }): Promise<{ completed: boolean; progress?: { done: number; of: number } }>;
+  /** Close it as declined yourself (no event); asUser: the user's "can't do it", with todo-declined and the hook (by 'pack'). */
+  decline(id: string, opts?: { asUser?: boolean }): Promise<{ declined: boolean }>;
   /** Close an open item as failed; its failed hook runs. failed is false when it was already closed. */
   fail(id: string, reason?: string): Promise<{ failed: boolean }>;
   /** Delete an item, locked or not. */
   remove(id: string): Promise<{ removed: boolean }>;
-  /** Your items: open ones first (soonest due first), then up to 100 recently closed. open: true for open ones only. */
+  /** Your items, hidden ones too: open first (soonest due first), then up to 100 recently closed. open: true for open ones only. */
   list(opts?: { open?: boolean }): Promise<TodoItem[]>;
 }`,
   docs: `A to-do list the host keeps for you and shows natively: under your name in the app, as a count in the tray, and on the user's phone (the companion app) with a set timer for workouts.
@@ -123,8 +152,9 @@ interface TodoApi {
 - \`locked\`: the user cannot delete it. \`snooze: { maxTimes, minutes }\`: how often, and how long, they may push it back.
 - \`discreetTitle\` ("Workout") is what the phone shows and what its reminders say.
 - \`proof: "webcam"\` takes a desktop webcam photo when the user ticks it; the event's \`proof\` is the photo. \`proof: "photo"\` is for the phone camera, which is not built yet: the item is ticked without it and the event has \`proofPending: true\`.
-- Events, only to you, with no model turn: \`todo-done\` \`{ id, by, device?, proof?, proofPending? }\`, \`todo-snoozed\` \`{ id, by, device?, until, times }\`, \`todo-declined\` \`{ id, by, device? }\` ("can't do it") and \`todo-opened\` \`{ id, by, device? }\`. \`by\` is \`'desktop'\` or \`'phone'\`. Subscribe with \`sdk.events.on\` or handle them in \`onEvent\`.
+- Events, only to you, with no model turn: \`todo-done\` \`{ id, by, device?, proof?, proofPending? }\`, \`todo-snoozed\` \`{ id, by, device?, until, times }\`, \`todo-declined\` \`{ id, by, device? }\` ("can't do it") and \`todo-opened\` \`{ id, by, device? }\`. \`by\` is \`'desktop'\`, \`'phone'\` or \`'pack'\`. Subscribe with \`sdk.events.on\` or handle them in \`onEvent\`.
 - Hooks: \`on: { done?, snoozed?, overdue?, declined?, failed?, opened? }\`, each a handler \`async (input) => { ... }\` (or \`{ handler, input }\`). They run on the server without a model turn, \`overdue\` and \`failAfterMs\` even while you are idle; the events still fire. \`hookRuns\` in \`list()\` shows their last runs and errors.
+- Server-side fields: \`data\` (your own JSON, never shown), \`showAt\` (hidden until then, then \`todo-shown\`; \`dueAfterShowMs\` makes due follow it), \`progress: { of }\` (counted ticks, "3 / 10"). \`complete(id, { asUser, proof? })\` and \`decline(id, { asUser })\` close it for the user from your own buttons, as a tap would (\`by: 'pack'\`).
 - The list is cleared when the user resets you or uninstalls your pack.
 
 \`\`\`ts
@@ -137,6 +167,7 @@ return { open: open.length };
     update: { description: 'Change an item of your to-do list.' },
     complete: { description: 'Tick an item of your to-do list yourself.' },
     fail: { description: 'Close an item of your to-do list as failed.' },
+    decline: { description: 'Close an item of your to-do list as declined, yourself or for the user.' },
     remove: { description: 'Delete an item from your to-do list.' },
     list: { description: 'List your to-do items.' },
   },

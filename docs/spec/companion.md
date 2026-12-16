@@ -729,6 +729,16 @@ The design is §7.2. What was built:
   (`by: 'character'`). Both run on the server's own clock (`TodoStore.start`). The last 5 runs are
   kept on the item as `hookRuns` `{ hook, at, ok, error? }`; `list()` shows hook names (`hooks`),
   never their code. The events above still fire.
+- **Server-side list (1.2.0):** `data` (pack JSON, at most 8 KB; in `list()` only, never shown or
+  synced). `showAt` hides an item (not listed to clients, counted, reminded or due) until then; the
+  clock then sets `shownAt` and raises `todo-shown` `{ id }`; `dueAfterShowMs` sets due to showAt
+  plus it, and moving showAt moves due. `progress: { done, of }` (of 1–1000) counts ticks: a tick
+  short of `of` counts one, keeps the item open and raises `todo-done` with `progress`; the last
+  closes it and runs `done`. Phones with the `todo-progress` marker get `progress` on the wire and
+  show "3 / 10"; older phones see it in the title. `complete(id, { asUser, proof? })` and
+  `decline(id, { asUser })` act as a user tap with `by: 'pack'` (events and hooks fire; `proof` is a
+  home file `{ source: 'home', path }`); without `asUser` they close it silently (`closedBy:
+  'character'`).
 - **Desktop UI:** **To-do** in the chat header (with the open count) opens the list: tick, snooze
   within the rule, "Can't do it", delete (not for locked items), the steps and the proof marker. The
   tray heading reads "Velvet: 3 to do" (`TrayMenuStore.setTodoCount`; counts are not saved).
