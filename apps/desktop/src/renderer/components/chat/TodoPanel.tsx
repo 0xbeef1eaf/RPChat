@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { TodoItem, TodoList, TodoUserAction } from '@rp/shared';
+import { todoActive } from '@rp/shared';
 import { api, errorMessage } from '../../api';
 import { formatRelative } from '../../lib/format';
 import { useAppState } from '../../store/store';
@@ -41,7 +42,11 @@ function stepText(s: NonNullable<TodoItem['steps']>[number]): string {
   return `${s.title}${sets}${s.restSec ? `, ${s.restSec} s rest` : ''}`;
 }
 
-const PROOF_LABEL: Record<TodoItem['proof'], string | null> = { none: null, webcam: '📷 webcam photo', photo: '📱 phone photo' };
+/** A proof item's badge: what its check wants, or just that there is one. */
+function proofBadge(item: TodoItem): string | null {
+  if (!item.proof) return null;
+  return item.proof.label ? `proof: ${item.proof.label}` : 'proof';
+}
 
 interface TodoPanelProps {
   characterRef: string;
@@ -91,8 +96,8 @@ export function TodoPanel({ characterRef, characterName, onClose }: TodoPanelPro
     }
   };
 
-  const open = list?.items.filter((i) => i.status === 'open') ?? [];
-  const closed = list?.items.filter((i) => i.status !== 'open') ?? [];
+  const open = list?.items.filter(todoActive) ?? [];
+  const closed = list?.items.filter((i) => !todoActive(i)) ?? [];
 
   return (
     <div className="session-panel">
@@ -121,18 +126,19 @@ export function TodoPanel({ characterRef, characterName, onClose }: TodoPanelPro
             {open.map((item) => {
               const due = dueText(item, now);
               const snoozesLeft = item.snooze ? item.snooze.maxTimes - item.snoozedTimes : 0;
-              const proof = PROOF_LABEL[item.proof];
+              const proof = proofBadge(item);
+              const checking = item.status === 'checking';
               return (
                 <div key={item.id} className="cap-row" style={{ alignItems: 'flex-start' }}>
                   <button
                     type="button"
                     className="btn btn-sm"
-                    disabled={busy !== null}
+                    disabled={busy !== null || checking}
                     onClick={() => void act(item, 'done')}
-                    title={item.proof === 'webcam' ? 'Done: the webcam takes a photo first' : 'Done'}
+                    title={checking ? 'Checking…' : item.proof ? `Done: ${characterName} checks it first` : 'Done'}
                     aria-label={item.progress && item.progress.done + 1 < item.progress.of ? `Count one: ${item.title}` : `Done: ${item.title}`}
                   >
-                    ✓
+                    {checking ? <span className="spinner" /> : '✓'}
                   </button>
                   <div className="item-text grow">
                     <button type="button" className="item-title todo-title" onClick={() => toggleOpen(item)} aria-expanded={opened === item.id}>
@@ -146,6 +152,8 @@ export function TodoPanel({ characterRef, characterName, onClose }: TodoPanelPro
                         .filter(Boolean)
                         .join(' · ')}
                     </span>
+                    {checking ? <span className="item-sub">checking…</span> : null}
+                    {!checking && item.checkFailed ? <span className="item-sub todo-check-failed">not yet: {item.checkFailed.why}</span> : null}
                     {opened === item.id ? (
                       <div className="small" style={{ marginTop: 6 }}>
                         {item.notes ? <p style={{ whiteSpace: 'pre-wrap', margin: '0 0 6px' }}>{item.notes}</p> : null}
@@ -156,7 +164,6 @@ export function TodoPanel({ characterRef, characterName, onClose }: TodoPanelPro
                             ))}
                           </ol>
                         ) : null}
-                        {item.proof === 'photo' ? <p className="muted">Photo proof needs the phone camera update; ticking now sends no photo.</p> : null}
                       </div>
                     ) : null}
                   </div>
@@ -164,7 +171,7 @@ export function TodoPanel({ characterRef, characterName, onClose }: TodoPanelPro
                     <button
                       type="button"
                       className="btn btn-sm"
-                      disabled={busy !== null || snoozesLeft <= 0}
+                      disabled={busy !== null || checking || snoozesLeft <= 0}
                       onClick={() => void act(item, 'snooze')}
                       title={snoozesLeft > 0 ? `${item.snooze.minutes} minutes later (${snoozesLeft} left)` : 'No snoozes left'}
                     >
@@ -172,7 +179,7 @@ export function TodoPanel({ characterRef, characterName, onClose }: TodoPanelPro
                     </button>
                   ) : null}
                   {canRemove ? (
-                    <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void act(item, 'decline')}>
+                    <button type="button" className="btn btn-sm" disabled={busy !== null || checking} onClick={() => void act(item, 'decline')}>
                       Can’t do it
                     </button>
                   ) : null}
@@ -192,7 +199,6 @@ export function TodoPanel({ characterRef, characterName, onClose }: TodoPanelPro
               <div key={item.id} className="cap-row muted small">
                 <span className="grow">
                   {item.status === 'done' ? '✓' : '✗'} {item.title}
-                  {item.proofPending ? ' · photo pending' : ''}
                 </span>
                 <span>
                   {item.status === 'done' ? 'done' : item.status === 'failed' ? 'missed' : 'can’t do'}

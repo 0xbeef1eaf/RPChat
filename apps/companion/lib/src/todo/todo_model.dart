@@ -48,8 +48,6 @@ class TodoStep {
       };
 }
 
-enum TodoProof { none, webcam, photo }
-
 /// One open item, as the desktop sent it.
 class TodoEntry {
   const TodoEntry({
@@ -60,7 +58,10 @@ class TodoEntry {
     this.notes,
     this.due,
     this.steps = const [],
-    this.proof = TodoProof.none,
+    this.proof = false,
+    this.proofLabel,
+    this.checking = false,
+    this.checkFailed,
     this.locked = false,
     this.snoozeMaxTimes,
     this.snoozeMinutes,
@@ -77,7 +78,17 @@ class TodoEntry {
   final String? notes;
   final DateTime? due;
   final List<TodoStep> steps;
-  final TodoProof proof;
+  /// A tick is checked by the character first (its `verify`, on the server): it counts once that passes.
+  final bool proof;
+
+  /// What the check wants ("a photo of the plate"), when the character said.
+  final String? proofLabel;
+
+  /// Ticked, and being checked now: nothing can be done with it until that settles.
+  final bool checking;
+
+  /// Why the last check did not pass (it is open again).
+  final String? checkFailed;
   final bool locked;
   final int? snoozeMaxTimes;
   final int? snoozeMinutes;
@@ -109,6 +120,7 @@ class TodoEntry {
         due: due,
         steps: steps,
         proof: proof,
+        proofLabel: proofLabel,
         locked: locked,
         snoozeMaxTimes: snoozeMaxTimes,
         snoozeMinutes: snoozeMinutes,
@@ -118,12 +130,33 @@ class TodoEntry {
         progressOf: progressOf,
       );
 
+  /// The same item, ticked and waiting for its check.
+  TodoEntry checkingNow() => TodoEntry(
+        characterRef: characterRef,
+        id: id,
+        title: title,
+        discreetTitle: discreetTitle,
+        notes: notes,
+        due: due,
+        steps: steps,
+        proof: proof,
+        proofLabel: proofLabel,
+        checking: true,
+        locked: locked,
+        snoozeMaxTimes: snoozeMaxTimes,
+        snoozeMinutes: snoozeMinutes,
+        snoozedTimes: snoozedTimes,
+        snoozedUntil: snoozedUntil,
+        progressDone: progressDone,
+        progressOf: progressOf,
+      );
+
   bool get canSnoozeAtAll => snoozeMaxTimes != null && snoozeMinutes != null;
   int get snoozesLeft => canSnoozeAtAll ? (snoozeMaxTimes! - snoozedTimes).clamp(0, snoozeMaxTimes!) : 0;
   bool get canSnooze => snoozesLeft > 0;
 
-  /// The desktop webcam takes the proof of a `webcam` item, so it is ticked on the computer.
-  bool get canTickHere => proof != TodoProof.webcam;
+  /// Not while it is being checked.
+  bool get canTickHere => !checking;
 
   /// When it should be done: the end of a snooze if later than the due time.
   DateTime? get dueAt {
@@ -146,6 +179,8 @@ class TodoEntry {
       due: due,
       steps: steps,
       proof: proof,
+      proofLabel: proofLabel,
+      checkFailed: checkFailed,
       locked: locked,
       snoozeMaxTimes: snoozeMaxTimes,
       snoozeMinutes: snoozeMinutes,
@@ -163,6 +198,7 @@ class TodoEntry {
     final snooze = j['snooze'];
     final steps = j['steps'];
     final progress = j['progress'];
+    final proof = j['proof'];
     final of = progress is Map ? _int(progress['of']) : null;
     final done = progress is Map ? _int(progress['done']) : null;
     return TodoEntry(
@@ -173,7 +209,10 @@ class TodoEntry {
       notes: _optStr(j['notes']),
       due: _time(j['due']),
       steps: steps is List ? [for (final s in steps) if (s is Map) TodoStep.fromJson(s.cast<String, Object?>())] : const [],
-      proof: switch (j['proof']) { 'webcam' => TodoProof.webcam, 'photo' => TodoProof.photo, _ => TodoProof.none },
+      proof: proof is Map,
+      proofLabel: proof is Map ? _optStr(proof['label']) : null,
+      checking: j['checking'] == true,
+      checkFailed: _optStr(j['checkFailed']),
       locked: j['locked'] == true,
       snoozeMaxTimes: snooze is Map ? _int(snooze['maxTimes']) : null,
       snoozeMinutes: snooze is Map ? _int(snooze['minutes']) : null,
@@ -191,7 +230,9 @@ class TodoEntry {
         if (notes != null) 'notes': notes,
         if (due != null) 'due': due!.toUtc().toIso8601String(),
         if (steps.isNotEmpty) 'steps': [for (final s in steps) s.toJson()],
-        'proof': proof.name,
+        if (proof) 'proof': {if (proofLabel != null) 'label': proofLabel},
+        if (checking) 'checking': true,
+        if (checkFailed != null) 'checkFailed': checkFailed,
         'locked': locked,
         if (canSnoozeAtAll) 'snooze': {'maxTimes': snoozeMaxTimes, 'minutes': snoozeMinutes},
         'snoozedTimes': snoozedTimes,
@@ -213,11 +254,13 @@ DateTime? _time(Object? v) => v is String ? DateTime.tryParse(v) : null;
 String? refusal(TodoEntry e, TodoActionKind action) {
   switch (action) {
     case TodoActionKind.done:
-      return e.canTickHere ? null : 'This one needs a webcam photo. Tick it on the computer.';
+      return e.canTickHere ? null : 'It’s being checked.';
     case TodoActionKind.snooze:
+      if (e.checking) return 'It’s being checked.';
       if (!e.canSnoozeAtAll) return 'This one cannot be snoozed.';
       return e.canSnooze ? null : 'No snoozes left.';
     case TodoActionKind.decline:
+      return e.checking ? 'It’s being checked.' : null;
     case TodoActionKind.open:
       return null;
   }
@@ -340,6 +383,9 @@ class TodoModel extends ChangeNotifier {
     final no = refusal(e, action);
     if (no != null) return no;
     switch (action) {
+      case TodoActionKind.done when e.proof:
+        // The character checks it first (on the server); the next sync says how that went.
+        await upsert(characterRef, [e.checkingNow()]);
       case TodoActionKind.done when e.tickCounts:
         // A counted item with more to go: counted, still open.
         await upsert(characterRef, [e.countedOne()]);

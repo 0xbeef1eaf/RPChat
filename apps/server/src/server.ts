@@ -246,52 +246,33 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     presence,
     homeDir: (ref) => files.homeDir(ref),
     emit: (event) => engine.hostEvents.emit(event),
-    onTodoProof: async (ref, itemId, asset, device) => {
-      const a = asset as { source?: unknown; path?: unknown } | null;
-      if (a && typeof a.path === 'string') await todo.attachProof(ref, itemId, { source: 'home', path: a.path }, device);
-    },
-    onTodoProofMissed: async (ref, itemId, reason) => {
-      await todo.proofMissed(ref, itemId, reason);
-    },
     logger,
   });
   const todo = new TodoStore({
     dir: todoDir,
     emit: (event) => engine.hostEvents.emit(event),
-    // The proof photo of a ticked item: asked on the device it was ticked on (else wherever the
-    // user is), answered later through `camera-taken`. No device that can: it stays pending.
-    askProof: async (ref, item, from) => {
-      const session = await engine.sessions.forCharacter(ref);
-      try {
-        camera.ask(ref, session?.id ?? '', { id: `todo-proof:${item.id}`, reason: `proof for "${item.title}"`.slice(0, 200), overlay: item.title.slice(0, 120), ...(from.deviceId ? { device: from.deviceId } : {}) }, { todo: item.id });
-        return true;
-      } catch {
-        try {
-          camera.ask(ref, session?.id ?? '', { id: `todo-proof:${item.id}`, reason: `proof for "${item.title}"`.slice(0, 200), overlay: item.title.slice(0, 120) }, { todo: item.id });
-          return true;
-        } catch {
-          return false;
-        }
-      }
-    },
-    // An item's hook (`on`): its code as the character, no model turn, in the character's main
-    // conversation (or sessionless before there is one, like an install timer). Audited.
+    // An item's hook (`on`) or its proof's `verify`: its code as the character, no model turn, in
+    // the character's main conversation (or sessionless before there is one, like an install
+    // timer). Audited. The trigger names the device the user acted on: a verify's camera, recorder
+    // or Health Connect calls go there by default.
     runHook: async (ref, code, input, info) => {
       const { packId, characterId } = parseCharacterRef(ref);
       if (!engine.packs.tryGetLoaded(packId)) return { ok: false, error: `pack ${packId} is not installed` };
       const sessionId = (await engine.sessions.forCharacter(ref))?.id ?? `${INSTALL_SESSION_PREFIX}${packId}`;
       const started = Date.now();
       let error: ReturnType<typeof serializeError> | undefined;
+      let value: Json | undefined;
       try {
-        const result = await engine.behaviours.runScript(packId, characterId, sessionId, code, input, { kind: 'event', subscriptionId: `todo:${info.itemId}:${info.hook}`, event: `todo-${info.hook}` });
+        const result = await engine.behaviours.runScript(packId, characterId, sessionId, code, input, { kind: 'event', subscriptionId: `todo:${info.itemId}:${info.hook}`, event: `todo-${info.hook}`, ...(info.deviceId ? { device: info.deviceId } : {}) });
         if (!result.ok) error = result.error;
+        else value = result.returnValue;
       } catch (err) {
         error = serializeError(err);
       }
       await engine.audit
         .record({ sessionId, characterRef: ref, module: 'todo', method: 'hook', args: [info.itemId, info.hook], outcome: error ? 'failed' : 'allowed', durationMs: Date.now() - started, ...(error ? { error } : {}) })
         .catch(() => undefined);
-      return error ? { ok: false, error: error.message } : { ok: true };
+      return error ? { ok: false, error: error.message } : { ok: true, ...(value !== undefined ? { value } : {}) };
     },
     logger,
   });
