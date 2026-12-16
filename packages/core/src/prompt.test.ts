@@ -73,7 +73,7 @@ describe('PromptBuilder', () => {
     expect(system).not.toContain('interface MediaApi'); // abridged index, not the full d.ts
     expect(system).not.toContain('sdk.system —');
     expect(system).not.toContain('Not available'); // unavailable modules are omitted entirely
-    expect(stats.sdkReferenceTokens).toBeLessThan(6900); // six modules (chat now with threads, read-only threads and say's attach) with full TSDoc (params, examples), and every host event name
+    expect(stats.sdkReferenceTokens).toBeLessThan(7100); // six modules (chat now with threads, read-only threads, group-chat casts and say's attach) with full TSDoc (params, examples), and every host event name
     expect(stats.systemTokens).toBeLessThan(stats.budgetTokens / 2);
     expect(stats.droppedMessages).toBe(0);
     expect(system).toContain('"userName": "Sam"');
@@ -185,7 +185,7 @@ describe('PromptBuilder', () => {
     const { system } = new PromptBuilder().build(await input([], { pack: { ...pack, assets }, state: big }));
     expect(system).not.toContain('media/images/249.png');
     expect(system).toContain('(truncated');
-    expect(system.length).toBeLessThan(41_000);
+    expect(system.length).toBeLessThan(41_500);
   });
 
   it('expands actions to tool pairs, merges same-role text and prefixes system messages', () => {
@@ -203,7 +203,7 @@ describe('PromptBuilder', () => {
     expect(out.map((m) => m.role)).toEqual(['assistant', 'user', 'assistant', 'user', 'assistant', 'user', 'assistant', 'user']);
     expect(out[0]!.content).toEqual([
       { type: 'text', text: 'Hey!' },
-      { type: 'text', text: '*waves*' },
+      { type: 'text', text: '\n*waves*' },
     ]);
     expect(out[2]!.content).toEqual([
       { type: 'text', text: 'looking...' },

@@ -69,7 +69,8 @@ import {
   safeEqualString,
   type PairedClient,
 } from './store.js';
-import { decodeCursor, encodeCursor, isVisibleMessage, syncPage, wireMessage, THREAD_LOCK_MARKER, WIDGET_LINK_MARKER, wireSession } from './sync.js';
+import { castNames, decodeCursor, encodeCursor, isVisibleMessage, syncPage, wireMessage, THREAD_CAST_MARKER, THREAD_LOCK_MARKER, WIDGET_LINK_MARKER, wireSession } from './sync.js';
+import type { WireCast } from './sync.js';
 import type { TlsMaterial } from './tls.js';
 import { ServerUploadStore, type CompletedUpload } from './uploads.js';
 
@@ -370,6 +371,10 @@ export class ClientGateway {
   /** When each `character + message + button` last raised `message-button` ([emitButton]). */
   private readonly recentButtons = new Map<string, number>();
   private offChat: (() => void) | undefined;
+  /** Running turns per session and who is writing in each (a cast member's id, null: the character), for typing frames. */
+  private readonly activeTurns = new Map<string, Map<string, string | null>>();
+  /** The cast names of group-chat threads by session id, for phones that get "Name: " before a member's message. */
+  private castNameMap = new Map<string, Map<string, string>>();
   private stopped = false;
 
   constructor(private readonly deps: ClientGatewayDeps) {
@@ -458,6 +463,12 @@ export class ClientGateway {
     this.wss = wss;
 
     this.offChat = this.deps.onChat((event) => this.handleChatEvent(event));
+    void this.deps.sessions
+      .list()
+      .then((sessions) => {
+        for (const [id, names] of castNames(sessions)) this.castNameMap.set(id, names);
+      })
+      .catch(() => undefined);
 
     const wsUrl = this.localWsUrl();
     this.deps.logger.info(
@@ -1193,6 +1204,8 @@ export class ClientGateway {
       serverTime: this.now(),
       ...(issuedToken ? { token: issuedToken } : {}),
     });
+    // A reply being written now shows as typing on a phone that just connected, too.
+    for (const sessionId of this.activeTurns.keys()) this.sendTyping(conn, sessionId, true);
 
     try {
       const push = await this.deps.configPush();
@@ -1399,6 +1412,7 @@ export class ClientGateway {
     const cursor = typeof msg.cursor === 'string' ? msg.cursor : null;
     const limit = typeof msg.limit === 'number' ? msg.limit : undefined;
     const sessionId = typeof msg.sessionId === 'string' ? msg.sessionId : undefined;
+    for (const [id, names] of castNames(sessions)) this.castNameMap.set(id, names);
     const page = await syncPage({
       requestId,
       cursor: decodeCursor(cursor),
@@ -1409,6 +1423,7 @@ export class ClientGateway {
       ...(sessionId ? { sessionId } : {}),
       now: this.now(),
       threadLocks: conn.client?.abilities.includes(THREAD_LOCK_MARKER) === true,
+      cast: conn.client?.abilities.includes(THREAD_CAST_MARKER) === true,
       ...(this.pageLinks(conn.client) ? { pageIdOf: this.pageLinks(conn.client)! } : {}),
     });
     conn.lastCursor = page.cursor;
@@ -1908,17 +1923,65 @@ export class ClientGateway {
     return (ref, widget) => lookup(ref, widget);
   }
 
+  /** How `conn` gets who said a group-chat message. */
+  private wireCast(conn: ClientConnection): WireCast {
+    return { marker: conn.client?.abilities.includes(THREAD_CAST_MARKER) === true, nameOf: (sessionId, as) => this.castNameMap.get(sessionId)?.get(as) };
+  }
+
+  /** A typing frame for one session to one phone; a phone that shows group chats also hears who is writing. */
+  private sendTyping(conn: ClientConnection, sessionId: string, typing: boolean): void {
+    if (conn.state !== 'ready' || conn.client?.clientKind !== 'phone') return;
+    let as: string | null = null;
+    for (const who of this.activeTurns.get(sessionId)?.values() ?? []) as = who;
+    const cast = typing && as && conn.client.abilities.includes(THREAD_CAST_MARKER);
+    conn.send({ t: 'typing', sessionId, typing, ...(cast ? { as } : {}) });
+  }
+
+  private pushTyping(sessionId: string, typing: boolean): void {
+    for (const conn of this.live.values()) this.sendTyping(conn, sessionId, typing);
+  }
+
+  /** Typing frames follow the turns: on from a session's first running turn until its last ends. */
+  private trackTyping(event: ChatEvent): void {
+    if (event.type === 'turn-started') {
+      let turns = this.activeTurns.get(event.sessionId);
+      const was = turns !== undefined && turns.size > 0;
+      if (!turns) this.activeTurns.set(event.sessionId, (turns = new Map()));
+      turns.set(event.turnId, null);
+      if (!was) this.pushTyping(event.sessionId, true);
+    } else if (event.type === 'typing') {
+      const turns = this.activeTurns.get(event.sessionId);
+      if (!turns?.has(event.turnId)) return;
+      turns.delete(event.turnId);
+      turns.set(event.turnId, event.as); // the latest set is the one shown
+      this.pushTyping(event.sessionId, true);
+    } else if (event.type === 'turn-finished') {
+      const turns = this.activeTurns.get(event.sessionId);
+      if (!turns?.delete(event.turnId)) return;
+      if (turns.size === 0) {
+        this.activeTurns.delete(event.sessionId);
+        this.pushTyping(event.sessionId, false);
+      }
+    } else if (event.type === 'session-removed') {
+      this.castNameMap.delete(event.sessionId);
+      if (this.activeTurns.delete(event.sessionId)) this.pushTyping(event.sessionId, false);
+    } else if (event.type === 'session-updated') {
+      const cast = event.session.thread?.cast;
+      if (cast?.length) this.castNameMap.set(event.sessionId, new Map(cast.map((m) => [m.id, m.name])));
+      else this.castNameMap.delete(event.sessionId);
+    }
+  }
+
   private handleChatEvent(event: ChatEvent): void {
     this.broadcastEvent('chat:event', event);
+    this.trackTyping(event);
 
     const now = this.now();
     if (event.type === 'message-added') {
       if (!isVisibleMessage(event.message)) return;
-      const plain = wireMessage(event.message);
       for (const conn of this.live.values()) {
         if (conn.state !== 'ready' || conn.client?.clientKind !== 'phone') continue;
-        const links = this.pageLinks(conn.client);
-        const wire = links ? wireMessage(event.message, undefined, links) : plain;
+        const wire = wireMessage(event.message, undefined, this.pageLinks(conn.client), this.wireCast(conn));
         conn.send({
           t: 'sync.batch',
           requestId: null,
@@ -1933,11 +1996,9 @@ export class ClientGateway {
     if (event.type === 'message-updated') {
       this.journal.changed(event.message.id, event.sessionId, now);
       if (!isVisibleMessage(event.message)) return;
-      const plain = wireMessage(event.message);
       for (const conn of this.live.values()) {
         if (conn.state !== 'ready' || conn.client?.clientKind !== 'phone') continue;
-        const links = this.pageLinks(conn.client);
-        const wire = links ? wireMessage(event.message, undefined, links) : plain;
+        const wire = wireMessage(event.message, undefined, this.pageLinks(conn.client), this.wireCast(conn));
         conn.send({
           t: 'sync.batch',
           requestId: null,
@@ -1968,7 +2029,7 @@ export class ClientGateway {
     if (event.type === 'session-updated') {
       for (const conn of this.live.values()) {
         if (conn.state !== 'ready' || conn.client?.clientKind !== 'phone') continue;
-        const ws = wireSession(event.session, { threadLocks: conn.client.abilities.includes(THREAD_LOCK_MARKER) });
+        const ws = wireSession(event.session, { threadLocks: conn.client.abilities.includes(THREAD_LOCK_MARKER), cast: conn.client.abilities.includes(THREAD_CAST_MARKER) });
         conn.send({
           t: 'sync.batch',
           requestId: null,

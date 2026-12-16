@@ -967,7 +967,8 @@ class Companion extends ChangeNotifier {
       final session = chat.session(m.sessionId);
       final character = session == null ? null : chat.character(session.characterRef);
       final name = character?.name ?? session?.title ?? 'New message';
-      final avatar = character?.avatar;
+      // A group-chat member's message shows their picture.
+      final avatar = castMemberOf(session?.thread, m.as)?.avatar ?? character?.avatar;
       final path = avatar == null ? null : (await blobs.get(avatar, timeout: const Duration(seconds: 3)))?.path;
       final n = noticeFor(
         m,

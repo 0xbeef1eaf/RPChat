@@ -64,6 +64,11 @@ export interface ChatMessage {
    * { attach })` that went to the phone). The message is the notification as the chat keeps it.
    */
   attachments?: ChatAttachment[];
+  /**
+   * In a thread with a cast (`SessionThread.cast`): the cast member who said this (their id).
+   * Unset means the character itself.
+   */
+  as?: string;
   /** Provider usage for the turn that produced this message. */
   usage?: { inputTokens: number; outputTokens: number };
   error?: SerializedError;
@@ -207,6 +212,94 @@ export interface SessionThread {
   openReplies?: number;
   /** What it is open for (the question asked), as the pack gave it. */
   openQuestion?: string;
+  /**
+   * A group chat: the other people who talk in this thread besides the character
+   * (`threads.create({ cast })`). The character's reply is split by `name: line` prefixes into one
+   * message per speaker (`ChatMessage.as`).
+   */
+  cast?: ThreadCastMember[];
+}
+
+/** One other speaker in a thread's group chat (`SessionThread.cast`). */
+export interface ThreadCastMember {
+  /** What messages name them by (`ChatMessage.as`, `say({ as })`): 1-32 letters, digits, _ . - */
+  id: string;
+  /** Shown above their messages and in "… is typing". */
+  name: string;
+  /** Their picture: a blob id (`pack:<packId>/<path>` or `home:<ref>/<path>`), as `ChatAttachment.blob`. */
+  avatar?: string;
+  /** Their colour, `#rrggbb` (the name, and the circle when there is no avatar). */
+  color?: string;
+}
+
+/** Most members a thread's cast may have. */
+export const THREAD_CAST_MAX = 12;
+
+/** Pure: the cast member a message is from, if it names one the thread still has. */
+export function castMemberOf(thread: Pick<SessionThread, 'cast'> | undefined, as: string | undefined): ThreadCastMember | undefined {
+  if (!as || !thread?.cast) return undefined;
+  return thread.cast.find((m) => m.id === as);
+}
+
+/** The name a message is shown and spoken under: the cast member's, or else the character's. */
+export function speakerName(thread: Pick<SessionThread, 'cast'> | undefined, as: string | undefined, characterName: string): string {
+  return castMemberOf(thread, as)?.name ?? (as && thread?.cast ? as : characterName);
+}
+
+/** One message of a reply split by speaker (`splitCastReply`); `as` unset is the character. */
+export interface CastLine {
+  as?: string;
+  text: string;
+}
+
+const CAST_PREFIX_RE = /^\s*(?:\*\*|__)?([^:*_\n]{1,40}?)(?:\*\*|__)?\s*:(?:\*\*|__)?(?:\s+(.*))?$/;
+
+function castKey(s: string): string {
+  return s.normalize('NFKC').trim().toLowerCase();
+}
+
+/**
+ * Pure: a reply in a thread with a cast, split into messages by speaker. A line that starts with
+ * a cast member's id or name and a colon (`mika: hi`, `**Mika**: hi`) is one message from them;
+ * each such line is its own message. The other lines are the character's: a line prefixed with one
+ * of `self` (the character's own name and id) is one message of theirs, and unprefixed lines in a
+ * row are one message together. Empty lines only separate; code blocks are never split.
+ */
+export function splitCastReply(text: string, cast: readonly Pick<ThreadCastMember, 'id' | 'name'>[], self: readonly string[] = []): CastLine[] {
+  const who = new Map<string, string | null>();
+  for (const s of self) if (s.trim()) who.set(castKey(s), null);
+  for (const m of cast) {
+    who.set(castKey(m.id), m.id);
+    who.set(castKey(m.name), m.id);
+  }
+  const out: CastLine[] = [];
+  let open: string[] | undefined; // the character's unprefixed lines being gathered
+  const close = (): void => {
+    if (!open) return;
+    const t = open.join('\n').trim();
+    if (t) out.push({ text: t });
+    open = undefined;
+  };
+  let fence = false;
+  for (const line of text.split('\n')) {
+    const fenceLine = /^\s*(```|~~~)/.test(line);
+    const m = fence || fenceLine ? null : CAST_PREFIX_RE.exec(line);
+    if (fenceLine) fence = !fence;
+    const speaker = m ? who.get(castKey(m[1]!)) : undefined;
+    if (m && speaker !== undefined) {
+      close();
+      const said = (m[2] ?? '').trim();
+      if (said) out.push(speaker === null ? { text: said } : { as: speaker, text: said });
+      continue;
+    }
+    if (!open) {
+      if (!line.trim()) continue;
+      open = [];
+    }
+    open.push(line);
+  }
+  close();
+  return out;
 }
 
 /** Pure: whether the user may not write in this thread now (locked, and not open for an answer). */
@@ -293,6 +386,11 @@ export interface MessageVia {
  */
 export type ChatEvent =
   | { type: 'turn-started'; sessionId: SessionId; turnId: string }
+  /**
+   * Who is writing now in a running turn of a thread with a cast: a cast member's id, or null for
+   * the character (who it is until the first of these in a turn).
+   */
+  | { type: 'typing'; sessionId: SessionId; turnId: string; as: string | null }
   /** A thread was created or changed (title, note, archived, muted); `session` is the new record. */
   | { type: 'session-updated'; sessionId: SessionId; session: Session }
   /** A thread was deleted (with its messages). */

@@ -230,8 +230,8 @@ with no per-character opt-in (user decision, 2026-12-06).
 - **Sync** is incremental by message id with an `updatedAt` cursor. It carries the visible fields of
   `ChatMessage` (content, role, kind, origin, createdAt, turnId, `via` / `sentVia`, error). Actions
   are summarised the way the chat view does, never raw code results.
-- **Streaming & typing indicators.** While the phone is in the foreground, `turn-started`/`turn-finished`
-  events are forwarded as `typing` frames (and active turns are sent on connect and foreground resume),
+- **Streaming & typing indicators.** `turn-started`/`turn-finished` events are forwarded as `typing`
+  frames (and active turns are sent on connect; a phone offering `thread-cast` also gets `as`, who is writing),
   and `text-delta` events are forwarded as `stream.delta`, so the phone shows typing indicators while the
   character thinks or runs actions and streams replies as tokens arrive.
 - **Sending.** A message from the phone enters `ChatService.send(sessionId, text, { via: { kind:
@@ -481,6 +481,19 @@ Built on the desktop and the phone. Details for pack authors: `docs/spec/living.
 - **Chat buttons:** `sdk.chat.say(text, { buttons })` keeps buttons on the message (`ChatMessage.buttons`).
   The app and the phone show them; a tap raises `message-button` with `kind: 'chat'` or `'companion'`
   and the button's real label.
+- **Group chats (chat 1.5.0):** `threads.create({ cast: [{ id, name, avatar?, color? }] })` names up to 12
+  other speakers (`SessionThread.cast`; an avatar is resolved like an attachment and kept as its blob id).
+  - In such a thread the action loop does not stream the reply: once the turn is done, `splitCastReply`
+    makes each `Name: line` (a member's id or name, case ignored) one message with `ChatMessage.as`;
+    unprefixed lines in a row stay one message of the character's. The first message is the turn's own; the
+    rest follow one at a time, each after a `typing` chat event `{ turnId, as }` and a pause of 0.7-3.5 s,
+    all with the turn's `turnId` (a retry takes them all).
+  - The prompt reads a member's message back as `Name: text`, and the session notes name the group.
+  - `say(text, { threadId, as })` posts as a member; `history` returns `as`.
+  - Desktop: the member's name, colour and avatar (or initial) on the bubble, "Mika is typing…", and a
+    notification titled "Mika (the girls ♡)". The phone offers the `thread-cast` marker and gets
+    `thread.cast`, `Message.as` and `typing.as`; an older phone gets "Mika: " before the text. Session
+    previews and replies sent through `replyTo` carry "Mika: " too.
 
 ## 9. Building it
 

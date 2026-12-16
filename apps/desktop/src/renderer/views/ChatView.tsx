@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { CHAT_ZOOM_MAX, CHAT_ZOOM_MIN, CHAT_ZOOM_STEP, threadReadOnly } from '@rp/shared';
+import { CHAT_ZOOM_MAX, CHAT_ZOOM_MIN, CHAT_ZOOM_STEP, speakerName, threadReadOnly } from '@rp/shared';
 import type { UiPromptAnswer } from '@rp/shared';
 import { ConfirmDialog } from '../components/common/Modal';
 import { EmptyState } from '../components/common/EmptyState';
@@ -234,6 +234,7 @@ export function ChatView() {
         onRetry={onRetry}
         onButton={(messageId, buttonId) => void tapButton(session.id, messageId, buttonId)}
         onAnswerQuestion={onAnswerQuestion}
+        {...(session.thread?.cast?.length ? { cast: session.thread.cast, typingAs: runtime.typingAs ?? null } : {})}
       />
       <div className="status-line" aria-live="polite">
         {runtime.status ? (
@@ -244,7 +245,7 @@ export function ChatView() {
         ) : running ? (
           <>
             <TypingDots size="sm" />
-            <span>{characterName} is typing…</span>
+            <span>{speakerName(session.thread, runtime.typingAs ?? undefined, characterName)} is typing…</span>
           </>
         ) : null}
       </div>

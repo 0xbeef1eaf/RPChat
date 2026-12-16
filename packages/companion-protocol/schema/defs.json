@@ -161,7 +161,23 @@
         "locked": { "description": "Read only (sdk.chat.threads.lock): the user cannot write here unless it is open for an answer. Sent only to apps that offer the read-only-threads marker.", "type": "boolean" },
         "openUntil": { "description": "A locked thread is open for the user's answer until then.", "$ref": "#/$defs/IsoTime" },
         "openReplies": { "description": "… and for this many more messages.", "type": "integer", "minimum": 0, "maximum": 100 },
-        "openQuestion": { "description": "What it is open for.", "type": "string", "maxLength": 200 }
+        "openQuestion": { "description": "What it is open for.", "type": "string", "maxLength": 200 },
+        "cast": {
+          "description": "A group chat (sdk.chat.threads.create cast): the others who talk here besides the character. Sent only to apps that offer the thread-cast marker.",
+          "type": "array", "maxItems": 12, "items": { "$ref": "#/$defs/CastMember" }
+        }
+      }
+    },
+    "CastMember": {
+      "description": "One other speaker in a thread's group chat; their messages carry their id in Message.as.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "avatar": { "description": "Their picture, fetched with blob.request.", "type": "string", "minLength": 1, "maxLength": 1024 },
+        "color": { "description": "Their colour, #rrggbb.", "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
       }
     },
     "MessageVia": {
@@ -247,6 +263,10 @@
         "attachments": {
           "description": "Pictures, sounds and short videos sent with the message, shown in it.",
           "type": "array", "maxItems": 4, "items": { "$ref": "#/$defs/MessageAttachment" }
+        },
+        "as": {
+          "description": "In a thread with a cast: the id of the member who said it (unset: the character). Sent only to apps that offer the thread-cast marker; others get \"Name: \" before the content.",
+          "type": "string", "minLength": 1, "maxLength": 32
         }
       }
     },
