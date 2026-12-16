@@ -436,6 +436,10 @@ function makeFakeApi(mode: FixtureMode): IpcApi {
       cancelPairing: async () => undefined,
       revoke: async () => ({ enabled: false, running: false, port: null, hosts: [], tailscale: { detected: false, ip: null }, endpoints: [], devices: [], pairing: null }),
     },
+    stash: {
+      status: async () => ({ enabled: false, url: 'http://127.0.0.1:9999', hasKey: false, registered: false }),
+      setApiKey: async () => ({ enabled: false, url: 'http://127.0.0.1:9999', hasKey: true, registered: false }),
+    },
     toys: {
       status: async () => toysStatus,
       stopAll: async () => ({ stopped: 0, phones: 0 }),

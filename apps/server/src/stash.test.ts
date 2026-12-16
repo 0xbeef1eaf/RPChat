@@ -1,0 +1,214 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { DEFAULT_STASH_DENY, type MediaSourceProvider } from '@rp/shared';
+import { STASH_SOURCE_ID, StashClient, StashSourceManager, denyMatcher, oshash, stashSort, type StashFetch } from './stash.js';
+import { remoteFileToHome } from './media-home.js';
+
+const dirs: string[] = [];
+const tmp = (): string => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-stash-'));
+  dirs.push(d);
+  return d;
+};
+afterEach(() => {
+  for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+});
+
+const TAGS = [
+  { id: '1', name: 'Blowjob', aliases: ['bj'] },
+  { id: '2', name: 'Bambi Sleep', aliases: [] },
+  { id: '3', name: 'Sissy Hypno', aliases: [] },
+  { id: '4', name: 'POV', aliases: [] },
+];
+
+function scene(id: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id,
+    title: `Scene ${id}`,
+    details: 'some details',
+    studio: { name: 'Studio' },
+    performers: [{ name: 'Ann' }],
+    tags: [{ name: 'POV' }],
+    files: [{ path: `/media/porn/${id}.mp4`, size: 1000, width: 1920, height: 1080, duration: 61.5 }],
+    ...over,
+  };
+}
+
+/** A fake Stash: records each query and answers from `answer`. */
+function fakeStash(answer: (query: string, variables: Record<string, unknown>) => unknown): { fetch: StashFetch; calls: Array<{ query: string; variables: Record<string, unknown>; headers: Record<string, string> }> } {
+  const calls: Array<{ query: string; variables: Record<string, unknown>; headers: Record<string, string> }> = [];
+  const fetch: StashFetch = async (_url, init) => {
+    const body = JSON.parse(init.body) as { query: string; variables: Record<string, unknown> };
+    calls.push({ ...body, headers: init.headers });
+    if (body.query.includes('findTags')) return { ok: true, status: 200, json: async () => ({ data: { findTags: { tags: TAGS } } }) };
+    return { ok: true, status: 200, json: async () => ({ data: answer(body.query, body.variables) }) };
+  };
+  return { fetch, calls };
+}
+
+describe('denyMatcher', () => {
+  it('matches whole words in any case, phrases across separators', () => {
+    const denied = denyMatcher(DEFAULT_STASH_DENY);
+    expect(denied('Bambi Sleep - Overload')).toBe('bambi');
+    expect(denied('/media/porn/hypnotube/TikTok Edit 3.mp4')).toBe('tiktok');
+    expect(denied('big-black-cock')).toBe('big black cock');
+    expect(denied('BBC')).toBe('bbc');
+    expect(denied('Happy  Holidaze 2')).toBe('happy holidaze');
+    expect(denied('bambino')).toBeUndefined();
+    expect(denied('bbcode')).toBeUndefined();
+    expect(denied('Blowjob POV')).toBeUndefined();
+  });
+});
+
+describe('stashSort', () => {
+  it('is random without text, stable with a seed, relevance with text', () => {
+    expect(stashSort({}, 'video', () => 0.5)).toEqual({ sort: 'random_49999999' });
+    expect(stashSort({ sort: 'random', seed: 7 }, 'video')).toEqual({ sort: 'random_7' });
+    expect(stashSort({ text: 'beach' }, 'video')).toEqual({});
+    expect(stashSort({ sort: 'most-played' }, 'image')).toEqual({ sort: 'o_counter', direction: 'DESC' });
+  });
+});
+
+describe('StashClient', () => {
+  it('searches scenes with the key, the tags and the denied tags left out', async () => {
+    const { fetch, calls } = fakeStash(() => ({ findScenes: { scenes: [scene('10')] } }));
+    const client = new StashClient({ url: 'http://stash:9999/', apiKey: 'k3y', deny: DEFAULT_STASH_DENY }, fetch);
+    const items = await client.search({ tags: ['bj'], limit: 5, page: 2, sort: 'random', seed: 3 });
+    const q = calls.find((c) => c.query.includes('findScenes'))!;
+    expect(q.headers.ApiKey).toBe('k3y');
+    expect(q.variables.f).toEqual({ per_page: 5, page: 2, sort: 'random_3' });
+    expect(q.variables.s).toEqual({ tags: { value: ['1'], modifier: 'INCLUDES_ALL', depth: 0, excludes: ['2', '3'] } });
+    expect(items).toEqual([
+      {
+        id: 'scene:10',
+        kind: 'video',
+        file: '/media/porn/10.mp4',
+        mime: 'video/mp4',
+        description: '"Scene 10" (Studio, with Ann)',
+        tags: ['pov', 'explicit'],
+        title: 'Scene 10',
+        details: 'some details',
+        studio: 'Studio',
+        performers: ['Ann'],
+        bytes: 1000,
+        width: 1920,
+        height: 1080,
+        durationMs: 61500,
+      },
+    ]);
+  });
+
+  it('drops anything the deny list names, wherever it says it', async () => {
+    const { fetch } = fakeStash(() => ({
+      findScenes: {
+        scenes: [
+          scene('1'),
+          scene('2', { tags: [{ name: 'Sissy' }] }),
+          scene('3', { title: 'Happy Holidaze' }),
+          scene('4', { studio: { name: 'BBC Studio' } }),
+          scene('5', { performers: [{ name: 'Bambi' }] }),
+          scene('6', { files: [{ path: '/media/porn/hypnotube/TikTok 2.mp4' }] }),
+          scene('7', { details: 'feminization training' }),
+        ],
+      },
+    }));
+    const client = new StashClient({ url: 'http://s', apiKey: 'k', deny: DEFAULT_STASH_DENY }, fetch);
+    expect((await client.search({})).map((i) => i.id)).toEqual(['scene:1']);
+  });
+
+  it('finds nothing for safe tags, unknown tags or denied words', async () => {
+    const { fetch, calls } = fakeStash(() => ({ findScenes: { scenes: [scene('1')] } }));
+    const client = new StashClient({ url: 'http://s', apiKey: 'k', deny: DEFAULT_STASH_DENY }, fetch);
+    expect(await client.search({ tags: ['selfie'] })).toEqual([]);
+    expect(await client.search({ tags: ['no such tag'] })).toEqual([]);
+    expect(await client.search({ text: 'bambi' })).toEqual([]);
+    expect(calls.some((c) => c.query.includes('findScenes'))).toBe(false);
+  });
+
+  it('searches images, with animated files as video', async () => {
+    const { fetch, calls } = fakeStash(() => ({
+      findImages: {
+        images: [
+          { id: '5', title: null, visual_files: [{ __typename: 'ImageFile', path: '/media/porn/a.jpg', width: 10, height: 20 }] },
+          { id: '6', title: 'loop', visual_files: [{ __typename: 'VideoFile', path: '/media/porn/b.webm', duration: 2 }] },
+        ],
+      },
+    }));
+    const client = new StashClient({ url: 'http://s', apiKey: 'k', deny: [] }, fetch);
+    const items = await client.search({ kind: 'image', text: 'x' });
+    expect(calls.find((c) => c.query.includes('findImages'))!.variables.f).toEqual({ per_page: 20, page: 1, q: 'x' });
+    expect(items.map((i) => [i.id, i.kind, i.description])).toEqual([
+      ['image:5', 'image', 'a.jpg'],
+      ['image:6', 'video', '"loop"'],
+    ]);
+  });
+
+  it('looks a video up by its oshash', async () => {
+    const dir = tmp();
+    const file = path.join(dir, 'clip.mp4');
+    fs.writeFileSync(file, Buffer.alloc(200 * 1024, 7));
+    const hash = await oshash(file);
+    expect(hash).toMatch(/^[0-9a-f]{16}$/);
+    const { fetch, calls } = fakeStash((query, v) => (query.includes('findSceneByHash') ? { findSceneByHash: (v.h as { oshash: string }).oshash === hash ? scene('42') : null } : {}));
+    const client = new StashClient({ url: 'http://s', apiKey: 'k', deny: [] }, fetch);
+    expect((await client.lookup(file))?.id).toBe('scene:42');
+    expect(calls[0]!.variables.h).toEqual({ oshash: hash });
+    expect(await client.lookup(path.join(dir, 'notes.txt'))).toBeNull();
+  });
+
+  it('reports HTTP and GraphQL errors with the reason', async () => {
+    const client = new StashClient({ url: 'http://s', apiKey: 'bad', deny: [] }, async () => ({ ok: false, status: 401, json: async () => ({}) }));
+    await expect(client.status()).rejects.toThrow(/401.*API key/);
+  });
+});
+
+describe('StashSourceManager', () => {
+  it('registers the source only while it is on with a key, and again when the settings change', async () => {
+    const registered: string[] = [];
+    const sources = {
+      register: (info: { id: string }, _p: MediaSourceProvider) => void registered.push(`+${info.id}`),
+      unregister: (id: string) => (registered.push(`-${id}`), true),
+    };
+    let settings = { stash: { enabled: true, url: 'http://s', deny: ['bambi'] } };
+    const store = new Map<string, string>();
+    const secrets = {
+      get: async (o: string, n: string) => store.get(`${o}/${n}`),
+      set: async (o: string, n: string, v: string) => void store.set(`${o}/${n}`, v),
+      remove: async (o: string, n: string) => store.delete(`${o}/${n}`),
+    };
+    const m = new StashSourceManager({ sources, settings: async () => settings, secrets, logger: { info: () => undefined, warn: () => undefined } });
+    await m.refresh();
+    expect(registered).toEqual([]);
+    await m.setApiKey(' key ');
+    expect(store.get('host:stash/apiKey')).toBe('key');
+    expect(registered).toEqual([`+${STASH_SOURCE_ID}`]);
+    await m.refresh();
+    expect(registered).toHaveLength(1);
+    settings = { stash: { ...settings.stash, deny: ['bambi', 'sissy'] } };
+    await m.refresh();
+    expect(registered).toEqual([`+${STASH_SOURCE_ID}`, `-${STASH_SOURCE_ID}`, `+${STASH_SOURCE_ID}`]);
+    settings = { stash: { ...settings.stash, enabled: false } };
+    await m.refresh();
+    expect(registered.at(-1)).toBe(`-${STASH_SOURCE_ID}`);
+    const status = await m.status();
+    expect(status).toEqual({ enabled: false, url: 'http://s', hasKey: true, registered: false });
+    expect(JSON.stringify(status)).not.toContain('key"');
+  });
+});
+
+describe('remoteFileToHome', () => {
+  it('links a file into the home once, under a stable name', async () => {
+    const dir = tmp();
+    const src = path.join(dir, 'lib', 'scene.mp4');
+    fs.mkdirSync(path.dirname(src));
+    fs.writeFileSync(src, 'video bytes');
+    const home = path.join(dir, 'home');
+    const rel = await remoteFileToHome('rpchat.stash/library/scene:1', src, home);
+    expect(rel).toMatch(/^media-sources\/[0-9a-f]{24}\.mp4$/);
+    expect(fs.readFileSync(path.join(home, rel), 'utf8')).toBe('video bytes');
+    expect(await remoteFileToHome('rpchat.stash/library/scene:1', src, home)).toBe(rel);
+    await expect(remoteFileToHome('x/y/z', path.join(dir, 'gone.mp4'), home)).rejects.toThrow(/not there/);
+  });
+});

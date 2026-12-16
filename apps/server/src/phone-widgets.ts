@@ -40,7 +40,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import type { ActionContext, CapabilityHandler, Json } from '@rp/shared';
-import { HOME_ASSET_PREFIX, RpError, WIDGET_ASSET_PLACEHOLDER_RE, characterRef, parseCharacterRef, rejectWidgetAssetOptions, widgetAssetSource, widgetPlaceholderAsset } from '@rp/shared';
+import { HOME_ASSET_PREFIX, REMOTE_ASSET_PREFIX, RpError, WIDGET_ASSET_PLACEHOLDER_RE, characterRef, parseCharacterRef, rejectWidgetAssetOptions, widgetAssetSource, widgetPlaceholderAsset } from '@rp/shared';
 import { normalizeRelativePath } from '@rp/pack';
 import { readJsonFile, writeJsonFile } from './store.js';
 import { jsonStrings, mapJsonStrings, neutralAssetUrl, neutralAssetsIn, replaceNeutralAssetUrls, tagDesktopAssetUrl, untagDesktopAssetUrls } from './widget-page-urls.js';
@@ -706,6 +706,8 @@ export interface ServerWidgetsDeps {
    * pack's media root), or undefined when the pack has no such file. Without it the path is taken as is.
    */
   packAssetPath?(packId: string, asset: string): string | undefined;
+  /** A remote media item (`remote:<path>` without the prefix) as a home file of the character: its home path. */
+  remoteToHome?(assetPath: string, context: ActionContext): Promise<string>;
 }
 
 /** The HTML a widget call carries: `show`/`ask` spec.html, `update`/`navigate` patch.html. */
@@ -879,9 +881,14 @@ export class ServerWidgetsHandler implements CapabilityHandler {
    * server turns into each client's own when it carries it there. Null when the file is not there.
    */
   private async assetUrl(args: Json[], context: ActionContext): Promise<Json> {
-    const asset = args[0];
+    let asset = args[0];
     if (typeof asset !== 'string' || !asset.trim()) throw new RpError('INVALID_ARGUMENT', 'assetUrl takes a pack path, "home:<path>" or an AssetRef');
     rejectWidgetAssetOptions(args[1]);
+    // A remote item with a local file (a Stash scene) is linked into the home, which every client serves.
+    if (asset.startsWith(REMOTE_ASSET_PREFIX)) {
+      if (!this.deps.remoteToHome) throw new RpError('INVALID_ARGUMENT', 'assetUrl cannot take a remote media item here');
+      asset = `${HOME_ASSET_PREFIX}${await this.deps.remoteToHome(asset.slice(REMOTE_ASSET_PREFIX.length), context)}`;
+    }
     const found = this.widgetAsset(asset, context, 'assetUrl');
     if (!found) return null;
     if (!this.deps.hasDesktop()) return found.neutral;

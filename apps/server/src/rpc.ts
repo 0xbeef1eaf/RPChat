@@ -46,6 +46,7 @@ import type { PairedClient } from './store.js';
 import type { TailnetAdminClient } from './tailnet-api.js';
 import type { ServerTrayMenus } from './tray-menus.js';
 import type { ServerUpdateManager } from './updates.js';
+import type { StashSourceManager } from './stash.js';
 import { listChatMedia } from './chat-media.js';
 
 export interface PendingPermissionStore {
@@ -67,6 +68,10 @@ export interface ServerRpcDeps {
   permissionPrompts: PendingPermissionStore;
   logger: Logger;
   onSettingsChanged(): Promise<void>;
+  /** Settings → Stash: the key (write-only) and the connection test. */
+  stash?: StashSourceManager;
+  /** A remote item's local file linked into a character's home (the desktop shows it from there). */
+  remoteToHome?: (assetPath: string, characterRef: string) => Promise<string>;
   /** Create a pairing invite (embeds a pre-authorized single-use tailnet auth key when Tailnet Admin API is configured). */
   createPairingInvite?: () => Promise<CompanionPairing>;
   /** Revoke a client and optionally delete its tailnet node via the Tailnet Admin API. */
@@ -154,6 +159,7 @@ export const ADMIN_ONLY_RPC_METHODS: ReadonlySet<string> = new Set([
   'server:setPolicy',
   'server:clearPolicy',
   'server:openPackInstall',
+  'stash:setApiKey',
   'server:closePackInstall',
   'server:tailnetDevices',
   'server:tailnetApprove',
@@ -617,6 +623,23 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
       return deps.gateway().setClientAdmin(id, isAdmin);
     },
     'server:getPolicy': async () => policy.status(),
+    'stash:status': async () => {
+      if (!deps.stash) throw new RpError('CAPABILITY_FAILED', 'This server has no Stash source');
+      return deps.stash.status();
+    },
+    'stash:setApiKey': async (args) => {
+      if (!deps.stash) throw new RpError('CAPABILITY_FAILED', 'This server has no Stash source');
+      if (args[0] !== null && typeof args[0] !== 'string') throw new RpError('INVALID_ARGUMENT', 'the key must be a string, or null to remove it');
+      await deps.stash.setApiKey(args[0] as string | null);
+      return deps.stash.status();
+    },
+    'mediaSources:toHome': async (args) => {
+      if (!deps.remoteToHome) throw new RpError('CAPABILITY_FAILED', 'This server cannot serve remote media items');
+      const assetPath = requireString(args[0], 'assetPath');
+      const ref = requireString(args[1], 'characterRef');
+      parseCharacterRef(ref);
+      return { path: await deps.remoteToHome(assetPath, ref) };
+    },
     'server:setPolicy': async (args) => {
       policy.setPolicy(requireString(args[0], 'text'));
       return policy.status();

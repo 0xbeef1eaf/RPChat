@@ -41,6 +41,11 @@ interface AssetRef {
   readonly height?: number;
   /** Length in milliseconds, when readable from the file (videos and audio). */
   readonly durationMs?: number;
+  /** Remote items only, when the source knows them: title, longer details, studio and performers. */
+  readonly title?: string;
+  readonly details?: string;
+  readonly studio?: string;
+  readonly performers?: readonly string[];
 }
 
 /** A tag in use in the pack, with how many assets carry it and what the author says it means. */

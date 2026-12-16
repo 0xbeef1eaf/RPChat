@@ -56,10 +56,25 @@ export interface MediaSourceQuery {
   limit?: number;
   /** 1-based page of results, for "show me more". Sources that cannot page may ignore it. */
   page?: number;
+  /** Order of the results; sources that cannot sort may ignore it. Default: the source's own (relevance). */
+  sort?: MediaSourceSort;
+  /** With sort 'random': the same seed gives the same shuffle, so page 2 follows page 1. */
+  seed?: number;
+}
+
+export const MEDIA_SOURCE_SORTS = ['relevance', 'random', 'newest', 'rating', 'most-played'] as const;
+export type MediaSourceSort = (typeof MEDIA_SOURCE_SORTS)[number];
+
+/** What a source knows about an item beyond its tags (any may be missing). */
+export interface RemoteMediaInfo {
+  title?: string;
+  details?: string;
+  studio?: string;
+  performers?: string[];
 }
 
 /** One search result. Only `id` and `kind` are required. */
-export interface RemoteMediaItem {
+export interface RemoteMediaItem extends RemoteMediaInfo {
   /** The source's own id for the item, handed back to `fetch` (≤ 512 characters, no control characters). */
   id: string;
   kind: MediaKind;
@@ -77,6 +92,12 @@ export interface RemoteMediaItem {
   height?: number;
   /** Length in milliseconds, when known (video and audio). */
   durationMs?: number;
+  /**
+   * The item's file on this machine, when the source knows it up front (a local library). The host
+   * keeps it to itself (it never reaches the character) and serves the item from it without asking
+   * `fetch`, also to phones and widget pages.
+   */
+  file?: string;
 }
 
 /**
@@ -95,6 +116,11 @@ export interface MediaSourceProvider {
    * whenever the cached copy is gone.
    */
   fetch(itemId: string, context: ActionContext): Promise<RemoteMediaLocation> | RemoteMediaLocation;
+  /**
+   * Optional: the item of this source that is the same media as a file on this machine (a pack's
+   * or a character's file), e.g. by a content hash; null when there is none. `sdk.mediaSources.lookup`.
+   */
+  lookup?(file: string, context: ActionContext): Promise<RemoteMediaItem | null> | RemoteMediaItem | null;
 }
 
 /** A remote media source as the app lists it: the provider's declaration under its full id. */
