@@ -244,3 +244,143 @@ describe('reset and uninstall', () => {
     expect((await fresh.all()).map((l) => l.characterRef)).toEqual(['q/zed']);
   });
 });
+
+describe('hooks (on)', () => {
+  type Run = { ref: string; code: string; input: Record<string, unknown>; info: { itemId: string; hook: string } };
+  function hooked(opts: { fail?: boolean; askProof?: () => Promise<boolean> } = {}) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-todo-'));
+    dirs.push(dir);
+    const runs: Run[] = [];
+    let now = Date.parse('2026-12-06T10:00:00.000Z');
+    const store = new TodoStore({
+      dir,
+      emit: () => undefined,
+      runHook: async (ref, code, input, info) => {
+        runs.push({ ref, code, input: input as Record<string, unknown>, info });
+        return opts.fail ? { ok: false, error: 'ReferenceError: x is not defined' } : { ok: true };
+      },
+      ...(opts.askProof ? { askProof: opts.askProof } : {}),
+      logger: { warn: () => undefined },
+      now: () => now,
+    });
+    return { store, runs, advance: (ms: number) => (now += ms), now: () => now };
+  }
+  const H = 'return await (async (input) => input)(input);';
+
+  it('checks hooks when they are added and never shows their code', async () => {
+    const t = hooked();
+    await expect(t.store.add(V, { title: 'x', on: { finished: H } })).rejects.toThrow(/not a hook/);
+    await expect(t.store.add(V, { title: 'x', on: { done: '  ' } })).rejects.toThrow(/handler/);
+    await expect(t.store.add(V, { title: 'x', on: { done: 'x'.repeat(17 * 1024) } })).rejects.toThrow(/bytes/);
+    await expect(t.store.add(V, { title: 'x', on: { done: { handler: H, input: [1] } } })).rejects.toThrow(/input must be an object/);
+    await expect(t.store.add(V, { title: 'x', failAfterMs: -1 })).rejects.toThrow(/failAfterMs/);
+    await t.store.add(V, { id: 'a', title: 'A', on: { done: H, opened: { handler: H, input: { mood: 'proud' } } } });
+    const [item] = (await t.store.list(V)).items;
+    expect(item!.hooks).toEqual(['done', 'opened']);
+    expect(item!.on).toBeUndefined();
+    // An update merges: null removes one hook.
+    const updated = await t.store.update(V, 'a', { on: { opened: null, declined: H } });
+    expect(updated.hooks).toEqual(['done', 'declined']);
+    expect((await t.store.update(V, 'a', { on: null })).hooks).toBeUndefined();
+  });
+
+  it('runs done, snoozed, declined and opened with the item and who did it; the run is kept', async () => {
+    const t = hooked();
+    await t.store.add(V, { id: 'a', title: 'Water', due: t.now() + 60_000, snooze: { maxTimes: 1, minutes: 10 }, on: { done: { handler: H, input: { mood: 'proud' } }, snoozed: H, opened: H } });
+    await t.store.add(V, { id: 'b', title: 'Run', on: { declined: H } });
+    await t.store.act(V, 'a', 'open', { by: 'phone', device: 'Pixel' });
+    await t.store.act(V, 'a', 'snooze', { by: 'phone', device: 'Pixel' });
+    await t.store.act(V, 'a', 'done', { by: 'desktop' });
+    await t.store.act(V, 'b', 'decline', { by: 'desktop' });
+    await t.store.idle();
+    expect(t.runs.map((r) => [r.info.itemId, r.info.hook, r.input.event, r.input.by])).toEqual([
+      ['a', 'opened', 'opened', 'phone'],
+      ['a', 'snoozed', 'snoozed', 'phone'],
+      ['a', 'done', 'done', 'desktop'],
+      ['b', 'declined', 'declined', 'desktop'],
+    ]);
+    expect(t.runs[1]!.input).toMatchObject({ device: 'Pixel', until: '2026-12-06T10:10:00.000Z', times: 1 });
+    expect(t.runs[2]!.input).toMatchObject({ mood: 'proud', item: { id: 'a', title: 'Water', status: 'done', hooks: ['done', 'snoozed', 'opened'] } });
+    expect((t.runs[2]!.input.item as Record<string, unknown>).on).toBeUndefined();
+    const a = (await t.store.list(V)).items.find((i) => i.id === 'a')!;
+    expect(a.hookRuns?.map((r) => [r.hook, r.ok])).toEqual([['opened', true], ['snoozed', true], ['done', true]]);
+  });
+
+  it('keeps a failed run with its error, the last five only', async () => {
+    const t = hooked({ fail: true });
+    await t.store.add(V, { id: 'a', title: 'A', on: { opened: H } });
+    for (let i = 0; i < 7; i++) await t.store.act(V, 'a', 'open', { by: 'desktop' });
+    await t.store.idle();
+    const [a] = (await t.store.list(V)).items;
+    expect(a!.hookRuns).toHaveLength(5);
+    expect(a!.hookRuns![4]).toMatchObject({ hook: 'opened', ok: false, error: 'ReferenceError: x is not defined' });
+  });
+
+  it('fires overdue once on its own clock, again after a snooze, and closes failAfterMs past due', async () => {
+    const t = hooked();
+    await t.store.add(V, { id: 'a', title: 'A', due: t.now() + 60_000, failAfterMs: 3_600_000, snooze: { maxTimes: 1, minutes: 30 }, on: { overdue: H, failed: H } });
+    await t.store.add(V, { id: 'b', title: 'B', on: { overdue: H } }); // no due: never overdue
+    await t.store.checkDeadlines();
+    expect(t.runs).toHaveLength(0);
+    t.advance(60_000);
+    await t.store.checkDeadlines();
+    await t.store.checkDeadlines();
+    await t.store.idle();
+    expect(t.runs.map((r) => [r.info.hook, r.input.by])).toEqual([['overdue', 'clock']]);
+    // A snooze pushes the due time back: overdue again once it runs out.
+    await t.store.act(V, 'a', 'snooze', { by: 'phone' });
+    t.advance(30 * 60_000);
+    await t.store.checkDeadlines();
+    await t.store.idle();
+    expect(t.runs.map((r) => r.info.hook)).toEqual(['overdue', 'overdue']);
+    t.advance(3_600_000);
+    await t.store.checkDeadlines();
+    await t.store.idle();
+    expect(t.runs.map((r) => r.info.hook)).toEqual(['overdue', 'overdue', 'failed']);
+    expect(t.runs[2]!.input).toMatchObject({ by: 'clock', reason: 'timeout', item: { status: 'failed' } });
+    const a = (await t.store.list(V)).items.find((i) => i.id === 'a')!;
+    expect(a.status).toBe('failed');
+    expect(a.closedBy).toBe('character');
+  });
+
+  it('runs the clock by itself once started', async () => {
+    const t = hooked();
+    const clockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-todo-'));
+    dirs.push(clockDir);
+    const store = new TodoStore({ dir: clockDir, emit: () => undefined, runHook: async (ref, code, input, info) => (t.runs.push({ ref, code, input: input as Record<string, unknown>, info }), { ok: true }), logger: { warn: () => undefined }, now: () => Date.now() });
+    await store.start();
+    await store.add(V, { id: 'a', title: 'A', due: Date.now() + 30, on: { overdue: H } });
+    await new Promise((r) => setTimeout(r, 150));
+    await store.idle();
+    store.stop();
+    expect(t.runs.map((r) => r.info.hook)).toEqual(['overdue']);
+  });
+
+  it('sdk.todo.fail closes an open item as failed and runs its hook', async () => {
+    const t = hooked();
+    const h = new TodoHandler(t.store);
+    await h.invoke('add', [{ id: 'a', title: 'A', on: { failed: H } }], ctx);
+    expect(await h.invoke('fail', ['a', 'skipped it'], ctx)).toEqual({ failed: true });
+    expect(await h.invoke('fail', ['a'], ctx)).toEqual({ failed: false });
+    await t.store.idle();
+    expect(t.runs.map((r) => [r.info.hook, r.input.by, r.input.reason])).toEqual([['failed', 'character', 'skipped it']]);
+  });
+
+  it('a proof item runs done once the photo arrives, or when it will not', async () => {
+    const t = hooked({ askProof: async () => true });
+    await t.store.add(V, { id: 'a', title: 'A', proof: 'photo', on: { done: H } });
+    await t.store.add(V, { id: 'b', title: 'B', proof: 'photo', on: { done: H } });
+    await t.store.act(V, 'a', 'done', { by: 'phone', device: 'Pixel' });
+    await t.store.act(V, 'b', 'done', { by: 'phone', device: 'Pixel' });
+    await t.store.idle();
+    expect(t.runs).toHaveLength(0);
+    await t.store.attachProof(V, 'a', { source: 'home', path: 'companion/a.jpg' }, 'Pixel');
+    await t.store.proofMissed(V, 'b', 'declined');
+    await t.store.proofMissed(V, 'b', 'declined'); // once only
+    await t.store.idle();
+    expect(t.runs.map((r) => [r.info.itemId, r.input.by, r.input.proof ?? null, r.input.proofMissed ?? null])).toEqual([
+      ['a', 'phone', { source: 'home', path: 'companion/a.jpg' }, null],
+      ['b', 'phone', null, 'declined'],
+    ]);
+  });
+});

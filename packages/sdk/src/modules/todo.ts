@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const todoModule: CapabilityModuleSpec = {
   id: 'todo',
-  version: '1.0.0',
+  version: '1.1.0',
   title: 'To-do',
   summary: "Keep a to-do list for the user that the app shows under your name, counts in the tray and syncs to their phone.",
   permission: 'pack',
@@ -32,7 +32,8 @@ interface TodoItem {
   /** Shown instead of the title on the phone and its reminders. */
   discreetTitle?: string;
   snooze?: { maxTimes: number; minutes: number };
-  status: 'open' | 'done' | 'declined';
+  /** failed: closed by fail(id), or failAfterMs past due while still open. */
+  status: 'open' | 'done' | 'declined' | 'failed';
   createdAt: string;
   updatedAt: string;
   snoozedTimes: number;
@@ -43,7 +44,32 @@ interface TodoItem {
   proofAsset?: { source: 'home'; path: string };
   /** Ticked without the photo it asked for (the phone cannot take it yet). */
   proofPending?: boolean;
+  /** The names of its hooks (their code is not shown). */
+  hooks?: TodoHookName[];
+  failAfterMs?: number;
+  /** When its overdue hook ran. */
+  overdueAt?: string;
+  /** The last 5 hook runs, newest last: check error when a hook seems not to work. */
+  hookRuns?: Array<{ hook: TodoHookName; at: string; ok: boolean; error?: string }>;
 }
+
+type TodoHookName = 'done' | 'snoozed' | 'overdue' | 'declined' | 'failed' | 'opened';
+
+/**
+ * A hook: a function taking input, as for sdk.timers.runLater (nothing around it is in scope), or
+ * { handler, input } to pass data. It runs on the server with your permissions, no model turn, and
+ * gets { ...input, item, event, by, device?, until?, times?, proof?, proofPending?, proofMissed?, reason? }.
+ */
+type TodoHook = Handler | { handler: Handler; input?: Record<string, Json> };
+
+/**
+ * done: the user ticked it; for a proof item once the photo arrives (proof), or with proofPending and
+ * proofMissed ('declined' | 'expired' | 'unavailable') when it will not. snoozed: until, times.
+ * overdue: once when due (pushed back by a snooze) passes unticked; by 'clock'. declined: "can't do it".
+ * failed: fail(id, reason?) (by 'character') or failAfterMs past due (by 'clock', reason 'timeout').
+ * opened: each time the user opens it.
+ */
+type TodoHooks = Partial<Record<TodoHookName, TodoHook>>;
 
 /**
  * Your to-do list for the user. The app shows it under your name (title, due, steps, proof) and
@@ -65,16 +91,26 @@ interface TodoApi {
     steps?: Array<{ id?: string; title: string; sets?: number; reps?: number; restSec?: number }>;
     proof?: 'photo' | 'webcam' | 'none'; locked?: boolean; discreetTitle?: string;
     snooze?: { maxTimes: number; minutes: number };
+    /** Close it as failed this long after it falls due (0..30 days), if still open. */
+    failAfterMs?: number;
+    on?: TodoHooks;
   }): Promise<{ id: string; created: boolean }>;
-  /** Change some fields of an item (null or undefined clears an optional one). A new snooze rule resets the count. */
+  /**
+   * Change some fields of an item (null or undefined clears an optional one). A new snooze rule resets the count.
+   * on is merged into its hooks: a null hook removes that one, on: null removes them all.
+   */
   update(id: string, patch: {
     title?: string; notes?: string | null; due?: string | number | null;
     steps?: Array<{ id?: string; title: string; sets?: number; reps?: number; restSec?: number }> | null;
     proof?: 'photo' | 'webcam' | 'none'; locked?: boolean; discreetTitle?: string | null;
     snooze?: { maxTimes: number; minutes: number } | null;
+    failAfterMs?: number | null;
+    on?: { [K in TodoHookName]?: TodoHook | null } | null;
   }): Promise<TodoItem>;
   /** Tick an item yourself. No event is raised. completed is false when it was already closed. */
   complete(id: string): Promise<{ completed: boolean }>;
+  /** Close an open item as failed; its failed hook runs. failed is false when it was already closed. */
+  fail(id: string, reason?: string): Promise<{ failed: boolean }>;
   /** Delete an item, locked or not. */
   remove(id: string): Promise<{ removed: boolean }>;
   /** Your items: open ones first (soonest due first), then up to 100 recently closed. open: true for open ones only. */
@@ -88,6 +124,7 @@ interface TodoApi {
 - \`discreetTitle\` ("Workout") is what the phone shows and what its reminders say.
 - \`proof: "webcam"\` takes a desktop webcam photo when the user ticks it; the event's \`proof\` is the photo. \`proof: "photo"\` is for the phone camera, which is not built yet: the item is ticked without it and the event has \`proofPending: true\`.
 - Events, only to you, with no model turn: \`todo-done\` \`{ id, by, device?, proof?, proofPending? }\`, \`todo-snoozed\` \`{ id, by, device?, until, times }\`, \`todo-declined\` \`{ id, by, device? }\` ("can't do it") and \`todo-opened\` \`{ id, by, device? }\`. \`by\` is \`'desktop'\` or \`'phone'\`. Subscribe with \`sdk.events.on\` or handle them in \`onEvent\`.
+- Hooks: \`on: { done?, snoozed?, overdue?, declined?, failed?, opened? }\`, each a handler \`async (input) => { ... }\` (or \`{ handler, input }\`). They run on the server without a model turn, \`overdue\` and \`failAfterMs\` even while you are idle; the events still fire. \`hookRuns\` in \`list()\` shows their last runs and errors.
 - The list is cleared when the user resets you or uninstalls your pack.
 
 \`\`\`ts
@@ -99,6 +136,7 @@ return { open: open.length };
     add: { description: 'Add an item to your to-do list for the user.' },
     update: { description: 'Change an item of your to-do list.' },
     complete: { description: 'Tick an item of your to-do list yourself.' },
+    fail: { description: 'Close an item of your to-do list as failed.' },
     remove: { description: 'Delete an item from your to-do list.' },
     list: { description: 'List your to-do items.' },
   },

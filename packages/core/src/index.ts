@@ -26,6 +26,7 @@ export { resolvePackAsset, homeAssetRef, coerceAssetArg, toAssetRef, findAssets,
 export type { AssetRef, FindAssetsQuery } from './assets.js';
 export { assetLine } from './prompt.js';
 export type { Logger, Clock, EngineEvents, EngineEmitter, BehaviourHooks, BehaviourInput, SensesProvider } from './types.js';
+export { INSTALL_SESSION_PREFIX } from './types.js';
 
 export { AuditService } from './services/audit.js';
 export { ChatService } from './services/chat.js';
