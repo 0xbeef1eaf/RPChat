@@ -200,7 +200,7 @@ describe('Stash paths', () => {
     expect(stashPathCriterion('/media/videos/b.jpg')).toEqual({ value: '/media/videos/b.jpg', modifier: 'EQUALS' });
   });
 
-  it('looks an image up by oshash, then by its path', async () => {
+  it('looks an image up by MD5, then by its path', async () => {
     const dir = tmp();
     const file = path.join(dir, 'a.jpg');
     fs.writeFileSync(file, 'jpeg bytes');
@@ -208,8 +208,8 @@ describe('Stash paths', () => {
     const { fetch, calls } = fakeStash((_q, v) => ({ findImages: { images: (v.i as Record<string, unknown>).path ? [image] : [] } }));
     const client = new StashClient({ url: 'http://s', apiKey: 'k' }, fetch);
     const item = await client.lookup(file);
-    expect(calls.map((c) => Object.keys(c.variables.i as object))).toEqual([['files_filter'], ['path']]);
-    expect((calls[0]!.variables.i as { files_filter: { hashes: Array<{ type: string }> } }).files_filter.hashes[0]!.type).toBe('oshash');
+    expect(calls.map((c) => Object.keys(c.variables.i as object))).toEqual([['checksum'], ['path']]);
+    expect((calls[0]!.variables.i as { checksum: { value: string } }).checksum.value).toMatch(/^[0-9a-f]{32}$/);
     expect(item).toMatchObject({ id: 'image:7', kind: 'image', file: '/srv/rpchat/packs/p/1.0.0/media/a.jpg' });
   });
 });

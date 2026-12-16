@@ -10,7 +10,7 @@
  *   in Stash itself, so they do not eat into a page.
  * - Everything in it is explicit: each item carries the tag `explicit`, and a search for safe tags
  *   (`sfw`, `safe`, `selfie`, `cute`) finds nothing.
- * - `lookup(file)` finds the scene (by oshash) or image (by oshash, then path, packs in any version folder) that is the same
+ * - `lookup(file)` finds the scene (by oshash) or image (by MD5, then path, packs in any version folder) that is the same
  *   media as a pack or home file.
  */
 import { createHash } from 'node:crypto';
@@ -120,6 +120,13 @@ export async function oshash(file: string): Promise<string> {
   } finally {
     await f.close();
   }
+}
+
+/** MD5 of a file: Stash always keeps one for images (videos have oshash). */
+async function md5(file: string): Promise<string> {
+  const hash = createHash('md5');
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk as Buffer);
+  return hash.digest('hex');
 }
 
 /**
@@ -286,10 +293,10 @@ export class StashClient {
       return d.findSceneByHash ? (this.sceneItem(d.findSceneByHash) ?? null) : null;
     }
     if (!IMAGE_EXT.has(e)) return null;
-    // Stash keeps an oshash of every file (MD5 is off by default); else the same file by its path.
+    // Images carry an MD5 in Stash (`checksum`); else the same file by its path.
     const find = async (i: Record<string, unknown>): Promise<StashImage | undefined> =>
       (await this.gql<{ findImages: { images: StashImage[] } }>(`query($i: ImageFilterType) { findImages(filter: { per_page: 1 }, image_filter: $i) { images { ${IMAGE_FIELDS} } } }`, { i })).findImages.images[0];
-    const image = (await find({ files_filter: { hashes: [{ type: 'oshash', value: await oshash(file) }] } })) ?? (await find({ path: stashPathCriterion(file) }));
+    const image = (await find({ checksum: { value: await md5(file), modifier: 'EQUALS' } })) ?? (await find({ path: stashPathCriterion(file) }));
     return image ? (this.imageItem(image) ?? null) : null;
   }
 
