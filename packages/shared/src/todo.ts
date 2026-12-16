@@ -3,6 +3,8 @@
  * tray (a count) and on the phone companion (docs/spec/companion.md §7.1).
  */
 
+import type { Json } from './ids.js';
+
 /** What ticking an item needs first: a photo from the phone camera, the desktop webcam, or nothing. */
 export type TodoProof = 'photo' | 'webcam' | 'none';
 
@@ -22,7 +24,27 @@ export interface TodoSnoozeRule {
   minutes: number;
 }
 
-export type TodoStatus = 'open' | 'done' | 'declined';
+/** `failed`: closed by the character's `sdk.todo.fail`, or `failAfterMs` past due while still open. */
+export type TodoStatus = 'open' | 'done' | 'declined' | 'failed';
+
+/** The moments an item's lifecycle hooks (`on`) run at. */
+export type TodoHook = 'done' | 'snoozed' | 'overdue' | 'declined' | 'failed' | 'opened';
+
+export const TODO_HOOKS: readonly TodoHook[] = ['done', 'snoozed', 'overdue', 'declined', 'failed', 'opened'];
+
+/** One stored hook: an action body (a handler function arrives as one) and its `input`. */
+export interface TodoHookCode {
+  code: string;
+  input?: Json;
+}
+
+/** One run of a hook, kept on the item (the last few) so the pack can see what failed. */
+export interface TodoHookRun {
+  hook: TodoHook;
+  at: string;
+  ok: boolean;
+  error?: string;
+}
 
 /** One item as stored and as `list()` returns it. Times are ISO-8601 strings. */
 export interface TodoItem {
@@ -51,6 +73,21 @@ export interface TodoItem {
   proofAsset?: { source: 'home'; path: string };
   /** Ticked without the proof it asked for (the phone has no camera support yet). */
   proofPending?: boolean;
+  /**
+   * Lifecycle hooks, run on the server without a model turn. Stored only: `list()` gives
+   * `hooks` (their names) instead.
+   */
+  on?: Partial<Record<TodoHook, TodoHookCode>>;
+  /** The names of the item's hooks, as `list()` shows them. */
+  hooks?: TodoHook[];
+  /** Closed as `failed` this long after it fell due (snoozes push it back) while still open. */
+  failAfterMs?: number;
+  /** When the `overdue` moment passed (it is marked once per due time). */
+  overdueAt?: string;
+  /** Internal: a `done` hook waiting for the proof photo, and who ticked it. */
+  proofHookWaits?: { by: 'desktop' | 'phone'; device?: string };
+  /** The last few hook runs, newest last. */
+  hookRuns?: TodoHookRun[];
 }
 
 /** What the user can do with an item, in the app or on the phone. */

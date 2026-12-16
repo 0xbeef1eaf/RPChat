@@ -29,6 +29,7 @@ function setup(dir: string) {
   };
   const events: HostEvent[] = [];
   const proofs: Array<[string, string, Json, string]> = [];
+  const missed: Array<[string, string, string]> = [];
   const make = () =>
     new CameraService({
       dir,
@@ -39,9 +40,12 @@ function setup(dir: string) {
       onTodoProof: async (ref, item, asset, device) => {
         proofs.push([ref, item, asset, device]);
       },
+      onTodoProofMissed: async (ref, item, reason) => {
+        missed.push([ref, item, reason]);
+      },
       logger,
     });
-  return { devices, calls, events, proofs, make, setReply: (fn: typeof reply) => (reply = fn) };
+  return { devices, calls, events, proofs, missed, make, setReply: (fn: typeof reply) => (reply = fn) };
 }
 
 const flush = () => new Promise((r) => setImmediate(r));
@@ -80,9 +84,12 @@ describe('CameraService', () => {
     const t = setup(dir);
     t.devices.push({ id: 'pc', name: 'PC', kind: 'desktop', online: true, lastSeen: null, abilities: ['webcam'] });
     const cam = t.make();
-    const r = cam.ask('p/c', 's1', { id: 'x', reason: 'r' });
+    const r = cam.ask('p/c', 's1', { id: 'x', reason: 'r' }, { todo: 'item1' });
     expect(await cam.onNotifyAction(`camera-decline:${r.requestId}`)).toBe(true);
     expect(t.events.map((e) => [e.name, (e.data as { id: string }).id])).toEqual([['camera-declined', 'x']]);
+    await flush();
+    // A to-do proof that is not coming: its done hook can run.
+    expect(t.missed).toEqual([['p/c', 'item1', 'declined']]);
     expect(await cam.onNotifyAction('something-else')).toBe(false);
   });
 

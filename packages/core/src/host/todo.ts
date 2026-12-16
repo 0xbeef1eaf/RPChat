@@ -13,12 +13,17 @@
  *   flagged `proofPending`. A `photo` item would use the phone camera, which the companion
  *   cannot do yet: it is ticked without proof and flagged `proofPending` too.
  * - Cleared on a character reset and on pack uninstall, like the tray menu and the own calendar.
+ * - Hooks (`on`): an action body per moment (done, snoozed, overdue, declined, failed, opened),
+ *   run by the host without a model turn, with the character's permissions. `overdue` and the
+ *   `failAfterMs` close run on the store's own clock (`start()`), so they fire while the
+ *   character is idle. The last runs are kept on the item (`hookRuns`).
  */
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import type { ActionContext, CapabilityHandler, HostEvent, Json, TodoItem, TodoList, TodoProof, TodoSnoozeRule, TodoStep, TodoUserAction } from '@rp/shared';
-import { RpError, characterRef as makeCharacterRef, parseCharacterRef } from '@rp/shared';
+import type { ActionContext, CapabilityHandler, HostEvent, Json, TodoHook, TodoHookCode, TodoHookRun, TodoItem, TodoList, TodoProof, TodoSnoozeRule, TodoStep, TodoUserAction } from '@rp/shared';
+import { RpError, TODO_HOOKS, characterRef as makeCharacterRef, parseCharacterRef } from '@rp/shared';
+import { TIMER_CODE_MAX_BYTES } from '../services/timers.js';
 
 export const TODO_OPEN_MAX = 200;
 export const TODO_CLOSED_KEEP = 100;
@@ -30,6 +35,15 @@ export const TODO_STEPS_MAX = 30;
 export const TODO_STEP_TITLE_MAX = 120;
 export const TODO_SNOOZE_MAX_TIMES = 20;
 export const TODO_SNOOZE_MAX_MINUTES = 7 * 24 * 60;
+/** The longest `failAfterMs`: 30 days. */
+export const TODO_FAIL_AFTER_MAX_MS = 30 * 24 * 60 * 60_000;
+/** A hook's `input`, as JSON. */
+export const TODO_HOOK_INPUT_MAX_BYTES = 16 * 1024;
+/** Hook runs kept on an item. */
+export const TODO_HOOK_RUNS_KEEP = 5;
+const TODO_HOOK_ERROR_MAX = 300;
+/** setTimeout's ceiling (about 24.8 days): a later deadline is re-checked then. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /** Where an action came from. */
 export type TodoActor = 'desktop' | 'phone';
@@ -117,8 +131,44 @@ export function parseSnooze(v: unknown): TodoSnoozeRule | undefined {
   };
 }
 
+function hookCode(v: unknown, what: string): TodoHookCode {
+  let code: unknown = v;
+  let input: unknown;
+  if (v && typeof v === 'object' && !Array.isArray(v)) {
+    const o = v as Record<string, unknown>;
+    for (const k of Object.keys(o)) if (k !== 'handler' && k !== 'input') throw new RpError('INVALID_ARGUMENT', `${what} takes { handler, input? }, not "${k}"`);
+    code = o['handler'];
+    input = o['input'];
+  }
+  if (typeof code !== 'string' || code.trim().length === 0) throw new RpError('INVALID_ARGUMENT', `${what} must be a handler function (or { handler, input? })`);
+  if (Buffer.byteLength(code, 'utf8') > TIMER_CODE_MAX_BYTES) throw new RpError('INVALID_ARGUMENT', `${what} is longer than ${TIMER_CODE_MAX_BYTES} bytes`, { limit: TIMER_CODE_MAX_BYTES });
+  const out: TodoHookCode = { code };
+  if (input !== undefined && input !== null) {
+    if (typeof input !== 'object' || Array.isArray(input)) throw new RpError('INVALID_ARGUMENT', `${what}.input must be an object`);
+    if (Buffer.byteLength(JSON.stringify(input), 'utf8') > TODO_HOOK_INPUT_MAX_BYTES) throw new RpError('INVALID_ARGUMENT', `${what}.input is larger than ${TODO_HOOK_INPUT_MAX_BYTES} bytes`);
+    out.input = input as Json;
+  }
+  return out;
+}
+
+/**
+ * `on`: each hook a handler (sent as its action body) or `{ handler, input? }`. With `base` (an
+ * update) the hooks are merged into it and a null hook removes that one; `on: null` clears them all.
+ */
+export function parseHooks(v: unknown, base?: TodoItem['on']): TodoItem['on'] {
+  if (v === undefined || v === null) return undefined;
+  const raw = obj(v, 'on');
+  const out: NonNullable<TodoItem['on']> = { ...(base ?? {}) };
+  for (const [k, value] of Object.entries(raw)) {
+    if (!(TODO_HOOKS as readonly string[]).includes(k)) throw new RpError('INVALID_ARGUMENT', `on.${k} is not a hook (hooks: ${TODO_HOOKS.join(', ')})`);
+    if (value === undefined || value === null) delete out[k as TodoHook];
+    else out[k as TodoHook] = hookCode(value, `on.${k}`);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 /** The fields `add` and `update` set, checked. Only keys present in `raw` are returned. */
-export function parseFields(raw: Record<string, unknown>, full: boolean): Partial<TodoItem> {
+export function parseFields(raw: Record<string, unknown>, full: boolean, base?: TodoItem['on']): Partial<TodoItem> {
   const out: Partial<TodoItem> = {};
   const has = (k: string): boolean => full || k in raw;
   if (has('title')) out.title = text(raw['title'], 'title', TODO_TITLE_MAX, true)!;
@@ -137,10 +187,41 @@ export function parseFields(raw: Record<string, unknown>, full: boolean): Partia
   }
   if (has('discreetTitle')) optional('discreetTitle', text(raw['discreetTitle'], 'discreetTitle', TODO_DISCREET_MAX, false));
   if (has('snooze')) optional('snooze', parseSnooze(raw['snooze']));
+  if (has('failAfterMs')) optional('failAfterMs', int(raw['failAfterMs'], 'failAfterMs', 0, TODO_FAIL_AFTER_MAX_MS));
+  if (has('on')) optional('on', parseHooks(raw['on'], full ? undefined : base));
   return out;
 }
 
-const UPDATABLE = new Set(['title', 'notes', 'due', 'steps', 'proof', 'locked', 'discreetTitle', 'snooze']);
+const UPDATABLE = new Set(['title', 'notes', 'due', 'steps', 'proof', 'locked', 'discreetTitle', 'snooze', 'failAfterMs', 'on']);
+
+/** An item as the pack and the clients see it: the hooks' names, never their code. */
+export function publicItem(i: TodoItem): TodoItem {
+  const { on, proofHookWaits: _waits, ...rest } = i;
+  const out: TodoItem = { ...rest };
+  const hooks = on ? TODO_HOOKS.filter((h) => on[h]) : [];
+  if (hooks.length) out.hooks = hooks;
+  if (i.hookRuns) out.hookRuns = i.hookRuns.map((r) => ({ ...r }));
+  return out;
+}
+
+/** When an open item falls due: its due time, pushed back by a snooze. */
+export function effectiveDueMs(i: TodoItem): number | undefined {
+  if (!i.due) return undefined;
+  const due = Date.parse(i.due);
+  const until = i.snoozedUntil ? Date.parse(i.snoozedUntil) : NaN;
+  return Number.isFinite(until) && until > due ? until : due;
+}
+
+/** The next moment the store's clock has to look at this item, if any. */
+export function nextDeadline(i: TodoItem): number | undefined {
+  if (i.status !== 'open') return undefined;
+  const due = effectiveDueMs(i);
+  if (due === undefined) return undefined;
+  const at: number[] = [];
+  if (i.on?.overdue && !i.overdueAt) at.push(due);
+  if (i.failAfterMs !== undefined) at.push(due + i.failAfterMs);
+  return at.length ? Math.min(...at) : undefined;
+}
 
 function clean<T extends object>(o: T): T {
   for (const k of Object.keys(o) as Array<keyof T>) if (o[k] === undefined) delete o[k];
@@ -183,6 +264,11 @@ export interface TodoStoreDeps {
    * When set, it replaces `takeWebcamImage`.
    */
   askProof?(characterRef: string, item: { id: string; title: string }, from: { by: TodoActor; deviceId?: string }): Promise<boolean>;
+  /**
+   * Run an item's hook: `code` with `input`, as the character, without a model turn. Resolves
+   * whether it ran cleanly; never needed to throw. Unset: hooks are stored but never run.
+   */
+  runHook?(characterRef: string, code: string, input: Json, info: { itemId: string; hook: TodoHook }): Promise<{ ok: boolean; error?: string }>;
   logger: { warn(message: string, ...rest: unknown[]): void };
   now?: () => number;
 }
@@ -199,8 +285,123 @@ export class TodoStore {
   private scanned = false;
   private chain: Promise<unknown> = Promise.resolve();
   private readonly listeners = new Set<(characterRef: string) => void>();
+  private clock: NodeJS.Timeout | undefined;
+  private started = false;
+  /** Hook runs in flight (`idle()` waits for them). */
+  private readonly running = new Set<Promise<void>>();
 
   constructor(private readonly deps: TodoStoreDeps) {}
+
+  /** Start the clock that fires `overdue` and closes items `failAfterMs` past due. */
+  async start(): Promise<void> {
+    this.started = true;
+    await this.checkDeadlines();
+  }
+
+  stop(): void {
+    this.started = false;
+    if (this.clock) clearTimeout(this.clock);
+    this.clock = undefined;
+  }
+
+  /** Resolves when no hook is running (tests). */
+  async idle(): Promise<void> {
+    while (this.running.size) await Promise.all([...this.running]);
+  }
+
+  /** Arm the clock for the soonest deadline of any loaded list. */
+  private arm(): void {
+    if (!this.started) return;
+    if (this.clock) clearTimeout(this.clock);
+    this.clock = undefined;
+    let soonest: number | undefined;
+    for (const f of this.files.values()) {
+      for (const i of f.items) {
+        const at = nextDeadline(i);
+        if (at !== undefined && (soonest === undefined || at < soonest)) soonest = at;
+      }
+    }
+    if (soonest === undefined) return;
+    const delay = Math.min(MAX_TIMER_MS, Math.max(0, soonest - this.now()));
+    this.clock = setTimeout(() => void this.checkDeadlines().catch((err: unknown) => this.deps.logger.warn('[todo] the deadline check failed', err)), delay);
+    this.clock.unref?.();
+  }
+
+  /**
+   * Fire every `overdue` that is due and close every item `failAfterMs` past due, then re-arm.
+   * Public for tests, which drive `now`.
+   */
+  checkDeadlines(): Promise<void> {
+    return this.serial(async () => {
+      await this.scan();
+      const now = this.now();
+      const fire: Array<() => void> = [];
+      for (const file of [...this.files.values()]) {
+        let changed = false;
+        for (const item of file.items) {
+          if (item.status !== 'open') continue;
+          const due = effectiveDueMs(item);
+          if (due === undefined) continue;
+          if (item.on?.overdue && !item.overdueAt && now >= due) {
+            item.overdueAt = new Date(now).toISOString();
+            changed = true;
+            const snapshot = { ...item };
+            fire.push(() => this.fireHook(file.characterRef, snapshot, 'overdue', { by: 'clock' }));
+          }
+          if (item.failAfterMs !== undefined && now >= due + item.failAfterMs) {
+            this.closeFailed(item, now);
+            changed = true;
+            const snapshot = { ...item };
+            fire.push(() => this.fireHook(file.characterRef, snapshot, 'failed', { by: 'clock', reason: 'timeout' }));
+          }
+        }
+        if (changed) await this.save(file);
+      }
+      for (const f of fire) f();
+      this.arm();
+    });
+  }
+
+  private closeFailed(item: TodoItem, now: number): void {
+    const at = new Date(now).toISOString();
+    Object.assign(item, { status: 'failed', closedAt: at, closedBy: 'character', updatedAt: at });
+    delete item.snoozedUntil;
+  }
+
+  /**
+   * Run one of an item's hooks off the serial chain, then keep the run on the item. `item` is
+   * the item as it is now; the handler gets `{ ...input, item, event, ...extra }`.
+   */
+  private fireHook(ref: string, item: TodoItem, hook: TodoHook, extra: Record<string, Json | undefined>): void {
+    const h = item.on?.[hook];
+    const run = this.deps.runHook;
+    if (!h || !run) return;
+    const base = h.input && typeof h.input === 'object' && !Array.isArray(h.input) ? (h.input as Record<string, Json>) : {};
+    const { hookRuns: _runs, ...summary } = publicItem(item);
+    const input: Record<string, Json> = { ...base, item: summary as unknown as Json, event: hook };
+    for (const [k, v] of Object.entries(extra)) if (v !== undefined) input[k] = v;
+    const task = (async () => {
+      const at = new Date(this.now()).toISOString();
+      let result: { ok: boolean; error?: string };
+      try {
+        result = await run(ref, h.code, input, { itemId: item.id, hook });
+      } catch (err) {
+        result = { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+      if (!result.ok) this.deps.logger.warn(`[todo] the ${hook} hook of ${ref} ${item.id} failed: ${result.error ?? 'unknown error'}`);
+      const entry: TodoHookRun = { hook, at, ok: result.ok };
+      if (!result.ok) entry.error = (result.error ?? 'failed').slice(0, TODO_HOOK_ERROR_MAX);
+      await this.serial(async () => {
+        const file = await this.load(ref);
+        const stored = file.items.find((i) => i.id === item.id);
+        if (!stored) return;
+        stored.hookRuns = [...(stored.hookRuns ?? []), entry].slice(-TODO_HOOK_RUNS_KEEP);
+        await this.save(file);
+      }).catch((err: unknown) => this.deps.logger.warn(`[todo] could not keep the ${hook} hook run of ${item.id}`, err));
+    })();
+    this.running.add(task);
+    void task.finally(() => this.running.delete(task));
+  }
 
   private now(): number {
     return (this.deps.now ?? Date.now)();
@@ -273,6 +474,7 @@ export class TodoStore {
       this.deps.logger.warn(`[todo] could not save the list of ${file.characterRef}`, err);
       throw new RpError('STORAGE', 'The to-do list could not be saved');
     }
+    this.arm();
     for (const l of this.listeners) {
       try {
         l(file.characterRef);
@@ -292,13 +494,13 @@ export class TodoStore {
   async list(ref: string, opts: { open?: boolean } = {}): Promise<TodoList> {
     const file = await this.load(ref);
     const items = sortItems(file.items).filter((i) => !opts.open || i.status === 'open');
-    return { characterRef: ref, items: items.map((i) => ({ ...i })) };
+    return { characterRef: ref, items: items.map(publicItem) };
   }
 
   /** Every character with a list (open or closed items). */
   async all(): Promise<TodoList[]> {
     await this.scan();
-    return [...this.files.values()].filter((f) => f.items.length > 0).map((f) => ({ characterRef: f.characterRef, items: sortItems(f.items).map((i) => ({ ...i })) }));
+    return [...this.files.values()].filter((f) => f.items.length > 0).map((f) => ({ characterRef: f.characterRef, items: sortItems(f.items).map(publicItem) }));
   }
 
   /** How many open items a character has (the tray count). */
@@ -318,6 +520,7 @@ export class TodoStore {
       const existing = file.items.find((i) => i.id === itemId);
       const now = this.iso();
       if (existing) {
+        if (existing.due !== fields.due) delete existing.overdueAt;
         Object.assign(existing, fields, { updatedAt: now });
         clean(existing);
         await this.save(file);
@@ -338,16 +541,37 @@ export class TodoStore {
       const iid = id(itemId, 'id');
       const raw = obj(patch, 'patch');
       for (const k of Object.keys(raw)) if (!UPDATABLE.has(k)) throw new RpError('INVALID_ARGUMENT', `"${k}" cannot be updated (allowed: ${[...UPDATABLE].join(', ')})`);
-      const fields = parseFields(raw, false);
       const file = await this.load(ref);
       const item = file.items.find((i) => i.id === iid);
       if (!item) throw new RpError('NOT_FOUND', `No to-do item "${iid}"`);
+      const fields = parseFields(raw, false, item.on);
+      // A new due time is overdue again once it passes.
+      if ('due' in fields && fields.due !== item.due) delete item.overdueAt;
       Object.assign(item, fields, { updatedAt: this.iso() });
       // A new snooze rule starts its count over.
       if ('snooze' in raw) item.snoozedTimes = 0;
       clean(item);
       await this.save(file);
-      return { ...item };
+      return publicItem(item);
+    });
+  }
+
+  /**
+   * The character closes an open item as failed: its `failed` hook runs (`by: 'character'`).
+   * False when it was already closed.
+   */
+  fail(ref: string, itemId: unknown, reason?: unknown): Promise<{ failed: boolean }> {
+    return this.serial(async () => {
+      const iid = id(itemId, 'id');
+      const why = text(reason, 'reason', TODO_TITLE_MAX, false);
+      const file = await this.load(ref);
+      const item = file.items.find((i) => i.id === iid);
+      if (!item) throw new RpError('NOT_FOUND', `No to-do item "${iid}"`);
+      if (item.status !== 'open') return { failed: false };
+      this.closeFailed(item, this.now());
+      await this.save(file);
+      this.fireHook(ref, { ...item }, 'failed', { by: 'character', reason: why });
+      return { failed: true };
     });
   }
 
@@ -396,7 +620,8 @@ export class TodoStore {
       const now = this.now();
       if (action === 'open') {
         this.emit('todo-opened', base);
-        return { ...item };
+        this.fireHook(ref, item, 'opened', { by: opts.by, device: opts.device });
+        return publicItem(item);
       }
       if (item.status !== 'open') throw new RpError('INVALID_ARGUMENT', 'That item is already closed');
       switch (action) {
@@ -422,14 +647,29 @@ export class TodoStore {
           if (proofPending) item.proofPending = true;
           await this.save(file);
           this.emit('todo-done', { ...base, ...(proof ? { proof } : {}), ...(proofPending ? { proofPending: true } : {}) });
+          const hookExtra = { by: opts.by, device: opts.device };
           if (wantsPhoto && proofPending && this.deps.askProof) {
             const ask = this.deps.askProof;
             const from = { by: opts.by, ...(opts.deviceId ? { deviceId: opts.deviceId } : {}) };
             const target = { id: item.id, title: item.title };
+            // The done hook waits for the photo (`attachProof`), or for word it is not coming.
+            if (item.on?.done) {
+              item.proofHookWaits = { by: opts.by, ...(opts.device ? { device: opts.device } : {}) };
+              await this.save(file);
+            }
             // Off the serial chain: asking may reach out to a device.
-            queueMicrotask(() => void ask(ref, target, from).catch((err: unknown) => this.deps.logger.warn(`[todo] could not ask for the proof of ${item.id}`, err)));
+            queueMicrotask(() =>
+              void ask(ref, target, from)
+                .catch((err: unknown) => {
+                  this.deps.logger.warn(`[todo] could not ask for the proof of ${item.id}`, err);
+                  return false;
+                })
+                .then((asked) => (asked ? undefined : this.proofMissed(ref, item.id, 'unavailable'))),
+            );
+          } else {
+            this.fireHook(ref, item, 'done', { ...hookExtra, ...(proof ? { proof } : {}), ...(proofPending ? { proofPending: true } : {}) });
           }
-          return { ...item };
+          return publicItem(item);
         }
         case 'snooze': {
           const rule = item.snooze;
@@ -440,9 +680,12 @@ export class TodoStore {
           item.snoozedTimes += 1;
           item.snoozedUntil = until;
           item.updatedAt = new Date(now).toISOString();
+          // Overdue again once the snooze runs out.
+          delete item.overdueAt;
           await this.save(file);
           this.emit('todo-snoozed', { ...base, until, times: item.snoozedTimes });
-          return { ...item };
+          this.fireHook(ref, item, 'snoozed', { by: opts.by, device: opts.device, until, times: item.snoozedTimes });
+          return publicItem(item);
         }
         case 'decline': {
           const at = new Date(now).toISOString();
@@ -450,7 +693,8 @@ export class TodoStore {
           delete item.snoozedUntil;
           await this.save(file);
           this.emit('todo-declined', base);
-          return { ...item };
+          this.fireHook(ref, item, 'declined', { by: opts.by, device: opts.device });
+          return publicItem(item);
         }
         default:
           throw new RpError('INVALID_ARGUMENT', `Unknown to-do action "${String(action)}"`);
@@ -504,9 +748,29 @@ export class TodoStore {
       if (!item || item.proofAsset) return false;
       item.proofAsset = { source: 'home', path: asset.path };
       delete item.proofPending;
+      const waits = item.proofHookWaits;
+      delete item.proofHookWaits;
       item.updatedAt = new Date(this.now()).toISOString();
       await this.save(file);
       this.emit('todo-proof', { characterRef: ref, id: itemId, proof: { source: 'home', path: asset.path }, ...(device ? { device } : {}) });
+      if (waits) this.fireHook(ref, item, 'done', { by: waits.by, device: waits.device ?? device, proof: { source: 'home', path: asset.path } });
+      return true;
+    });
+  }
+
+  /**
+   * The proof photo of a done item is not coming (declined, expired, no device could take it):
+   * a `done` hook waiting for it runs now, with `proofPending` and `proofMissed`.
+   */
+  proofMissed(ref: string, itemId: string, reason: 'declined' | 'expired' | 'unavailable'): Promise<boolean> {
+    return this.serial(async () => {
+      const file = await this.load(ref);
+      const item = file.items.find((i) => i.id === itemId);
+      const waits = item?.proofHookWaits;
+      if (!item || !waits) return false;
+      delete item.proofHookWaits;
+      await this.save(file);
+      this.fireHook(ref, item, 'done', { by: waits.by, device: waits.device, proofPending: true, proofMissed: reason });
       return true;
     });
   }
@@ -532,6 +796,8 @@ export class TodoHandler implements CapabilityHandler {
         return (await this.store.update(ref, args[0], args[1])) as unknown as Json;
       case 'complete':
         return this.store.complete(ref, args[0]);
+      case 'fail':
+        return this.store.fail(ref, args[0], args[1]);
       case 'remove':
         return this.store.remove(ref, args[0]);
       case 'list': {
