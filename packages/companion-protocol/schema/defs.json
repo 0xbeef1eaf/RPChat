@@ -157,7 +157,11 @@
         "title": { "type": "string", "minLength": 1, "maxLength": 200 },
         "icon": { "description": "A short emoji shown next to the title.", "type": "string", "minLength": 1, "maxLength": 32 },
         "archived": { "description": "Archived: hidden from the list; still readable.", "type": "boolean" },
-        "muted": { "description": "Muted by the user: no notifications for it.", "type": "boolean" }
+        "muted": { "description": "Muted by the user: no notifications for it.", "type": "boolean" },
+        "locked": { "description": "Read only (sdk.chat.threads.lock): the user cannot write here unless it is open for an answer. Sent only to apps that offer the read-only-threads marker.", "type": "boolean" },
+        "openUntil": { "description": "A locked thread is open for the user's answer until then.", "$ref": "#/$defs/IsoTime" },
+        "openReplies": { "description": "… and for this many more messages.", "type": "integer", "minimum": 0, "maximum": 100 },
+        "openQuestion": { "description": "What it is open for.", "type": "string", "maxLength": 200 }
       }
     },
     "MessageVia": {

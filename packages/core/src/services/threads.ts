@@ -1,5 +1,5 @@
 import type { Session, SessionThread } from '@rp/shared';
-import { RpError, THREADS_MAX_ACTIVE } from '@rp/shared';
+import { RpError, THREADS_MAX_ACTIVE, threadOpen, threadReadOnly } from '@rp/shared';
 import type { HistoryService } from './history.js';
 import type { SessionService } from './sessions.js';
 import { validateReplyTo } from './timers.js';
@@ -21,9 +21,64 @@ export interface CreateThreadInput {
   icon?: string;
 }
 
+/** A one-time opening of a locked thread lasts at most this long, and this many messages. */
+export const THREAD_OPEN_MAX_MS = 24 * 3_600_000;
+export const THREAD_OPEN_DEFAULT_MS = 3_600_000;
+export const THREAD_OPEN_MAX_REPLIES = 20;
+export const THREAD_QUESTION_MAX = 200;
+
+/** What `sdk.chat.threads.lock(id)` answers. */
+export interface ThreadLockStatus {
+  /** Locked: read only, except while open for an answer. */
+  locked: boolean;
+  /** The user cannot write there right now. */
+  readOnly: boolean;
+  /** While open for an answer: until when (ISO), how many messages are left, and what for. */
+  until?: string;
+  replies?: number;
+  question?: string;
+}
+
+/** A one-time opening: for how long and how many messages (`{ ms?, replies? }`), and what for. */
+export interface ThreadOpening {
+  ms?: number;
+  replies?: number;
+  question?: string;
+}
+
+/** Pure: `{ ms?, replies?, question? }` checked; defaults one reply within an hour. */
+export function parseOpening(raw: unknown): Required<Pick<ThreadOpening, 'ms' | 'replies'>> & { question?: string } {
+  if (raw !== undefined && raw !== null && (typeof raw !== 'object' || Array.isArray(raw))) throw new RpError('INVALID_ARGUMENT', 'the opening must be { ms?, replies?, question? }');
+  const o = (raw ?? {}) as Record<string, unknown>;
+  const ms = o.ms ?? o.untilMs;
+  if (ms !== undefined && (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 1000 || ms > THREAD_OPEN_MAX_MS)) throw new RpError('INVALID_ARGUMENT', `ms must be how long it stays open: 1000..${THREAD_OPEN_MAX_MS} milliseconds`);
+  const replies = o.replies;
+  if (replies !== undefined && (typeof replies !== 'number' || !Number.isInteger(replies) || replies < 1 || replies > THREAD_OPEN_MAX_REPLIES)) throw new RpError('INVALID_ARGUMENT', `replies must be a whole number from 1 to ${THREAD_OPEN_MAX_REPLIES}`);
+  const q = o.question;
+  if (q !== undefined && q !== null && typeof q !== 'string') throw new RpError('INVALID_ARGUMENT', 'question must be a string');
+  const question = typeof q === 'string' ? q.trim().slice(0, THREAD_QUESTION_MAX) : '';
+  return { ms: typeof ms === 'number' ? Math.round(ms) : THREAD_OPEN_DEFAULT_MS, replies: typeof replies === 'number' ? replies : 1, ...(question ? { question } : {}) };
+}
+
+/** Pure: a thread's lock as `threads.lock(id)` reports it. */
+export function lockStatus(t: SessionThread, nowMs: number): ThreadLockStatus {
+  const out: ThreadLockStatus = { locked: t.locked === true, readOnly: threadReadOnly(t, nowMs) };
+  if (t.locked && threadOpen(t, nowMs)) {
+    if (t.openUntil) out.until = t.openUntil;
+    if (t.openReplies !== undefined) out.replies = t.openReplies;
+    if (t.openQuestion) out.question = t.openQuestion;
+  }
+  return out;
+}
+
 /** One thread as `sdk.chat.threads.list()` returns it. */
 export interface ThreadInfo {
+  /** The thread's id, as create() took it (the same as threadId). */
+  id: string;
   threadId: string;
+  /** Read only for the user now (`lock`). */
+  readOnly: boolean;
+  lock: ThreadLockStatus;
   title: string;
   icon?: string;
   note?: string;
@@ -58,7 +113,52 @@ export class ThreadService {
   constructor(
     private readonly sessions: Pick<SessionService, 'require' | 'get' | 'threadsOf' | 'create' | 'updateThread' | 'remove'>,
     private readonly history?: Pick<HistoryService, 'summaryFor'>,
+    private readonly now: () => number = Date.now,
   ) {}
+
+  /**
+   * `sdk.chat.threads.lock(id, state?, opening?)`: true locks the thread (read only for the user),
+   * false unlocks it; false with an opening (`{ ms?, replies?, question? }`) only opens it for an
+   * answer and it locks again after that many messages or that long. No state: just the status.
+   */
+  async lock(sessionId: string, threadId: unknown, state: unknown, opening?: unknown): Promise<ThreadLockStatus> {
+    const thread = await this.resolveNamed(sessionId, threadId);
+    if (state !== undefined && state !== null && typeof state !== 'boolean') throw new RpError('INVALID_ARGUMENT', 'state must be true (lock), false (unlock) or null (just read it)');
+    let next = thread;
+    const clear = { openUntil: undefined, openReplies: undefined, openQuestion: undefined };
+    if (state === true) next = await this.sessions.updateThread(thread.id, { locked: true, ...clear });
+    else if (state === false && opening !== undefined && opening !== null) next = await this.open(thread.id, opening);
+    else if (state === false) next = await this.sessions.updateThread(thread.id, { locked: undefined, ...clear });
+    return lockStatus(next.thread!, this.now());
+  }
+
+  /** Locks the thread and opens it for an answer (`{ ms?, replies?, question? }`). */
+  async open(threadSessionId: string, opening: unknown): Promise<Session> {
+    const o = parseOpening(opening);
+    return this.sessions.updateThread(threadSessionId, {
+      locked: true,
+      openUntil: new Date(this.now() + o.ms).toISOString(),
+      openReplies: o.replies,
+      openQuestion: o.question,
+    });
+  }
+
+  /**
+   * A message from the user is about to go into `session`: refused (PERMISSION_DENIED, reason
+   * "read-only") while the thread is read only; while it is open for an answer, one reply is used up.
+   */
+  async admitUserMessage(session: Session): Promise<void> {
+    const t = session.thread;
+    if (!t?.locked) return;
+    const now = this.now();
+    if (threadReadOnly(t, now)) {
+      throw new RpError('PERMISSION_DENIED', `"${t.title}" is read only: you can write there when you are asked something`, { reason: 'read-only', threadId: t.id });
+    }
+    if (t.openReplies !== undefined) {
+      const left = t.openReplies - 1;
+      await this.sessions.updateThread(session.id, left > 0 ? { openReplies: left } : { openUntil: undefined, openReplies: undefined, openQuestion: undefined });
+    }
+  }
 
   /** The main session of the conversation `sessionId` belongs to (itself, or a thread's parent). */
   async mainOf(sessionId: string): Promise<Session> {
@@ -111,7 +211,8 @@ export class ThreadService {
 
   async list(sessionId: string): Promise<ThreadInfo[]> {
     const main = await this.mainOf(sessionId);
-    return (await this.sessions.threadsOf(main.id)).map(infoOf);
+    const now = this.now();
+    return (await this.sessions.threadsOf(main.id)).map((s) => infoOf(s, now));
   }
 
   async rename(sessionId: string, threadId: unknown, title: unknown): Promise<void> {
@@ -153,10 +254,14 @@ export class ThreadService {
   }
 }
 
-function infoOf(s: Session): ThreadInfo {
+function infoOf(s: Session, now: number): ThreadInfo {
   const t = s.thread!;
+  const lock = lockStatus(t, now);
   return {
+    id: t.id,
     threadId: t.id,
+    readOnly: lock.readOnly,
+    lock,
     title: t.title,
     ...(t.icon ? { icon: t.icon } : {}),
     ...(t.note ? { note: t.note } : {}),
