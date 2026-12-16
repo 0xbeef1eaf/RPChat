@@ -157,7 +157,10 @@ export async function syncPage(input: SyncInput): Promise<SyncBatchBody> {
   const sessions = input.sessions.filter((s) => !input.sessionId || s.id === input.sessionId).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
   const items: Item[] = [];
-  for (const s of sessions) if (full || Date.parse(s.updatedAt) >= since) items.push({ k: 's', v: wireSession(s, { threadLocks: input.threadLocks === true }) });
+  // Every sync brings every session, not only those changed since the cursor: they are small, and a
+  // phone that missed a push (it was offline or older, so it lacked a marker such as read-only threads)
+  // otherwise keeps a stale thread (an open composer in a locked thread) until the next change.
+  for (const s of sessions) items.push({ k: 's', v: wireSession(s, { threadLocks: input.threadLocks === true }) });
   if (!full) {
     for (const id of input.journal.sessionsRemovedSince(since)) if (!input.sessionId || id === input.sessionId) items.push({ k: 'x', v: id });
     for (const id of input.journal.removedSince(since, input.sessionId)) items.push({ k: 'r', v: id });
