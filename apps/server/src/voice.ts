@@ -114,6 +114,7 @@ export class ServerVoiceHandler implements CapabilityHandler {
       case 'transcribe':
         return this.transcribe(args, context);
       case 'ask':
+      case 'record':
       case 'pending':
       case 'cancel':
         if (!this.deps.asks) throw new RpError('CAPABILITY_FAILED', `sdk.voice.${method}: this server cannot ask for recordings`);

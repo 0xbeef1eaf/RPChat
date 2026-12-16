@@ -1,10 +1,10 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { HostEvent, Json } from '@rp/shared';
+import type { ActionContext, HostEvent, Json } from '@rp/shared';
 import { RpError } from '@rp/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CameraService } from './camera.js';
+import { CameraHandler, CameraService } from './camera.js';
 import type { GatewayDevice } from './gateway.js';
 
 const logger = { info: () => undefined, warn: () => undefined };
@@ -141,5 +141,66 @@ describe('CameraService', () => {
     expect(cam.cancel('p/other', 'a')).toBe(false);
     expect(cam.cancel('p/c', 'a')).toBe(true);
     expect(cam.pending('p/c')).toEqual([]);
+  });
+
+  describe('capture (awaited)', () => {
+    const ctx = (trigger: ActionContext['trigger'] = { kind: 'sandbox', runId: 'r' }): ActionContext => ({ packId: 'p', characterId: 'c', sessionId: 's1', packRoot: '/x', trigger });
+
+    it('resolves with the photo, and camera-taken still fires', async () => {
+      const t = setup(dir);
+      t.devices.push({ id: 'pc', name: 'PC', kind: 'desktop', online: true, lastSeen: null, abilities: ['webcam', 'ui'] });
+      const cam = t.make();
+      const p = cam.capture('p/c', 's1', { reason: 'Show me' }, ctx());
+      const [a] = cam.pending('p/c');
+      expect(a!.id).toMatch(/^capture:/);
+      expect(Date.parse(a!.expiresAt) - Date.parse(a!.createdAt)).toBe(5 * 60_000);
+      t.setReply(async () => ({ source: 'home', path: 'webcam/a.jpg' }));
+      await cam.onNotifyAction(`camera-take:${a!.requestId}`);
+      expect(await p).toMatchObject({ asset: { path: 'webcam/a.jpg' }, kind: 'photo', device: 'pc' });
+      expect(t.events.map((e) => e.name)).toEqual(['camera-taken']);
+    });
+
+    it('resolves { declined } on "Not now" and { expired } on cancel', async () => {
+      const t = setup(dir);
+      t.devices.push({ id: 'pc', name: 'PC', kind: 'desktop', online: true, lastSeen: null, abilities: ['webcam'] });
+      const cam = t.make();
+      const p = cam.capture('p/c', 's1', { reason: 'r' }, ctx());
+      await cam.onNotifyAction(`camera-decline:${cam.pending('p/c')[0]!.requestId}`);
+      expect(await p).toEqual({ declined: true });
+      const q = cam.capture('p/c', 's1', { reason: 'r' }, ctx());
+      expect(cam.cancel('p/c', cam.pending('p/c')[0]!.id)).toBe(true);
+      expect(await q).toEqual({ expired: true });
+    });
+
+    it('resolves { expired } after timeoutMs (capped at 9 minutes) and withdraws the ask', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      const t = setup(dir);
+      t.devices.push({ id: 'ph', name: 'Pixel', kind: 'phone', online: false, lastSeen: null, abilities: ['capture'] });
+      const cam = t.make();
+      let out: unknown;
+      void cam.capture('p/c', 's1', { reason: 'r', timeoutMs: 60 * 60_000 }, ctx()).then((r) => (out = r));
+      await vi.advanceTimersByTimeAsync(9 * 60_000 - 1);
+      expect(out).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(2);
+      expect(out).toEqual({ expired: true });
+      expect(t.events.map((e) => e.name)).toEqual(['camera-expired']);
+      expect(cam.pending('p/c')).toEqual([]);
+    });
+
+    it("goes to the event trigger's device by default, through sdk.camera.capture", async () => {
+      const t = setup(dir);
+      t.devices.push({ id: 'pc', name: 'PC', kind: 'desktop', online: true, lastSeen: null, abilities: ['webcam'] });
+      t.devices.push({ id: 'ph', name: 'Pixel', kind: 'phone', online: false, lastSeen: null, abilities: ['capture'] });
+      const cam = t.make();
+      const handler = new CameraHandler(cam);
+      const trig = { kind: 'event', subscriptionId: 'sub', event: 'todo-ticked', device: 'ph' } as const;
+      const p = handler.invoke('capture', [{ reason: 'r' }], ctx(trig));
+      expect(cam.pending('p/c')).toMatchObject([{ device: 'ph', target: 'ph' }]);
+      void handler.invoke('capture', [{ reason: 'r', device: 'pc' }], ctx(trig));
+      void handler.invoke('capture', [{ reason: 'r' }], ctx({ kind: 'event', subscriptionId: 'sub', event: 'x' }));
+      expect(cam.pending('p/c').map((a) => a.target)).toEqual(['ph', 'pc', 'pc']);
+      cam.cancel('p/c', cam.pending('p/c')[0]!.id);
+      expect(await p).toEqual({ expired: true });
+    });
   });
 });

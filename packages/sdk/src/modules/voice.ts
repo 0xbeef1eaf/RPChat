@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const voiceModule: CapabilityModuleSpec = {
   id: 'voice',
-  version: '2.3.0',
+  version: '2.4.0',
   title: 'Voice',
   summary: 'Speak out loud in your own voice, transcribe recordings, ask the user to record something for you, and call them.',
   permission: 'pack',
@@ -82,6 +82,14 @@ interface VoiceApi {
    * @example await sdk.voice.ask({ id: "goodnight", reason: "Say goodnight to me", maxSeconds: 15 });
    */
   ask(req: { id: string; reason: string; maxSeconds?: number; device?: 'auto' | 'phone' | 'desktop' | string; expiresInMs?: number }): Promise<{ requestId: string; device: string; online: boolean }>;
+  /**
+   * Ask for a recording and wait for it, as ask does (the voice-* event still fires, with an id of its own).
+   * @param req as ask, without id and expiresInMs; device defaults to the one whose event started this run
+   *   (a ticked to-do), else 'auto'; timeoutMs: 60000..540000 (default 300000), then { expired: true }.
+   * @returns The recording as in voice-recorded, or { declined: true } / { expired: true }.
+   * @example const r = await sdk.voice.record({ reason: "Say the magic word" }); const ok = "text" in r && /please/i.test(r.text);
+   */
+  record(req: { reason: string; maxSeconds?: number; device?: 'auto' | 'phone' | 'desktop' | string; timeoutMs?: number }): Promise<{ asset: AssetRef; text: string; durationMs: number; device: string; language?: string; transcribeError?: string; capture?: { takenAt: string; location?: { lat: number; lon: number; accuracyM?: number }; device: string; verified: true }; recordedAt: string } | { declined: true } | { expired: true }>;
   /** Your open recording requests, oldest first. */
   pending(): Promise<VoiceRequest[]>;
   /**
@@ -130,6 +138,7 @@ return { clip: said.file.path, ms: said.durationMs };
     emotions: { description: "List the moods of the character's voice." },
     transcribe: { description: 'Transcribe an audio file to text.' },
     ask: { description: 'Ask the user to record something on one of their devices.', dangerous: true },
+    record: { description: 'Ask the user to record something and wait for it.', dangerous: true },
     pending: { description: 'Read your open recording requests.' },
     cancel: { description: 'Withdraw an open recording request.' },
     call: { description: 'Call the user: a live voice call they answer on a device.', dangerous: true },
