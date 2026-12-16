@@ -2,6 +2,7 @@
 import 'package:companion/src/device/phone_actions.dart';
 import 'package:companion/src/protocol/connection.dart';
 import 'package:companion/src/ui/app.dart';
+import 'package:companion/src/ui/conversation_screen.dart' show TypingBubble;
 import 'package:companion/src/notify/notices.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -159,6 +160,52 @@ void main() {
     });
     await tester.pump();
     expect(h.core.queuedCount, 1);
+  });
+
+  testWidgets('a group-chat thread shows who said each message and who is typing', (tester) async {
+    final h = await _harness(tester);
+    const girls = Session(
+      id: 's-g',
+      characterRef: 'p/luna',
+      title: 'the girls',
+      createdAt: '2026-12-06T09:30:00Z',
+      updatedAt: '2026-12-06T09:40:00Z',
+      messageCount: 2,
+      parentId: 's-1',
+      thread: SessionThread(id: 'girls', title: 'the girls', cast: [CastMember(id: 'mika', name: 'Mika', color: '#e86fa8')]),
+    );
+    await tester.runAsync(() => h.core.chat.applyBatch(SyncBatchFrame(
+          seq: 3,
+          requestId: null,
+          sessions: const [girls],
+          messages: [
+            msg('g1', session: 's-g', content: 'hey girls'),
+            const Message(id: 'g2', sessionId: 's-g', role: MessageRole.assistant, content: 'omg hi', createdAt: '2026-12-06T10:01:00Z', as: 'mika'),
+          ],
+          cursor: 'c2',
+          more: false,
+        )));
+    await tester.pumpWidget(CompanionApp(core: h.core));
+    await tester.pump();
+    await tester.tap(find.text('Luna'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('thread-s-g')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('speaker-g2')), findsOneWidget);
+    expect(find.byKey(const Key('speaker-g1')), findsNothing);
+    expect(find.text('Mika'), findsWidgets);
+
+    h.core.chat.applyTyping(const TypingFrame(seq: 10, sessionId: 's-g', typing: true, as: 'mika'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Mika is typing…'), findsOneWidget);
+    expect(tester.widget<TypingBubble>(find.byKey(const Key('typing-indicator'))).characterName, 'Mika');
+    h.core.chat.applyTyping(const TypingFrame(seq: 11, sessionId: 's-g', typing: true));
+    await tester.pump();
+    expect(find.text('typing…'), findsOneWidget);
+    h.core.chat.applyTyping(const TypingFrame(seq: 12, sessionId: 's-g', typing: false));
+    await tester.pump();
+    expect(find.byKey(const Key('typing-status')), findsNothing);
   });
 
   testWidgets('the composer asks for a private keyboard unless switched off', (tester) async {

@@ -52,6 +52,8 @@ export interface EventMarker {
 export interface SessionRuntime {
   /** Id of the turn currently in progress, if any. */
   turnId: string | null;
+  /** In a group chat, the cast member writing now (`typing` event); null: the character. */
+  typingAs?: string | null;
   /** Character status line (`sdk.chat.setStatus`). */
   status: string | null;
   /** Last engine error for this session; cleared when a new turn starts. */

@@ -2,7 +2,7 @@ import type { CapabilityModuleSpec } from '@rp/shared';
 
 export const chatModule: CapabilityModuleSpec = {
   id: 'chat',
-  version: '1.4.0',
+  version: '1.5.0',
   title: 'Chat',
   summary: 'Emote, post messages with buttons, set your status line, read older messages, open side threads.',
   permission: 'trusted',
@@ -26,10 +26,11 @@ interface ChatApi {
    *   attach: up to 4 pictures, sounds or videos (AssetRef or path, e.g. a generated file), shown in the bubble.
    *   A button's open { widget, message? }: on the phone a tap opens that widget's phone page at once and posts message to it;
    *   message-button still fires, with open, opened (true when the phone opened it), by and device.
+   *   as: in a thread with a cast, the id of the member who says it (your own id or null: you).
    * @returns The message id (to match taps) and the thread it went to (null: the main conversation).
    * @example await sdk.chat.say("Ready for the next round?", { buttons: [{ id: "yes", label: "Yes" }, { id: "later", label: "Later" }] });
    */
-  say(text: string, opts?: { buttons?: Array<{ id: string; label: string; open?: { widget: string; message?: Json } }>; threadId?: string | null; attach?: Array<AssetRef | string>; unlockFor?: true | { replies?: number; ms?: number } }): Promise<{ messageId: string; threadId: string | null; attached?: number }>;
+  say(text: string, opts?: { buttons?: Array<{ id: string; label: string; open?: { widget: string; message?: Json } }>; threadId?: string | null; attach?: Array<AssetRef | string>; unlockFor?: true | { replies?: number; ms?: number }; as?: string | null }): Promise<{ messageId: string; threadId: string | null; attached?: number }>;
   /**
    * Side threads next to the main conversation (at most 8 active). Each is its own conversation in
    * the app and on the phone: its own history, history summary and sdk.state.session values. Your
@@ -44,10 +45,12 @@ interface ChatApi {
      *   promptLibrary: the library functions listed to you in the thread (null: all of them).
      *   replyTo: where replies in the thread go by default ("chat", "messaging" or "auto", like sdk.llm.wake).
      *   icon: a short emoji shown next to the title.
+     *   cast: a group chat's other speakers (up to 12; null: none). Your reply there is split by "Name: line"
+     *   prefixes into one message per line from them; lines without a name are yours.
      * @returns { threadId, created }: created is false when it already existed.
      * @example await sdk.chat.threads.create({ id: "practice", title: "Dirty Talk Training", note: "In this thread you play Daddi: short and teasing.", promptLibrary: ["score"] });
      */
-    create(thread: { id: string; title: string; note?: string; promptLibrary?: string[] | null; replyTo?: 'chat' | 'messaging' | 'auto'; icon?: string }): Promise<{ threadId: string; created: boolean }>;
+    create(thread: { id: string; title: string; note?: string; promptLibrary?: string[] | null; replyTo?: 'chat' | 'messaging' | 'auto'; icon?: string; cast?: ChatCastMember[] | null }): Promise<{ threadId: string; created: boolean }>;
     /** Every thread, archived ones included, oldest first. */
     list(): Promise<ChatThreadInfo[]>;
     /** The thread this code runs in, or null in the main conversation. */
@@ -88,7 +91,14 @@ interface ChatApi {
   setStatus(text: string | null): Promise<void>;
 }
 
-/** One of your threads, as threads.list() returns it. */
+/** id: 1-32 letters, digits or _ . -; avatar: an image; color: "#rrggbb". */
+interface ChatCastMember {
+  id: string;
+  name: string;
+  avatar?: AssetRef | string;
+  color?: string;
+}
+
 /** readOnly: the user cannot write there now; until/replies/question: while open for an answer. */
 interface ChatThreadLock {
   locked: boolean;
@@ -106,6 +116,7 @@ interface ChatThreadInfo {
   title: string;
   icon?: string;
   note?: string;
+  cast?: ChatCastMember[];
   /** Archived: hidden from the user's list and receives no wakes, timers or events. */
   archived: boolean;
   /** The user muted it: no notifications, and replies stay in the app. */
@@ -121,6 +132,7 @@ interface ChatThreadInfo {
 - \`setStatus\` is a persistent status under your name (clear it with \`null\`).
 - \`history\` only when you need messages that are no longer in your context (it returns plain text, newest last).
 - \`say(text, { buttons })\` posts a message from code, with tappable buttons under it in the app and on the phone. A tap raises \`message-button\` (\`kind: 'chat'\` or \`'companion'\`) for you only, with no model turn. Only the first tap counts: the chat then shows that button as "✓ label" (the others go), and the user's line "✓ label" follows your message in the history.
+- A thread's \`cast\` makes it a group chat; \`say(text, { threadId, as })\` posts as one of them.
 - \`threads.lock(id, true)\` makes a thread read only for the user (a group chat they only watch); \`say(question, { threadId, unlockFor: { replies: 1 } })\` asks them something there and opens it for that one answer.
 - \`threads\` are side conversations for activities that need their own mode (a game, a practice, a course). Each has its own history; your state, memories and persona are shared. A thread's \`note\` is a standing note on every turn there and its \`promptLibrary\` the functions you see there. At most 8 are active; archived threads get no wakes. \`onUserMessage\` gets \`threadId\` (null in the main conversation), and \`sdk.llm.wake\`, \`sdk.messaging.notify\` and \`sdk.ui.notify\` take \`{ threadId }\`.
 

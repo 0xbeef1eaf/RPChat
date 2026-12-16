@@ -19,6 +19,18 @@ bool threadReadOnly(SessionThread t, DateTime now) {
   return t.openReplies != null && t.openReplies! <= 0;
 }
 
+/// The member of a group-chat thread's cast who said a message (`Message.as`), if it still has them.
+CastMember? castMemberOf(SessionThread? t, String? as) {
+  if (as == null || t?.cast == null) return null;
+  for (final m in t!.cast!) {
+    if (m.id == as) return m;
+  }
+  return null;
+}
+
+/// The name a group-chat message is shown under: its cast member's, else their id.
+String? castSpeaker(SessionThread? t, String? as) => as == null ? null : (castMemberOf(t, as)?.name ?? as);
+
 /// Why a send waiting in a thread that became read only will not go through.
 const readOnlyRefusal = 'this chat is read only';
 
@@ -82,6 +94,7 @@ class ChatModel extends ChangeNotifier {
   final Map<String, String> _streams = {}; // messageId → text so far
   final Map<String, String> _streamSession = {}; // messageId → sessionId
   final Set<String> _typing = {}; // sessionIds with a running turn
+  final Map<String, String> _typingAs = {}; // sessionId → the cast member writing there now
   final List<PendingSend> _pending = [];
   String? _cursor;
   String? _desktopName;
@@ -151,6 +164,9 @@ class ChatModel extends ChangeNotifier {
 
   /// Whether the character is currently composing a reply in [sessionId].
   bool isTyping(String sessionId) => _typing.contains(sessionId);
+
+  /// In a group-chat thread: the cast member writing now (their id), or null for the character.
+  String? typingAs(String sessionId) => _typing.contains(sessionId) ? _typingAs[sessionId] : null;
 
   /// Whether any conversation or thread of [characterRef] is currently typing.
   bool isCharacterTyping(String characterRef) => _typing.any((id) => _sessions[id]?.characterRef == characterRef);
@@ -318,7 +334,16 @@ class ChatModel extends ChangeNotifier {
   }
 
   void applyTyping(TypingFrame f) {
-    final changed = f.typing ? _typing.add(f.sessionId) : _typing.remove(f.sessionId);
+    var changed = f.typing ? _typing.add(f.sessionId) : _typing.remove(f.sessionId);
+    final as = f.typing ? f.as : null;
+    if (_typingAs[f.sessionId] != as) {
+      if (as == null) {
+        _typingAs.remove(f.sessionId);
+      } else {
+        _typingAs[f.sessionId] = as;
+      }
+      changed = true;
+    }
     if (changed) notifyListeners();
   }
 
@@ -326,6 +351,7 @@ class ChatModel extends ChangeNotifier {
   void clearTyping() {
     if (_typing.isEmpty) return;
     _typing.clear();
+    _typingAs.clear();
     notifyListeners();
   }
 

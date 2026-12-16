@@ -208,13 +208,16 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
         final pendingProposal = ref != null && _core.lock.proposal?.characterRef == ref ? _core.lock.proposal : null;
         final streams = chat.streams(widget.sessionId);
         final typing = chat.isTyping(widget.sessionId);
+        // In a group chat: who of the cast is writing now (null: the character).
+        final typingAs = chat.typingAs(widget.sessionId);
+        final typist = typingAs == null ? null : (castMemberOf(thread, typingAs) ?? CastMember(id: typingAs, name: typingAs));
         final items = <Widget>[
           for (final m in chat.messages(widget.sessionId))
-            if (m.role != MessageRole.system || m.content.isNotEmpty) MessageBubble(message: m, characterRef: ref),
+            if (m.role != MessageRole.system || m.content.isNotEmpty) MessageBubble(message: m, characterRef: ref, thread: thread),
           for (final e in streams.entries) StreamingBubble(key: ValueKey('stream-${e.key}'), text: e.value, characterRef: ref),
           for (final p in chat.pending(widget.sessionId))
             PendingBubble(pending: p, online: _core.online, onForget: p.refused == null ? null : () => unawaited(chat.removePending(p.clientMessageId))),
-          if (typing && streams.isEmpty) TypingBubble(key: const Key('typing-indicator'), characterRef: ref, characterName: character),
+          if (typing && streams.isEmpty) TypingBubble(key: const Key('typing-indicator'), characterRef: ref, characterName: typist?.name ?? character, member: typist),
         ];
         return Scaffold(
           appBar: companionAppBar(
@@ -230,7 +233,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                     Text(name, overflow: TextOverflow.ellipsis),
                     if (typing)
                       Text(
-                        'typing…',
+                        typist == null ? 'typing…' : '${typist.name} is typing…',
                         key: const Key('typing-status'),
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.primary),
                       ),
@@ -495,9 +498,12 @@ class _Bubble extends StatelessWidget {
 }
 
 class MessageBubble extends StatelessWidget {
-  const MessageBubble({super.key, required this.message, this.characterRef});
+  const MessageBubble({super.key, required this.message, this.characterRef, this.thread});
   final Message message;
   final String? characterRef;
+
+  /// The thread it is in: a group chat's cast names who said it (`Message.as`).
+  final SessionThread? thread;
 
   @override
   Widget build(BuildContext context) {
@@ -510,10 +516,23 @@ class MessageBubble extends StatelessWidget {
     final media = mine ? MediaRef.parse(message.content) : null;
     final cm = message.clientMessageId;
     final text = media == null ? message.content : media.rest;
+    final as = mine ? null : message.as;
+    final member = as == null ? null : (castMemberOf(thread, as) ?? CastMember(id: as, name: as));
     return _Bubble(
       mine: mine,
-      leading: characterRef == null || mine ? null : CharacterAvatar(characterRef: characterRef!, radius: 14),
+      leading: member != null
+          ? CastAvatar(member: member, radius: 14)
+          : (characterRef == null || mine ? null : CharacterAvatar(characterRef: characterRef!, radius: 14)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (member != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 2),
+            child: Text(
+              member.name,
+              key: Key('speaker-${message.id}'),
+              style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12, color: castColor(member.color) ?? scheme.primary),
+            ),
+          ),
         if (media != null) MediaHeader(kind: media.kind, localPath: cm == null ? null : core.localMedia(cm), color: color),
         if (message.attachments?.isNotEmpty ?? false)
           MessageAttachments(
@@ -581,9 +600,12 @@ class StreamingBubble extends StatelessWidget {
 
 /// Animated three-dot indicator shown while a character is thinking or acting before text streams.
 class TypingBubble extends StatefulWidget {
-  const TypingBubble({super.key, this.characterRef, required this.characterName});
+  const TypingBubble({super.key, this.characterRef, required this.characterName, this.member});
   final String? characterRef;
   final String characterName;
+
+  /// In a group chat: the cast member writing (their picture instead of the character's).
+  final CastMember? member;
 
   @override
   State<TypingBubble> createState() => _TypingBubbleState();
@@ -624,7 +646,9 @@ class _TypingBubbleState extends State<TypingBubble> with SingleTickerProviderSt
       liveRegion: true,
       child: _Bubble(
         mine: false,
-        leading: widget.characterRef == null ? null : CharacterAvatar(characterRef: widget.characterRef!, radius: 14),
+        leading: widget.member != null
+            ? CastAvatar(member: widget.member!, radius: 14)
+            : (widget.characterRef == null ? null : CharacterAvatar(characterRef: widget.characterRef!, radius: 14)),
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
           child: AnimatedBuilder(

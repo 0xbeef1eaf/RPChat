@@ -12,6 +12,7 @@ import type {
   ActionContext,
   ActionRecord,
   CapabilityInvoker,
+  CastLine,
   ChatMessage,
   CodeRunResult,
   CodeRunner,
@@ -26,8 +27,9 @@ import type {
   SdkSurface,
   SerializedError,
   Session,
+  ThreadCastMember,
 } from '@rp/shared';
-import { RUN_ACTION_TOOL_NAME, RpError, capOf, serializeError } from '@rp/shared';
+import { RUN_ACTION_TOOL_NAME, RpError, capOf, serializeError, splitCastReply } from '@rp/shared';
 import { recordExchange } from './services/exchanges.js';
 import type { Clock, EngineEmitter, Logger } from './types.js';
 import { NOOP_LOGGER } from './types.js';
@@ -43,6 +45,8 @@ export interface ActionLoopOptions {
   emitter: EngineEmitter;
   now?: Clock;
   logger?: Logger;
+  /** Waits between the messages of a group-chat reply (`TurnInput.cast`); tests pass an instant one. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
 export interface TurnInput {
@@ -82,6 +86,30 @@ export interface TurnInput {
   captureExchanges?: boolean;
   /** Provider config label/id written into the exchange records. */
   providerLabel?: string;
+  /**
+   * A thread with a cast: the reply is not streamed but split by speaker (`splitCastReply`) and
+   * posted one message at a time, with a `typing` event and a short pause before each. `self`
+   * are the character's own name and id (a line prefixed with them stays the character's).
+   */
+  cast?: { members: ThreadCastMember[]; self: string[] };
+}
+
+/** How long "… is typing" shows before a message of a group-chat reply: longer for longer ones. */
+export function castPauseMs(text: string): number {
+  return Math.round(Math.min(3500, Math.max(700, 400 + 35 * text.length)));
+}
+
+function sleepFor(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const timer = setTimeout(done, ms);
+    function done(): void {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    }
+    signal?.addEventListener('abort', done, { once: true });
+  });
 }
 
 export const ACTION_LIMIT_NOTICE = '[system] action limit reached, reply with text only';
@@ -330,6 +358,7 @@ export class ActionLoop {
   private readonly emitter: EngineEmitter;
   private readonly now: Clock;
   private readonly logger: Logger;
+  private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
 
   constructor(options: ActionLoopOptions) {
     this.runner = options.runner;
@@ -338,15 +367,27 @@ export class ActionLoop {
     this.emitter = options.emitter;
     this.now = options.now ?? (() => new Date());
     this.logger = options.logger ?? NOOP_LOGGER;
+    this.sleep = options.sleep ?? sleepFor;
   }
 
   async runTurn(input: TurnInput): Promise<ChatMessage> {
     const sessionId = input.session.id;
     const turnId = randomUUID();
-    const emit = (event: import('@rp/shared').ChatEvent): void => this.emitter.emit('chat', event);
+    // In a group chat the reply is held back until it is split by speaker: clients see the message
+    // (and its actions) but not its text while it is being written.
+    const emit = (event: import('@rp/shared').ChatEvent): void => {
+      if (input.cast && event.type === 'text-delta' && event.messageId === held) return;
+      if (input.cast && event.type === 'message-updated' && event.message.id === held) {
+        this.emitter.emit('chat', { ...event, message: { ...event.message, content: '' } });
+        return;
+      }
+      this.emitter.emit('chat', event);
+    };
+    let held: string | undefined;
 
     emit({ type: 'turn-started', sessionId, turnId });
     const message = await this.messages.add({ sessionId, role: 'assistant', content: '', origin: input.origin ?? 'llm', turnId, actions: [], ...(input.sentVia ? { sentVia: { kind: input.sentVia.kind, channel: input.sentVia.channel } } : {}) });
+    if (input.cast) held = message.id;
     const actions: ActionRecord[] = message.actions ?? (message.actions = []);
     const usage = { inputTokens: 0, outputTokens: 0 };
     const conversation: LlmMessage[] = [...input.messages];
@@ -607,10 +648,48 @@ export class ActionLoop {
 
     if (actions.length === 0) delete message.actions;
     message.usage = usage;
+    const rest = input.cast && !message.error ? this.splitByCast(message, input.cast) : [];
+    held = undefined;
     await this.messages.persist(message);
     emit({ type: 'message-updated', sessionId, message });
+    await this.postCastLines(input, message, rest);
     emit({ type: 'turn-finished', sessionId, turnId });
     return message;
+  }
+
+  /**
+   * A group-chat reply split by speaker: the first line stays in `message` (with its speaker),
+   * the others are returned to be posted after it.
+   */
+  private splitByCast(message: ChatMessage, cast: NonNullable<TurnInput['cast']>): CastLine[] {
+    const lines = splitCastReply(stripThinking(message.content), cast.members, cast.self);
+    const [first, ...rest] = lines;
+    if (!first) return [];
+    message.content = first.text;
+    if (first.as) message.as = first.as;
+    return rest;
+  }
+
+  /** Post the rest of a group-chat reply, one message at a time, each after "… is typing". */
+  private async postCastLines(input: TurnInput, first: ChatMessage, lines: CastLine[]): Promise<void> {
+    const sessionId = input.session.id;
+    const turnId = first.turnId!;
+    for (const line of lines) {
+      const aborted = input.signal?.aborted === true;
+      if (!aborted) {
+        this.emitter.emit('chat', { type: 'typing', sessionId, turnId, as: line.as ?? null });
+        await this.sleep(castPauseMs(line.text), input.signal);
+      }
+      await this.messages.add({
+        sessionId,
+        role: 'assistant',
+        content: line.text,
+        origin: first.origin ?? 'llm',
+        turnId,
+        ...(line.as ? { as: line.as } : {}),
+        ...(first.sentVia ? { sentVia: { ...first.sentVia } } : {}),
+      });
+    }
   }
 
   private async runAction(input: TurnInput, action: ActionRecord, messageId: string, turnId: string): Promise<CodeRunResult> {

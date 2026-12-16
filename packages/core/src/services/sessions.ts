@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ChatMessage, CreateSessionInput, Session, SessionThread, Storage } from '@rp/shared';
-import { RpError, serializeError } from '@rp/shared';
+import { RpError, castMemberOf, serializeError } from '@rp/shared';
 import type { PackService } from './packs.js';
 import type { PermissionService } from './permissions.js';
 import type { TimerService } from './timers.js';
@@ -292,7 +292,11 @@ export class SessionService {
     const last = [...messages].reverse().find((m) => m.content.trim().length > 0);
     session.messageCount = messages.length;
     session.updatedAt = this.now().toISOString();
-    if (last) session.lastMessagePreview = last.content.replace(/\s+/g, ' ').trim().slice(0, PREVIEW_CHARS);
+    if (last) {
+      // In a group chat, who said it.
+      const who = last.as ? castMemberOf(session.thread, last.as)?.name ?? last.as : undefined;
+      session.lastMessagePreview = `${who ? `${who}: ` : ''}${last.content.replace(/\s+/g, ' ').trim()}`.slice(0, PREVIEW_CHARS);
+    }
     await this.storage.sessions.upsert(session);
   }
 

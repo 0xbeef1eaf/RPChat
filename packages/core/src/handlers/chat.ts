@@ -1,4 +1,4 @@
-import type { ActionContext, CapabilityHandler, ChatAttachment, ChatButton, ChatMessage, Json, Storage } from '@rp/shared';
+import type { ActionContext, CapabilityHandler, ChatAttachment, ChatButton, ChatMessage, Json, Session, Storage } from '@rp/shared';
 import { RpError, characterRef } from '@rp/shared';
 import type { SessionService } from '../services/sessions.js';
 import type { ThreadService } from '../services/threads.js';
@@ -88,6 +88,23 @@ function requireText(value: unknown, what: string): string {
 export type ChatAttachmentResolver = (attach: unknown, context: ActionContext) => Promise<ChatAttachment[]>;
 
 /**
+ * Pure: `say`'s `as` option: the id (or name) of a member of the target thread's cast, or
+ * undefined for the character (no `as`, null, or the character's own id).
+ */
+export function parseAs(raw: unknown, target: Session, characterId: string): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string' || !raw.trim()) throw new RpError('INVALID_ARGUMENT', 'as must be the id of a member of the thread\'s cast');
+  const key = raw.trim().toLowerCase();
+  if (key === characterId.toLowerCase()) return undefined;
+  const cast = target.thread?.cast ?? [];
+  const member = cast.find((m) => m.id.toLowerCase() === key || m.name.toLowerCase() === key);
+  if (!member) {
+    throw new RpError('INVALID_ARGUMENT', cast.length > 0 ? `"${raw}" is not in this thread's cast (${cast.map((m) => m.id).join(', ')})` : 'as needs a thread with a cast (threads.create({ cast }))', { as: raw });
+  }
+  return member.id;
+}
+
+/**
  * `sdk.chat`: emote and say append an assistant message (say may carry buttons), history reads the
  * transcript, setStatus emits a status event, and `threads.*` manages the character's extra threads.
  */
@@ -136,6 +153,9 @@ export class ChatHandler implements CapabilityHandler {
         // `threadId`: say it in one of your threads (null: the main conversation) instead of here.
         const target = opts['threadId'] !== undefined ? await this.requireThreads().resolve(context.sessionId, opts['threadId']) : await this.sessions.require(context.sessionId);
         const message: Parameters<SessionService['addMessage']>[0] = { sessionId: target.id, role: 'assistant', content: text.trim(), origin: originOf(context) };
+        // `as`: a member of the thread's cast says it (the character's own id or null: the character).
+        const as = parseAs(opts['as'], target, context.characterId);
+        if (as) message.as = as;
         if (buttons) message.buttons = buttons;
         if (files.length > 0) message.attachments = files;
         if (target.id === context.sessionId && context.trigger.kind === 'llm' && context.trigger.turnId !== undefined) message.turnId = context.trigger.turnId;
@@ -150,7 +170,7 @@ export class ChatHandler implements CapabilityHandler {
         return { messageId: added.id, ...(target.thread ? { threadId: target.thread.id } : { threadId: null }), ...(attach !== undefined && attach !== null ? { attached: files.length } : {}) };
       }
       case 'threads.create':
-        return (await this.requireThreads().create(context.sessionId, args[0])) as unknown as Json;
+        return (await this.requireThreads().create(context.sessionId, await this.withAvatarBlobs(args[0], context))) as unknown as Json;
       case 'threads.list':
         return (await this.requireThreads().list(context.sessionId)) as unknown as Json;
       case 'threads.rename':
@@ -175,7 +195,7 @@ export class ChatHandler implements CapabilityHandler {
         return all
           .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.length > 0)
           .slice(-Math.min(Math.floor(limit), HISTORY_MAX))
-          .map((m) => ({ role: m.role as 'user' | 'assistant', text: m.kind === 'emote' ? `*${m.content}*` : m.content, at: m.createdAt }));
+          .map((m) => ({ role: m.role as 'user' | 'assistant', text: m.kind === 'emote' ? `*${m.content}*` : m.content, at: m.createdAt, ...(m.as ? { as: m.as } : {}) }));
       }
       case 'setStatus': {
         const value = args[0];
@@ -189,6 +209,26 @@ export class ChatHandler implements CapabilityHandler {
       default:
         throw new RpError('CAPABILITY_UNKNOWN', `Unknown method sdk.chat.${method}`);
     }
+  }
+
+  /** `threads.create` input with each cast avatar (a pack or home path by now) as the blob id clients fetch it by. */
+  private async withAvatarBlobs(raw: Json | undefined, context: ActionContext): Promise<Json | undefined> {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+    const cast = (raw as Record<string, Json>)['cast'];
+    if (!Array.isArray(cast) || !cast.some((m) => m && typeof m === 'object' && !Array.isArray(m) && typeof (m as Record<string, Json>)['avatar'] === 'string')) return raw;
+    if (!this.attachments) throw new RpError('CAPABILITY_FAILED', 'This app cannot show cast avatars', { reason: 'no-attachments' });
+    const members: Json[] = [];
+    for (const m of cast) {
+      const avatar = m && typeof m === 'object' && !Array.isArray(m) ? (m as Record<string, Json>)['avatar'] : undefined;
+      if (typeof avatar !== 'string') {
+        members.push(m);
+        continue;
+      }
+      const [file] = await this.attachments([avatar], context);
+      if (!file || file.kind !== 'image') throw new RpError('INVALID_ARGUMENT', `cast avatar "${avatar}" is not an image`);
+      members.push({ ...(m as Record<string, Json>), avatar: file.blob });
+    }
+    return { ...(raw as Record<string, Json>), cast: members };
   }
 
   private requireThreads(): ThreadService {

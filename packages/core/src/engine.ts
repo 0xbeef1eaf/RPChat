@@ -75,6 +75,8 @@ export interface EngineOptions {
   permissionPrompter: (request: PermissionRequest) => Promise<PermissionDecision>;
   appVersion: string;
   now?: Clock;
+  /** Waits for the "… is typing" pause between the messages of a group-chat reply; default a timer. */
+  pause?: (ms: number, signal?: AbortSignal) => Promise<void>;
   logger?: Logger;
   /** BCP-47 locale shown to the model in the session notes. */
   locale?: string;
@@ -303,6 +305,7 @@ export class Engine {
       emitter: this.events,
       now,
       logger,
+      ...(opts.pause ? { sleep: opts.pause } : {}),
     });
 
     this.hush = new HushService({ now, store: opts.storage.state, logger });

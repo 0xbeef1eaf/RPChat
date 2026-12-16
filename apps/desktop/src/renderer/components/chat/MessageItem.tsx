@@ -7,10 +7,19 @@ import { ActionCard } from './ActionCard';
 import { MessageAttachments } from './MessageAttachments';
 import { TypingDots } from './TypingDots';
 
+/** Who a group-chat message is from, when not the character (`ChatMessage.as`). */
+export interface Speaker {
+  name: string;
+  avatarUrl?: string;
+  color?: string;
+}
+
 interface MessageItemProps {
   message: ChatMessage;
   characterName: string;
   avatarUrl?: string;
+  /** A cast member said it (`ChatMessage.as`): shown under their name and picture. */
+  speaker?: Speaker;
   userName: string;
   /** Text is still arriving for this message. */
   streaming: boolean;
@@ -45,7 +54,9 @@ export function isMessageTyping(message: ChatMessage, streaming: boolean): boole
   return !(message.actions ?? []).some((a) => !a.result);
 }
 
-export const MessageItem = memo(function MessageItem({ message, characterName, avatarUrl, userName, streaming, onDelete, onRetry, onButton, onAnswerQuestion }: MessageItemProps) {
+export const MessageItem = memo(function MessageItem({ message, characterName: ownName, avatarUrl: ownAvatar, speaker, userName, streaming, onDelete, onRetry, onButton, onAnswerQuestion }: MessageItemProps) {
+  const characterName = speaker?.name ?? ownName;
+  const avatarUrl = speaker ? speaker.avatarUrl : ownAvatar;
   const deleteButton =
     onDelete && !streaming ? (
       <button type="button" className="msg-delete" title="Delete this message from the history" aria-label="Delete message" onClick={() => onDelete(message.id)}>
@@ -57,7 +68,7 @@ export const MessageItem = memo(function MessageItem({ message, characterName, a
       <button
         type="button"
         className="msg-action"
-        title={`Discard this reply and let ${characterName} answer again. Anything it already did — pictures, memories, timers — stays.`}
+        title={`Discard this reply and let ${ownName} answer again. Anything it already did — pictures, memories, timers — stays.`}
         aria-label="Regenerate this reply"
         onClick={onRetry}
       >
@@ -87,10 +98,10 @@ export const MessageItem = memo(function MessageItem({ message, characterName, a
 
   return (
     <div className={`msg msg-${message.role}`}>
-      {isUser ? null : isSystem ? <span className="avatar" aria-hidden="true">i</span> : <Avatar name={characterName} url={avatarUrl} />}
+      {isUser ? null : isSystem ? <span className="avatar" aria-hidden="true">i</span> : <Avatar name={characterName} url={avatarUrl} {...(speaker?.color ? { color: speaker.color } : {})} />}
       <div className="msg-body">
         <div className="msg-meta">
-          <span>{isUser ? userName : isSystem ? 'System' : characterName}</span>
+          <span style={speaker?.color && !isUser && !isSystem ? { color: speaker.color } : undefined}>{isUser ? userName : isSystem ? 'System' : characterName}</span>
           {message.question || message.notification ? <span className="badge">question</span> : null}
           {origin ? <span className="badge">{origin}</span> : null}
           {message.via ? (

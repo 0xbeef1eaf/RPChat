@@ -208,3 +208,48 @@ describe('wireSession thread locks', () => {
     expect(wireSession(s, { threadLocks: true }).thread).toEqual({ id: 'girls', title: 'the girls', locked: true, openReplies: 1 });
   });
 });
+
+describe('group-chat casts on the wire', () => {
+  const s = {
+    id: 's2',
+    characterRef: 'p/nyx',
+    title: 'the girls ♡',
+    createdAt: 'x',
+    updatedAt: '2026-12-16T12:57:27.171Z',
+    messageCount: 1,
+    parentId: 's1',
+    thread: { id: 'girls', title: 'the girls ♡', cast: [{ id: 'mika', name: 'Mika', avatar: 'pack:p/characters/nyx/friends/mika.png', color: '#e86fa8' }, { id: 'juno', name: 'Juno' }] },
+  } as never;
+  const m = { id: 'm1', sessionId: 's2', role: 'assistant', content: 'omg hi', createdAt: '2026-12-16T12:57:27.171Z', as: 'mika' } as ChatMessage;
+
+  it('sends the cast and as only to apps that offer thread-cast; others get "Name: " before the text', () => {
+    expect(wireSession(s).thread).toEqual({ id: 'girls', title: 'the girls ♡' });
+    const cast = wireSession(s, { cast: true }).thread!.cast!;
+    expect(cast.map((c) => c.id)).toEqual(['mika', 'juno']);
+    expect(blobIdFromWire(cast[0]!.avatar!)).toBe('pack:p/characters/nyx/friends/mika.png');
+    expect(cast[0]!.color).toBe('#e86fa8');
+    expect(cast[1]).toEqual({ id: 'juno', name: 'Juno' });
+
+    expect(wireMessage(m, undefined, undefined, { marker: true })).toMatchObject({ content: 'omg hi', as: 'mika' });
+    const legacy = wireMessage(m, undefined, undefined, { marker: false, nameOf: (sid, as) => (sid === 's2' && as === 'mika' ? 'Mika' : undefined) });
+    expect(legacy.content).toBe('Mika: omg hi');
+    expect(legacy).not.toHaveProperty('as');
+    // No name known: the id.
+    expect(wireMessage(m).content).toBe('mika: omg hi');
+  });
+
+  it('syncPage names the speaker from the session it has', async () => {
+    const page = (cast: boolean) =>
+      syncPage({
+        requestId: 'r1',
+        cursor: null,
+        sessions: [s],
+        messagesOf: async () => [m],
+        journal: { changedAt: () => undefined, removedSince: () => [], sessionsRemovedSince: () => [] },
+        now: Date.parse('2026-12-16T13:05:00.000Z'),
+        cast,
+      });
+    expect((await page(false)).messages[0]).toMatchObject({ content: 'Mika: omg hi' });
+    expect((await page(true)).messages[0]).toMatchObject({ content: 'omg hi', as: 'mika' });
+  });
+});

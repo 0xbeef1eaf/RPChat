@@ -10,6 +10,7 @@ import 'dart:convert';
 
 import 'package:rpchat_companion_protocol/rpchat_companion_protocol.dart';
 
+import '../chat/chat_model.dart' show castSpeaker;
 import '../core/ids.dart';
 
 /// Buttons a message notification carries. Android shows three actions and the third is Reply; a
@@ -154,12 +155,16 @@ MessageNotice? noticeFor(
   if (appInForeground && visibleSessionId == m.sessionId) return null;
   final body = m.content.trim().isNotEmpty ? m.content.trim() : attachmentsSummary(m.attachments);
   if (body.isEmpty) return null;
-  final title = thread == null ? characterName : '$characterName · ${thread.title}';
+  // In a group chat, a member's message is from them: "Mika (the girls ♡)".
+  final speaker = castSpeaker(thread, m.as);
+  final title = speaker != null
+      ? (thread == null ? speaker : '$speaker (${thread.title})')
+      : (thread == null ? characterName : '$characterName · ${thread.title}');
   return MessageNotice(
     sessionId: m.sessionId,
     messageId: m.id,
     title: title,
-    sender: characterName,
+    sender: speaker ?? characterName,
     body: body,
     avatarPath: avatarPath,
     actions: [
