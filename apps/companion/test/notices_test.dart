@@ -49,6 +49,15 @@ void main() {
       expect(t(const SessionThread(id: 'p', title: 'Practice', muted: true)), isNull);
     });
 
+    test('in a group chat: a cast member\'s message is from them, titled "Mika (the girls ♡)"', () {
+      const thread = SessionThread(id: 'girls', title: 'the girls ♡', cast: [CastMember(id: 'mika', name: 'Mika')]);
+      MessageNotice? t(Message m) => noticeFor(m, characterName: 'Nyx', visibleSessionId: null, appInForeground: false, initialSync: false, thread: thread);
+      final mika = Message(id: 'm1', sessionId: 's-1', role: MessageRole.assistant, content: 'omg hi', createdAt: '2026-12-06T10:00:00Z', as: 'mika');
+      expect(t(mika)!.title, 'Mika (the girls ♡)');
+      expect(t(mika)!.sender, 'Mika');
+      expect(t(msg('m2'))!.title, 'Nyx · the girls ♡');
+    });
+
     test('not on the first full sync, and not for empty text', () {
       expect(n(msg('m'), initial: true), isNull);
       expect(n(msg('m', content: '   ')), isNull);

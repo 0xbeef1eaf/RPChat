@@ -1,5 +1,5 @@
-import type { Session, SessionThread } from '@rp/shared';
-import { RpError, THREADS_MAX_ACTIVE, threadOpen, threadReadOnly } from '@rp/shared';
+import type { Session, SessionThread, ThreadCastMember } from '@rp/shared';
+import { RpError, THREAD_CAST_MAX, THREADS_MAX_ACTIVE, threadOpen, threadReadOnly } from '@rp/shared';
 import type { HistoryService } from './history.js';
 import type { SessionService } from './sessions.js';
 import { validateReplyTo } from './timers.js';
@@ -10,6 +10,8 @@ export const THREAD_TITLE_MAX = 80;
 export const THREAD_NOTE_MAX = 2000;
 export const THREAD_ICON_MAX = 8;
 export const THREAD_LIBRARY_MAX = 200;
+export const CAST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$/;
+export const CAST_NAME_MAX = 40;
 
 /** What `sdk.chat.threads.create` takes. */
 export interface CreateThreadInput {
@@ -19,6 +21,8 @@ export interface CreateThreadInput {
   promptLibrary?: string[] | null;
   replyTo?: SessionThread['replyTo'];
   icon?: string;
+  /** The thread's group-chat cast; null or [] removes it. Avatars are blob ids by now (the chat handler resolves them). */
+  cast?: ThreadCastMember[] | null;
 }
 
 /** A one-time opening of a locked thread lasts at most this long, and this many messages. */
@@ -82,6 +86,8 @@ export interface ThreadInfo {
   title: string;
   icon?: string;
   note?: string;
+  /** The group-chat cast (`create({ cast })`), avatars as blob ids. */
+  cast?: ThreadCastMember[];
   archived: boolean;
   muted: boolean;
   messageCount: number;
@@ -201,6 +207,7 @@ export class ThreadService {
     if (input.promptLibrary !== undefined) fields.promptLibrary = input.promptLibrary;
     if (input.replyTo !== undefined) fields.replyTo = input.replyTo;
     if (input.icon !== undefined) fields.icon = input.icon;
+    if (input.cast !== undefined) fields.cast = input.cast && input.cast.length > 0 ? input.cast : undefined;
     if (existing) {
       await this.sessions.updateThread(existing.id, { ...fields, archived: undefined });
       return { threadId: input.id, created: false };
@@ -265,6 +272,7 @@ function infoOf(s: Session, now: number): ThreadInfo {
     title: t.title,
     ...(t.icon ? { icon: t.icon } : {}),
     ...(t.note ? { note: t.note } : {}),
+    ...(t.cast ? { cast: t.cast } : {}),
     archived: t.archived === true,
     muted: t.muted === true,
     messageCount: s.messageCount,
@@ -281,7 +289,7 @@ function parseTitle(value: unknown): string {
 
 /** Pure: `threads.create` input checked and tidied. */
 export function parseCreate(raw: unknown): CreateThreadInput {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new RpError('INVALID_ARGUMENT', 'threads.create takes { id, title, note?, promptLibrary?, replyTo?, icon? }');
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new RpError('INVALID_ARGUMENT', 'threads.create takes { id, title, note?, promptLibrary?, replyTo?, icon?, cast? }');
   const v = raw as Record<string, unknown>;
   if (typeof v.id !== 'string' || !THREAD_ID_RE.test(v.id)) throw new RpError('INVALID_ARGUMENT', 'id must be 1-48 letters, digits or _ . - (starting with a letter or digit)');
   const out: CreateThreadInput = { id: v.id, title: parseTitle(v.title) };
@@ -303,5 +311,39 @@ export function parseCreate(raw: unknown): CreateThreadInput {
     const icon = v.icon.trim();
     if (icon) out.icon = [...icon].slice(0, THREAD_ICON_MAX).join('');
   }
+  if (v.cast === null) out.cast = null;
+  else if (v.cast !== undefined) out.cast = parseCast(v.cast);
   return out;
+}
+
+/**
+ * Pure: a thread's cast checked: `[{ id, name, avatar?, color? }]`, ids and names unique (case
+ * ignored), at most `THREAD_CAST_MAX`. `avatar` must be a string by now (a blob id).
+ */
+export function parseCast(raw: unknown): ThreadCastMember[] {
+  if (!Array.isArray(raw)) throw new RpError('INVALID_ARGUMENT', 'cast must be an array of { id, name, avatar?, color? }');
+  if (raw.length > THREAD_CAST_MAX) throw new RpError('INVALID_ARGUMENT', `cast may have at most ${THREAD_CAST_MAX} members`, { max: THREAD_CAST_MAX });
+  const seen = new Set<string>();
+  return raw.map((item, i) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new RpError('INVALID_ARGUMENT', `cast[${i}] must be { id, name, avatar?, color? }`);
+    const o = item as Record<string, unknown>;
+    if (typeof o.id !== 'string' || !CAST_ID_RE.test(o.id)) throw new RpError('INVALID_ARGUMENT', `cast[${i}].id must be 1-32 letters, digits or _ . - (starting with a letter or digit)`);
+    const name = typeof o.name === 'string' ? o.name.replace(/\s+/g, ' ').trim() : '';
+    if (!name || name.length > CAST_NAME_MAX || name.includes(':')) throw new RpError('INVALID_ARGUMENT', `cast[${i}].name must be 1-${CAST_NAME_MAX} characters without ":"`);
+    for (const key of [o.id.toLowerCase(), name.toLowerCase()]) {
+      if (seen.has(key)) throw new RpError('INVALID_ARGUMENT', `cast[${i}]: "${key}" is already the id or name of another member`);
+    }
+    seen.add(o.id.toLowerCase());
+    seen.add(name.toLowerCase());
+    const member: ThreadCastMember = { id: o.id, name };
+    if (o.avatar !== undefined && o.avatar !== null) {
+      if (typeof o.avatar !== 'string' || !o.avatar) throw new RpError('INVALID_ARGUMENT', `cast[${i}].avatar must be an image (AssetRef or path)`);
+      member.avatar = o.avatar;
+    }
+    if (o.color !== undefined && o.color !== null) {
+      if (typeof o.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(o.color)) throw new RpError('INVALID_ARGUMENT', `cast[${i}].color must be "#rrggbb"`);
+      member.color = o.color.toLowerCase();
+    }
+    return member;
+  });
 }

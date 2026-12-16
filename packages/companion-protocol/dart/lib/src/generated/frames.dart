@@ -880,7 +880,7 @@ final class Session {
 
 /// One of a character's chat threads (sdk.chat.threads), shown under its main session.
 final class SessionThread {
-  const SessionThread({required this.id, required this.title, this.icon, this.archived, this.muted, this.locked, this.openUntil, this.openReplies, this.openQuestion});
+  const SessionThread({required this.id, required this.title, this.icon, this.archived, this.muted, this.locked, this.openUntil, this.openReplies, this.openQuestion, this.cast});
 
   /// The character's id for the thread.
   final String id;
@@ -908,7 +908,10 @@ final class SessionThread {
   /// What it is open for.
   final String? openQuestion;
 
-  static const _keys = <String>{'id', 'title', 'icon', 'archived', 'muted', 'locked', 'openUntil', 'openReplies', 'openQuestion'};
+  /// A group chat (sdk.chat.threads.create cast): the others who talk here besides the character. Sent only to apps that offer the thread-cast marker.
+  final List<CastMember>? cast;
+
+  static const _keys = <String>{'id', 'title', 'icon', 'archived', 'muted', 'locked', 'openUntil', 'openReplies', 'openQuestion', 'cast'};
   static const _required = <String>{'id', 'title'};
 
   factory SessionThread.fromJson(Object? json, [String path = r'$']) {
@@ -923,6 +926,7 @@ final class SessionThread {
       openUntil: m.containsKey('openUntil') ? checkString(m['openUntil'], '$path.openUntil', minLength: 1, maxLength: 64) : null,
       openReplies: m.containsKey('openReplies') ? checkInt(m['openReplies'], '$path.openReplies', minimum: 0, maximum: 100) : null,
       openQuestion: m.containsKey('openQuestion') ? checkString(m['openQuestion'], '$path.openQuestion', maxLength: 200) : null,
+      cast: m.containsKey('cast') ? checkList(m['cast'], '$path.cast', (e, ep) => CastMember.fromJson(e, ep), maxItems: 12) : null,
     );
   }
 
@@ -936,6 +940,42 @@ final class SessionThread {
         if (openUntil != null) 'openUntil': openUntil!,
         if (openReplies != null) 'openReplies': openReplies!,
         if (openQuestion != null) 'openQuestion': openQuestion!,
+        if (cast != null) 'cast': cast!.map((e) => e.toJson()).toList(),
+      };
+}
+
+/// One other speaker in a thread's group chat; their messages carry their id in Message.as.
+final class CastMember {
+  const CastMember({required this.id, required this.name, this.avatar, this.color});
+
+  final String id;
+
+  final String name;
+
+  /// Their picture, fetched with blob.request.
+  final String? avatar;
+
+  /// Their colour, #rrggbb.
+  final String? color;
+
+  static const _keys = <String>{'id', 'name', 'avatar', 'color'};
+  static const _required = <String>{'id', 'name'};
+
+  factory CastMember.fromJson(Object? json, [String path = r'$']) {
+    final m = checkObject(json, path, _keys, _required);
+    return CastMember(
+      id: checkString(m['id'], '$path.id', minLength: 1, maxLength: 32),
+      name: checkString(m['name'], '$path.name', minLength: 1, maxLength: 40),
+      avatar: m.containsKey('avatar') ? checkString(m['avatar'], '$path.avatar', minLength: 1, maxLength: 1024) : null,
+      color: m.containsKey('color') ? checkString(m['color'], '$path.color', pattern: r'^#[0-9a-fA-F]{6}$') : null,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'id': id,
+        'name': name,
+        if (avatar != null) 'avatar': avatar!,
+        if (color != null) 'color': color!,
       };
 }
 
@@ -1101,7 +1141,7 @@ final class MessageAttachment {
 
 /// A chat message (the visible fields of the desktop's ChatMessage).
 final class Message {
-  const Message({required this.id, required this.sessionId, required this.role, required this.content, required this.createdAt, this.kind, this.origin, this.turnId, this.via, this.sentVia, this.error, this.buttons, this.truncated, this.clientMessageId, this.attachments});
+  const Message({required this.id, required this.sessionId, required this.role, required this.content, required this.createdAt, this.kind, this.origin, this.turnId, this.via, this.sentVia, this.error, this.buttons, this.truncated, this.clientMessageId, this.attachments, this.as});
 
   final String id;
 
@@ -1138,7 +1178,10 @@ final class Message {
   /// Pictures, sounds and short videos sent with the message, shown in it.
   final List<MessageAttachment>? attachments;
 
-  static const _keys = <String>{'id', 'sessionId', 'role', 'content', 'createdAt', 'kind', 'origin', 'turnId', 'via', 'sentVia', 'error', 'buttons', 'truncated', 'clientMessageId', 'attachments'};
+  /// In a thread with a cast: the id of the member who said it (unset: the character). Sent only to apps that offer the thread-cast marker; others get "Name: " before the content.
+  final String? as;
+
+  static const _keys = <String>{'id', 'sessionId', 'role', 'content', 'createdAt', 'kind', 'origin', 'turnId', 'via', 'sentVia', 'error', 'buttons', 'truncated', 'clientMessageId', 'attachments', 'as'};
   static const _required = <String>{'id', 'sessionId', 'role', 'content', 'createdAt'};
 
   factory Message.fromJson(Object? json, [String path = r'$']) {
@@ -1159,6 +1202,7 @@ final class Message {
       truncated: m.containsKey('truncated') ? checkBool(m['truncated'], '$path.truncated') : null,
       clientMessageId: m.containsKey('clientMessageId') ? checkString(m['clientMessageId'], '$path.clientMessageId', minLength: 1, maxLength: 128) : null,
       attachments: m.containsKey('attachments') ? checkList(m['attachments'], '$path.attachments', (e, ep) => MessageAttachment.fromJson(e, ep), maxItems: 4) : null,
+      as: m.containsKey('as') ? checkString(m['as'], '$path.as', minLength: 1, maxLength: 32) : null,
     );
   }
 
@@ -1178,6 +1222,7 @@ final class Message {
         if (truncated != null) 'truncated': truncated!,
         if (clientMessageId != null) 'clientMessageId': clientMessageId!,
         if (attachments != null) 'attachments': attachments!.map((e) => e.toJson()).toList(),
+        if (as != null) 'as': as!,
       };
 }
 
@@ -2499,7 +2544,7 @@ final class StreamDeltaFrame extends Frame {
 
 /// Whether a character is currently writing a reply in a session.
 final class TypingFrame extends Frame {
-  const TypingFrame({required this.seq, this.ack, required this.sessionId, required this.typing});
+  const TypingFrame({required this.seq, this.ack, required this.sessionId, required this.typing, this.as});
 
   static const type = 'typing';
 
@@ -2516,11 +2561,14 @@ final class TypingFrame extends Frame {
 
   final bool typing;
 
+  /// In a thread with a cast: the member who is writing now (their id); unset: the character. Sent only to apps that offer the thread-cast marker.
+  final String? as;
+
   @override
   TypingFrame withHeader({required int seq, int? ack}) =>
-      TypingFrame(seq: seq, ack: ack, sessionId: sessionId, typing: typing);
+      TypingFrame(seq: seq, ack: ack, sessionId: sessionId, typing: typing, as: as);
 
-  static const _keys = <String>{'t', 'seq', 'ack', 'sessionId', 'typing'};
+  static const _keys = <String>{'t', 'seq', 'ack', 'sessionId', 'typing', 'as'};
   static const _required = <String>{'t', 'seq', 'sessionId', 'typing'};
 
   factory TypingFrame.fromJson(Object? json, [String path = r'$']) {
@@ -2531,6 +2579,7 @@ final class TypingFrame extends Frame {
       ack: m.containsKey('ack') ? checkInt(m['ack'], '$path.ack', minimum: 0, maximum: 9007199254740991) : null,
       sessionId: checkString(m['sessionId'], '$path.sessionId', minLength: 1, maxLength: 128),
       typing: checkBool(m['typing'], '$path.typing'),
+      as: m.containsKey('as') ? checkString(m['as'], '$path.as', minLength: 1, maxLength: 32) : null,
     );
   }
 
@@ -2541,6 +2590,7 @@ final class TypingFrame extends Frame {
         if (ack != null) 'ack': ack!,
         'sessionId': sessionId,
         'typing': typing,
+        if (as != null) 'as': as!,
       };
 }
 

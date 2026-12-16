@@ -1,10 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { SELF_WAKE_PREFIX } from '@rp/shared';
-import type { ChatMessage, SerializedError, UiPromptAnswer } from '@rp/shared';
+import type { ChatMessage, SerializedError, ThreadCastMember, UiPromptAnswer } from '@rp/shared';
+import { api } from '../../api';
 import { formatTime } from '../../lib/format';
 import type { EventMarker } from '../../store/state';
 import { Avatar } from '../common/Avatar';
 import { MessageItem } from './MessageItem';
+import type { Speaker } from './MessageItem';
 import { TypingDots } from './TypingDots';
 
 interface MessageListProps {
@@ -25,6 +27,43 @@ interface MessageListProps {
   onButton?: (messageId: string, buttonId: string) => void;
   /** Answer a pending `sdk.ui` question inline from the conversation. */
   onAnswerQuestion?: (promptId: string, answer: UiPromptAnswer) => void;
+  /** A group-chat thread's cast: messages with `as` show under that member's name and picture. */
+  cast?: ThreadCastMember[];
+  /** Who is writing now in a group chat (`typing` event); null: the character. */
+  typingAs?: string | null;
+}
+
+/** The cast as speakers by id, with each avatar's URL once it is fetched from the server. */
+function useCastSpeakers(cast: ThreadCastMember[] | undefined): Map<string, Speaker> {
+  const [urls, setUrls] = useState<Record<string, string>>({});
+  const key = (cast ?? []).map((m) => `${m.id}=${m.avatar ?? ''}`).join('|');
+  useEffect(() => {
+    let live = true;
+    for (const m of cast ?? []) {
+      if (!m.avatar) continue;
+      const blob = m.avatar;
+      api()
+        .chat.attachmentUrl(blob)
+        .then((u) => live && u && setUrls((prev) => (prev[blob] === u ? prev : { ...prev, [blob]: u })))
+        .catch(() => undefined);
+    }
+    return () => {
+      live = false;
+    };
+  }, [key]);
+  return useMemo(() => {
+    const out = new Map<string, Speaker>();
+    for (const m of cast ?? []) {
+      const url = m.avatar ? urls[m.avatar] : undefined;
+      out.set(m.id, { name: m.name, ...(url ? { avatarUrl: url } : {}), ...(m.color ? { color: m.color } : {}) });
+    }
+    return out;
+  }, [key, urls]);
+}
+
+/** In a group chat, a reply being written is held back until it is split: its empty message is not shown. */
+function isHeldReply(m: ChatMessage): boolean {
+  return m.role === 'assistant' && m.content.trim().length === 0 && !m.actions?.length && !m.attachments?.length && !m.question && !m.notification && !m.error;
 }
 
 type Row = { kind: 'message'; at: string; message: ChatMessage } | { kind: 'marker'; at: string; marker: EventMarker };
@@ -123,7 +162,12 @@ export function MessageList({
   onRetry,
   onButton,
   onAnswerQuestion,
+  cast,
+  typingAs,
 }: MessageListProps) {
+  const speakers = useCastSpeakers(cast);
+  const group = (cast?.length ?? 0) > 0;
+  const typist = group && typingAs ? speakers.get(typingAs) : undefined;
   const scrollRef = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(true);
 
@@ -134,9 +178,12 @@ export function MessageList({
     setPinned(distance < 48);
   };
 
-  const streamingId = streamingMessageId(messages, turnRunning, activeTurnId);
-  const showTypingBubble = shouldShowTypingBubble(messages, turnRunning, activeTurnId);
-  const rows = useMemo(() => (messages ? groupMarkers(mergeRows(messages, markers)) : []), [messages, markers]);
+  // A group chat's reply arrives as whole messages, one speaker at a time, with "… is typing" before each.
+  const streamingId = group ? undefined : streamingMessageId(messages, turnRunning, activeTurnId);
+  const showTypingBubble = group ? turnRunning && messages !== undefined : shouldShowTypingBubble(messages, turnRunning, activeTurnId);
+  const shown = useMemo(() => (messages && group ? messages.filter((m) => !isHeldReply(m)) : messages), [messages, group]);
+  const rows = useMemo(() => (shown ? groupMarkers(mergeRows(shown, markers)) : []), [shown, markers]);
+  const typingName = typist?.name ?? characterName;
   const lastRow = rows.at(-1);
   const lastMsg = lastRow?.kind === 'message' ? lastRow.message : undefined;
   const lastId = lastMsg?.id ?? messages?.at(-1)?.id;
@@ -181,6 +228,7 @@ export function MessageList({
                 message={row.message}
                 characterName={characterName}
                 avatarUrl={avatarUrl}
+                {...(row.message.as && row.message.role === 'assistant' ? { speaker: speakers.get(row.message.as) ?? { name: row.message.as } } : {})}
                 userName={userName}
                 streaming={row.message.id === streamingId && row.message.role === 'assistant'}
                 onDelete={onDeleteMessage}
@@ -194,11 +242,11 @@ export function MessageList({
           )
         )}
         {showTypingBubble ? (
-          <div className="msg msg-assistant msg-typing" role="status" aria-label={`${characterName} is typing`}>
-            <Avatar name={characterName} url={avatarUrl} />
+          <div className="msg msg-assistant msg-typing" role="status" aria-label={`${typingName} is typing`}>
+            <Avatar name={typingName} url={typist ? typist.avatarUrl : avatarUrl} {...(typist?.color ? { color: typist.color } : {})} />
             <div className="msg-body">
               <div className="msg-meta">
-                <span>{characterName}</span>
+                <span style={typist?.color ? { color: typist.color } : undefined}>{typingName}</span>
               </div>
               <div className="bubble typing-bubble">
                 <TypingDots />

@@ -176,6 +176,8 @@ export interface TestEngine {
   prompts: PermissionRequest[];
   clock: FakeClock;
   packsDir: string;
+  /** The "… is typing" pauses a group-chat reply asked for (they take no time in tests). */
+  pauses: number[];
   /** Event type sequence, e.g. ['turn-started', 'message-added', ...]. */
   eventTypes(sessionId?: string): string[];
   cleanup(): Promise<void>;
@@ -192,6 +194,7 @@ export async function createTestEngine(options: TestEngineOptions = {}): Promise
   const provider = new MockProvider({ ...MOCK_PROVIDER, supportsTools: options.supportsTools ?? true }, providerOptions);
   const events: ChatEvent[] = [];
   const prompts: PermissionRequest[] = [];
+  const pauses: number[] = [];
   const prompter = options.prompter ?? (async () => 'allow-once' as const);
 
   const engineOptions: EngineOptions = {
@@ -207,6 +210,9 @@ export async function createTestEngine(options: TestEngineOptions = {}): Promise
     },
     appVersion: '0.0.0-test',
     now: clock.now,
+    pause: async (ms) => {
+      pauses.push(ms);
+    },
   };
   if (options.senses) engineOptions.senses = options.senses;
   if (options.logger) engineOptions.logger = options.logger;
@@ -232,6 +238,7 @@ export async function createTestEngine(options: TestEngineOptions = {}): Promise
     prompts,
     clock,
     packsDir,
+    pauses,
     eventTypes: (sessionId) => events.filter((e) => sessionId === undefined || e.sessionId === sessionId).map((e) => e.type),
     cleanup: async () => {
       await engine.stop();

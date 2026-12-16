@@ -44,9 +44,13 @@ describe('applyChatEvent', () => {
     s = applyChatEvent(s, { type: 'error', sessionId: S, error: { code: 'INTERNAL', message: 'boom' } });
     expect(runtimeFor(s, S).error?.message).toBe('boom');
     s = applyChatEvent(s, { type: 'turn-started', sessionId: S, turnId: 't1' });
-    expect(runtimeFor(s, S)).toEqual({ turnId: 't1', status: null, error: null, eventMarkers: [], eventsVersion: 0, exchanges: [], queued: [] });
+    expect(runtimeFor(s, S)).toEqual({ turnId: 't1', status: null, error: null, eventMarkers: [], eventsVersion: 0, exchanges: [], queued: [], typingAs: null });
+    // In a group chat, who is writing now.
+    s = applyChatEvent(s, { type: 'typing', sessionId: S, turnId: 't1', as: 'mika' });
+    expect(runtimeFor(s, S).typingAs).toBe('mika');
     s = applyChatEvent(s, { type: 'turn-finished', sessionId: S, turnId: 't1' });
     expect(runtimeFor(s, S).turnId).toBeNull();
+    expect(runtimeFor(s, S).typingAs).toBeNull();
   });
 
   it('error ends the running turn', () => {

@@ -20,7 +20,7 @@ import type {
   Session,
 } from '@rp/shared';
 import { listedLibraryFunctions } from '@rp/pack';
-import { ACTION_FENCE_TAG, RUN_ACTION_TOOL_NAME, SELF_WAKE_PREFIX, formatQuestionAnswer } from '@rp/shared';
+import { ACTION_FENCE_TAG, RUN_ACTION_TOOL_NAME, SELF_WAKE_PREFIX, castMemberOf, formatQuestionAnswer } from '@rp/shared';
 import { errorForModel, resultPayload } from './action-loop.js';
 import { tagsOf } from './assets.js';
 import { memoryLine } from './services/memory.js';
@@ -275,6 +275,12 @@ function sessionNotes(input: PromptInput): string {
   if (input.session.scenario && input.session.scenario.trim().length > 0) {
     lines.push(`Scenario set by the user:\n${input.session.scenario.trim()}`);
   }
+  const cast = input.session.thread?.cast;
+  if (cast && cast.length > 0) {
+    lines.push(
+      `This thread is a group chat with ${cast.map((m) => m.name).join(', ')}. Each line one of them says is its own message: start it with their name and a colon ("${cast[0]!.name}: …"). Lines without a name are yours.`,
+    );
+  }
   return lines.join('\n');
 }
 
@@ -308,6 +314,8 @@ export interface TranscriptOptions {
    * action detail is left out (the visible text stays). Default: keep everything.
    */
   keepActionDetailFor?: number;
+  /** In a group chat: the name a cast member's message (`ChatMessage.as`) is prefixed with, "Mika: …". */
+  speakerName?: (as: string) => string;
 }
 
 /** Ids of the assistant messages that may keep their action detail, newest first up to `keep`. */
@@ -334,6 +342,12 @@ export function transcriptToMessages(transcript: ChatMessage[], useTools: boolea
     if (content.length === 0) return;
     const prev = out[out.length - 1];
     if (prev && prev.role === role && !hasToolUse(prev)) {
+      // Messages in a row stay apart: a provider that flattens text parts joins them as they are.
+      const last = prev.content[prev.content.length - 1];
+      const first = content[0];
+      if (last?.type === 'text' && first?.type === 'text' && !last.text.endsWith('\n') && !first.text.startsWith('\n')) {
+        content = [{ ...first, text: `\n${first.text}` }, ...content.slice(1)];
+      }
       prev.content.push(...content);
       return;
     }
@@ -370,7 +384,8 @@ export function transcriptToMessages(transcript: ChatMessage[], useTools: boolea
       if (n.chosen) push('user', [{ type: 'text', text: `[tapped: ${n.chosen.label}]` }]);
       continue;
     }
-    const text = msg.kind === 'emote' ? `*${msg.content.trim()}*` : msg.content;
+    const said = msg.kind === 'emote' ? `*${msg.content.trim()}*` : msg.content;
+    const text = msg.as && options.speakerName ? `${options.speakerName(msg.as)}: ${said}` : said;
     const actions = detailed && !detailed.has(msg.id) ? [] : (msg.actions ?? []);
     if (actions.length === 0) {
       if (msg.content.trim().length > 0) push('assistant', [{ type: 'text', text }]);
@@ -444,6 +459,8 @@ export class PromptBuilder {
     const budget = Math.max(MIN_TRANSCRIPT_BUDGET, input.contextTokenBudget - systemTokens);
     const trim: TranscriptOptions = {};
     if (input.keepActionDetailFor !== undefined) trim.keepActionDetailFor = input.keepActionDetailFor;
+    const thread = input.session.thread;
+    trim.speakerName = (as) => castMemberOf(thread, as)?.name ?? as;
     const all = transcriptToMessages(transcript, input.useTools, trim);
     const messages = windowMessages(all, budget);
     const withActions = transcript.filter((m) => m.role === 'assistant' && (m.actions?.length ?? 0) > 0).length;

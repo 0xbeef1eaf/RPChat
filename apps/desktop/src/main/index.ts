@@ -9,8 +9,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, nativeImage, powerMonitor, protocol, screen, session } from 'electron';
-import { ASSET_PROTOCOL, IPC_EVENT_CHANNELS, cliInstallNoticeText } from '@rp/shared';
-import type { ChatEvent, ChatMessage, CliInstallNotice, UiSnapshot, UpdateStatus } from '@rp/shared';
+import { ASSET_PROTOCOL, IPC_EVENT_CHANNELS, castMemberOf, cliInstallNoticeText } from '@rp/shared';
+import type { ChatEvent, ChatMessage, CliInstallNotice, Session, UiSnapshot, UpdateStatus } from '@rp/shared';
 import { handleAssetRequest, parseAssetUrl } from './asset-protocol.js';
 import { ChatVisibility } from './chat-visibility.js';
 import { createDesktopClient } from './client-app.js';
@@ -447,10 +447,17 @@ function watchUnpromptedMessages(services: DesktopClientServices, windows: Windo
     const watching = Boolean(win && win.isVisible() && win.isFocused()) && visibleSession() === sessionId;
     return !watching && Notification.isSupported();
   };
-  const announce = (m: ChatMessage): void => {
+  /** "Mika (the girls ♡)" for a cast member's message in a group chat; else "rpchat". */
+  const titleOf = async (m: ChatMessage): Promise<string> => {
+    if (!m.as) return 'rpchat';
+    const session = (await services.server.rpc('sessions:get', m.sessionId).catch(() => undefined)) as Session | undefined;
+    const name = castMemberOf(session?.thread, m.as)?.name ?? m.as;
+    return session?.thread ? `${name} (${session.thread.title})` : name;
+  };
+  const announce = async (m: ChatMessage): Promise<void> => {
     const text = m.content.trim();
     if (m.sentVia || text.length === 0 || !shouldNotify(m.sessionId)) return;
-    const note = new Notification({ title: 'rpchat', body: text.length > 240 ? `${text.slice(0, 237)}…` : text });
+    const note = new Notification({ title: await titleOf(m), body: text.length > 240 ? `${text.slice(0, 237)}…` : text });
     note.on('click', () => {
       const w = windows.getMainWindow() ?? windows.createMainWindow();
       w.show();
@@ -464,7 +471,7 @@ function watchUnpromptedMessages(services: DesktopClientServices, windows: Windo
     const event = payload as ChatEvent;
     switch (event.type) {
       case 'message-added':
-        if (event.message.role === 'assistant' && event.message.origin === 'behaviour') announce(event.message);
+        if (event.message.role === 'assistant' && event.message.origin === 'behaviour') void announce(event.message);
         return;
       case 'message-updated':
         if (event.message.role === 'assistant' && event.message.origin === 'timer') pending.set(event.sessionId, event.message);
@@ -472,7 +479,7 @@ function watchUnpromptedMessages(services: DesktopClientServices, windows: Windo
       case 'turn-finished': {
         const m = pending.get(event.sessionId);
         pending.delete(event.sessionId);
-        if (m) announce(m);
+        if (m) void announce(m);
         return;
       }
       default:

@@ -41,10 +41,31 @@ export const THREAD_LOCK_MARKER = 'read-only-threads';
 /** The phone opens a button's widget page itself (`MessageButton.open`); older apps reject the field. */
 export const WIDGET_LINK_MARKER = 'widget-links';
 
+/**
+ * The phone shows group-chat threads: a thread's `cast`, `as` on messages and typing frames.
+ * Older apps reject those fields, so they get "Name: " before a cast member's message instead.
+ */
+export const THREAD_CAST_MARKER = 'thread-cast';
+
+/** How a phone gets who said a message in a group chat (`ChatMessage.as`). */
+export interface WireCast {
+  /** It offers [THREAD_CAST_MARKER]: `as` as is; otherwise the name goes before the content. */
+  marker: boolean;
+  /** The name of a cast member of the message's thread, when known (else the id is shown). */
+  nameOf?: (sessionId: string, as: string) => string | undefined;
+}
+
+/** Pure: the names of each thread's cast members, by session id, for `WireCast.nameOf`. */
+export function castNames(sessions: Session[]): Map<string, Map<string, string>> {
+  const out = new Map<string, Map<string, string>>();
+  for (const s of sessions) if (s.thread?.cast?.length) out.set(s.id, new Map(s.thread.cast.map((m) => [m.id, m.name])));
+  return out;
+}
+
 /** For a phone offering [WIDGET_LINK_MARKER]: the page id of a character's widget, if it has a page. */
 export type PageIdLookup = (characterRef: string, widgetId: string) => string | undefined;
 
-export function wireSession(s: Session, opts: { threadLocks?: boolean } = {}): WireSession {
+export function wireSession(s: Session, opts: { threadLocks?: boolean; cast?: boolean } = {}): WireSession {
   return {
     id: s.id,
     characterRef: clip(s.characterRef, 200),
@@ -53,11 +74,11 @@ export function wireSession(s: Session, opts: { threadLocks?: boolean } = {}): W
     updatedAt: s.updatedAt,
     messageCount: Math.max(0, Math.floor(s.messageCount ?? 0)),
     ...(s.lastMessagePreview ? { lastMessagePreview: clip(s.lastMessagePreview, 500) } : {}),
-    ...(s.parentId && s.thread ? { parentId: s.parentId, thread: wireThread(s.thread, opts.threadLocks === true) } : {}),
+    ...(s.parentId && s.thread ? { parentId: s.parentId, thread: wireThread(s.thread, opts.threadLocks === true, opts.cast === true) } : {}),
   };
 }
 
-function wireThread(t: NonNullable<Session['thread']>, locks: boolean): NonNullable<WireSession['thread']> {
+function wireThread(t: NonNullable<Session['thread']>, locks: boolean, cast: boolean): NonNullable<WireSession['thread']> {
   return {
     id: clip(t.id, 48),
     title: clip(t.title, 200) || t.id,
@@ -65,6 +86,16 @@ function wireThread(t: NonNullable<Session['thread']>, locks: boolean): NonNulla
     ...(t.archived ? { archived: true } : {}),
     ...(t.muted ? { muted: true } : {}),
     ...(locks && t.locked ? { locked: true, ...(t.openUntil ? { openUntil: t.openUntil } : {}), ...(t.openReplies !== undefined ? { openReplies: t.openReplies } : {}), ...(t.openQuestion ? { openQuestion: clip(t.openQuestion, 200) } : {}) } : {}),
+    ...(cast && t.cast?.length
+      ? {
+          cast: t.cast.slice(0, 12).map((m) => ({
+            id: clip(m.id, 32),
+            name: clip(m.name, 40) || m.id,
+            ...(m.avatar ? { avatar: blobWireId(m.avatar) } : {}),
+            ...(m.color && /^#[0-9a-fA-F]{6}$/.test(m.color) ? { color: m.color } : {}),
+          })),
+        }
+      : {}),
   };
 }
 
@@ -81,8 +112,12 @@ function via(v: { kind: string; channel: string } | undefined): { kind: string; 
   return { kind: clip(v.kind, 64), channel: clip(String(v.channel ?? ''), 200) };
 }
 
-export function wireMessage(m: ChatMessage, maxBytes = MESSAGE_MAX_BYTES, pageIdOf?: PageIdLookup): WireMessage {
+export function wireMessage(m: ChatMessage, maxBytes = MESSAGE_MAX_BYTES, pageIdOf?: PageIdLookup, cast?: WireCast): WireMessage {
   const out: WireMessage = { id: m.id, sessionId: m.sessionId, role: m.role, content: m.content, createdAt: m.createdAt };
+  if (m.as) {
+    if (cast?.marker) out.as = clip(m.as, 32);
+    else out.content = `${cast?.nameOf?.(m.sessionId, m.as) ?? m.as}: ${m.content}`;
+  }
   if (m.kind) out.kind = m.kind;
   if (m.origin && (MESSAGE_ORIGIN_VALUES as readonly string[]).includes(m.origin)) out.origin = m.origin as MessageOrigin;
   if (m.turnId) out.turnId = m.turnId;
@@ -105,7 +140,7 @@ export function wireMessage(m: ChatMessage, maxBytes = MESSAGE_MAX_BYTES, pageId
   }
   let size = Buffer.byteLength(JSON.stringify(out));
   if (size <= maxBytes) return out;
-  let content = m.content;
+  let content = out.content;
   while (size > maxBytes && content.length > 0) {
     content = content.slice(0, Math.floor(content.length * (maxBytes / size) * 0.95));
     out.content = content;
@@ -130,6 +165,8 @@ export interface SyncInput {
   threadLocks?: boolean;
   /** The phone opens widget pages from buttons (it offers `WIDGET_LINK_MARKER`). */
   pageIdOf?: PageIdLookup;
+  /** The phone shows group chats (it offers `THREAD_CAST_MARKER`). */
+  cast?: boolean;
 }
 
 export type SyncBatchBody = Omit<SyncBatchFrame, 'seq' | 'ack'>;
@@ -160,7 +197,7 @@ export async function syncPage(input: SyncInput): Promise<SyncBatchBody> {
   // Every sync brings every session, not only those changed since the cursor: they are small, and a
   // phone that missed a push (it was offline or older, so it lacked a marker such as read-only threads)
   // otherwise keeps a stale thread (an open composer in a locked thread) until the next change.
-  for (const s of sessions) items.push({ k: 's', v: wireSession(s, { threadLocks: input.threadLocks === true }) });
+  for (const s of sessions) items.push({ k: 's', v: wireSession(s, { threadLocks: input.threadLocks === true, cast: input.cast === true }) });
   if (!full) {
     for (const id of input.journal.sessionsRemovedSince(since)) if (!input.sessionId || id === input.sessionId) items.push({ k: 'x', v: id });
     for (const id of input.journal.removedSince(since, input.sessionId)) items.push({ k: 'r', v: id });
@@ -173,7 +210,9 @@ export async function syncPage(input: SyncInput): Promise<SyncBatchBody> {
     }
   }
   messages.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  for (const m of messages) items.push({ k: 'm', v: wireMessage(m, MESSAGE_MAX_BYTES, input.pageIdOf) });
+  const names = castNames(input.sessions);
+  const wireCast: WireCast = { marker: input.cast === true, nameOf: (sessionId, as) => names.get(sessionId)?.get(as) };
+  for (const m of messages) items.push({ k: 'm', v: wireMessage(m, MESSAGE_MAX_BYTES, input.pageIdOf, wireCast) });
 
   const limit = Math.min(500, Math.max(1, Math.floor(input.limit ?? 200)));
   const budget = frameBudget(input.requestId);
