@@ -30,6 +30,7 @@ import 'app_block.dart';
 import 'audio.dart';
 import 'calendar.dart';
 import 'capture.dart';
+import 'capture_countdown.dart';
 import 'focus.dart';
 import 'health.dart';
 import 'location.dart';
@@ -227,6 +228,7 @@ List<Ability> buildAbilities(AbilityContext ctx) {
       WidgetLinksMarker(),
       TodoAbility(model: ctx.todo),
       TodoProgressMarker(),
+      CaptureCountdownMarker(),
       if (ctx.toys case final toys?)
         ToysAbility(
           toys: toys,

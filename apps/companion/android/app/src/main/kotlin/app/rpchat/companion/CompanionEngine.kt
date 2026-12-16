@@ -28,6 +28,7 @@ object CompanionEngine {
         UpdateChannel.attach(app, engine.dartExecutor.binaryMessenger)
         ConversationChannel.attach(app, engine.dartExecutor.binaryMessenger)
         PrivacyChannel.attach(app, engine.dartExecutor.binaryMessenger)
+        VolumeKeysChannel.attach(engine.dartExecutor.binaryMessenger)
         engine.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
         FlutterEngineCache.getInstance().put(ID, engine)
         return engine

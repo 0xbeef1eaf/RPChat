@@ -2,6 +2,7 @@ package app.rpchat.companion
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 import io.flutter.embedding.android.FlutterFragmentActivity
 import java.lang.ref.WeakReference
 
@@ -57,6 +58,12 @@ class MainActivity : FlutterFragmentActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         SensorsChannel.onPermissionResult(requestCode, grantResults)
         CalendarChannel.onPermissionResult(requestCode, grantResults)
+    }
+
+    /** While the camera screen is open the volume keys are its shutter ([VolumeKeysChannel]). */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (VolumeKeysChannel.handle(event)) return true
+        return super.dispatchKeyEvent(event)
     }
 
     override fun getCachedEngineId(): String = CompanionEngine.ID
