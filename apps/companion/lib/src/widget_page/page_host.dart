@@ -58,6 +58,9 @@ class PageHost {
     final p = pages.page(pageId);
     if (p == null) return false;
     pages.attach(pageId, deliver);
+    // Opened by a chat button with a message (`MessageButton.open`): it goes in once the page loads.
+    final opening = pages.takeOpening(pageId);
+    if (opening != null) _queue.add(opening.message);
     pages.addListener(_changed);
     await _load(p);
     return true;

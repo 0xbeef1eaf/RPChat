@@ -1,6 +1,6 @@
 import type { ActionRecord } from './action.js';
 import type { SerializedError } from './errors.js';
-import type { CharacterRef, MessageId, SessionId } from './ids.js';
+import type { CharacterRef, Json, MessageId, SessionId } from './ids.js';
 import type { ModelExchange } from './llm.js';
 import type { MemoryEntry } from './memory.js';
 import type { MoodState, RoutineStatus } from './senses.js';
@@ -170,6 +170,12 @@ export interface HistorySummary {
 export interface ChatButton {
   id: string;
   label: string;
+  /**
+   * A tap opens this widget of the character at once: its phone page in the companion app (with
+   * `message` posted to it), with no round trip. `message-button` still fires, with `opened`.
+   * `characterRef` is the host's: whose widget it is.
+   */
+  open?: { widget: string; message?: Json; characterRef?: string };
 }
 
 /**

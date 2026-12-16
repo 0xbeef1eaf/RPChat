@@ -1056,8 +1056,12 @@ class Companion extends ChangeNotifier {
     await sendEvent(GeofenceEventData(id: c.id, transition: c.transition, at: c.at), at: c.at, id: 'geo-${c.key}');
   }
 
-  Future<void> pressButton(String messageId, String buttonId) =>
-      sendEvent(ButtonEventData(messageId: messageId, buttonId: buttonId));
+  /// A tap on a message's button. One that opens a widget page ([open]) opens it here at once when
+  /// the app has that page, and says so (`opened`); the server still raises `message-button`.
+  Future<void> pressButton(String messageId, String buttonId, {ButtonOpen? open}) {
+    final opened = open != null && (widgetPages?.requestOpen(open.id, message: open.message, withMessage: open.message != null) ?? false);
+    return sendEvent(ButtonEventData(messageId: messageId, buttonId: buttonId, opened: opened ? true : null));
+  }
 
   /// The user ticked, snoozed, declined or opened a to-do item. Applied to the phone's copy at
   /// once and sent as `todo-action` (queued while offline). Returns why it was refused, or null.
@@ -1150,8 +1154,9 @@ class Companion extends ChangeNotifier {
         _navigation.add(sessionId);
       case DesktopAction():
         unawaited(sendEvent(t.event));
-      case MessageButtonTap():
-        unawaited(sendEvent(t.event));
+      case MessageButtonTap(:final sessionId, :final messageId, :final buttonId):
+        final open = chat.message(sessionId, messageId)?.buttons?.where((b) => b.id == buttonId).firstOrNull?.open;
+        unawaited(pressButton(messageId, buttonId, open: open));
       case NoticeReply(:final sessionId, :final text):
         unawaited(sendText(sessionId, text));
       case OpenDesktopNotice():

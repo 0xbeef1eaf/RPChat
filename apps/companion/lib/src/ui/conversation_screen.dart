@@ -546,7 +546,7 @@ class MessageBubble extends StatelessWidget {
                   key: Key('button-${message.id}-${b.id}'),
                   onPressed: () async {
                     final messenger = ScaffoldMessenger.of(context);
-                    await core.pressButton(message.id, b.id);
+                    await core.pressButton(message.id, b.id, open: b.open);
                     if (!core.online) messenger.showSnackBar(const SnackBar(content: Text('Queued until the server is reachable.')));
                   },
                   // Labels are up to 40 characters: a long one wraps, nothing is cut.

@@ -232,6 +232,15 @@ export interface MessageError {
 export interface MessageButton {
   id: ButtonId;
   label: string;
+  open?: ButtonOpen;
+}
+
+/** A tap opens this widget page in the app at once (sent only to a phone offering widget-links), then posts message to it. */
+export interface ButtonOpen {
+  /** The page's id (widget.pageSet id). */
+  id: string;
+  /** Posted to the page once it loads. */
+  message?: unknown;
 }
 
 /** A picture, sound or short video sent with a message (sdk.messaging notify/send attach). The phone fetches it with blob.request. */
@@ -317,6 +326,8 @@ export interface CaptureProof {
 export interface ButtonEventData {
   messageId: Id;
   buttonId: ButtonId;
+  /** The tap opened the button's widget page (MessageButton.open) in the app. */
+  opened?: boolean;
 }
 
 /** The user tapped an action on a phone notification. */
@@ -1558,6 +1569,28 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
             type: "string",
             minLength: 1,
             maxLength: 40
+          },
+          open: {
+            $ref: "#/$defs/ButtonOpen"
+          }
+        }
+      },
+      ButtonOpen: {
+        description: "A tap opens this widget page in the app at once (sent only to a phone offering widget-links), then posts message to it.",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "id"
+        ],
+        properties: {
+          id: {
+            description: "The page's id (widget.pageSet id).",
+            type: "string",
+            minLength: 1,
+            maxLength: 128
+          },
+          message: {
+            description: "Posted to the page once it loads."
           }
         }
       },
@@ -1871,6 +1904,10 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           },
           buttonId: {
             $ref: "defs.json#/$defs/ButtonId"
+          },
+          opened: {
+            description: "The tap opened the button's widget page (MessageButton.open) in the app.",
+            type: "boolean"
           }
         }
       },
