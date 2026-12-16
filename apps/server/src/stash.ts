@@ -10,7 +10,7 @@
  *   in Stash itself, so they do not eat into a page.
  * - Everything in it is explicit: each item carries the tag `explicit`, and a search for safe tags
  *   (`sfw`, `safe`, `selfie`, `cute`) finds nothing.
- * - `lookup(file)` finds the scene (by oshash) or image (by checksum, then path) that is the same
+ * - `lookup(file)` finds the scene (by oshash) or image (by oshash, then path, packs in any version folder) that is the same
  *   media as a pack or home file.
  */
 import { createHash } from 'node:crypto';
@@ -122,10 +122,32 @@ export async function oshash(file: string): Promise<string> {
   }
 }
 
-async function md5(file: string): Promise<string> {
-  const hash = createHash('md5');
-  for await (const chunk of fs.createReadStream(file)) hash.update(chunk as Buffer);
-  return hash.digest('hex');
+/**
+ * Folders Stash sees under another name than the server does (its own read-only binds). The packs
+ * are `/srv/stash-packs/<id>/<version>/…` to Stash and `/srv/rpchat/packs/…` here.
+ */
+export const STASH_PATH_MAP: ReadonlyArray<{ stash: string; server: string; versioned?: boolean }> = [{ stash: '/srv/stash-packs', server: '/srv/rpchat/packs', versioned: true }];
+
+const reEscape = (t: string): string => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** A path as Stash reports it, as the server can open it. */
+export function serverPath(p: string, map = STASH_PATH_MAP): string {
+  for (const m of map) if (p === m.stash || p.startsWith(`${m.stash}/`)) return m.server + p.slice(m.stash.length);
+  return p;
+}
+
+/**
+ * How Stash would name a server file: the exact path, or for a pack file a regex that takes any
+ * version folder (`<id>/<version>/<rest>`), since each install has its own.
+ */
+export function stashPathCriterion(file: string, map = STASH_PATH_MAP): { value: string; modifier: 'EQUALS' | 'MATCHES_REGEX' } {
+  for (const m of map) {
+    if (!file.startsWith(`${m.server}/`)) continue;
+    const rel = file.slice(m.server.length + 1).split('/');
+    if (m.versioned && rel.length >= 3) return { value: `^${reEscape(m.stash)}/${reEscape(rel[0]!)}/[^/]+/${reEscape(rel.slice(2).join('/'))}$`, modifier: 'MATCHES_REGEX' };
+    return { value: `${m.stash}/${rel.join('/')}`, modifier: 'EQUALS' };
+  }
+  return { value: file, modifier: 'EQUALS' };
 }
 
 function ext(file: string): string {
@@ -264,31 +286,23 @@ export class StashClient {
       return d.findSceneByHash ? (this.sceneItem(d.findSceneByHash) ?? null) : null;
     }
     if (!IMAGE_EXT.has(e)) return null;
-    const byChecksum = await this.gql<{ findImages: { images: StashImage[] } }>(
-      `query($i: ImageFilterType) { findImages(filter: { per_page: 1 }, image_filter: $i) { images { ${IMAGE_FIELDS} } } }`,
-      { i: { checksum: { value: await md5(file), modifier: 'EQUALS' } } },
-    ).catch(() => ({ findImages: { images: [] as StashImage[] } }));
-    let image = byChecksum.findImages.images[0];
-    if (!image) {
-      const byPath = await this.gql<{ findImages: { images: StashImage[] } }>(
-        `query($i: ImageFilterType) { findImages(filter: { per_page: 1 }, image_filter: $i) { images { ${IMAGE_FIELDS} } } }`,
-        { i: { path: { value: file, modifier: 'EQUALS' } } },
-      );
-      image = byPath.findImages.images[0];
-    }
+    // Stash keeps an oshash of every file (MD5 is off by default); else the same file by its path.
+    const find = async (i: Record<string, unknown>): Promise<StashImage | undefined> =>
+      (await this.gql<{ findImages: { images: StashImage[] } }>(`query($i: ImageFilterType) { findImages(filter: { per_page: 1 }, image_filter: $i) { images { ${IMAGE_FIELDS} } } }`, { i })).findImages.images[0];
+    const image = (await find({ files_filter: { hashes: [{ type: 'oshash', value: await oshash(file) }] } })) ?? (await find({ path: stashPathCriterion(file) }));
     return image ? (this.imageItem(image) ?? null) : null;
   }
 
   private sceneItem(s: StashScene): RemoteMediaItem | undefined {
     const f = s.files?.[0];
     if (!f?.path) return undefined;
-    return this.toItem(`scene:${s.id}`, 'video', s, f);
+    return this.toItem(`scene:${s.id}`, 'video', s, { ...f, path: serverPath(f.path) });
   }
 
   private imageItem(i: StashImage): RemoteMediaItem | undefined {
     const f = i.visual_files?.[0];
     if (!f?.path) return undefined;
-    return this.toItem(`image:${i.id}`, f.__typename === 'VideoFile' ? 'video' : 'image', i, f);
+    return this.toItem(`image:${i.id}`, f.__typename === 'VideoFile' ? 'video' : 'image', i, { ...f, path: serverPath(f.path) });
   }
 
   /** The item as the host gets it. */
