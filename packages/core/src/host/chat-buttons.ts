@@ -18,7 +18,7 @@ export function chatButtonEvent(
   session: Pick<Session, 'characterRef' | 'thread'>,
   message: Pick<ChatMessage, 'id' | 'buttons' | 'notification' | 'tapped'>,
   buttonId: string,
-  from: { kind: 'chat' | 'companion'; channel: string },
+  from: { kind: 'chat' | 'companion'; channel: string; by?: 'desktop' | 'phone'; device?: string; opened?: boolean },
   at: string = new Date().toISOString(),
 ): HostEvent | undefined {
   const button = message.buttons?.find((b) => b.id === buttonId);
@@ -40,7 +40,19 @@ export function chatButtonEvent(
   }
   return {
     name: 'message-button',
-    data: { characterRef: session.characterRef, channel: from.channel, kind: from.kind, id: button.id, label: button.label, messageId: message.id, threadId: session.thread?.id ?? null },
+    data: {
+      characterRef: session.characterRef,
+      channel: from.channel,
+      kind: from.kind,
+      id: button.id,
+      label: button.label,
+      messageId: message.id,
+      threadId: session.thread?.id ?? null,
+      ...(from.by ? { by: from.by } : {}),
+      ...(from.device ? { device: from.device } : {}),
+      // A button that opens a widget: whether the tap already opened it (the phone page), and which.
+      ...(button.open ? { open: { widget: button.open.widget, ...(button.open.message !== undefined ? { message: button.open.message } : {}) }, opened: from.opened === true } : {}),
+    },
     at,
   };
 }

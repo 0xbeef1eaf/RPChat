@@ -176,6 +176,15 @@ describe('wireMessage buttons', () => {
   });
 });
 
+describe('wireMessage widget links', () => {
+  it('sends a button\'s open only to apps that offer widget-links, and only for a widget with a phone page', () => {
+    const m = { id: 'm1', sessionId: 's1', role: 'assistant', content: 'papers', createdAt: 'x', buttons: [{ id: 'customs', label: 'open customs', open: { widget: 'feed', message: { tab: 'customs' }, characterRef: 'p/nyx' } }, { id: 'x', label: 'other', open: { widget: 'none', characterRef: 'p/nyx' } }] } as ChatMessage;
+    expect(wireMessage(m).buttons).toEqual([{ id: 'customs', label: 'open customs' }, { id: 'x', label: 'other' }]);
+    const pages = (ref: string, widget: string) => (ref === 'p/nyx' && widget === 'feed' ? 'pw:abc' : undefined);
+    expect(wireMessage(m, undefined, pages).buttons).toEqual([{ id: 'customs', label: 'open customs', open: { id: 'pw:abc', message: { tab: 'customs' } } }, { id: 'x', label: 'other' }]);
+  });
+});
+
 describe('wireSession thread locks', () => {
   it('sends the lock only to apps that offer read-only-threads (older apps reject unknown fields)', () => {
     const s = { id: 's2', characterRef: 'p/nyx', title: 'the girls', createdAt: 'x', updatedAt: 'x', messageCount: 1, parentId: 's1', thread: { id: 'girls', title: 'the girls', locked: true, openReplies: 1 } } as never;

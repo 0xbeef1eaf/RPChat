@@ -38,6 +38,11 @@ const clip = (s: string, max: number): string => (s.length > max ? s.slice(0, ma
  * fields, so they get threads without the lock (the server still refuses their messages there).
  */
 export const THREAD_LOCK_MARKER = 'read-only-threads';
+/** The phone opens a button's widget page itself (`MessageButton.open`); older apps reject the field. */
+export const WIDGET_LINK_MARKER = 'widget-links';
+
+/** For a phone offering [WIDGET_LINK_MARKER]: the page id of a character's widget, if it has a page. */
+export type PageIdLookup = (characterRef: string, widgetId: string) => string | undefined;
 
 export function wireSession(s: Session, opts: { threadLocks?: boolean } = {}): WireSession {
   return {
@@ -76,7 +81,7 @@ function via(v: { kind: string; channel: string } | undefined): { kind: string; 
   return { kind: clip(v.kind, 64), channel: clip(String(v.channel ?? ''), 200) };
 }
 
-export function wireMessage(m: ChatMessage, maxBytes = MESSAGE_MAX_BYTES): WireMessage {
+export function wireMessage(m: ChatMessage, maxBytes = MESSAGE_MAX_BYTES, pageIdOf?: PageIdLookup): WireMessage {
   const out: WireMessage = { id: m.id, sessionId: m.sessionId, role: m.role, content: m.content, createdAt: m.createdAt };
   if (m.kind) out.kind = m.kind;
   if (m.origin && (MESSAGE_ORIGIN_VALUES as readonly string[]).includes(m.origin)) out.origin = m.origin as MessageOrigin;
@@ -88,7 +93,12 @@ export function wireMessage(m: ChatMessage, maxBytes = MESSAGE_MAX_BYTES): WireM
   if (m.error) out.error = { message: clip(m.error.message ?? 'error', 2000) };
   // After a tap only that button is left, as "✓ label" (the phone shows it as chosen; a tap on it is refused).
   if (m.role === 'assistant' && m.tapped) out.buttons = [{ id: m.tapped.id, label: clip(`✓ ${m.tapped.label}`, 40) }];
-  else if (m.role === 'assistant' && m.buttons?.length) out.buttons = m.buttons.slice(0, 8).map((b) => ({ id: b.id, label: clip(b.label, 40) || b.id }));
+  else if (m.role === 'assistant' && m.buttons?.length) {
+    out.buttons = m.buttons.slice(0, 8).map((b) => {
+      const page = b.open?.characterRef && pageIdOf ? pageIdOf(b.open.characterRef, b.open.widget) : undefined;
+      return { id: b.id, label: clip(b.label, 40) || b.id, ...(page ? { open: { id: page, ...(b.open!.message !== undefined ? { message: b.open!.message } : {}) } } : {}) };
+    });
+  }
   if (m.role === 'user' && m.via?.kind === 'companion' && typeof m.via.ref === 'string' && m.via.ref) out.clientMessageId = m.via.ref;
   if (m.attachments?.length) {
     out.attachments = m.attachments.slice(0, 4).map((a) => ({ kind: a.kind, blob: blobWireId(a.blob), mime: a.mime, size: a.size, ...(a.name ? { name: clip(a.name, 200) } : {}) }));
@@ -118,6 +128,8 @@ export interface SyncInput {
   now: number;
   /** The phone shows read-only threads (it offers `THREAD_LOCK_MARKER`). */
   threadLocks?: boolean;
+  /** The phone opens widget pages from buttons (it offers `WIDGET_LINK_MARKER`). */
+  pageIdOf?: PageIdLookup;
 }
 
 export type SyncBatchBody = Omit<SyncBatchFrame, 'seq' | 'ack'>;
@@ -158,7 +170,7 @@ export async function syncPage(input: SyncInput): Promise<SyncBatchBody> {
     }
   }
   messages.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  for (const m of messages) items.push({ k: 'm', v: wireMessage(m) });
+  for (const m of messages) items.push({ k: 'm', v: wireMessage(m, MESSAGE_MAX_BYTES, input.pageIdOf) });
 
   const limit = Math.min(500, Math.max(1, Math.floor(input.limit ?? 200)));
   const budget = frameBudget(input.requestId);

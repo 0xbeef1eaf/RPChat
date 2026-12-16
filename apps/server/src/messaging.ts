@@ -15,8 +15,8 @@
  * phone's chat shows the pictures and plays the sounds; a desktop notification cannot carry them
  * (`attached: 0, reason: 'desktop-notification'`).
  */
-import { chatAttachment, resolveAttachments, type MessageAttachment } from '@rp/core';
-import type { ActionContext, CapabilityHandler, ChatAttachment, ChatMessage, Json } from '@rp/shared';
+import { chatAttachment, parseButtonOpen, resolveAttachments, type MessageAttachment } from '@rp/core';
+import type { ActionContext, CapabilityHandler, ChatAttachment, ChatButton, ChatMessage, Json } from '@rp/shared';
 import { HOME_ASSET_PREFIX, RpError } from '@rp/shared';
 import type { ClientGateway } from './gateway.js';
 import { assetFile, type AssetFiles } from './routing.js';
@@ -25,7 +25,7 @@ import { assetFile, type AssetFiles } from './routing.js';
 export interface RecordedMessage {
   content: string;
   attachments?: ChatAttachment[];
-  buttons?: Array<{ id: string; label: string }>;
+  buttons?: ChatButton[];
   sentVia: { kind: string; channel: string };
   origin: NonNullable<ChatMessage['origin']>;
   turnId?: string;
@@ -100,7 +100,14 @@ export class ServerMessagingHandler implements CapabilityHandler {
     };
     const opts = (optsArg && typeof optsArg === 'object' && !Array.isArray(optsArg) ? optsArg : {}) as Record<string, unknown>;
     const raw = payload.buttons ?? (Array.isArray(opts.buttons) ? (opts.buttons as Array<{ id: string; label: string }>) : undefined);
-    const buttons = raw && raw.length > 0 ? raw : undefined;
+    // `open` (a widget to open on a tap) stays with the chat message; notifications get { id, label }.
+    const buttons: ChatButton[] | undefined =
+      raw && raw.length > 0
+        ? raw.map((b) => {
+            const open = parseButtonOpen((b as { open?: unknown }).open, `button "${b.id}"`, ref);
+            return { id: b.id, label: b.label, ...(open ? { open } : {}) };
+          })
+        : undefined;
     const text = payload.text ?? payload.body ?? '';
     const title = payload.title ?? this.deps.characterName(ref);
     // Every file is found and checked before anything is sent.
@@ -127,7 +134,7 @@ export class ServerMessagingHandler implements CapabilityHandler {
         characterRef: ref,
         title,
         body: buttons && !tappable ? withButtons(text, buttons) : text,
-        ...(tappable ? { actions: buttons } : {}),
+        ...(tappable ? { actions: buttons.map((b) => ({ id: b.id, label: b.label })) } : {}),
         // A tap on one of its buttons is a `message-button`, not a `notify-action`.
         message: { threadId: null },
       });
@@ -155,7 +162,7 @@ export class ServerMessagingHandler implements CapabilityHandler {
     threadId: unknown,
     text: string,
     files: MessageAttachment[],
-    buttons: Array<{ id: string; label: string }> | undefined,
+    buttons: ChatButton[] | undefined,
     phone: string,
   ): Promise<string> {
     const record = this.deps.record!;
@@ -163,7 +170,7 @@ export class ServerMessagingHandler implements CapabilityHandler {
     return record(context.sessionId, threadId, {
       content: text,
       ...(files.length > 0 ? { attachments: files.map((f) => chatAttachment(f, context.packId, ref)) } : {}),
-      ...(buttons ? { buttons: buttons.map((b) => ({ id: b.id, label: b.label })) } : {}),
+      ...(buttons ? { buttons: buttons.map((b) => ({ id: b.id, label: b.label, ...(b.open ? { open: b.open } : {}) })) } : {}),
       sentVia: { kind: 'companion', channel: phone },
       origin: originOf(context),
       ...(context.trigger.kind === 'llm' && context.trigger.turnId !== undefined ? { turnId: context.trigger.turnId } : {}),

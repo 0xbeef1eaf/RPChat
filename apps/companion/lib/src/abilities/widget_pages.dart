@@ -310,9 +310,25 @@ class WidgetPages extends ChangeNotifier {
     return true;
   }
 
-  /// Open page [id] in the app (a tap on its home-screen widget). Ignored for a page not here.
-  void requestOpen(String id) {
-    if (page(id) != null) openRequest.value = id;
+  /// Open page [id] in the app (a tap on its home-screen widget, or on a chat button that opens it),
+  /// with [message] posted to it once it loads when [withMessage]. False for a page not here.
+  bool requestOpen(String id, {Object? message, bool withMessage = false}) {
+    if (page(id) == null) return false;
+    _opening = withMessage ? (id: id, message: message) : null;
+    // A request for the page already asked for (and not yet opened) must still be heard.
+    if (openRequest.value == id) openRequest.value = null;
+    openRequest.value = id;
+    return true;
+  }
+
+  ({String id, Object? message})? _opening;
+
+  /// The message to post to page [id] as it opens ([requestOpen]), taken once.
+  ({Object? message})? takeOpening(String id) {
+    final o = _opening;
+    if (o == null || o.id != id) return null;
+    _opening = null;
+    return (message: o.message);
   }
 
   /// Stop or panic hide ([remember]: what was cleared stays cleared at its version), or the widget

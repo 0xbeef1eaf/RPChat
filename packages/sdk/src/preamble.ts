@@ -460,7 +460,7 @@ interface CalendarEvent {
  * phone shows your answer there, so do not notify() in reply; filter { channel? });
  * 'app-started' { downSince: string | null, downMs: number | null } (the app just started; downSince is when it was last
  * seen running, null the very first time — settle what should have happened while it was off),
- * 'message-button' { characterRef, channel, kind, id, label, messageId, threadId? } (the user tapped a button you put under a
+ * 'message-button' { characterRef, channel, kind, id, label, messageId, threadId?, by?, device?, open?, opened? } (the user tapped a button you put under a
  * message with sdk.messaging notify()/send() buttons (kind 'companion', on the phone) or sdk.chat.say() buttons (kind
  * 'chat' in the app, 'companion' on the phone); messageId matches what that call returned; threadId is the chat thread of a chat
  * message (null: the main conversation); no model turn runs; filter { id?, channel?, messageId? });

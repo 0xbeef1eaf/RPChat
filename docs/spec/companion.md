@@ -559,6 +559,12 @@ modules gain `device` options.
 - **Visibility:** `presence.chatVisible` / `chatFocused` and `chat-hidden { reason }` (#147).
   These become per device.
 - **Buttons:** `message-button` carries `kind` and `channel` (#146). Companion cards reuse it.
+- **Widget links:** a button may carry `open: { widget, message? }` (`sdk.chat.say` / `sdk.messaging` buttons). To a
+  phone offering the `widget-links` marker ability the server sends it as `MessageButton.open { id, message? }`, `id`
+  being the widget's phone page (`PhoneWidgets.pageIdFor`), and only while that widget has a page. A tap opens the page
+  in the app at once (a notification action with one brings the app forward), posts `message` once the page loads, and
+  sends `button { …, opened: true }`. A page the app does not have makes it a plain tap. `message-button` then carries
+  `by`, `device`, `open` and `opened`; a desktop tap has `opened: false`, for the pack to open the widget itself.
 - **Toys:** toy ids are prefixed (`bp:`), and options are objects (#151). `device: "phone"` fits.
 - **Calendar:** the own calendar (#149). `update`, `hidden` and `device` extend it.
 - **Callback URLs:** the user's public base URL for callbacks (#150). The same tunnel serves the
