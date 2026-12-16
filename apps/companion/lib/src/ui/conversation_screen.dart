@@ -88,6 +88,24 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
   bool _cancelRecording = false;
   Timer? _recordTick;
 
+  /// Re-draws when a locked thread's opening for an answer runs out.
+  Timer? _openingEnds;
+  String? _openingUntil;
+
+  void _watchOpening(SessionThread? t) {
+    final until = t?.locked == true ? t?.openUntil : null;
+    if (until == _openingUntil) return;
+    _openingUntil = until;
+    _openingEnds?.cancel();
+    final at = until == null ? null : DateTime.tryParse(until);
+    if (at == null) return;
+    final wait = at.difference(DateTime.now());
+    if (wait.isNegative) return;
+    _openingEnds = Timer(wait + const Duration(milliseconds: 200), () {
+      if (mounted) setState(() {});
+    });
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -96,6 +114,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
 
   @override
   void dispose() {
+    _openingEnds?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     if (_core.presence.visibleSession == widget.sessionId) {
       _core.setVisibleChat(null);
@@ -183,6 +202,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
         final character = ref == null ? 'Conversation' : (chat.character(ref)?.name ?? ref);
         // In a thread, its title follows the character's name.
         final thread = session?.thread;
+        _watchOpening(thread);
         final name = thread == null ? character : '$character · ${thread.icon == null ? '' : '${thread.icon} '}${thread.title}';
         final openTodos = ref == null ? 0 : _core.todo.itemsOf(ref).length;
         final pendingProposal = ref != null && _core.lock.proposal?.characterRef == ref ? _core.lock.proposal : null;
@@ -286,6 +306,23 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                 itemBuilder: (_, i) => items[items.length - 1 - i],
               ),
             ),
+            if (thread != null && threadReadOnly(thread, DateTime.now()))
+              SafeArea(
+                top: false,
+                child: Padding(
+                  key: const Key('read-only'),
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+                  child: Row(children: [
+                    Icon(Icons.lock_outline, size: 18, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text('Read only. You can write here when you are asked something.',
+                          style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+                    ),
+                  ]),
+                ),
+              )
+            else
             SafeArea(
               top: false,
               child: Padding(
@@ -524,6 +561,14 @@ class MessageBubble extends StatelessWidget {
 
 /// A button the user already tapped: after a tap the server sends that one alone, labelled "✓ …".
 bool tappedButton(List<MessageButton> buttons, MessageButton b) => buttons.length == 1 && b.label.startsWith('✓ ');
+/// The user may not write in [t] now: locked (`sdk.chat.threads.lock`) and not open for an answer.
+bool threadReadOnly(SessionThread t, DateTime now) {
+  if (t.locked != true) return false;
+  if (t.openUntil == null && t.openReplies == null) return true;
+  final until = t.openUntil == null ? null : DateTime.tryParse(t.openUntil!);
+  if (until != null && !now.isBefore(until)) return true;
+  return t.openReplies != null && t.openReplies! <= 0;
+}
 
 class StreamingBubble extends StatelessWidget {
   const StreamingBubble({super.key, required this.text, this.characterRef});

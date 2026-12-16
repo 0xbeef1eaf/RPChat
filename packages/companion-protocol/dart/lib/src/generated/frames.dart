@@ -880,7 +880,7 @@ final class Session {
 
 /// One of a character's chat threads (sdk.chat.threads), shown under its main session.
 final class SessionThread {
-  const SessionThread({required this.id, required this.title, this.icon, this.archived, this.muted});
+  const SessionThread({required this.id, required this.title, this.icon, this.archived, this.muted, this.locked, this.openUntil, this.openReplies, this.openQuestion});
 
   /// The character's id for the thread.
   final String id;
@@ -896,7 +896,19 @@ final class SessionThread {
   /// Muted by the user: no notifications for it.
   final bool? muted;
 
-  static const _keys = <String>{'id', 'title', 'icon', 'archived', 'muted'};
+  /// Read only (sdk.chat.threads.lock): the user cannot write here unless it is open for an answer. Sent only to apps that offer the read-only-threads marker.
+  final bool? locked;
+
+  /// A locked thread is open for the user's answer until then.
+  final String? openUntil;
+
+  /// … and for this many more messages.
+  final int? openReplies;
+
+  /// What it is open for.
+  final String? openQuestion;
+
+  static const _keys = <String>{'id', 'title', 'icon', 'archived', 'muted', 'locked', 'openUntil', 'openReplies', 'openQuestion'};
   static const _required = <String>{'id', 'title'};
 
   factory SessionThread.fromJson(Object? json, [String path = r'$']) {
@@ -907,6 +919,10 @@ final class SessionThread {
       icon: m.containsKey('icon') ? checkString(m['icon'], '$path.icon', minLength: 1, maxLength: 32) : null,
       archived: m.containsKey('archived') ? checkBool(m['archived'], '$path.archived') : null,
       muted: m.containsKey('muted') ? checkBool(m['muted'], '$path.muted') : null,
+      locked: m.containsKey('locked') ? checkBool(m['locked'], '$path.locked') : null,
+      openUntil: m.containsKey('openUntil') ? checkString(m['openUntil'], '$path.openUntil', minLength: 1, maxLength: 64) : null,
+      openReplies: m.containsKey('openReplies') ? checkInt(m['openReplies'], '$path.openReplies', minimum: 0, maximum: 100) : null,
+      openQuestion: m.containsKey('openQuestion') ? checkString(m['openQuestion'], '$path.openQuestion', maxLength: 200) : null,
     );
   }
 
@@ -916,6 +932,10 @@ final class SessionThread {
         if (icon != null) 'icon': icon!,
         if (archived != null) 'archived': archived!,
         if (muted != null) 'muted': muted!,
+        if (locked != null) 'locked': locked!,
+        if (openUntil != null) 'openUntil': openUntil!,
+        if (openReplies != null) 'openReplies': openReplies!,
+        if (openQuestion != null) 'openQuestion': openQuestion!,
       };
 }
 

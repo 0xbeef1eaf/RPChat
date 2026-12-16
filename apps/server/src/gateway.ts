@@ -69,7 +69,7 @@ import {
   safeEqualString,
   type PairedClient,
 } from './store.js';
-import { decodeCursor, encodeCursor, isVisibleMessage, syncPage, wireMessage, wireSession } from './sync.js';
+import { decodeCursor, encodeCursor, isVisibleMessage, syncPage, wireMessage, THREAD_LOCK_MARKER, wireSession } from './sync.js';
 import type { TlsMaterial } from './tls.js';
 import { ServerUploadStore, type CompletedUpload } from './uploads.js';
 
@@ -1366,6 +1366,7 @@ export class ClientGateway {
       journal: this.journal,
       ...(sessionId ? { sessionId } : {}),
       now: this.now(),
+      threadLocks: conn.client?.abilities.includes(THREAD_LOCK_MARKER) === true,
     });
     conn.lastCursor = page.cursor;
     conn.send(page as unknown as Record<string, unknown>);
@@ -1904,9 +1905,9 @@ export class ClientGateway {
       return;
     }
     if (event.type === 'session-updated') {
-      const ws = wireSession(event.session);
       for (const conn of this.live.values()) {
         if (conn.state !== 'ready' || conn.client?.clientKind !== 'phone') continue;
+        const ws = wireSession(event.session, { threadLocks: conn.client.abilities.includes(THREAD_LOCK_MARKER) });
         conn.send({
           t: 'sync.batch',
           requestId: null,

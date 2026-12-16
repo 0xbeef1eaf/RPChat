@@ -112,7 +112,14 @@ export class ChatHandler implements CapabilityHandler {
         if (buttons) message.buttons = buttons;
         if (files.length > 0) message.attachments = files;
         if (target.id === context.sessionId && context.trigger.kind === 'llm' && context.trigger.turnId !== undefined) message.turnId = context.trigger.turnId;
+        // `unlockFor`: a question to the user in a read-only thread, open for their answer.
+        const unlockFor = opts['unlockFor'];
+        if (unlockFor !== undefined && unlockFor !== null && !target.thread) throw new RpError('INVALID_ARGUMENT', 'unlockFor is for a thread (give threadId)');
         const added = await this.sessions.addMessage(message);
+        if (unlockFor !== undefined && unlockFor !== null) {
+          const o = typeof unlockFor === 'object' && !Array.isArray(unlockFor) ? (unlockFor as Record<string, unknown>) : {};
+          await this.requireThreads().open(target.id, { ...o, question: typeof o['question'] === 'string' ? o['question'] : text.trim().slice(0, 200) });
+        }
         return { messageId: added.id, ...(target.thread ? { threadId: target.thread.id } : { threadId: null }), ...(attach !== undefined && attach !== null ? { attached: files.length } : {}) };
       }
       case 'threads.create':
@@ -125,6 +132,8 @@ export class ChatHandler implements CapabilityHandler {
         return void (await this.requireThreads().archive(context.sessionId, args[0]));
       case 'threads.delete':
         return void (await this.requireThreads().delete(context.sessionId, args[0]));
+      case 'threads.lock':
+        return (await this.requireThreads().lock(context.sessionId, args[0], args[1], args[2])) as unknown as Json;
       case 'threads.summary':
         return await this.requireThreads().summary(context.sessionId, args[0]);
       case 'threads.current': {
