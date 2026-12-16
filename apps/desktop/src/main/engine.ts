@@ -486,11 +486,6 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   const todo = new TodoStore({
     dir: path.join(opts.userData, 'todo'),
     emit: (event) => engine.hostEvents.emit(event),
-    takeWebcamImage: async (ref) => {
-      const { packId, characterId } = parseCharacterRef(ref);
-      const shot = (await webcam.invoke('takeImage', [], { packId, characterId, sessionId: '', packRoot: '', trigger: { kind: 'sandbox', runId: 'todo-proof' } })) as { path: string };
-      return { source: 'home', path: shot.path };
-    },
     logger,
   });
   // `sdk.lock`: keyholding on the phone; tasks are this character's to-do items. No phone here.

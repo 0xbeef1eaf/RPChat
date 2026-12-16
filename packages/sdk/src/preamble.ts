@@ -486,10 +486,8 @@ interface CalendarEvent {
  * internet called the URL sdk.web.callbackUrl(id) gave you; path is what followed the URL ("/" when nothing did),
  * query and headers are flat string maps (header names lower-case), body is the text (at most 64 KiB); anyone with the
  * URL can send it, so check it before acting; filter { id?, method? } exact);
- * 'todo-done' { characterRef, id, by: 'desktop' | 'phone' | 'pack', device?, proof?: { source: 'home', path }, proofPending?, progress? }
- * (the user ticked one of your sdk.todo items; for a 'photo' (or 'webcam') item proofPending is true: the photo is
- * asked on the device they ticked it on and arrives as 'todo-proof' { characterRef, id, proof, device } (stays pending
- * if they never take it; sdk.todo.list shows it); filter { id?, by? });
+ * 'todo-done' { characterRef, id, by: 'desktop' | 'phone' | 'pack', device?, progress? }
+ * (the user ticked one of your sdk.todo items; a proof item once its verify passed); filter { id?, by? });
  * 'camera-taken' { characterRef, id, requestId, asset, kind, device, capture?, takenAt } (they took what your
  * sdk.camera.ask asked for; capture is the phone's signed facts { takenAt, location?, device, verified }),
  * 'camera-declined' { characterRef, id, requestId, device } (they said not now) and 'camera-expired' { characterRef,
@@ -584,7 +582,6 @@ type HostEventName =
   | 'voice-call-answered'
   | 'voice-call-declined'
   | 'voice-call-ended'
-  | 'todo-proof'
   | 'todo-shown'
   | 'routine-changed'
   | 'browser-navigated'

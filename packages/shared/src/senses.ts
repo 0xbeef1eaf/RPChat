@@ -222,7 +222,6 @@ export type HostEventName =
   | 'voice-call-declined'  // data: { characterRef, callId, device, reason: 'declined' | 'unanswered' | 'unreachable' | 'stopped' }  the call was not answered; only that character gets it
   | 'voice-call-ended'     // data: { characterRef, callId, device, seconds, transcript: Array<{ who: 'user' | 'character', text, at }>, reason }  an answered call is over; only that character gets it
   | 'todo-shown'         // data: { characterRef, id }  a hidden sdk.todo item (showAt) appeared; only that character gets it
-  | 'todo-proof'         // data: { characterRef, id, proof: AssetRef, device }  the photo proof of a ticked to-do item arrived after todo-done; only that character gets it
   | 'routine-changed'    // data: { from, to, label? }
   | 'browser-navigated'  // data: { tabId, url, title }   a browser tab finished loading a page (needs the browser extension)
   | 'browser-message'    // data: { tabId, url, message }  code you injected with sdk.browser.eval called window.__rpchat.post(message)
@@ -246,7 +245,7 @@ export type HostEventName =
   | 'camera-ended'      // data: { app, durationMs? }   the camera is free again
   | 'web-callback'       // data: { characterRef, id, method, path, query, headers, body }  something on the internet called the URL from sdk.web.callbackUrl(id); only that character gets it
   | 'todo-declined'      // data: { characterRef, id, by: 'desktop' | 'phone', device? }  the user said they can't do one of this character's to-do items (sdk.todo); no model turn
-  | 'todo-done'          // data: { characterRef, id, by: 'desktop' | 'phone', device?, proof?: { source: 'home', path }, proofPending? }  the user ticked one of this character's to-do items; proof is the photo it asked for; no model turn
+  | 'todo-done'          // data: { characterRef, id, by: 'desktop' | 'phone' | 'pack', device?, progress? }  the user ticked one of this character's to-do items (a proof item once its verify passed); no model turn
   | 'todo-opened'        // data: { characterRef, id, by: 'desktop' | 'phone', device? }  the user opened one of this character's to-do items; no model turn
   | 'todo-snoozed'       // data: { characterRef, id, by: 'desktop' | 'phone', device?, until, times }  the user snoozed one of this character's to-do items (within its snooze rule); no model turn
   | 'toy-connected'      // data: { server, devices: Array<{ id, name, features, transport }>, transport: 'phone', device }  a toy connected to a paired phone over Bluetooth (transport 'phone', device = the phone's name, ids 'phone:<id>') (sdk.toys)

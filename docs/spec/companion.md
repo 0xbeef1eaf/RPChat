@@ -412,13 +412,11 @@ Built (Android); see "What M2 built: location".
 
 ### 7.1 `sdk.todo`
 
-**Built** (desktop, phone and SDK; see "What `sdk.todo` built" at the end). Not built yet: photo
-proof from the phone camera (waits for `sdk.phone.capture`), the home-screen widget, and the beat
-track in the set timer.
+**Built** (desktop, phone and SDK; see "What `sdk.todo` built" at the end). Not built yet: the home-screen widget and the beat track in the set timer.
 
 A host-stored list per character, built on the desktop first and useful without a phone:
 
-- **The API:** `add({ id?, title, notes?, due?, steps?, proof?: "photo" | "webcam" | "none", locked?,
+- **The API:** `add({ id?, title, notes?, due?, steps?, proof?: { label?, verify }, locked?,
   discreetTitle?, snooze?: { maxTimes, minutes } })`, plus `update`, `complete`, `remove` and `list({
   open? })`. Storage is `userData/todo/<pack>-<character>.json`, capped (e.g. 200 open items).
 - **The user's side:** they tick, snooze within the allowed limits, or mark "can't do it". `locked`
@@ -725,18 +723,18 @@ The design is §7.2. What was built:
   Adding an existing id updates that item, so a pack's setup can run again safely.
 - **Storage:** the host (the server; the desktop in its standalone mode): `packages/core/src/host/todo.ts` (`TodoStore`), one
   file per character at `<data>/todo/<pack>-<character>.json`. The clients draw the list, count
-  it in the tray and take the webcam proof (a webcam item ticked with no desktop to reach closes with `proofPending`); the host syncs the phone.
+  it in the tray; the host checks proofs and syncs the phone.
   At most 200 open items; the 100 latest closed ones are kept.
   Cleared on a character reset and on pack uninstall.
-- **Events:** `todo-done` `{ characterRef, id, by, device?, proof?, proofPending? }`, `todo-snoozed`
+- **Events:** `todo-done` `{ characterRef, id, by, device?, progress? }`, `todo-snoozed`
   `{ …, until, times }`, `todo-declined`, `todo-opened`. Only that character gets them
   (`data.characterRef`), with no model turn and no debounce.
 - **Hooks (`on`):** `add`/`update` take `on: { done?, snoozed?, overdue?, declined?, failed?, opened? }`,
   each a handler (sent as its action body, at most 16 KB, checked when added) or `{ handler, input? }`;
   `update` merges them (a null hook removes one). The server runs them as the character (its
   permissions, its main conversation, no model turn, audited as `todo.hook`) with
-  `{ ...input, item, event, by, device?, until?, times?, proof?, proofPending?, proofMissed?, reason? }`.
-  `done` on a proof item waits for the photo (or its decline/expiry: `proofMissed`). `overdue` runs
+  `{ ...input, item, event, by, device?, until?, times?, reason? }`.
+  `done` on a proof item runs once its verify passed. `overdue` runs
   once when the due time, pushed back by a snooze, passes unticked (`by: 'clock'`); `failAfterMs`
   past it closes the item as `failed` (`reason: 'timeout'`), as does `sdk.todo.fail(id, reason?)`
   (`by: 'character'`). Both run on the server's own clock (`TodoStore.start`). The last 5 runs are
@@ -748,16 +746,26 @@ The design is §7.2. What was built:
   plus it, and moving showAt moves due. `progress: { done, of }` (of 1–1000) counts ticks: a tick
   short of `of` counts one, keeps the item open and raises `todo-done` with `progress`; the last
   closes it and runs `done`. Phones with the `todo-progress` marker get `progress` on the wire and
-  show "3 / 10"; older phones see it in the title. `complete(id, { asUser, proof? })` and
-  `decline(id, { asUser })` act as a user tap with `by: 'pack'` (events and hooks fire; `proof` is a
-  home file `{ source: 'home', path }`); without `asUser` they close it silently (`closedBy:
+  show "3 / 10"; older phones see it in the title. `complete(id, { asUser })` and
+  `decline(id, { asUser })` act as a user tap with `by: 'pack'` (events and hooks fire; a proof
+  item is checked first); without `asUser` they close it silently (`closedBy:
   'character'`).
 - **Desktop UI:** **To-do** in the chat header (with the open count) opens the list: tick, snooze
   within the rule, "Can't do it", delete (not for locked items), the steps and the proof marker. The
   tray heading reads "Velvet: 3 to do" (`TrayMenuStore.setTodoCount`; counts are not saved).
-- **Proof:** `webcam` takes `webcam.takeImage` on a desktop tick; the event carries the photo and a
-  failed capture leaves the item open. On the phone a webcam item cannot be ticked. `photo` is ticked
-  without the photo and flagged `proofPending: true`, from either side (follow-up below).
+- **Proof (1.3.0):** `proof: { label?, verify }`, nothing else: no kinds. `verify` is a handler
+  (or `{ handler, input? }`) the server runs when the user ticks, as a hook, with `{ ...input, item,
+  event: 'verify', by, device? }` and the trigger's `device` set to the device that ticked it, so the
+  camera, recorder and phone calls it makes (`sdk.camera.capture`, `sdk.voice.record`,
+  `sdk.phone.health`, …) go there by default. While it runs the item is `checking` (`checking: {
+  by, device?, deviceId?, since }`; listed and counted as open, nothing else can be done with it
+  but the character can still close it). `true` / `{ pass: true }` makes it a plain tick (event,
+  done hook, a counted step); `false` / `{ pass: false, why }` reopens it with `checkFailed: { why,
+  at }`; a throw, any other value or 10 minutes without an answer reopen it with "couldn't check —
+  try again". A host restart reopens checks that were running. The run is kept in `hookRuns` as
+  `verify`. Clients get `proof: { label? }` (never the code); the phone wire adds `checking: true`
+  and `checkFailed` (the why), which older phones ignore. Old stored kinds (`'photo'`, …) are
+  dropped on load.
 - **Phone sync:** the phone offers the `todo` ability. The desktop calls `retain { characterRefs }`
   and then `sync { characterRef, items }` (open items, `upsert` for the rest of a list too big for one
   frame) when a phone connects, and `sync` again whenever a list changes. An offline phone is skipped
@@ -771,8 +779,6 @@ The design is §7.2. What was built:
 
 Follow-ups:
 
-- **Photo proof from the phone camera.** Needs `sdk.phone.capture` and its `upload.*` frames. Then a
-  phone tick on a `photo` item takes the photo first, and a desktop tick asks the paired phone.
 - **Home-screen widget.** Skipped: it needs native Android widget code and a way to read the
   encrypted store outside the app's engine.
 - **Beat track** in the set timer (`media.playPlaylist` with `bpm`, #148), through `SetTimerHooks`.

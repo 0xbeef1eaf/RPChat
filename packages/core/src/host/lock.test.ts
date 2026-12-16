@@ -140,8 +140,8 @@ describe('sdk.lock', () => {
 
   it('adds a to-do item and links it as a task', async () => {
     const { h, calls, todos } = handler();
-    const r = await h.invoke('task', [{ title: '20 squats', proof: 'photo', penaltyMs: 3_600_000, rewardMs: 900_000, device: 'Pixel 9' }], ctx);
-    expect(todos).toEqual([{ ref: 'p/velvet', item: { title: '20 squats', proof: 'photo' } }]);
+    const r = await h.invoke('task', [{ title: '20 squats', proof: { verify: 'return true;' }, penaltyMs: 3_600_000, rewardMs: 900_000, device: 'Pixel 9' }], ctx);
+    expect(todos).toEqual([{ ref: 'p/velvet', item: { title: '20 squats', proof: { verify: 'return true;' } } }]);
     expect(calls).toEqual([{ device: 'Pixel 9', ability: 'lock', method: 'linkTask', args: { characterRef: 'p/velvet', todoId: 't-1', penaltyMs: 3_600_000, rewardMs: 900_000 } }]);
     expect(r).toEqual({ todoId: 't-1', session: { ...SESSION, device: 'Pixel 9' } });
   });

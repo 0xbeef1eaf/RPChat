@@ -68,8 +68,6 @@ export interface CameraAsk extends OpenAsk {
   seconds?: number;
   facing?: 'front' | 'back';
   overlay?: string;
-  /** The server's own use: a to-do item's proof. */
-  purpose?: { todo: string };
 }
 
 /** What `sdk.camera.capture` resolves to. */
@@ -84,10 +82,6 @@ export interface CameraDeps {
   presence: ServerPresenceProvider;
   homeDir(characterRef: string): string;
   emit(event: HostEvent): void;
-  /** A to-do item's proof arrived (`purpose.todo`). */
-  onTodoProof?(characterRef: string, itemId: string, asset: Json, device: string): Promise<void>;
-  /** A to-do item's proof is not coming: the ask was declined or expired. */
-  onTodoProofMissed?(characterRef: string, itemId: string, reason: 'declined' | 'expired'): Promise<void>;
   logger: { info(m: string, ...r: unknown[]): void; warn(m: string, ...r: unknown[]): void };
   now?: () => number;
 }
@@ -124,7 +118,7 @@ export class CameraService {
   /**
    * `sdk.camera.ask`: keeps the request and returns at once; delivery runs on its own.
    */
-  ask(characterRef: string, sessionId: string, raw: unknown, purpose?: CameraAsk['purpose']): { requestId: string; device: string; online: boolean } {
+  ask(characterRef: string, sessionId: string, raw: unknown): { requestId: string; device: string; online: boolean } {
     const o = optsOf(raw);
     const id = str(o.id, 'id', 100, true)!;
     const reason = str(o.reason, 'reason', ASK_REASON_MAX, true)!;
@@ -158,7 +152,6 @@ export class CameraService {
       target: target.id,
       createdAt: new Date(now).toISOString(),
       expiresAt: new Date(now + expiresInMs).toISOString(),
-      ...(purpose ? { purpose } : {}),
     };
     this.asks.add(a);
     void this.deliver(a.requestId);
@@ -276,12 +269,9 @@ export class CameraService {
     return true;
   }
 
-  /** The ask was declined or expired: settle a waiting capture, and report a to-do proof that is not coming. */
+  /** The ask was declined or expired: settle a waiting capture. */
   private missed(a: CameraAsk, reason: 'declined' | 'expired'): void {
     this.waiters.settle(a.requestId, reason === 'declined' ? { declined: true } : { expired: true });
-    const todo = a.purpose?.todo;
-    if (!todo || !this.deps.onTodoProofMissed) return;
-    void this.deps.onTodoProofMissed(a.characterRef, todo, reason).catch((err: unknown) => this.deps.logger.warn(`[camera] could not report the missed proof of ${todo}`, err));
   }
 
   private async taken(a: CameraAsk, asset: Json, device: string, capture: Record<string, unknown> | undefined, takenAt: string): Promise<void> {
@@ -291,9 +281,6 @@ export class CameraService {
       at: new Date(this.now()).toISOString(),
     });
     this.waiters.settle(a.requestId, { asset, kind: a.kind, device, ...(capture ? { capture } : {}), takenAt });
-    if (a.purpose?.todo && this.deps.onTodoProof) {
-      await this.deps.onTodoProof(a.characterRef, a.purpose.todo, asset, device).catch((err: unknown) => this.deps.logger.warn(`[camera] could not attach the proof of ${a.purpose!.todo}`, err));
-    }
   }
 
   /**

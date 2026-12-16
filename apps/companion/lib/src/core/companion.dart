@@ -1069,11 +1069,13 @@ class Companion extends ChangeNotifier {
   /// once and sent as `todo-action` (queued while offline). Returns why it was refused, or null.
   Future<String?> todoAction(String characterRef, String id, TodoActionKind action) async {
     if (action == TodoActionKind.decline && !canRemoveTodos) return 'Declining to-dos is turned off by ${_policy.byLine}.';
+    // A proof item's tick only counts once the character's check passes (on the server).
+    final checked = action == TodoActionKind.done && (todo.find(characterRef, id)?.proof ?? false);
     final no = await todo.apply(characterRef, id, action, DateTime.fromMillisecondsSinceEpoch(_now()));
     if (no != null) return no;
     await sendEvent(TodoActionEventData(characterRef: characterRef, id: id, action: action));
     // A to-do item linked to the lock session gives its reward or penalty here, offline too.
-    if (action == TodoActionKind.done || action == TodoActionKind.decline) {
+    if ((action == TodoActionKind.done && !checked) || action == TodoActionKind.decline) {
       await _safe(() => lock.todoActed(characterRef, id, done: action == TodoActionKind.done), null);
     }
     return null;
