@@ -123,7 +123,7 @@ describe('ServerMessagingHandler channels', () => {
     expect(await handler().invoke('channels', [], ctx)).toEqual([{ name: 'phone', kind: 'companion' }, { name: 'desktop', kind: 'desktop' }]);
     expect(await handler().invoke('send', ['desktop', 'Hi', { buttons: [{ id: 'y', label: 'Yes' }] }], ctx)).toEqual({ ok: true, channel: 'desktop', kind: 'desktop', buttons: 'text', tappable: 0, attached: 0 });
     expect(desktopCalls).toEqual([expect.objectContaining({ args: [{ title: 'Luna', body: 'Hi\n\n[Yes]' }] })]);
-    await expect(handler().invoke('send', ['telegram', 'Hi'], ctx)).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'No messaging channel named "telegram" (available: phone, desktop)' });
+    await expect(handler().invoke('send', ['pager', 'Hi'], ctx)).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'No messaging channel named "pager" (available: phone, desktop)' });
     phone = false;
     desktop = false;
     expect(await handler().invoke('channels', [], ctx)).toEqual([]);
