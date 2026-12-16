@@ -15,6 +15,7 @@ import '../lock/lock_model.dart';
 import '../device/home_widget.dart';
 import '../device/media_remote.dart';
 import '../device/phone_actions.dart';
+import '../device/phone_extras.dart';
 import '../health/health_source.dart';
 import '../location/location_service.dart';
 import '../media/media.dart';
@@ -24,6 +25,8 @@ import '../todo/todo_model.dart';
 import '../toys/toy_manager.dart';
 import 'ability.dart';
 import 'alarm.dart';
+import 'alert.dart';
+import 'app_block.dart';
 import 'audio.dart';
 import 'calendar.dart';
 import 'capture.dart';
@@ -37,8 +40,12 @@ import 'overlay.dart';
 import 'phone_notifications.dart';
 import 'policy.dart';
 import 'record.dart';
+import 'screenshot.dart';
+import 'system_settings.dart';
 import 'todo.dart';
+import 'torch.dart';
 import 'toys.dart';
+import 'usage.dart';
 import 'vibrate.dart';
 import 'voice_call.dart';
 import 'wallpaper.dart';
@@ -82,6 +89,8 @@ class AbilityContext {
     this.phoneNotificationsReady,
     this.mediaRemote,
     this.homeWidget,
+    this.extras,
+    this.uploadFile,
   });
 
   final Notifier notifier;
@@ -165,6 +174,12 @@ class AbilityContext {
 
   /// The home-screen widget. Null: no `widget` ability.
   final HomeWidget? homeWidget;
+
+  /// Usage, alerts, system settings, torch, screenshots, app blocking. Null: none of them.
+  final PhoneExtras? extras;
+
+  /// Uploads a file (a `file` upload); the upload id. Needed for `screenshot`.
+  final Future<String> Function(String path, String mime)? uploadFile;
 }
 
 List<Ability> buildAbilities(AbilityContext ctx) {
@@ -223,6 +238,23 @@ List<Ability> buildAbilities(AbilityContext ctx) {
           drivingGuard: ctx.drivingGuard,
           docs: ctx.docs,
           fetchBlob: ctx.fetchBlob),
+      if (ctx.extras case final extras?) ...[
+        UsageAbility(extras: extras, caps: ctx.phoneCaps, on: () => ctx.settings.anyAllowedFor('usage'), docs: ctx.docs, sendEvent: ctx.sendEvent, now: ctx.now),
+        AlertAbility(extras: extras, caps: ctx.phoneCaps, on: () => ctx.settings.anyAllowedFor('alert'), drivingGuard: ctx.drivingGuard, fetchBlob: ctx.fetchBlob, sendEvent: ctx.sendEvent),
+        SystemSettingsAbility(extras: extras, caps: ctx.phoneCaps, on: () => ctx.settings.anyAllowedFor('system-settings'), drivingGuard: ctx.drivingGuard, docs: ctx.docs, fetchBlob: ctx.fetchBlob, now: ctx.now),
+        TorchAbility(extras: extras, caps: ctx.phoneCaps, on: () => ctx.settings.anyAllowedFor('torch'), drivingGuard: ctx.drivingGuard),
+        if (ctx.uploadFile case final upload?) ScreenshotAbility(extras: extras, on: () => ctx.settings.anyAllowedFor('screenshot'), drivingGuard: ctx.drivingGuard, upload: upload),
+        AppBlockAbility(
+          extras: extras,
+          caps: ctx.phoneCaps,
+          on: () => ctx.settings.anyAllowedFor('app-block'),
+          maxMs: () => ctx.settings.appBlockMaxMs,
+          drivingGuard: ctx.drivingGuard,
+          docs: ctx.docs,
+          sendEvent: ctx.sendEvent,
+          now: ctx.now,
+        ),
+      ],
       if (ctx.homeWidget case final home?)
         WidgetAbility(
           home: home,

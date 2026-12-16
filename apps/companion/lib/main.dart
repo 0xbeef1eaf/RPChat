@@ -9,6 +9,7 @@ import 'src/core/companion.dart';
 import 'src/device/device_bridge.dart';
 import 'src/device/home_widget.dart';
 import 'src/device/media_remote.dart';
+import 'src/device/phone_extras.dart';
 import 'src/location/geofence_platform.dart';
 import 'src/location/location_platform.dart';
 import 'src/location/location_service.dart';
@@ -50,6 +51,7 @@ Future<void> main() async {
     // The music player's media session and the home-screen widget are Android channels.
     mediaRemote: Platform.isIOS ? null : const PlatformMediaRemote(),
     homeWidget: Platform.isIOS ? null : PlatformHomeWidget(Directory('${support.path}/widget')),
+    extras: Platform.isIOS ? null : PlatformPhoneExtras(),
     // The phone's own calendar is written through an Android channel (CalendarChannel.kt).
     phoneCalendar: Platform.isIOS ? const NoPhoneCalendar() : PlatformPhoneCalendar(),
     mediaDir: Directory('${support.path}/media'),

@@ -16,6 +16,11 @@ class PhoneCaps {
     this.exactAlarms = false,
     this.wallpaper = false,
     this.wallpaperFileAccess = false,
+    this.usageAccess = false,
+    this.fullScreenIntent = false,
+    this.writeSettings = false,
+    this.torch = false,
+    this.appBlocker = false,
   });
 
   final bool hasVibrator;
@@ -38,6 +43,21 @@ class PhoneCaps {
   /// The app may read the current wallpaper, to put it back after a change ("All files access"
   /// on Android 11 and later; older versions need nothing).
   final bool wallpaperFileAccess;
+
+  /// "Usage access" (`usage`), granted in the system settings.
+  final bool usageAccess;
+
+  /// Full-screen alerts may be shown (`alert`; Android 14+ asks in the system settings).
+  final bool fullScreenIntent;
+
+  /// "Modify system settings" (`system-settings`).
+  final bool writeSettings;
+
+  /// The phone has a camera light (`torch`).
+  final bool torch;
+
+  /// Companion's accessibility service is switched on (`app-block`).
+  final bool appBlocker;
 }
 
 /// Android interruption filters (`NotificationManager.INTERRUPTION_FILTER_*`).
@@ -169,6 +189,11 @@ class PlatformPhoneActions implements PhoneActions {
       exactAlarms: m['exactAlarms'] == true,
       wallpaper: m['wallpaper'] == true,
       wallpaperFileAccess: m['wallpaperFileAccess'] == true,
+      usageAccess: m['usageAccess'] == true,
+      fullScreenIntent: m['fullScreenIntent'] == true,
+      writeSettings: m['writeSettings'] == true,
+      torch: m['torch'] == true,
+      appBlocker: m['appBlocker'] == true,
     );
   }
 

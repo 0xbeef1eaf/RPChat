@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../abilities/vibrate.dart';
 import '../core/companion.dart';
+import '../device/phone_extras.dart';
 import 'common.dart';
 
 /// Explains why the wallpaper needs "All files access", then opens the system screen for it.
@@ -25,6 +26,36 @@ Future<void> askWallpaperFileAccess(BuildContext context, Companion core) async 
   );
   if (go == true) await core.phone.openWallpaperFileAccess();
 }
+
+/// The longest one app block may last, as the user may set it.
+const appBlockCapChoices = [15 * 60000, 30 * 60000, 3600000, 2 * 3600000, 4 * 3600000, 8 * 3600000];
+
+String _duration(int ms) => ms < 3600000 ? '${ms ~/ 60000} min' : '${ms ~/ 3600000} h';
+
+/// Says what a permission is for, then opens the system screen where it is granted.
+Future<void> askExtrasPermission(BuildContext context, Companion core, ExtrasScreen screen, String title, String why) async {
+  final extras = core.extras;
+  if (extras == null) return;
+  final go = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text(title),
+      content: Text(why),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Not now')),
+        FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('Open settings')),
+      ],
+    ),
+  );
+  if (go == true) await extras.open(screen);
+}
+
+/// What each permission is for, as the dialog and the "needs" line say it.
+const usageWhy = 'Android lists the apps you use only to apps with "Usage access". It is used only to tell characters how long you spent in which apps, and when an app they watch opens.';
+const alertsWhy = 'Full-screen alerts need "Full-screen notifications". It is used only for alerts characters send, with their buttons, over the lock screen too.';
+const systemSettingsWhy = 'Brightness, the screen timeout and your ringtone need "Modify system settings". Each change is put back afterwards, on restore, or on Stop.';
+const appBlockWhy = 'Blocking apps needs Companion\'s accessibility service. It only sees which app comes to the front, to send a blocked one back home. Stop, driving and your time limit always end a block.\n\n'
+    'If Android says the setting is restricted: open App info for Companion, ⋮ → "Allow restricted settings", then try again.';
 
 class PhoneActionsSettings extends StatelessWidget {
   const PhoneActionsSettings({super.key, required this.core});
@@ -142,6 +173,83 @@ class PhoneActionsSettings extends StatelessWidget {
             subtitle: const Text('Anyone can see your home screen: show a neutral card instead of pictures and words.'),
             value: s.neutralWidget,
             onChanged: unlessPinned(core, 'neutralWidget', (on) => core.setPhoneAbilities(neutralWidget: on)),
+          ),
+      ],
+      if (core.extras case final extras?) ...[
+        SwitchListTile(
+          key: const Key('setting-usage'),
+          secondary: const Icon(Icons.query_stats),
+          title: const Text('App usage'),
+          subtitle: const Text('Which apps you used and for how long, and when an app a character watches opens.'),
+          value: s.phoneUsage,
+          onChanged: unlessPinned(core, 'phoneUsage', (on) async {
+            await core.setPhoneAbilities(usage: on);
+            if (on && !core.phoneCaps.usageAccess && context.mounted) await askExtrasPermission(context, core, ExtrasScreen.usage, 'Allow usage access', usageWhy);
+          }),
+        ),
+        if (s.phoneUsage && !caps.usageAccess) needs('Allow "Usage access" for Companion: it is used only for app usage.', () => extras.open(ExtrasScreen.usage)),
+        SwitchListTile(
+          key: const Key('setting-alerts'),
+          secondary: const Icon(Icons.notification_important_outlined),
+          title: const Text('Full-screen alerts'),
+          subtitle: const Text('An alert with buttons that fills the screen, over the lock screen too. It rings unless the phone is silent.'),
+          value: s.phoneAlerts,
+          onChanged: unlessPinned(core, 'phoneAlerts', (on) async {
+            await core.setPhoneAbilities(alerts: on);
+            if (on && !core.phoneCaps.fullScreenIntent && context.mounted) await askExtrasPermission(context, core, ExtrasScreen.fullScreen, 'Allow full-screen alerts', alertsWhy);
+          }),
+        ),
+        if (s.phoneAlerts && !caps.fullScreenIntent) needs('Allow "Full-screen notifications" for Companion: it is used only for these alerts.', () => extras.open(ExtrasScreen.fullScreen)),
+        SwitchListTile(
+          key: const Key('setting-system-settings'),
+          secondary: const Icon(Icons.brightness_6_outlined),
+          title: const Text('Brightness, screen timeout and ringtone'),
+          subtitle: const Text('Brightness for a while, the screen kept on, a character\'s sound as ringtone or notification sound. Each is put back.'),
+          value: s.phoneSystemSettings,
+          onChanged: unlessPinned(core, 'phoneSystemSettings', (on) async {
+            await core.setPhoneAbilities(systemSettings: on);
+            if (on && !core.phoneCaps.writeSettings && context.mounted) await askExtrasPermission(context, core, ExtrasScreen.writeSettings, 'Allow modifying system settings', systemSettingsWhy);
+          }),
+        ),
+        if (s.phoneSystemSettings && !caps.writeSettings) needs('Allow "Modify system settings" for Companion: it is used only for these changes.', () => extras.open(ExtrasScreen.writeSettings)),
+        SwitchListTile(
+          key: const Key('setting-torch'),
+          secondary: const Icon(Icons.flashlight_on_outlined),
+          title: const Text('Torch'),
+          subtitle: Text(caps.torch ? 'Blink the camera light in a pattern, for up to ten minutes.' : 'This phone has no torch.'),
+          value: s.phoneTorch,
+          onChanged: caps.torch ? unlessPinned(core, 'phoneTorch', (on) => core.setPhoneAbilities(torch: on)) : null,
+        ),
+        SwitchListTile(
+          key: const Key('setting-screenshot'),
+          secondary: const Icon(Icons.screenshot_outlined),
+          title: const Text('Screenshots'),
+          subtitle: const Text('A character may ask for a screenshot. Android asks you every time, and saying no is always fine.'),
+          value: s.phoneScreenshot,
+          onChanged: unlessPinned(core, 'phoneScreenshot', (on) => core.setPhoneAbilities(screenshot: on)),
+        ),
+        SwitchListTile(
+          key: const Key('setting-app-block'),
+          secondary: const Icon(Icons.block),
+          title: const Text('App blocking'),
+          subtitle: const Text('Keeps you out of chosen apps for a while. Settings and calls are never blocked; Stop ends it.'),
+          value: s.phoneAppBlock,
+          onChanged: unlessPinned(core, 'phoneAppBlock', (on) async {
+            await core.setPhoneAbilities(appBlock: on);
+            if (on && !core.phoneCaps.appBlocker && context.mounted) await askExtrasPermission(context, core, ExtrasScreen.accessibility, 'Switch on Companion in Accessibility', appBlockWhy);
+          }),
+        ),
+        if (s.phoneAppBlock && !caps.appBlocker) needs('Switch on Companion under Accessibility: it is used only to block apps.', () => extras.open(ExtrasScreen.accessibility)),
+        if (s.phoneAppBlock)
+          ListTile(
+            key: const Key('setting-app-block-cap'),
+            contentPadding: const EdgeInsets.only(left: 72, right: 16),
+            title: const Text('Longest block'),
+            trailing: DropdownButton<int>(
+              value: appBlockCapChoices.contains(s.appBlockMaxMs) ? s.appBlockMaxMs : 3600000,
+              items: [for (final ms in appBlockCapChoices) DropdownMenuItem(value: ms, child: Text(_duration(ms)))],
+              onChanged: unlessPinned(core, 'appBlockMaxMs', (ms) => core.setPhoneAbilities(appBlockMaxMs: ms)),
+            ),
           ),
       ],
     ]);

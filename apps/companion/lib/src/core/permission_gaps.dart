@@ -120,6 +120,10 @@ enum PermissionFix {
   camera,
   microphone,
   bluetooth,
+  usageAccess,
+  fullScreenAlerts,
+  writeSettings,
+  accessibility,
 }
 
 /// One feature the policy turns on that cannot work for want of a permission.
@@ -223,6 +227,21 @@ List<PermissionGap> policyPermissionGaps(Settings settings, PermissionState p, {
   }
   if (on('phoneWallpaper') && caps?.wallpaper == false) {
     gaps.add(const PermissionGap(setting: 'phoneWallpaper', title: 'Wallpaper', problem: 'This phone does not let apps change the wallpaper.'));
+  }
+  if (on('phoneUsage') && caps?.usageAccess == false) {
+    gaps.add(const PermissionGap(setting: 'phoneUsage', title: 'App usage', problem: 'Companion has no usage access.', fix: PermissionFix.usageAccess, fixLabel: 'Open settings'));
+  }
+  if (on('phoneAlerts') && caps?.fullScreenIntent == false) {
+    gaps.add(const PermissionGap(setting: 'phoneAlerts', title: 'Full-screen alerts', problem: 'Companion may not show full-screen notifications.', fix: PermissionFix.fullScreenAlerts, fixLabel: 'Open settings'));
+  }
+  if (on('phoneSystemSettings') && caps?.writeSettings == false) {
+    gaps.add(const PermissionGap(setting: 'phoneSystemSettings', title: 'Brightness, screen timeout and ringtone', problem: 'Companion may not modify system settings.', fix: PermissionFix.writeSettings, fixLabel: 'Open settings'));
+  }
+  if (on('phoneTorch') && caps?.torch == false) {
+    gaps.add(const PermissionGap(setting: 'phoneTorch', title: 'Torch', problem: 'This phone has no torch.'));
+  }
+  if (on('phoneAppBlock') && caps?.appBlocker == false) {
+    gaps.add(const PermissionGap(setting: 'phoneAppBlock', title: 'App blocking', problem: 'Companion\'s accessibility service is off.', fix: PermissionFix.accessibility, fixLabel: 'Open settings'));
   }
   if (on('cameraCaptures') && p.camera == false) {
     gaps.add(const PermissionGap(setting: 'cameraCaptures', title: 'Photo requests', problem: 'Companion has no camera access.', fix: PermissionFix.camera));
