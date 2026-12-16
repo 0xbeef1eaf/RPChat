@@ -33,7 +33,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveAssetPath } from '@rp/pack';
 import type { ActionContext, CapabilityHandler, CharacterVoice, Json } from '@rp/shared';
-import { RpError } from '@rp/shared';
+import { RpError, homeAsset } from '@rp/shared';
 import { assetFile, deviceOption, type AssetFiles } from './routing.js';
 import type { SpeechService } from './speech.js';
 import { invokeVoiceAsk, type VoiceAskService } from './voice-ask.js';
@@ -164,7 +164,8 @@ export class ServerVoiceHandler implements CapabilityHandler {
     const play: Record<string, Json> = {};
     const device = deviceOption(args);
     if (device) play.device = device;
-    const handle = (await this.deps.media.invoke('playAudio', [made.file, play], context)) as Json;
+    // As the dispatcher hands sdk.media.playAudio a home AssetRef: `home:<path>` (the desktop takes only strings).
+    const handle = (await this.deps.media.invoke('playAudio', [homeAsset(made.file.path), play], context)) as Json;
     this.playing.set(ref, handle);
     const durationMs = made.durationMs;
     if (opts.wait === true && durationMs > 0) await (this.deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))))(durationMs + 250);
