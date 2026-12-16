@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatMessage, HostEvent, Session } from '@rp/shared';
 import { chatButtonEvent } from './chat-buttons.js';
+import { parseChatButtons } from '../handlers/chat.js';
 import { NotificationCards } from './notification-cards.js';
 
 const logger = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
@@ -85,5 +86,28 @@ describe('notification cards', () => {
     const { cards } = setup([session('old'), session('new', { updatedAt: '2026-06-01T00:00:00.000Z' }), session('th', { parentId: 'new', thread: { id: 't1', title: 'side' } } as Partial<Session>)]);
     expect((await cards.add({ characterRef: 'p/nyx', sessionId: 'new', threadId: 't1', origin: 'event', notification }))?.sessionId).toBe('th');
     expect((await cards.add({ characterRef: 'p/nyx', sessionId: '', threadId: undefined, origin: 'behaviour', notification }))?.sessionId).toBe('new');
+  });
+});
+
+describe('message-button from a button that opens a widget', () => {
+  it('says who tapped it, on which device, which widget it opens and whether the phone opened it', () => {
+    const message = { id: 'm1', buttons: [{ id: 'customs', label: 'open customs', open: { widget: 'feed', message: { tab: 'customs' }, characterRef: 'p/nyx' } }, { id: 'plain', label: 'ok' }] };
+    expect(chatButtonEvent({ characterRef: 'p/nyx' }, message, 'customs', { kind: 'companion', channel: 'Pixel', by: 'phone', device: 'Pixel', opened: true }, 'now')?.data).toEqual({
+      characterRef: 'p/nyx', channel: 'Pixel', kind: 'companion', id: 'customs', label: 'open customs', messageId: 'm1', threadId: null, by: 'phone', device: 'Pixel', open: { widget: 'feed', message: { tab: 'customs' } }, opened: true,
+    });
+    expect(chatButtonEvent({ characterRef: 'p/nyx' }, message, 'customs', { kind: 'chat', channel: 'app', by: 'desktop', device: 'PC' })?.data).toMatchObject({ by: 'desktop', device: 'PC', opened: false });
+    expect(chatButtonEvent({ characterRef: 'p/nyx' }, message, 'plain', { kind: 'chat', channel: 'app' })?.data).not.toHaveProperty('opened');
+  });
+});
+
+
+describe('parseChatButtons open', () => {
+  it('checks a button\'s open and keeps whose widget it is', () => {
+    expect(parseChatButtons([{ id: 'c', label: 'open customs', open: { widget: 'feed', message: { tab: 'customs' } } }], 'p/nyx')).toEqual([
+      { id: 'c', label: 'open customs', open: { widget: 'feed', message: { tab: 'customs' }, characterRef: 'p/nyx' } },
+    ]);
+    expect(() => parseChatButtons([{ id: 'c', label: 'x', open: { widget: 'bad id' } }], 'p/nyx')).toThrow(/widget id/);
+    expect(() => parseChatButtons([{ id: 'c', label: 'x', open: { widget: 'feed', page: 2 } }], 'p/nyx')).toThrow(/not "page"/);
+    expect(() => parseChatButtons([{ id: 'c', label: 'x', open: { widget: 'feed', message: 'x'.repeat(5000) } }], 'p/nyx')).toThrow(/4096 bytes/);
   });
 });

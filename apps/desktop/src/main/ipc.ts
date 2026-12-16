@@ -413,7 +413,7 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         const id = requireString(sessionId, 'sessionId');
         const session = await engine.sessions.require(id);
         const message = (await engine.sessions.messages(id)).find((m) => m.id === requireString(messageId, 'messageId'));
-        const event = message ? chatButtonEvent(session, message, requireString(buttonId, 'buttonId'), { kind: 'chat', channel: 'app' }) : undefined;
+        const event = message ? chatButtonEvent(session, message, requireString(buttonId, 'buttonId'), { kind: 'chat', channel: 'app', by: 'desktop' }) : undefined;
         if (!event) throw new RpError('NOT_FOUND', 'That button is no longer there', { sessionId: id, messageId, buttonId });
         services.senses.activity.mark('button tapped');
         engine.hostEvents.emit(event);

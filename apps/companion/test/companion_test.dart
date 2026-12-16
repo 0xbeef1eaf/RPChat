@@ -275,6 +275,16 @@ void main() {
       expect(e.toJson()['name'], 'button');
       expect(e.toJson()['data'], {'messageId': 'm3', 'buttonId': 'done'});
     });
+
+    test('a button that opens a widget page the app does not have is a plain tap', () async {
+      h = await Harness.create();
+      serveDesktop(h.desktop);
+      await h.core.init();
+      await h.online();
+      final ev = h.desktop.next<EventFrame>();
+      await h.core.pressButton('m3', 'customs', open: const ButtonOpen(id: 'pw:none', message: {'tab': 'customs'}));
+      expect((await ev).toJson()['data'], {'messageId': 'm3', 'buttonId': 'customs'});
+    });
   });
 
   group('Stop', () {

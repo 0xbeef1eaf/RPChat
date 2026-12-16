@@ -447,6 +447,12 @@ export class PhoneWidgets {
     return open;
   }
 
+  /** The phone id of widget `widgetId`'s page for `characterRef` (a button's `open`); undefined without a page. */
+  pageIdFor(characterRef: string, widgetId: string): string | undefined {
+    for (const e of this.entries.values()) if (e.characterRef === characterRef && e.widgetId === widgetId && e.page) return e.phoneId;
+    return undefined;
+  }
+
   /**
    * A message the page sent (`widget-page-message { id, message }`): the character, its widget id
    * and the message. Undefined when the widget or its page is gone, or the message is too big.

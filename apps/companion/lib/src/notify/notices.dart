@@ -59,9 +59,12 @@ class MessageNotice {
 }
 
 class NoticeAction {
-  const NoticeAction(this.id, this.label);
+  const NoticeAction(this.id, this.label, {this.opensApp = false});
   final String id;
   final String label;
+
+  /// The tap opens something in the app (a widget page): Android brings the app forward.
+  final bool opensApp;
 }
 
 /// A notification the desktop asked for (`call` notifications.show).
@@ -161,7 +164,7 @@ MessageNotice? noticeFor(
     avatarPath: avatarPath,
     actions: [
       for (final b in (m.buttons ?? const <MessageButton>[]).where((b) => b.id != replyActionId).take(messageNoticeActionsMax))
-        NoticeAction(b.id, b.label),
+        NoticeAction(b.id, b.label, opensApp: b.open != null),
     ],
   );
 }

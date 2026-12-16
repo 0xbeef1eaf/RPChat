@@ -830,6 +830,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     },
     onRpc: rpcHandler,
     phoneWidgetTap: (notificationId, actionId) => phoneWidgets.tap(notificationId, actionId),
+    phonePageId: (ref, widgetId) => phoneWidgets.pageIdFor(ref, widgetId),
     phoneWidgetPageMessage: (id, message) => phoneWidgets.pageMessage(id, message),
     onClientReady: (client) => {
       camera.deviceReady(client.id);

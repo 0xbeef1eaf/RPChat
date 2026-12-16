@@ -514,7 +514,7 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
       return listChatMedia({ sessions: engine.sessions, homeDir: (r) => files.homeDir(r) }, ref);
     },
     'chat:unqueue': async (args) => engine.chat.unqueue(requireString(args[0], 'sessionId'), requireString(args[1], 'messageId')),
-    'chat:tapButton': async (args) => {
+    'chat:tapButton': async (args, client) => {
       const sessionId = requireString(args[0], 'sessionId');
       const messageId = requireString(args[1], 'messageId');
       const buttonId = requireString(args[2], 'buttonId');
@@ -522,7 +522,7 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
       const message = (await engine.sessions.messages(sessionId)).find((m) => m.id === messageId);
       // A plain button raises `message-button`; a notification card's raises its `notify-action`
       // (first answer only), which marks the card answered.
-      const event = message ? chatButtonEvent(session, message, buttonId, { kind: 'chat', channel: 'app' }) : undefined;
+      const event = message ? chatButtonEvent(session, message, buttonId, { kind: 'chat', channel: 'app', by: by(client), device: client.name }) : undefined;
       if (!event) throw new RpError('NOT_FOUND', 'That button is no longer there', { sessionId, messageId, buttonId });
       engine.hostEvents.emit(event);
     },

@@ -187,7 +187,18 @@
       "required": ["id", "label"],
       "properties": {
         "id": { "$ref": "#/$defs/ButtonId" },
-        "label": { "type": "string", "minLength": 1, "maxLength": 40 }
+        "label": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "open": { "$ref": "#/$defs/ButtonOpen" }
+      }
+    },
+    "ButtonOpen": {
+      "description": "A tap opens this widget page in the app at once (sent only to a phone offering widget-links), then posts message to it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "description": "The page's id (widget.pageSet id).", "type": "string", "minLength": 1, "maxLength": 128 },
+        "message": { "description": "Posted to the page once it loads." }
       }
     },
     "AttachmentKind": { "type": "string", "enum": ["image", "audio", "video"] },

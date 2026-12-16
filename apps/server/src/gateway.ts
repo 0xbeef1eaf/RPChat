@@ -69,7 +69,7 @@ import {
   safeEqualString,
   type PairedClient,
 } from './store.js';
-import { decodeCursor, encodeCursor, isVisibleMessage, syncPage, wireMessage, THREAD_LOCK_MARKER, wireSession } from './sync.js';
+import { decodeCursor, encodeCursor, isVisibleMessage, syncPage, wireMessage, THREAD_LOCK_MARKER, WIDGET_LINK_MARKER, wireSession } from './sync.js';
 import type { TlsMaterial } from './tls.js';
 import { ServerUploadStore, type CompletedUpload } from './uploads.js';
 
@@ -150,6 +150,8 @@ export interface ClientGatewayDeps {
    * the character, its widget id and the message the tap raises; undefined when the widget or button is gone.
    */
   phoneWidgetTap?(notificationId: string, actionId: string): { characterRef: string; widgetId: string; message: Json } | undefined;
+  /** The phone page id of a character's widget, for a button's `open` (`PhoneWidgets.pageIdFor`). */
+  phonePageId?(characterRef: string, widgetId: string): string | undefined;
   /**
    * A message from a pack widget's page on the phone (`widget-page-message { id, message }`): the
    * character, its widget id and the message; undefined when the page is gone or the message too big.
@@ -1376,6 +1378,7 @@ export class ClientGateway {
       ...(sessionId ? { sessionId } : {}),
       now: this.now(),
       threadLocks: conn.client?.abilities.includes(THREAD_LOCK_MARKER) === true,
+      ...(this.pageLinks(conn.client) ? { pageIdOf: this.pageLinks(conn.client)! } : {}),
     });
     conn.lastCursor = page.cursor;
     conn.send(page as unknown as Record<string, unknown>);
@@ -1565,7 +1568,7 @@ export class ClientGateway {
         // A button under a sdk.messaging notify message: `message-button`, not `notify-action`.
         this.emitButton({
           name: 'message-button',
-          data: { characterRef: shown.characterRef, channel: client.name, kind: 'companion', id: actionId, label: action?.label ?? actionId, messageId: notifId, threadId: shown.message.threadId },
+          data: { characterRef: shown.characterRef, channel: client.name, kind: 'companion', id: actionId, label: action?.label ?? actionId, messageId: notifId, threadId: shown.message.threadId, by: 'phone', device: client.name },
           at,
         });
         return;
@@ -1604,11 +1607,11 @@ export class ClientGateway {
       this.deps.logger.info(`[gateway] ${client.name} sent a bad button event: ${check.errors.join('; ')}`);
       return;
     }
-    const { messageId, buttonId } = check.value as { messageId: string; buttonId: string };
+    const { messageId, buttonId, opened } = check.value as { messageId: string; buttonId: string; opened?: boolean };
     for (const session of await this.deps.sessions.list()) {
       const message = (await this.deps.sessions.messages(session.id)).find((m) => m.id === messageId);
       if (!message) continue;
-      const tap = chatButtonEvent(session, message, buttonId, { kind: 'companion', channel: client.name }, at);
+      const tap = chatButtonEvent(session, message, buttonId, { kind: 'companion', channel: client.name, by: 'phone', device: client.name, opened: opened === true }, at);
       if (tap?.name === 'message-button') this.emitButton(tap);
       else if (tap) this.deps.emit(tap);
       else this.deps.logger.info(`[gateway] a tap from ${client.name} on a button the message does not have (or a card already answered)`);
@@ -1860,15 +1863,24 @@ export class ClientGateway {
     }
   }
 
+  /** A phone that opens widget pages from buttons gets their page ids. */
+  private pageLinks(client: PairedClient | undefined): ((characterRef: string, widgetId: string) => string | undefined) | undefined {
+    const lookup = this.deps.phonePageId;
+    if (!lookup || !client?.abilities.includes(WIDGET_LINK_MARKER)) return undefined;
+    return (ref, widget) => lookup(ref, widget);
+  }
+
   private handleChatEvent(event: ChatEvent): void {
     this.broadcastEvent('chat:event', event);
 
     const now = this.now();
     if (event.type === 'message-added') {
       if (!isVisibleMessage(event.message)) return;
-      const wire = wireMessage(event.message);
+      const plain = wireMessage(event.message);
       for (const conn of this.live.values()) {
         if (conn.state !== 'ready' || conn.client?.clientKind !== 'phone') continue;
+        const links = this.pageLinks(conn.client);
+        const wire = links ? wireMessage(event.message, undefined, links) : plain;
         conn.send({
           t: 'sync.batch',
           requestId: null,
@@ -1883,9 +1895,11 @@ export class ClientGateway {
     if (event.type === 'message-updated') {
       this.journal.changed(event.message.id, event.sessionId, now);
       if (!isVisibleMessage(event.message)) return;
-      const wire = wireMessage(event.message);
+      const plain = wireMessage(event.message);
       for (const conn of this.live.values()) {
         if (conn.state !== 'ready' || conn.client?.clientKind !== 'phone') continue;
+        const links = this.pageLinks(conn.client);
+        const wire = links ? wireMessage(event.message, undefined, links) : plain;
         conn.send({
           t: 'sync.batch',
           requestId: null,

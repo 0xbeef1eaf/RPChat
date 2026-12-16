@@ -525,6 +525,25 @@ void main() {
       await server.stop();
     });
 
+    test('a chat button opens its page with a message, posted once the page loaded', () async {
+      final p = pages();
+      await p.call('pageSet', pageArgs());
+      expect(p.requestOpen('pw:9', message: {'tab': 'customs'}, withMessage: true), isFalse, reason: 'no such page');
+      expect(p.requestOpen('pw:1', message: {'tab': 'customs'}, withMessage: true), isTrue);
+      expect(p.openRequest.value, 'pw:1');
+      final server = PageServer(fetch: (_) async => null);
+      final view = FakeView();
+      final host = PageHost(pages: p, server: server, view: view, pageId: 'pw:1', screenWidth: 400);
+      expect(await host.start(), isTrue);
+      expect(view.scripts, isEmpty);
+      await host.loaded(host.session!.url.toString());
+      expect(view.delivered(0), {'tab': 'customs'});
+      // Taken once: opening it again (the home-screen widget) posts nothing.
+      expect(p.takeOpening('pw:1'), isNull);
+      await host.end();
+      await server.stop();
+    });
+
     test('does not open a page of a character that is switched off', () async {
       final p = pages();
       await p.call('pageSet', pageArgs(ref: 'p/aria'));

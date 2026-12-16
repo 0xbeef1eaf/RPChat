@@ -1,5 +1,5 @@
 import type { ActionContext, CapabilityHandler, ChatAttachment, ChatButton, ChatMessage, Json, Storage } from '@rp/shared';
-import { RpError } from '@rp/shared';
+import { RpError, characterRef } from '@rp/shared';
 import type { SessionService } from '../services/sessions.js';
 import type { ThreadService } from '../services/threads.js';
 import type { EngineEmitter } from '../types.js';
@@ -13,9 +13,33 @@ export const SAY_MAX = 8000;
 export const CHAT_BUTTONS_MAX = 8;
 export const CHAT_BUTTON_ID_RE = /^[A-Za-z0-9_.:-]{1,48}$/;
 export const CHAT_BUTTON_LABEL_MAX = 40;
+/** A button's `open.widget`: a widget id (`sdk.widgets.show({ id })`). */
+export const CHAT_BUTTON_WIDGET_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+/** A button's `open.message`, as JSON. */
+export const CHAT_BUTTON_OPEN_MESSAGE_MAX = 4096;
+
+/**
+ * Pure: a button's `open` (`{ widget, message? }`) checked, for the widget of `owner`;
+ * undefined when absent.
+ */
+export function parseButtonOpen(value: unknown, what: string, owner: string): ChatButton['open'] {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'object' || Array.isArray(value)) throw new RpError('INVALID_ARGUMENT', `${what}.open must be { widget, message? }`);
+  const o = value as Record<string, unknown>;
+  for (const k of Object.keys(o)) if (k !== 'widget' && k !== 'message') throw new RpError('INVALID_ARGUMENT', `${what}.open takes { widget, message? }, not "${k}"`);
+  const widget = o['widget'];
+  if (typeof widget !== 'string' || !CHAT_BUTTON_WIDGET_RE.test(widget)) throw new RpError('INVALID_ARGUMENT', `${what}.open.widget must be a widget id`);
+  const out: NonNullable<ChatButton['open']> = { widget, ...(owner ? { characterRef: owner } : {}) };
+  if (o['message'] !== undefined && o['message'] !== null) {
+    const json = JSON.stringify(o['message']);
+    if (json === undefined || Buffer.byteLength(json, 'utf8') > CHAT_BUTTON_OPEN_MESSAGE_MAX) throw new RpError('INVALID_ARGUMENT', `${what}.open.message must be at most ${CHAT_BUTTON_OPEN_MESSAGE_MAX} bytes of JSON`);
+    out.message = JSON.parse(json) as Json;
+  }
+  return out;
+}
 
 /** Pure: `say`'s `buttons` option checked and tidied; undefined when there are none. */
-export function parseChatButtons(value: unknown): ChatButton[] | undefined {
+export function parseChatButtons(value: unknown, owner = ''): ChatButton[] | undefined {
   if (value === undefined || value === null) return undefined;
   if (!Array.isArray(value)) throw new RpError('INVALID_ARGUMENT', 'buttons must be an array of { id, label }');
   if (value.length === 0) return undefined;
@@ -29,7 +53,10 @@ export function parseChatButtons(value: unknown): ChatButton[] | undefined {
     seen.add(id);
     const label = typeof b['label'] === 'string' ? b['label'].replace(/\s+/g, ' ').trim() : '';
     if (!label) throw new RpError('INVALID_ARGUMENT', `button "${id}" needs a label`);
-    return { id, label: label.length > CHAT_BUTTON_LABEL_MAX ? `${label.slice(0, CHAT_BUTTON_LABEL_MAX - 1)}…` : label };
+    const button: ChatButton = { id, label: label.length > CHAT_BUTTON_LABEL_MAX ? `${label.slice(0, CHAT_BUTTON_LABEL_MAX - 1)}…` : label };
+    const open = parseButtonOpen(b['open'], `button "${id}"`, owner);
+    if (open) button.open = open;
+    return button;
   });
 }
 
@@ -100,7 +127,7 @@ export class ChatHandler implements CapabilityHandler {
         // A message may be only its files: the text is then empty.
         const text = hasAttach && (args[0] === undefined || args[0] === null || args[0] === '') ? '' : requireText(args[0], 'text');
         if (text.length > SAY_MAX) throw new RpError('INVALID_ARGUMENT', `text must be at most ${SAY_MAX} characters`);
-        const buttons = parseChatButtons(opts['buttons']);
+        const buttons = parseChatButtons(opts['buttons'], characterRef(context.packId, context.characterId));
         let files: ChatAttachment[] = [];
         if (attach !== undefined && attach !== null) {
           if (!this.attachments) throw new RpError('CAPABILITY_FAILED', 'This app cannot send files with chat messages', { reason: 'no-attachments' });
