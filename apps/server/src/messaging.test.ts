@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { blobIdFromWire } from '@rp/companion-protocol';
 import type { ClientGateway } from './gateway.js';
 import { ServerMessagingHandler, type RecordedMessage } from './messaging.js';
-import { wireMessage } from './sync.js';
+import { wireMessage, wireSession } from './sync.js';
 
 const ctx = { packId: 'pk', characterId: 'luna', sessionId: 's1', trigger: { kind: 'llm', turnId: 't1' } } as unknown as ActionContext;
 
@@ -173,5 +173,13 @@ describe('wireMessage buttons', () => {
     const m = { id: 'm1', sessionId: 's1', role: 'assistant', content: 'kneel', createdAt: 'x', buttons: [{ id: 'done', label: 'done ♡' }, { id: 'no', label: 'not yet' }] } as ChatMessage;
     expect(wireMessage(m).buttons).toHaveLength(2);
     expect(wireMessage({ ...m, tapped: { id: 'done', label: 'done ♡', by: 'phone', at: 'x' } }).buttons).toEqual([{ id: 'done', label: '✓ done ♡' }]);
+  });
+});
+
+describe('wireSession thread locks', () => {
+  it('sends the lock only to apps that offer read-only-threads (older apps reject unknown fields)', () => {
+    const s = { id: 's2', characterRef: 'p/nyx', title: 'the girls', createdAt: 'x', updatedAt: 'x', messageCount: 1, parentId: 's1', thread: { id: 'girls', title: 'the girls', locked: true, openReplies: 1 } } as never;
+    expect(wireSession(s).thread).toEqual({ id: 'girls', title: 'the girls' });
+    expect(wireSession(s, { threadLocks: true }).thread).toEqual({ id: 'girls', title: 'the girls', locked: true, openReplies: 1 });
   });
 });

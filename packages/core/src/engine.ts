@@ -214,7 +214,7 @@ export class Engine {
       now,
       logger,
     });
-    this.threads = new ThreadService(this.sessions, this.history);
+    this.threads = new ThreadService(this.sessions, this.history, () => now().getTime());
     this.sessions.setBeforeRemove(async (session) => {
       await this.memories.consolidate(session.id, { auto: true });
     });
@@ -307,6 +307,7 @@ export class Engine {
 
     this.hush = new HushService({ now, store: opts.storage.state, logger });
     const chatOptions: ConstructorParameters<typeof ChatService>[0] = {
+      threads: this.threads,
       storage: opts.storage,
       packs: this.packs,
       sessions: this.sessions,

@@ -17,9 +17,22 @@ interface ComposerProps {
   draft?: string;
   /** The unsent text changed (sending clears it). */
   onDraftChange?: (text: string) => void;
+  /** The thread is read only (`sdk.chat.threads.lock`): this note instead of the box. */
+  readOnly?: string;
 }
 
-export function Composer({ disabled, running, onSend, onAbort, canAbort, sessionKey, queued, onUnqueue, draft, onDraftChange }: ComposerProps) {
+export function Composer(props: ComposerProps) {
+  if (props.readOnly) {
+    return (
+      <div className="composer composer-read-only" role="note">
+        🔒 {props.readOnly}
+      </div>
+    );
+  }
+  return <ComposerBox {...props} />;
+}
+
+function ComposerBox({ disabled, running, onSend, onAbort, canAbort, sessionKey, queued, onUnqueue, draft, onDraftChange }: ComposerProps) {
   const [text, setTextState] = useState(draft ?? '');
   const ref = useRef<HTMLTextAreaElement>(null);
   const draftRef = useRef(draft);

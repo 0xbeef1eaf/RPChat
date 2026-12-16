@@ -208,6 +208,14 @@ export interface SessionThread {
   archived?: boolean;
   /** Muted by the user: no notifications for it. */
   muted?: boolean;
+  /** Read only (sdk.chat.threads.lock): the user cannot write here unless it is open for an answer. Sent only to apps that offer the read-only-threads marker. */
+  locked?: boolean;
+  /** A locked thread is open for the user's answer until then. */
+  openUntil?: IsoTime;
+  /** … and for this many more messages. */
+  openReplies?: number;
+  /** What it is open for. */
+  openQuestion?: string;
 }
 
 /** The channel a message came in on or was also sent to. */
@@ -1479,6 +1487,25 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           muted: {
             description: "Muted by the user: no notifications for it.",
             type: "boolean"
+          },
+          locked: {
+            description: "Read only (sdk.chat.threads.lock): the user cannot write here unless it is open for an answer. Sent only to apps that offer the read-only-threads marker.",
+            type: "boolean"
+          },
+          openUntil: {
+            description: "A locked thread is open for the user's answer until then.",
+            $ref: "#/$defs/IsoTime"
+          },
+          openReplies: {
+            description: "… and for this many more messages.",
+            type: "integer",
+            minimum: 0,
+            maximum: 100
+          },
+          openQuestion: {
+            description: "What it is open for.",
+            type: "string",
+            maxLength: 200
           }
         }
       },

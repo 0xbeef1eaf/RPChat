@@ -193,6 +193,27 @@ export interface SessionThread {
   archived?: boolean;
   /** Muted by the user: no desktop or phone notifications for it. */
   muted?: boolean;
+  /** Read only (`sdk.chat.threads.lock(id, true)`): the user cannot write here, unless it is open for now. */
+  locked?: boolean;
+  /** A locked thread open for the user's answer until then (ISO) … */
+  openUntil?: string;
+  /** … and for this many more messages from them. */
+  openReplies?: number;
+  /** What it is open for (the question asked), as the pack gave it. */
+  openQuestion?: string;
+}
+
+/** Pure: whether the user may not write in this thread now (locked, and not open for an answer). */
+export function threadReadOnly(t: Pick<SessionThread, 'locked' | 'openUntil' | 'openReplies'> | undefined, nowMs: number): boolean {
+  if (!t?.locked) return false;
+  return !threadOpen(t, nowMs);
+}
+
+/** Pure: a locked thread is open for an answer now. */
+export function threadOpen(t: Pick<SessionThread, 'locked' | 'openUntil' | 'openReplies'>, nowMs: number): boolean {
+  if (t.openUntil === undefined && t.openReplies === undefined) return false;
+  if (t.openUntil !== undefined && !(nowMs < Date.parse(t.openUntil))) return false;
+  return t.openReplies === undefined || t.openReplies > 0;
 }
 
 /** Most active (not archived) threads one character may have. */
