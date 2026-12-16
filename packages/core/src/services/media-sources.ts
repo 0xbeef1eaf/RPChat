@@ -11,7 +11,7 @@
  */
 import * as path from 'node:path';
 import type { ActionContext, Json, MediaKind, MediaSourceInfo, MediaSourceProvider, MediaSourceQuery, RemoteMediaItem, RemoteMediaLocation } from '@rp/shared';
-import { MEDIA_SOURCE_ID_PATTERN, RpError, parseRemoteAssetPath, remoteItemIdProblem } from '@rp/shared';
+import { MEDIA_SOURCE_ID_PATTERN, MEDIA_SOURCE_SORTS, RpError, parseRemoteAssetPath, remoteItemIdProblem } from '@rp/shared';
 import type { AssetRef } from '../assets.js';
 import type { Logger } from '../types.js';
 
@@ -26,6 +26,7 @@ const MEDIA_KINDS: ReadonlySet<string> = new Set<MediaKind>(['image', 'video', '
 const PLUGIN_ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/;
 const QUERY_TEXT_MAX = 500;
 const QUERY_TAGS_MAX = 20;
+const QUERY_NOT_TAGS_MAX = 200;
 
 /** What the dispatcher needs to accept a remote asset argument. */
 export interface RemoteAssetLookup {
@@ -45,6 +46,10 @@ export class MediaSourceService implements RemoteAssetLookup {
   private readonly sources = new Map<string, { info: MediaSourceInfo; provider: MediaSourceProvider }>();
   /** Search results by path, oldest first (a Map keeps insertion order; a hit is moved to the end). */
   private readonly seen = new Map<string, AssetRef>();
+  /** The local files of remembered results whose source gave one (`RemoteMediaItem.file`). */
+  private readonly files = new Map<string, string>();
+  /** Turns a pack or home asset argument into its file, for `lookup` (set by the host). */
+  private assetFile: ((asset: Json, context: ActionContext) => string | undefined) | undefined;
   private readonly listeners = new Set<() => void>();
   private readonly logger: Logger;
   private readonly timeoutMs: number;
@@ -77,7 +82,11 @@ export class MediaSourceService implements RemoteAssetLookup {
   /** Remove a source and forget its search results. Returns false when it was not registered. */
   unregister(sourceId: string): boolean {
     if (!this.sources.delete(sourceId)) return false;
-    for (const key of [...this.seen.keys()]) if (key.startsWith(`${sourceId}/`)) this.seen.delete(key);
+    for (const key of [...this.seen.keys()]) {
+      if (!key.startsWith(`${sourceId}/`)) continue;
+      this.seen.delete(key);
+      this.files.delete(key);
+    }
     this.logger.info(`[media-sources] unregistered "${sourceId}"`);
     this.changed();
     return true;
@@ -95,6 +104,48 @@ export class MediaSourceService implements RemoteAssetLookup {
   onChange(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** The host's way from a pack or home asset to its file, which `lookup` needs. */
+  setAssetFileResolver(resolve: (asset: Json, context: ActionContext) => string | undefined): void {
+    this.assetFile = resolve;
+  }
+
+  /**
+   * The local file of a remote item a recent search (or lookup) returned, when its source named one.
+   * Sync, so every path that serves pack files can serve these the same way.
+   */
+  localFile(assetPath: string): string | undefined {
+    return this.files.get(assetPath);
+  }
+
+  /**
+   * `sdk.mediaSources.lookup(asset)`: the item of a source that is the same media as a pack or
+   * home file, from the first source that knows it; null when none does (or no source can look up).
+   */
+  async lookup(assetArg: unknown, context: ActionContext): Promise<AssetRef | null> {
+    if (assetArg === undefined || assetArg === null || (typeof assetArg !== 'string' && typeof assetArg !== 'object')) {
+      throw new RpError('INVALID_ARGUMENT', 'lookup takes a pack path, "home:<path>" or an AssetRef');
+    }
+    if ((typeof assetArg === 'string' && assetArg.startsWith('remote:')) || (typeof assetArg === 'object' && (assetArg as { source?: unknown }).source === 'remote')) {
+      throw new RpError('INVALID_ARGUMENT', 'lookup is for your pack and home files; a remote item already carries what its source knows');
+    }
+    if (!this.assetFile) throw new RpError('CAPABILITY_FAILED', 'This app cannot look files up in media sources');
+    const file = this.assetFile(assetArg as Json, context);
+    if (!file) throw new RpError('NOT_FOUND', 'There is no such file');
+    for (const { info, provider } of this.sources.values()) {
+      if (typeof provider.lookup !== 'function') continue;
+      const raw = await this.bounded(`lookup ${info.id}`, () => provider.lookup!(file, context));
+      if (raw === null || raw === undefined) continue;
+      const ref = toRemoteRef(info, raw, undefined);
+      if (!ref) {
+        this.logger.warn(`[media-sources] ${info.id}: dropped a lookup result that was not { id, kind } of a kind the source serves`);
+        continue;
+      }
+      this.remember(ref, (raw as RemoteMediaItem).file);
+      return ref;
+    }
+    return null;
   }
 
   describe(assetPath: string): AssetRef | undefined {
@@ -124,7 +175,7 @@ export class MediaSourceService implements RemoteAssetLookup {
         continue;
       }
       out.push(ref);
-      this.remember(ref);
+      this.remember(ref, (item as RemoteMediaItem).file);
     }
     if (dropped > 0) this.logger.warn(`[media-sources] ${source.info.id}: dropped ${dropped} result(s) that were not { id, kind } of a kind the source serves`);
     return out;
@@ -139,6 +190,11 @@ export class MediaSourceService implements RemoteAssetLookup {
     const parsed = parseRemoteAssetPath(assetPath);
     if (!parsed) throw new RpError('NOT_FOUND', `"${assetPath}" does not name an item of a remote media source`, { path: assetPath, source: 'remote' });
     const source = this.require(parsed.sourceId);
+    const known = this.files.get(assetPath);
+    if (known) {
+      const ref = this.seen.get(assetPath);
+      return ref ? { location: { file: known }, ref } : { location: { file: known } };
+    }
     const location = await this.bounded(`fetch ${assetPath}`, () => source.provider.fetch(parsed.itemId, context));
     const checked = checkLocation(location);
     if (typeof checked === 'string') {
@@ -175,13 +231,16 @@ export class MediaSourceService implements RemoteAssetLookup {
     }
   }
 
-  private remember(ref: AssetRef): void {
+  private remember(ref: AssetRef, file?: unknown): void {
     this.seen.delete(ref.path);
     this.seen.set(ref.path, ref);
+    if (typeof file === 'string' && path.isAbsolute(file)) this.files.set(ref.path, file);
+    else this.files.delete(ref.path);
     while (this.seen.size > this.remembered) {
       const oldest = this.seen.keys().next().value;
       if (oldest === undefined) break;
       this.seen.delete(oldest);
+      this.files.delete(oldest);
     }
   }
 
@@ -212,6 +271,11 @@ export function normaliseQuery(raw: unknown, info: Pick<MediaSourceInfo, 'id' | 
     const tags = [...new Set((q.tags as string[]).map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0))].slice(0, QUERY_TAGS_MAX);
     if (tags.length > 0) out.tags = tags;
   }
+  if (q.notTags !== undefined && q.notTags !== null) {
+    if (!Array.isArray(q.notTags) || !q.notTags.every((t) => typeof t === 'string')) throw new RpError('INVALID_ARGUMENT', 'query.notTags must be an array of strings');
+    const notTags = [...new Set((q.notTags as string[]).map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0))].slice(0, QUERY_NOT_TAGS_MAX);
+    if (notTags.length > 0) out.notTags = notTags;
+  }
   if (q.kind !== undefined && q.kind !== null) {
     if (typeof q.kind !== 'string' || !MEDIA_KINDS.has(q.kind)) throw new RpError('INVALID_ARGUMENT', 'query.kind must be one of image, video, audio');
     if (!info.kinds.includes(q.kind as MediaKind)) {
@@ -227,6 +291,16 @@ export function normaliseQuery(raw: unknown, info: Pick<MediaSourceInfo, 'id' | 
   if (q.page !== undefined && q.page !== null) {
     if (typeof q.page !== 'number' || !Number.isInteger(q.page) || q.page < 1) throw new RpError('INVALID_ARGUMENT', 'query.page must be a whole number from 1');
     out.page = q.page;
+  }
+  if (q.sort !== undefined && q.sort !== null) {
+    if (typeof q.sort !== 'string' || !(MEDIA_SOURCE_SORTS as readonly string[]).includes(q.sort)) {
+      throw new RpError('INVALID_ARGUMENT', `query.sort must be one of ${MEDIA_SOURCE_SORTS.join(', ')}`);
+    }
+    out.sort = q.sort as MediaSourceQuery['sort'];
+  }
+  if (q.seed !== undefined && q.seed !== null) {
+    if (typeof q.seed !== 'number' || !Number.isInteger(q.seed) || q.seed < 0 || q.seed > 99_999_999) throw new RpError('INVALID_ARGUMENT', 'query.seed must be a whole number 0..99999999');
+    out.seed = q.seed;
   }
   return out;
 }
@@ -246,6 +320,19 @@ function toRemoteRef(info: MediaSourceInfo, raw: unknown, kind: MediaKind | unde
     tags: Array.isArray(item.tags) ? [...new Set(item.tags.filter((t): t is string => typeof t === 'string').map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0))].sort() : [],
   };
   if (typeof item.description === 'string' && item.description.trim().length > 0) ref.description = item.description.trim().slice(0, 300);
+  const text = (v: unknown, max: number): string | undefined => (typeof v === 'string' && v.trim().length > 0 ? v.replace(/\s+/g, ' ').trim().slice(0, max) : undefined);
+  const title = text(item.title, 200);
+  if (title) ref.title = title;
+  const details = text(item.details, 1000);
+  if (details) ref.details = details;
+  const file = text(item.file, 2000);
+  if (file) ref.file = file;
+  const studio = text(item.studio, 200);
+  if (studio) ref.studio = studio;
+  if (Array.isArray(item.performers)) {
+    const performers = [...new Set(item.performers.map((p) => text(p, 100)).filter((p): p is string => p !== undefined))].slice(0, 20);
+    if (performers.length > 0) ref.performers = performers;
+  }
   if (
     (item.kind === 'image' || item.kind === 'video') &&
     typeof item.width === 'number' &&

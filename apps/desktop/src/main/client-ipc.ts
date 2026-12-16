@@ -197,6 +197,13 @@ export function registerClientIpc(opts: RegisterClientIpcOptions): () => void {
       cancelPairing: async () => rpc('companion:cancelPairing'),
       revoke: async (_e, deviceId) => rpc('companion:revoke', requireString(deviceId, 'deviceId')),
     },
+    stash: {
+      status: async () => {
+        if (!server.isConnected()) return { enabled: false, url: '', hasKey: false, registered: false, ok: false, error: 'Not connected to the server' };
+        return rpc('stash:status');
+      },
+      setApiKey: async (_e, key) => rpc('stash:setApiKey', typeof key === 'string' ? key : null),
+    },
     toys: {
       status: async (): Promise<ToysStatus> => {
         const caps = globalToyCaps(server.settings().toys);

@@ -112,6 +112,25 @@ pictures, video and sound. Contracts: `PluginMediaSourceManifest`, `MediaSourceP
   least recently shown first out. `overlay()` reads its kind off the located file.
 - `PluginInfo.mediaSources` lists them; Settings → Plugins shows them under the plugin.
 - Example: `examples/plugins/wikimedia` (Wikimedia Commons, images, no key).
+- Module 1.1.0: the query takes `notTags` (leave out items with any of them), `sort` (`relevance |
+  random | newest | rating | most-played`) and `seed` (a stable shuffle across pages); results may
+  carry `file` (the source's path), `title`, `details`, `studio` and `performers`. `lookup(asset)` asks every source with a `lookup(file)` for the item that is the
+  same media as a pack or home file (the host resolves the file; `setAssetFileResolver`).
+- Local files: a result may name its file on the host (`RemoteMediaItem.file`). The host serves it
+  without `fetch`: phones (`assetFile` → `setRemoteFileResolver`,
+  shared as a file blob streamed in ranges, `ClientGateway.shareFile`), widget pages and the
+  desktop client (`mediaSources:toHome`: reflinked into `<home>/media-sources/<digest>.<ext>`,
+  copied up to 256 MB where the filesystem cannot reflink; newest 200 kept).
+- Built-in source `rpchat.stash/library` (server, `apps/server/src/stash.ts`): the user's Stash
+  over GraphQL, Settings → Media sources (`settings.stash`: enabled, url; the API key is in the
+  server's secret store, `stash:setApiKey`, admin only, never read back; `stash:status`). Scenes
+  (default) and images (`kind: 'image'`), as Stash has them, each with the tag `explicit`; what to
+  leave out is the pack's call (`notTags`, by tag name or alias, is applied in Stash). Safe tags
+  (`sfw`, `safe`, `selfie`, `cute`, …) find nothing. `lookup`: videos by oshash
+  (`findSceneByHash`), images by MD5 (`checksum`, which Stash always keeps for
+  images), then by path. Stash sees the packs as
+  `/media/rpchat-packs/<id>/<version>/…` (`STASH_PATH_MAP`): its paths are mapped back to the
+  server's, and a pack file is matched in any version folder.
 
 ## Renderer
 
