@@ -228,6 +228,43 @@ class CharacterAvatar extends StatelessWidget {
   }
 }
 
+/// A group-chat cast member's picture (fetched from the server once), or their initial on a circle in
+/// their colour.
+class CastAvatar extends StatelessWidget {
+  const CastAvatar({super.key, required this.member, this.radius = 20});
+  final CastMember member;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    final core = CompanionScope.of(context);
+    return ListenableBuilder(
+      listenable: core.blobs,
+      builder: (context, _) {
+        final id = member.avatar;
+        final File? f = id == null ? null : core.blobs.cached(id);
+        if (id != null && f == null) unawaited(core.blobs.prefetch(id));
+        final color = castColor(member.color);
+        return CircleAvatar(
+          radius: radius,
+          backgroundColor: f == null ? color : null,
+          backgroundImage: f == null ? null : FileImage(f),
+          child: f == null
+              ? Text(member.name.isEmpty ? '?' : member.name.characters.first.toUpperCase(), style: color == null ? null : const TextStyle(color: Colors.white))
+              : null,
+        );
+      },
+    );
+  }
+}
+
+/// A cast member's `#rrggbb` colour, or null.
+Color? castColor(String? hex) {
+  if (hex == null || hex.length != 7 || !hex.startsWith('#')) return null;
+  final v = int.tryParse(hex.substring(1), radix: 16);
+  return v == null ? null : Color(0xFF000000 | v);
+}
+
 /// The standard app bar: title, connection, Stop, and optional actions.
 AppBar companionAppBar(BuildContext context, {required Widget title, List<Widget> actions = const []}) => AppBar(
       title: title,

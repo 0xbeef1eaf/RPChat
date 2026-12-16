@@ -1,7 +1,7 @@
 import type { CapabilityRegistry } from '@rp/sdk';
 import { randomUUID } from 'node:crypto';
 import type { ChatMessage, LlmProvider, MessageVia, ProviderConfig, QueuedMessage, ReplyTarget, ScheduledTimer, Session, Storage } from '@rp/shared';
-import { RpError, capOf, parseCharacterRef, serializeError } from '@rp/shared';
+import { RpError, capOf, castMemberOf, parseCharacterRef, serializeError } from '@rp/shared';
 import type { ActionLoop } from '../action-loop.js';
 import type { MemoryService } from './memory.js';
 import type { BehaviourRunner } from '../behaviours.js';
@@ -924,6 +924,8 @@ export class ChatService {
       };
       if (prelude !== undefined) turn.prelude = prelude;
       if (sendTo) turn.sentVia = sendTo;
+      const cast = session.thread?.cast;
+      if (cast && cast.length > 0) turn.cast = { members: cast, self: [character.definition.name, character.definition.id] };
       const hints = character.definition.modelHints;
       if (hints?.temperature !== undefined) turn.temperature = hints.temperature;
       if (hints?.maxTokens !== undefined) turn.maxTokens = hints.maxTokens;
@@ -1003,7 +1005,9 @@ export class ChatService {
     if (said.length === 0) return;
     let ok = false;
     try {
-      ok = await this.o.replies!.deliver(session.characterRef, said.map((m) => (m.kind === 'emote' ? `_${m.content.trim()}_` : m.content.trim())), via, threadIdOf(session));
+      // In a group chat each message says who it is from.
+      const who = (m: ChatMessage): string => (m.as ? `${castMemberOf(session.thread, m.as)?.name ?? m.as}: ` : '');
+      ok = await this.o.replies!.deliver(session.characterRef, said.map((m) => who(m) + (m.kind === 'emote' ? `_${m.content.trim()}_` : m.content.trim())), via, threadIdOf(session));
     } catch (err) {
       this.o.logger.warn(`[chat] sending a reply to "${via.channel}" failed`, err);
     }

@@ -216,6 +216,18 @@ export interface SessionThread {
   openReplies?: number;
   /** What it is open for. */
   openQuestion?: string;
+  /** A group chat (sdk.chat.threads.create cast): the others who talk here besides the character. Sent only to apps that offer the thread-cast marker. */
+  cast?: CastMember[];
+}
+
+/** One other speaker in a thread's group chat; their messages carry their id in Message.as. */
+export interface CastMember {
+  id: string;
+  name: string;
+  /** Their picture, fetched with blob.request. */
+  avatar?: string;
+  /** Their colour, #rrggbb. */
+  color?: string;
 }
 
 /** The channel a message came in on or was also sent to. */
@@ -277,6 +289,8 @@ export interface Message {
   clientMessageId?: Id;
   /** Pictures, sounds and short videos sent with the message, shown in it. */
   attachments?: MessageAttachment[];
+  /** In a thread with a cast: the id of the member who said it (unset: the character). Sent only to apps that offer the thread-cast marker; others get "Name: " before the content. */
+  as?: string;
 }
 
 /** What the user changed on the phone's Calendar screen. An event edit sets title, from, until, allDay, description (or remove). Legacy block/override edits keep their fields. */
@@ -608,6 +622,8 @@ export interface TypingFrame {
   ack?: Ack;
   sessionId: Id;
   typing: boolean;
+  /** In a thread with a cast: the member who is writing now (their id); unset: the character. Sent only to apps that offer the thread-cast marker. */
+  as?: string;
 }
 
 /** A message the user wrote on the phone. */
@@ -1517,6 +1533,46 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
             description: "What it is open for.",
             type: "string",
             maxLength: 200
+          },
+          cast: {
+            description: "A group chat (sdk.chat.threads.create cast): the others who talk here besides the character. Sent only to apps that offer the thread-cast marker.",
+            type: "array",
+            maxItems: 12,
+            items: {
+              $ref: "#/$defs/CastMember"
+            }
+          }
+        }
+      },
+      CastMember: {
+        description: "One other speaker in a thread's group chat; their messages carry their id in Message.as.",
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "id",
+          "name"
+        ],
+        properties: {
+          id: {
+            type: "string",
+            minLength: 1,
+            maxLength: 32
+          },
+          name: {
+            type: "string",
+            minLength: 1,
+            maxLength: 40
+          },
+          avatar: {
+            description: "Their picture, fetched with blob.request.",
+            type: "string",
+            minLength: 1,
+            maxLength: 1024
+          },
+          color: {
+            description: "Their colour, #rrggbb.",
+            type: "string",
+            pattern: "^#[0-9a-fA-F]{6}$"
           }
         }
       },
@@ -1708,6 +1764,12 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
             items: {
               $ref: "#/$defs/MessageAttachment"
             }
+          },
+          as: {
+            description: "In a thread with a cast: the id of the member who said it (unset: the character). Sent only to apps that offer the thread-cast marker; others get \"Name: \" before the content.",
+            type: "string",
+            minLength: 1,
+            maxLength: 32
           }
         }
       },
@@ -2885,6 +2947,12 @@ export const SCHEMAS: Readonly<Record<string, SchemaDocument>> = {
           },
           typing: {
             type: "boolean"
+          },
+          as: {
+            description: "In a thread with a cast: the member who is writing now (their id); unset: the character. Sent only to apps that offer the thread-cast marker.",
+            type: "string",
+            minLength: 1,
+            maxLength: 32
           }
         }
       },

@@ -6,15 +6,17 @@ interface AvatarProps {
   name: string;
   url?: string;
   size?: 'md' | 'lg';
+  /** The circle's colour behind the initial (a group-chat cast member's). */
+  color?: string;
 }
 
 /** Avatar image from an `rp-asset://` URL, or the character's initial when there is none. */
-export function Avatar({ name, url, size = 'md' }: AvatarProps) {
+export function Avatar({ name, url, size = 'md', color }: AvatarProps) {
   const cls = size === 'lg' ? 'avatar avatar-lg' : 'avatar';
   if (url) return <AvatarMedia className={cls} url={url} />;
   const initial = name.trim().charAt(0).toUpperCase() || '?';
   return (
-    <span className={cls} aria-hidden="true">
+    <span className={cls} aria-hidden="true" style={color ? { background: color, color: '#fff' } : undefined}>
       {initial}
     </span>
   );

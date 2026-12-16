@@ -69,6 +69,8 @@ const ASSET_LIST_ARG_METHODS: Record<string, { kinds: readonly AssetKind[]; home
 const ATTACH_OPTION_METHODS: Record<string, number> = { 'messaging.notify': 1, 'messaging.send': 2, 'chat.say': 1 };
 const ATTACH_WANTED = { kinds: ['image', 'audio', 'video'] as const, home: true, remote: false, homeFallback: true };
 const ATTACH_MAX = 4;
+/** A thread cast member's avatar (`chat.threads.create({ cast })`). */
+const AVATAR_WANTED = { kinds: ['image'] as const, home: true, remote: false, homeFallback: true };
 
 /**
  * Calls whose options (the argument at `at`) name an asset under `key`: normalised like a media
@@ -325,6 +327,21 @@ export class CapabilityDispatcher implements CapabilityInvoker {
       });
       const out = [...args];
       out[attachAt] = { ...(opts as Record<string, Json>), attach: items };
+      return out;
+    }
+    if (key === 'chat.threads.create') {
+      // A cast member's avatar: an image in the pack (or the character's home), like an attachment.
+      const opts = args[0];
+      const cast = opts && typeof opts === 'object' && !Array.isArray(opts) ? (opts as Record<string, Json>)['cast'] : undefined;
+      if (!Array.isArray(cast)) return args;
+      const members = cast.map((m, i) => {
+        if (!m || typeof m !== 'object' || Array.isArray(m)) return m;
+        const avatar = (m as Record<string, Json>)['avatar'];
+        if (avatar === undefined || avatar === null) return m;
+        return { ...(m as Record<string, Json>), avatar: this.normaliseAsset(context, `${key} cast[${i}].avatar`, AVATAR_WANTED, avatar) };
+      });
+      const out = [...args];
+      out[0] = { ...(opts as Record<string, Json>), cast: members };
       return out;
     }
     const option = ASSET_OPTION_METHODS[key];

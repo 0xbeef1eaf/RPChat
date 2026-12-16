@@ -40,6 +40,7 @@ import 'overlay.dart';
 import 'phone_notifications.dart';
 import 'policy.dart';
 import 'read_only_threads.dart';
+import 'thread_cast.dart';
 import 'todo_progress.dart';
 import 'widget_links.dart';
 import 'record.dart';
@@ -222,6 +223,7 @@ List<Ability> buildAbilities(AbilityContext ctx) {
       overlay,
       PipAbility(overlay: overlay, soundCheck: audio.checkSound),
       ReadOnlyThreadsMarker(),
+      ThreadCastMarker(),
       WidgetLinksMarker(),
       TodoAbility(model: ctx.todo),
       TodoProgressMarker(),

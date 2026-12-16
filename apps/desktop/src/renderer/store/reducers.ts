@@ -81,12 +81,11 @@ export function clearUnread(state: AppState, sessionId: SessionId): AppState {
 export function applyChatEvent(state: AppState, event: ChatEvent): AppState {
   switch (event.type) {
     case 'turn-started':
-      return patchRuntime(state, event.sessionId, { turnId: event.turnId, error: null });
-    case 'turn-finished': {
-      const rt = state.runtime[event.sessionId];
-      if (!rt || rt.turnId !== event.turnId) return patchRuntime(state, event.sessionId, { turnId: null });
-      return patchRuntime(state, event.sessionId, { turnId: null });
-    }
+      return patchRuntime(state, event.sessionId, { turnId: event.turnId, error: null, typingAs: null });
+    case 'typing':
+      return patchRuntime(state, event.sessionId, { typingAs: event.as });
+    case 'turn-finished':
+      return patchRuntime(state, event.sessionId, { turnId: null, typingAs: null });
     case 'status':
       return patchRuntime(state, event.sessionId, { status: event.text });
     case 'queue-changed':

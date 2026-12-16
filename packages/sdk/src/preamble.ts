@@ -277,6 +277,8 @@ interface HistoryMessage {
   text: string;
   /** ISO-8601 timestamp. */
   at: string;
+  /** In a thread with a cast: the id of the member who said it (unset: you). */
+  as?: string;
 }
 
 /** A scheduled timer as returned by sdk.timers.* and sdk.llm.wake(). */

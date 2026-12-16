@@ -501,6 +501,54 @@ describe('@rp/server TLS (wss://) + Bearer Token architecture', () => {
     expect((batch.messages as Array<{ content: string }>).some((m) => m.content === 'Hello from server!')).toBe(true);
   });
 
+  it('sends typing frames for running turns, with who is writing to phones that show group chats', async () => {
+    const { server } = await startTestServer();
+    const phones: TestTlsClient[] = [];
+    for (const [id, abilities] of [
+      ['phone-cast', ['notifications', 'thread-cast']],
+      ['phone-old', ['notifications']],
+    ] as const) {
+      const pair = parseServerPairPayload(server.pair().qr);
+      const phone = new TestTlsClient({ deviceId: id, name: id, platform: 'android', clientKind: 'phone', abilities: [...abilities] });
+      cleanups.push(() => phone.close());
+      await phone.connect(pair.endpoints[0]!, { pairCode: pair.code, tlsFingerprint: pair.tlsFingerprint });
+      phones.push(phone);
+    }
+    const [cast, old] = phones as [TestTlsClient, TestTlsClient];
+    const emit = (e: Record<string, unknown>) => server.engine.events.emit('chat', e as never);
+
+    let castNext = cast.waitFor((f) => f.t === 'typing');
+    let oldNext = old.waitFor((f) => f.t === 'typing');
+    emit({ type: 'turn-started', sessionId: 's9', turnId: 't1' });
+    expect(await castNext).toMatchObject({ sessionId: 's9', typing: true });
+    expect(await oldNext).toMatchObject({ sessionId: 's9', typing: true });
+
+    castNext = cast.waitFor((f) => f.t === 'typing' && f.as === 'mika');
+    emit({ type: 'typing', sessionId: 's9', turnId: 't1', as: 'mika' });
+    expect(await castNext).toMatchObject({ sessionId: 's9', typing: true, as: 'mika' });
+
+    // A phone connecting mid-turn hears about it.
+    const pair = parseServerPairPayload(server.pair().qr);
+    const late = new TestTlsClient({ deviceId: 'phone-late', name: 'late', platform: 'android', clientKind: 'phone', abilities: ['thread-cast'] });
+    cleanups.push(() => late.close());
+    const lateTyping = late.waitFor((f) => f.t === 'typing');
+    await late.connect(pair.endpoints[0]!, { pairCode: pair.code, tlsFingerprint: pair.tlsFingerprint });
+    expect(await lateTyping).toMatchObject({ sessionId: 's9', typing: true, as: 'mika' });
+
+    castNext = cast.waitFor((f) => f.t === 'typing' && f.typing === false);
+    oldNext = old.waitFor((f) => f.t === 'typing' && f.typing === false);
+    emit({ type: 'turn-finished', sessionId: 's9', turnId: 't1' });
+    expect(await castNext).toMatchObject({ sessionId: 's9' });
+    expect(await oldNext).toMatchObject({ sessionId: 's9' });
+
+    // The phone without the marker never got `as`, and every frame passes the strict schema.
+    expect(old.received.some((f) => f.t === 'typing' && 'as' in f)).toBe(false);
+    for (const f of [...cast.received, ...old.received]) {
+      const { token: _issued, ...wire } = f;
+      expect(() => decodeFrame(JSON.stringify(wire)), `frame ${f.t}`).not.toThrow();
+    }
+  });
+
   it('serves live pairing QR codes and status over the local Unix control socket', async () => {
     const { server } = await startTestServer();
     const status = await sendControlRequest<{ serverName: string; wsUrl: string; tlsFingerprint: string | null }>(server.dataDir, { cmd: 'status' });
