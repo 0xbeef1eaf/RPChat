@@ -127,7 +127,9 @@ pictures, video and sound. Contracts: `PluginMediaSourceManifest`, `MediaSourceP
   (default) and images (`kind: 'image'`), as Stash has them, each with the tag `explicit`; what to
   leave out is the pack's call (`notTags`, by tag name or alias, is applied in Stash). Safe tags
   (`sfw`, `safe`, `selfie`, `cute`, …) find nothing. `lookup`: videos by oshash
-  (`findSceneByHash`), images by MD5 checksum, then by path.
+  (`findSceneByHash`), images by oshash (`files_filter.hashes`), then by path. Stash sees the packs as
+  `/media/rpchat-packs/<id>/<version>/…` (`STASH_PATH_MAP`): its paths are mapped back to the
+  server's, and a pack file is matched in any version folder.
 
 ## Renderer
 

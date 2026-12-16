@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { MediaSourceProvider } from '@rp/shared';
-import { STASH_SOURCE_ID, StashClient, StashSourceManager, oshash, stashSort, type StashFetch } from './stash.js';
+import { STASH_SOURCE_ID, StashClient, StashSourceManager, oshash, serverPath, stashPathCriterion, stashSort, type StashFetch } from './stash.js';
 import { remoteFileToHome } from './media-home.js';
 
 const dirs: string[] = [];
@@ -185,5 +185,31 @@ describe('remoteFileToHome', () => {
     expect(fs.readFileSync(path.join(home, rel), 'utf8')).toBe('video bytes');
     expect(await remoteFileToHome('rpchat.stash/library/scene:1', src, home)).toBe(rel);
     await expect(remoteFileToHome('x/y/z', path.join(dir, 'gone.mp4'), home)).rejects.toThrow(/not there/);
+  });
+});
+
+describe('Stash paths', () => {
+  it('maps Stash pack paths to the server and matches any version folder', () => {
+    expect(serverPath('/media/rpchat-packs/com.x.nyx/2.0.0/media/a.gif')).toBe('/media/rpchat-server/packs/com.x.nyx/2.0.0/media/a.gif');
+    expect(serverPath('/media/porn/a.mp4')).toBe('/media/porn/a.mp4');
+    const c = stashPathCriterion('/media/rpchat-server/packs/com.x.nyx/2.0.0/media/images/a (1).jpg');
+    expect(c.modifier).toBe('MATCHES_REGEX');
+    const re = new RegExp(c.value);
+    expect(re.test('/media/rpchat-packs/com.x.nyx/2.1.0/media/images/a (1).jpg')).toBe(true);
+    expect(re.test('/media/rpchat-packs/com.x.nyx/2.1.0/media/images/a 1.jpg')).toBe(false);
+    expect(stashPathCriterion('/media/porn/b.jpg')).toEqual({ value: '/media/porn/b.jpg', modifier: 'EQUALS' });
+  });
+
+  it('looks an image up by oshash, then by its path', async () => {
+    const dir = tmp();
+    const file = path.join(dir, 'a.jpg');
+    fs.writeFileSync(file, 'jpeg bytes');
+    const image = { id: '7', visual_files: [{ __typename: 'ImageFile', path: '/media/rpchat-packs/p/1.0.0/media/a.jpg' }] };
+    const { fetch, calls } = fakeStash((_q, v) => ({ findImages: { images: (v.i as Record<string, unknown>).path ? [image] : [] } }));
+    const client = new StashClient({ url: 'http://s', apiKey: 'k' }, fetch);
+    const item = await client.lookup(file);
+    expect(calls.map((c) => Object.keys(c.variables.i as object))).toEqual([['files_filter'], ['path']]);
+    expect((calls[0]!.variables.i as { files_filter: { hashes: Array<{ type: string }> } }).files_filter.hashes[0]!.type).toBe('oshash');
+    expect(item).toMatchObject({ id: 'image:7', kind: 'image', file: '/media/rpchat-server/packs/p/1.0.0/media/a.jpg' });
   });
 });
