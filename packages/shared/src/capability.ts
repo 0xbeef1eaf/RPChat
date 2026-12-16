@@ -72,7 +72,8 @@ export type ActionTrigger =
   | { kind: 'llm'; actionId: string; messageId: string; turnId?: string }
   | { kind: 'behaviour'; hook: BehaviourHook }
   | { kind: 'timer'; timerId: string }
-  | { kind: 'event'; subscriptionId: string; event: string }
+  /** `device`: the device whose action raised the event (a to-do ticked on a phone), when known; `sdk.camera.capture` and `sdk.voice.record` go there by default. */
+  | { kind: 'event'; subscriptionId: string; event: string; device?: string }
   /** An ad-hoc script the user typed in the app's Sandbox tab (`IpcApi.sandbox.run`). */
   | { kind: 'sandbox'; runId: string };
 

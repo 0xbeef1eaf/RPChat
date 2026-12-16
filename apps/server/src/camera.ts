@@ -7,6 +7,8 @@
  *   reconnects, until the request expires. On a desktop the user is in front of, a notification with
  *   "Take photo" / "Not now" buttons; "Take photo" uses that desktop's webcam. The answer comes back
  *   to the asking character only: `camera-taken`, `camera-declined` or `camera-expired`.
+ * - **Capture** (`sdk.camera.capture`): the same ask, waited on: it resolves with the photo, or
+ *   `{ declined }` / `{ expired }` (after `timeoutMs`), and the event goes out as well.
  * - **Phone capture** (`sdk.phone.capture`): the same phone path, waited on.
  *
  * Every phone photo is checked against the capture proof the phone signed, then moved into the
@@ -26,6 +28,8 @@ import {
   ASK_REASON_MAX,
   ASKS_PER_CHARACTER,
   AskBook,
+  AskWaiters,
+  awaitedAskOpts,
   checkPhoneUpload,
   deviceOf,
   expiryOf,
@@ -68,6 +72,12 @@ export interface CameraAsk extends OpenAsk {
   purpose?: { todo: string };
 }
 
+/** What `sdk.camera.capture` resolves to. */
+export type CameraCaptureResult =
+  | { asset: Json; kind: 'photo' | 'video'; device: string; capture?: Record<string, unknown>; takenAt: string }
+  | { declined: true }
+  | { expired: true };
+
 export interface CameraDeps {
   dir: string;
   gateway(): ClientGateway | undefined;
@@ -90,13 +100,15 @@ export class CameraService {
   private readonly asks: AskBook<CameraAsk>;
   /** Requests with a `capture.take` in flight on a phone. */
   private readonly delivering = new Set<string>();
+  /** `sdk.camera.capture` calls waiting on their ask. */
+  private readonly waiters = new AskWaiters<CameraCaptureResult>();
   private readonly now: () => number;
 
   constructor(private readonly deps: CameraDeps) {
     this.now = deps.now ?? Date.now;
     this.asks = new AskBook<CameraAsk>(deps.dir, 'camera-asks.json', this.now, (a) => {
       this.deps.emit({ name: 'camera-expired', data: { characterRef: a.characterRef, id: a.id, requestId: a.requestId }, at: new Date(this.now()).toISOString() });
-      this.proofMissed(a, 'expired');
+      this.missed(a, 'expired');
     });
   }
 
@@ -155,7 +167,20 @@ export class CameraService {
 
   /** `sdk.camera.cancel(id)`: withdraws an open request. False when there is none. */
   cancel(characterRef: string, id: string): boolean {
-    return this.asks.cancel(characterRef, id);
+    const a = this.asks.all().find((x) => x.characterRef === characterRef && x.id === id);
+    if (!a || !this.asks.cancel(characterRef, id)) return false;
+    this.waiters.settle(a.requestId, { expired: true });
+    return true;
+  }
+
+  /**
+   * `sdk.camera.capture`: an ask (see `ask`) whose answer is waited on. It expires after `timeoutMs`
+   * (default 5 minutes, at most 9). The usual `camera-*` event still goes out as well, under an id
+   * of its own (`capture:…`).
+   */
+  capture(characterRef: string, sessionId: string, raw: unknown, context: ActionContext): Promise<CameraCaptureResult> {
+    const { requestId } = this.ask(characterRef, sessionId, awaitedAskOpts(raw, context, 'capture'));
+    return this.waiters.wait(requestId);
   }
 
   /** A device came online or the user came back to it: deliver what waits for it. */
@@ -198,7 +223,7 @@ export class CameraService {
       if (reason === 'cancelled') {
         if (!this.take(a.requestId)) return;
         this.deps.emit({ name: 'camera-declined', data: { characterRef: a.characterRef, id: a.id, requestId: a.requestId, device: a.target }, at: new Date(this.now()).toISOString() });
-        this.proofMissed(a, 'declined');
+        this.missed(a, 'declined');
         return;
       }
       // Offline, unanswered, a timeout: it stays open and goes out again when the phone is back.
@@ -232,7 +257,7 @@ export class CameraService {
     if (!take) {
       this.take(requestId);
       this.deps.emit({ name: 'camera-declined', data: { characterRef: a.characterRef, id: a.id, requestId, device: a.target }, at: new Date(this.now()).toISOString() });
-      this.proofMissed(a, 'declined');
+      this.missed(a, 'declined');
       return true;
     }
     const gw = this.deps.gateway();
@@ -251,7 +276,9 @@ export class CameraService {
     return true;
   }
 
-  private proofMissed(a: CameraAsk, reason: 'declined' | 'expired'): void {
+  /** The ask was declined or expired: settle a waiting capture, and report a to-do proof that is not coming. */
+  private missed(a: CameraAsk, reason: 'declined' | 'expired'): void {
+    this.waiters.settle(a.requestId, reason === 'declined' ? { declined: true } : { expired: true });
     const todo = a.purpose?.todo;
     if (!todo || !this.deps.onTodoProofMissed) return;
     void this.deps.onTodoProofMissed(a.characterRef, todo, reason).catch((err: unknown) => this.deps.logger.warn(`[camera] could not report the missed proof of ${todo}`, err));
@@ -263,6 +290,7 @@ export class CameraService {
       data: { characterRef: a.characterRef, id: a.id, requestId: a.requestId, asset, kind: a.kind, device, ...(capture ? { capture } : {}), takenAt } as unknown as Json,
       at: new Date(this.now()).toISOString(),
     });
+    this.waiters.settle(a.requestId, { asset, kind: a.kind, device, ...(capture ? { capture } : {}), takenAt });
     if (a.purpose?.todo && this.deps.onTodoProof) {
       await this.deps.onTodoProof(a.characterRef, a.purpose.todo, asset, device).catch((err: unknown) => this.deps.logger.warn(`[camera] could not attach the proof of ${a.purpose!.todo}`, err));
     }
@@ -316,7 +344,7 @@ export class CameraService {
   }
 }
 
-/** `sdk.camera`: ask the user for a photo or clip, list and cancel open requests. */
+/** `sdk.camera`: ask the user for a photo or clip (or wait for one), list and cancel open requests. */
 export class CameraHandler implements CapabilityHandler {
   readonly moduleId = 'camera';
   constructor(private readonly camera: CameraService) {}
@@ -326,6 +354,8 @@ export class CameraHandler implements CapabilityHandler {
     switch (method) {
       case 'ask':
         return this.camera.ask(ref, context.sessionId, args[0]) as unknown as Json;
+      case 'capture':
+        return (await this.camera.capture(ref, context.sessionId, args[0], context)) as unknown as Json;
       case 'pending':
         return this.camera.pending(ref).map(({ requestId, id, kind, reason, device, target, createdAt, expiresAt }) => ({ requestId, id, kind, reason, device: target, asked: device, createdAt, expiresAt })) as unknown as Json;
       case 'cancel': {

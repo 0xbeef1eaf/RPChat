@@ -3,10 +3,12 @@
  * file of their own (they survive a restart), each with its expiry timer; the argument checks; and
  * the check of a phone's signed upload before it is moved into the character's home.
  */
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { validateCaptureProof } from '@rp/companion-protocol';
 import type { CaptureProof } from '@rp/companion-protocol';
+import type { ActionContext } from '@rp/shared';
 import { RpError } from '@rp/shared';
 import type { ClientGateway } from './gateway.js';
 import { proofProblem } from './phone-media.js';
@@ -206,5 +208,41 @@ export async function moveFile(from: string, dest: string): Promise<void> {
   } catch {
     await fs.promises.copyFile(from, dest);
     await fs.promises.rm(from, { force: true }).catch(() => undefined);
+  }
+}
+
+/** `timeoutMs` of `sdk.camera.capture` / `sdk.voice.record`: default 5 minutes, at most 9 (the sandbox waits 10 for a host call). */
+export const AWAIT_DEFAULT_TIMEOUT_MS = 5 * 60_000;
+export const AWAIT_MAX_TIMEOUT_MS = 9 * 60_000;
+
+/** `timeoutMs`, clamped to 1..9 minutes (default 5). It becomes the ask's expiry. */
+export function awaitTimeoutOf(v: unknown): number {
+  if (v === undefined || v === null) return AWAIT_DEFAULT_TIMEOUT_MS;
+  if (typeof v !== 'number' || !Number.isFinite(v)) throw new RpError('INVALID_ARGUMENT', 'timeoutMs must be a number');
+  return Math.min(AWAIT_MAX_TIMEOUT_MS, Math.max(ASK_MIN_EXPIRY_MS, Math.round(v)));
+}
+
+/**
+ * The options of an awaited ask (`capture` / `record`) as the ask itself takes them: an id of its
+ * own, the expiry from `timeoutMs`, and, when no `device` is given, the device whose event started
+ * this run (a to-do ticked on a phone verifies on that phone).
+ */
+export function awaitedAskOpts(raw: unknown, context: ActionContext, prefix: string): Record<string, unknown> {
+  const { timeoutMs, ...o } = optsOf(raw);
+  const trigger = context.trigger;
+  const device = o.device ?? (trigger.kind === 'event' && trigger.device ? trigger.device : undefined);
+  return { ...o, id: `${prefix}:${randomUUID().slice(0, 8)}`, expiresInMs: awaitTimeoutOf(timeoutMs), ...(device !== undefined ? { device } : {}) };
+}
+
+/** Settles the promise of an awaited ask once it is answered, declined, expired or cancelled. */
+export class AskWaiters<R> {
+  private readonly waiters = new Map<string, (r: R) => void>();
+  wait(requestId: string): Promise<R> {
+    return new Promise<R>((resolve) => this.waiters.set(requestId, resolve));
+  }
+  settle(requestId: string, r: R): void {
+    const w = this.waiters.get(requestId);
+    this.waiters.delete(requestId);
+    w?.(r);
   }
 }

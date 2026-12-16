@@ -15,6 +15,9 @@
  * Once saved, the clip is transcribed by the server's speech engine and `voice-recorded` goes to
  * the asking character only, with the text (empty plus `transcribeError` when nothing could
  * transcribe it). `voice-declined` and `voice-expired` likewise.
+ *
+ * `sdk.voice.record` is the same ask, waited on: it resolves with the recording (as in
+ * `voice-recorded`), or `{ declined }` / `{ expired }` (after `timeoutMs`); the event goes out as well.
  */
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -22,7 +25,7 @@ import * as path from 'node:path';
 import { assetKindFor } from '@rp/pack';
 import type { ActionContext, HostEvent, Json } from '@rp/shared';
 import { RpError } from '@rp/shared';
-import { ASK_REASON_MAX, AskBook, checkPhoneUpload, deviceOf, expiryOf, moveFile, optsOf, str, type OpenAsk } from './asks.js';
+import { ASK_REASON_MAX, AskBook, AskWaiters, awaitedAskOpts, checkPhoneUpload, deviceOf, expiryOf, moveFile, optsOf, str, type OpenAsk } from './asks.js';
 import type { ClientGateway } from './gateway.js';
 import { COMPANION_MEDIA_DIR, mediaName } from './phone-media.js';
 import type { ServerPresenceProvider } from './presence.js';
@@ -48,6 +51,12 @@ const RECORDING_EXTENSIONS: Record<string, string> = {
 export interface VoiceAsk extends OpenAsk {
   maxSeconds: number;
 }
+
+/** What `sdk.voice.record` resolves to. */
+export type VoiceRecordResult =
+  | { asset: Json; text: string; durationMs: number; device: string; language?: string; transcribeError?: string; capture?: Record<string, unknown>; recordedAt: string }
+  | { declined: true }
+  | { expired: true };
 
 export interface VoiceAskDeps {
   dir: string;
@@ -83,6 +92,8 @@ export class VoiceAskService {
   private readonly delivering = new Set<string>();
   /** Desktop requests whose recording window is open. */
   private readonly recording = new Set<string>();
+  /** `sdk.voice.record` calls waiting on their ask. */
+  private readonly waiters = new AskWaiters<VoiceRecordResult>();
   private readonly now: () => number;
 
   constructor(private readonly deps: VoiceAskDeps) {
@@ -92,6 +103,9 @@ export class VoiceAskService {
 
   private emit(name: 'voice-recorded' | 'voice-declined' | 'voice-expired', a: VoiceAsk, data: Record<string, unknown>): void {
     this.deps.emit({ name, data: { characterRef: a.characterRef, id: a.id, requestId: a.requestId, ...data } as unknown as Json, at: new Date(this.now()).toISOString() });
+    if (name === 'voice-declined') this.waiters.settle(a.requestId, { declined: true });
+    else if (name === 'voice-expired') this.waiters.settle(a.requestId, { expired: true });
+    else this.waiters.settle(a.requestId, data as unknown as VoiceRecordResult);
   }
 
   /** Open requests of a character, oldest first. */
@@ -136,7 +150,20 @@ export class VoiceAskService {
 
   /** `sdk.voice.cancel(id)`: withdraws an open request. False when there is none. */
   cancel(characterRef: string, id: string): boolean {
-    return this.asks.cancel(characterRef, id);
+    const a = this.asks.all().find((x) => x.characterRef === characterRef && x.id === id);
+    if (!a || !this.asks.cancel(characterRef, id)) return false;
+    this.waiters.settle(a.requestId, { expired: true });
+    return true;
+  }
+
+  /**
+   * `sdk.voice.record`: an ask (see `ask`) whose answer is waited on. It expires after `timeoutMs`
+   * (default 5 minutes, at most 9). The usual `voice-*` event still goes out as well, under an id
+   * of its own (`record:…`).
+   */
+  record(characterRef: string, sessionId: string, raw: unknown, context: ActionContext): Promise<VoiceRecordResult> {
+    const { requestId } = this.ask(characterRef, sessionId, awaitedAskOpts(raw, context, 'record'));
+    return this.waiters.wait(requestId);
   }
 
   /** A device came online or the user came back to it: deliver what waits for it. */
@@ -346,12 +373,14 @@ export class VoiceAskService {
   }
 }
 
-/** `sdk.voice.ask` / `pending` / `cancel`, for `ServerVoiceHandler`. */
-export function invokeVoiceAsk(service: VoiceAskService, method: 'ask' | 'pending' | 'cancel', args: Json[], context: ActionContext): Json {
+/** `sdk.voice.ask` / `record` / `pending` / `cancel`, for `ServerVoiceHandler`. */
+export async function invokeVoiceAsk(service: VoiceAskService, method: 'ask' | 'record' | 'pending' | 'cancel', args: Json[], context: ActionContext): Promise<Json> {
   const ref = `${context.packId}/${context.characterId}`;
   switch (method) {
     case 'ask':
       return service.ask(ref, context.sessionId, args[0]) as unknown as Json;
+    case 'record':
+      return (await service.record(ref, context.sessionId, args[0], context)) as unknown as Json;
     case 'pending':
       return service
         .pending(ref)
