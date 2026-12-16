@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <!-- The WebSocket to the desktop. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- In-app APK self-updates (silently applied when Device Owner, system prompt otherwise). -->
@@ -41,6 +41,9 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Changing the wallpaper. -->
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
+    <!-- "All files access": Android 13+ hands an app the current wallpaper only with it. Used only to
+         save the user's own wallpaper before a change and put it back after (PhoneChannel.kt). -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
     <!-- Toys paired over Bluetooth LE (Settings → Toys; the desktop may use them only when the user
          says so there). Android 12+: "Nearby devices", asked when the user scans. Scanning never
          derives location (neverForLocation), so no location permission is needed for it; Android

@@ -8,6 +8,24 @@ import '../abilities/vibrate.dart';
 import '../core/companion.dart';
 import 'common.dart';
 
+/// Explains why the wallpaper needs "All files access", then opens the system screen for it.
+Future<void> askWallpaperFileAccess(BuildContext context, Companion core) async {
+  final go = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Save your wallpaper first'),
+      content: const Text('Android only lets the app read your current wallpaper with "All files access". '
+          'It is used only to save your own wallpaper before a change and put it back afterwards. '
+          'Without it the app does not change your wallpaper.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Not now')),
+        FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('Open settings')),
+      ],
+    ),
+  );
+  if (go == true) await core.phone.openWallpaperFileAccess();
+}
+
 class PhoneActionsSettings extends StatelessWidget {
   const PhoneActionsSettings({super.key, required this.core});
 
@@ -71,8 +89,15 @@ class PhoneActionsSettings extends StatelessWidget {
         title: const Text('Wallpaper'),
         subtitle: const Text('Your wallpaper is saved first and put back on restore or Stop.'),
         value: s.phoneWallpaper,
-        onChanged: caps.wallpaper ? unlessPinned(core, 'phoneWallpaper', (on) => core.setPhoneAbilities(wallpaper: on)) : null,
+        onChanged: caps.wallpaper
+            ? unlessPinned(core, 'phoneWallpaper', (on) async {
+                await core.setPhoneAbilities(wallpaper: on);
+                if (on && !core.phoneCaps.wallpaperFileAccess && context.mounted) await askWallpaperFileAccess(context, core);
+              })
+            : null,
       ),
+      if (s.phoneWallpaper && !caps.wallpaperFileAccess)
+        needs('Allow "All files access" so your own wallpaper can be saved and put back. Until then it is not changed.', () => core.phone.openWallpaperFileAccess()),
       if (s.phoneWallpaper)
         SwitchListTile(
           key: const Key('setting-wallpaper-lock'),
