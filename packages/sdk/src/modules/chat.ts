@@ -98,7 +98,7 @@ interface ChatThreadInfo {
 - \`emote\` is a short italic action line, posted right away; it is also how a behaviour, timer or event script puts something in the chat without a model turn (for real unprompted speech use \`sdk.llm.wake\`).
 - \`setStatus\` is a persistent status under your name (clear it with \`null\`).
 - \`history\` only when you need messages that are no longer in your context (it returns plain text, newest last).
-- \`say(text, { buttons })\` posts a message from code, with tappable buttons under it in the app and on the phone. A tap raises \`message-button\` (\`kind: 'chat'\` or \`'companion'\`) for you only, with no model turn.
+- \`say(text, { buttons })\` posts a message from code, with tappable buttons under it in the app and on the phone. A tap raises \`message-button\` (\`kind: 'chat'\` or \`'companion'\`) for you only, with no model turn. Only the first tap counts: the chat then shows that button as "✓ label" (the others go), and the user's line "✓ label" follows your message in the history.
 - \`threads\` are side conversations for activities that need their own mode (a game, a practice, a course). Each has its own history; your state, memories and persona are shared. A thread's \`note\` is a standing note on every turn there and its \`promptLibrary\` the functions you see there. At most 8 are active; archived threads get no wakes. \`onUserMessage\` gets \`threadId\` (null in the main conversation), and \`sdk.llm.wake\`, \`sdk.messaging.notify\` and \`sdk.ui.notify\` take \`{ threadId }\`.
 
 \`\`\`ts

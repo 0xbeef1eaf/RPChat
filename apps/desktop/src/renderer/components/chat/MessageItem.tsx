@@ -134,7 +134,21 @@ export const MessageItem = memo(function MessageItem({ message, characterName, a
           </div>
         ) : null}
         {message.attachments?.length ? <MessageAttachments attachments={message.attachments} /> : null}
-        {message.buttons?.length && message.role === 'assistant' ? (
+        {message.tapped && message.buttons?.length && message.role === 'assistant' ? (
+          <div className="msg-buttons" role="group" aria-label="Your answer">
+            {message.buttons.map((b) =>
+              b.id === message.tapped?.id ? (
+                <span key={b.id} className="btn btn-sm msg-button-tapped" aria-current="true">
+                  ✓ {b.label}
+                </span>
+              ) : (
+                <button key={b.id} type="button" className="btn btn-sm msg-button-other" disabled>
+                  {b.label}
+                </button>
+              ),
+            )}
+          </div>
+        ) : message.buttons?.length && message.role === 'assistant' ? (
           <div className="msg-buttons" role="group" aria-label="Answer with a button">
             {message.buttons.map((b) => (
               <button key={b.id} type="button" className="btn btn-sm" disabled={!onButton} onClick={() => onButton?.(message.id, b.id)}>

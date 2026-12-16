@@ -1,7 +1,8 @@
 /**
  * Buttons under chat messages (`sdk.chat.say(text, { buttons })`): a tap in the app (`kind: 'chat'`)
  * or on the companion phone (`kind: 'companion'`) raises `message-button` for the message's
- * character, with no model turn. The buttons stay, so every tap counts.
+ * character, with no model turn. Only the first tap counts: the message keeps it (`tapped`), shows
+ * the tapped button as "✓ label" and drops the others (`NotificationCards.buttonTapped`).
  *
  * A notification kept in the conversation (`ChatMessage.notification`) is the exception: its
  * buttons are the notification's, so a tap raises the same `notify-action` a click on the
@@ -15,13 +16,13 @@ import type { ChatMessage, HostEvent, Session } from '@rp/shared';
  */
 export function chatButtonEvent(
   session: Pick<Session, 'characterRef' | 'thread'>,
-  message: Pick<ChatMessage, 'id' | 'buttons' | 'notification'>,
+  message: Pick<ChatMessage, 'id' | 'buttons' | 'notification' | 'tapped'>,
   buttonId: string,
   from: { kind: 'chat' | 'companion'; channel: string },
   at: string = new Date().toISOString(),
 ): HostEvent | undefined {
   const button = message.buttons?.find((b) => b.id === buttonId);
-  if (!button) return undefined;
+  if (!button || message.tapped) return undefined;
   if (message.notification) {
     if (message.notification.chosen) return undefined;
     return {

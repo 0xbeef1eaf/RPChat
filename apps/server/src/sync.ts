@@ -79,7 +79,9 @@ export function wireMessage(m: ChatMessage, maxBytes = MESSAGE_MAX_BYTES): WireM
   const sv = via(m.sentVia);
   if (sv) out.sentVia = sv;
   if (m.error) out.error = { message: clip(m.error.message ?? 'error', 2000) };
-  if (m.role === 'assistant' && m.buttons?.length) out.buttons = m.buttons.slice(0, 8).map((b) => ({ id: b.id, label: clip(b.label, 40) || b.id }));
+  // After a tap only that button is left, as "✓ label" (the phone shows it as chosen; a tap on it is refused).
+  if (m.role === 'assistant' && m.tapped) out.buttons = [{ id: m.tapped.id, label: clip(`✓ ${m.tapped.label}`, 40) }];
+  else if (m.role === 'assistant' && m.buttons?.length) out.buttons = m.buttons.slice(0, 8).map((b) => ({ id: b.id, label: clip(b.label, 40) || b.id }));
   if (m.role === 'user' && m.via?.kind === 'companion' && typeof m.via.ref === 'string' && m.via.ref) out.clientMessageId = m.via.ref;
   if (m.attachments?.length) {
     out.attachments = m.attachments.slice(0, 4).map((a) => ({ kind: a.kind, blob: blobWireId(a.blob), mime: a.mime, size: a.size, ...(a.name ? { name: clip(a.name, 200) } : {}) }));

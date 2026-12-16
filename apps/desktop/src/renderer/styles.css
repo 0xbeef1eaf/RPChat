@@ -2413,6 +2413,17 @@ textarea.code.invalid {
   gap: 6px;
   margin-top: 6px;
 }
+/* After a tap: the chosen one stays, marked; the others grey out. */
+.msg-button-tapped {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  color: var(--fg);
+  font-weight: 500;
+  cursor: default;
+}
+.msg-button-other {
+  opacity: 0.45;
+}
 
 /* Files sent with a chat message (sdk.chat.say / sdk.messaging attach): pictures, sounds, clips. */
 .msg-attachments {
