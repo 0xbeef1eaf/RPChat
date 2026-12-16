@@ -180,11 +180,49 @@ class FakePhone implements PhoneActions {
 
   @override
   Future<bool> inCall() async => calling;
+  /// What showOverlay closes to stay at ten windows.
+  List<String> evict = const [];
   @override
-  Future<void> showOverlay({String? imagePath, String? text, required int durationMs, required double opacity}) async =>
-      overlays.add({'imagePath': imagePath, 'text': text, 'durationMs': durationMs, 'opacity': opacity});
+  Future<List<String>> showOverlay({
+    String? id,
+    String? characterRef,
+    String? imagePath,
+    String? videoPath,
+    String? text,
+    required int durationMs,
+    required double opacity,
+    OverlayPlacement? placement,
+    bool tapToClose = false,
+    bool loop = true,
+  }) async {
+    overlays.add({
+      'imagePath': imagePath,
+      'text': text,
+      'durationMs': durationMs,
+      'opacity': opacity,
+      'id': ?id,
+      'videoPath': ?videoPath,
+      if (placement != null) 'placement': placement.toJson(),
+      if (tapToClose) 'tapToClose': true,
+    });
+    return evict;
+  }
+
+  final List<Map<String, Object?>> pips = [];
   @override
-  Future<void> hideOverlay() async => hidden++;
+  Future<void> showPip({required String id, String? characterRef, required String path, required bool muted, required bool loop, OverlayPlacement? placement}) async =>
+      pips.add({'id': id, 'path': path, 'muted': muted, 'loop': loop, if (placement != null) 'placement': placement.toJson()});
+
+  final List<({String? id, String? characterRef})> hides = [];
+  @override
+  Future<void> hideOverlay({String? id, String? characterRef}) async {
+    hidden++;
+    hides.add((id: id, characterRef: characterRef));
+  }
+
+  final overlayClosedController = StreamController<OverlayClosed>.broadcast();
+  @override
+  Stream<OverlayClosed> get overlayClosed => overlayClosedController.stream;
 }
 
 const testTimings = ConnectionTimings(

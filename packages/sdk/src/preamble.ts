@@ -104,11 +104,15 @@ interface ShowImageOptions extends OverlayOptions {
    */
   closeOnClick?: boolean;
   /**
-   * Where to show it (default 'auto'). On a phone it is the phone's overlay: at most 5 s (default
-   * 1.5 s), opacity at most 0.8, placement ignored; the handle says device and clamped: true when a
-   * value was cut down.
+   * Where to show it (default 'auto'). On a phone it is a window above other apps. Without a
+   * position, x/y or width it is the flash: the whole screen for at most 5 s (default 1.5 s). With
+   * one it is placed (x/y and width: up to 1 a fraction of the screen, more dp) and stays up to 60 s
+   * (default 5 s); several stack (see sdk.phone.flood). Opacity at most 0.8 (click-through); the
+   * handle says device and clamped: true when a value was cut down.
    */
   device?: DeviceTarget;
+  /** Phone only: the window takes a tap, which closes it (media-closed reason "click"), instead of letting touches through. Opacity may then go up to 1. */
+  tapToClose?: boolean;
 }
 
 interface PlayVideoOptions extends OverlayOptions {
@@ -125,6 +129,14 @@ interface PlayVideoOptions extends OverlayOptions {
    * Omit to let it run to its end (or forever with loop). Combine with loop to fill the whole time.
    */
   durationMs?: number;
+  /**
+   * Where to play it (default 'auto'). On a phone it is a muted window above other apps, placed like
+   * showImage's (position, x/y, width; default: centred, full width), at most 60 s; several stack.
+   * For a clip with sound that the user can drag and close, use sdk.phone.pip.
+   */
+  device?: DeviceTarget;
+  /** Phone only: a tap on the window closes it (media-closed reason "click"). */
+  tapToClose?: boolean;
 }
 
 /**
