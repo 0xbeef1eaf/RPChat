@@ -712,6 +712,17 @@ The design is §7.2. What was built:
 - **Events:** `todo-done` `{ characterRef, id, by, device?, proof?, proofPending? }`, `todo-snoozed`
   `{ …, until, times }`, `todo-declined`, `todo-opened`. Only that character gets them
   (`data.characterRef`), with no model turn and no debounce.
+- **Hooks (`on`):** `add`/`update` take `on: { done?, snoozed?, overdue?, declined?, failed?, opened? }`,
+  each a handler (sent as its action body, at most 16 KB, checked when added) or `{ handler, input? }`;
+  `update` merges them (a null hook removes one). The server runs them as the character (its
+  permissions, its main conversation, no model turn, audited as `todo.hook`) with
+  `{ ...input, item, event, by, device?, until?, times?, proof?, proofPending?, proofMissed?, reason? }`.
+  `done` on a proof item waits for the photo (or its decline/expiry: `proofMissed`). `overdue` runs
+  once when the due time, pushed back by a snooze, passes unticked (`by: 'clock'`); `failAfterMs`
+  past it closes the item as `failed` (`reason: 'timeout'`), as does `sdk.todo.fail(id, reason?)`
+  (`by: 'character'`). Both run on the server's own clock (`TodoStore.start`). The last 5 runs are
+  kept on the item as `hookRuns` `{ hook, at, ok, error? }`; `list()` shows hook names (`hooks`),
+  never their code. The events above still fire.
 - **Desktop UI:** **To-do** in the chat header (with the open count) opens the list: tick, snooze
   within the rule, "Can't do it", delete (not for locked items), the steps and the proof marker. The
   tray heading reads "Velvet: 3 to do" (`TrayMenuStore.setTodoCount`; counts are not saved).

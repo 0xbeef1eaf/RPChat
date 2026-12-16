@@ -76,6 +76,8 @@ export interface CameraDeps {
   emit(event: HostEvent): void;
   /** A to-do item's proof arrived (`purpose.todo`). */
   onTodoProof?(characterRef: string, itemId: string, asset: Json, device: string): Promise<void>;
+  /** A to-do item's proof is not coming: the ask was declined or expired. */
+  onTodoProofMissed?(characterRef: string, itemId: string, reason: 'declined' | 'expired'): Promise<void>;
   logger: { info(m: string, ...r: unknown[]): void; warn(m: string, ...r: unknown[]): void };
   now?: () => number;
 }
@@ -92,9 +94,10 @@ export class CameraService {
 
   constructor(private readonly deps: CameraDeps) {
     this.now = deps.now ?? Date.now;
-    this.asks = new AskBook<CameraAsk>(deps.dir, 'camera-asks.json', this.now, (a) =>
-      this.deps.emit({ name: 'camera-expired', data: { characterRef: a.characterRef, id: a.id, requestId: a.requestId }, at: new Date(this.now()).toISOString() }),
-    );
+    this.asks = new AskBook<CameraAsk>(deps.dir, 'camera-asks.json', this.now, (a) => {
+      this.deps.emit({ name: 'camera-expired', data: { characterRef: a.characterRef, id: a.id, requestId: a.requestId }, at: new Date(this.now()).toISOString() });
+      this.proofMissed(a, 'expired');
+    });
   }
 
   private take(requestId: string): CameraAsk | undefined {
@@ -195,6 +198,7 @@ export class CameraService {
       if (reason === 'cancelled') {
         if (!this.take(a.requestId)) return;
         this.deps.emit({ name: 'camera-declined', data: { characterRef: a.characterRef, id: a.id, requestId: a.requestId, device: a.target }, at: new Date(this.now()).toISOString() });
+        this.proofMissed(a, 'declined');
         return;
       }
       // Offline, unanswered, a timeout: it stays open and goes out again when the phone is back.
@@ -228,6 +232,7 @@ export class CameraService {
     if (!take) {
       this.take(requestId);
       this.deps.emit({ name: 'camera-declined', data: { characterRef: a.characterRef, id: a.id, requestId, device: a.target }, at: new Date(this.now()).toISOString() });
+      this.proofMissed(a, 'declined');
       return true;
     }
     const gw = this.deps.gateway();
@@ -244,6 +249,12 @@ export class CameraService {
       this.deps.logger.warn(`[camera] the webcam for ask ${requestId} failed: ${(err as Error).message}`);
     }
     return true;
+  }
+
+  private proofMissed(a: CameraAsk, reason: 'declined' | 'expired'): void {
+    const todo = a.purpose?.todo;
+    if (!todo || !this.deps.onTodoProofMissed) return;
+    void this.deps.onTodoProofMissed(a.characterRef, todo, reason).catch((err: unknown) => this.deps.logger.warn(`[camera] could not report the missed proof of ${todo}`, err));
   }
 
   private async taken(a: CameraAsk, asset: Json, device: string, capture: Record<string, unknown> | undefined, takenAt: string): Promise<void> {

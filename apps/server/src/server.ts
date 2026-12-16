@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Character } from '@rp/companion-protocol';
-import { CALENDAR_ABILITY, CalendarSync, chatAttachment, resolveAttachments, resolvePackAsset, Engine, FileStorage, NotificationCards, OWN_CALENDAR_ROUTE, OwnCalendarStore, TODO_ABILITY, TodoPhoneSync, TodoStore } from '@rp/core';
+import { CALENDAR_ABILITY, CalendarSync, chatAttachment, resolveAttachments, resolvePackAsset, Engine, FileStorage, INSTALL_SESSION_PREFIX, NotificationCards, OWN_CALENDAR_ROUTE, OwnCalendarStore, TODO_ABILITY, TodoPhoneSync, TodoStore } from '@rp/core';
 import type { Logger, ProviderFactory } from '@rp/core';
 import { createProvider } from '@rp/llm';
 import { mimeFor, resolveAssetPath } from '@rp/pack';
@@ -26,7 +26,7 @@ import type {
   Storage,
   TailnetAdminStatus,
 } from '@rp/shared';
-import { HOME_ASSET_PREFIX, IPC_EVENT_CHANNELS, RpError, parseCharacterRef } from '@rp/shared';
+import { HOME_ASSET_PREFIX, IPC_EVENT_CHANNELS, RpError, parseCharacterRef, serializeError } from '@rp/shared';
 import { controlSandboxRun } from './sandbox-command.js';
 import { ControlServer, controlSocketPath } from './control.js';
 import { ClientGateway, DEFAULT_SERVER_PORT } from './gateway.js';
@@ -248,6 +248,9 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
       const a = asset as { source?: unknown; path?: unknown } | null;
       if (a && typeof a.path === 'string') await todo.attachProof(ref, itemId, { source: 'home', path: a.path }, device);
     },
+    onTodoProofMissed: async (ref, itemId, reason) => {
+      await todo.proofMissed(ref, itemId, reason);
+    },
     logger,
   });
   const todo = new TodoStore({
@@ -268,6 +271,25 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
           return false;
         }
       }
+    },
+    // An item's hook (`on`): its code as the character, no model turn, in the character's main
+    // conversation (or sessionless before there is one, like an install timer). Audited.
+    runHook: async (ref, code, input, info) => {
+      const { packId, characterId } = parseCharacterRef(ref);
+      if (!engine.packs.tryGetLoaded(packId)) return { ok: false, error: `pack ${packId} is not installed` };
+      const sessionId = (await engine.sessions.forCharacter(ref))?.id ?? `${INSTALL_SESSION_PREFIX}${packId}`;
+      const started = Date.now();
+      let error: ReturnType<typeof serializeError> | undefined;
+      try {
+        const result = await engine.behaviours.runScript(packId, characterId, sessionId, code, input, { kind: 'event', subscriptionId: `todo:${info.itemId}:${info.hook}`, event: `todo-${info.hook}` });
+        if (!result.ok) error = result.error;
+      } catch (err) {
+        error = serializeError(err);
+      }
+      await engine.audit
+        .record({ sessionId, characterRef: ref, module: 'todo', method: 'hook', args: [info.itemId, info.hook], outcome: error ? 'failed' : 'allowed', durationMs: Date.now() - started, ...(error ? { error } : {}) })
+        .catch(() => undefined);
+      return error ? { ok: false, error: error.message } : { ok: true };
     },
     logger,
   });
@@ -962,6 +984,8 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
   });
 
   await engine.start();
+  // The clock of the to-do hooks: `overdue` and `failAfterMs`, while the character is idle too.
+  await todo.start().catch((err: unknown) => logger.warn('[todo] the deadline clock did not start', err));
   const started = await gateway.start();
 
   // Embedded userspace Tailnet (`rp-tsnet listen`)
@@ -1179,6 +1203,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
       offPolicy();
       offPacks();
       offTodo();
+      todo.stop();
       permissionPrompts.dispose();
       await control?.stop();
       await tailnet?.stop();

@@ -194,8 +194,8 @@ export function TodoPanel({ characterRef, characterName, onClose }: TodoPanelPro
                   {item.proofPending ? ' · photo pending' : ''}
                 </span>
                 <span>
-                  {item.status === 'done' ? 'done' : 'can’t do'}
-                  {item.closedBy === 'phone' ? ' on the phone' : item.closedBy === 'character' ? ` by ${characterName}` : ''}
+                  {item.status === 'done' ? 'done' : item.status === 'failed' ? 'missed' : 'can’t do'}
+                  {item.status === 'failed' ? '' : item.closedBy === 'phone' ? ' on the phone' : item.closedBy === 'character' ? ` by ${characterName}` : ''}
                   {item.closedAt ? ` ${formatRelative(item.closedAt)}` : ''}
                 </span>
               </div>
