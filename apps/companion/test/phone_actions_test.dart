@@ -404,7 +404,12 @@ void main() {
         expect(File(phone.overlays[1]['videoPath']! as String).existsSync(), isTrue, reason: 'a playing clip keeps its file');
         await o.call('hide', {'id': 'two'});
         expect(phone.hides.last, (id: 'two', characterRef: null));
-        expect(File(phone.overlays[1]['videoPath']! as String).existsSync(), isFalse);
+        // The clip's file goes in the background: give the delete a moment.
+        final clip = File(phone.overlays[1]['videoPath']! as String);
+        for (var i = 0; i < 50 && clip.existsSync(); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        expect(clip.existsSync(), isFalse);
       });
 
       test('a bad placement is refused, and text has none', () async {
