@@ -72,13 +72,14 @@ export function legacyTodoItem(raw: unknown, now: string): TodoItem | undefined 
     ...(r as Partial<TodoItem>),
     id: r['id'],
     title: r['title'],
-    proof: r['proof'] === 'photo' || r['proof'] === 'webcam' ? r['proof'] : 'none',
     locked: r['locked'] === true,
     status,
     snoozedTimes: typeof r['snoozedTimes'] === 'number' && Number.isFinite(r['snoozedTimes']) ? r['snoozedTimes'] : 0,
     createdAt: isoOf(r['createdAt']) ?? now,
     updatedAt: isoOf(r['updatedAt']) ?? isoOf(r['createdAt']) ?? now,
   } as TodoItem;
+  // An old proof kind ('photo', …) has no verify to check it with: the item goes without one.
+  delete item.proof;
   const due = isoOf(r['due']);
   if (due) item.due = due;
   else delete item.due;

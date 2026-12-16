@@ -54,10 +54,17 @@ void main() {
   });
 
   group('the rules on the phone', () {
-    test('tick: a webcam item is ticked on the computer', () {
+    test('tick: anything but an item being checked; an old proof kind is no proof', () {
       expect(refusal(entry('a'), TodoActionKind.done), isNull);
-      expect(refusal(entry('p', extra: {'proof': 'photo'}), TodoActionKind.done), isNull);
-      expect(refusal(entry('w', extra: {'proof': 'webcam'}), TodoActionKind.done), contains('computer'));
+      final p = entry('p', extra: {'proof': {'label': 'a photo'}, 'checkFailed': 'blurry'});
+      expect([p.proof, p.proofLabel, p.checking, p.checkFailed], [true, 'a photo', false, 'blurry']);
+      expect(refusal(p, TodoActionKind.done), isNull);
+      expect(entry('old', extra: {'proof': 'photo'}).proof, isFalse);
+      final c = entry('c', extra: {'proof': <String, Object?>{}, 'checking': true});
+      for (final a in [TodoActionKind.done, TodoActionKind.snooze, TodoActionKind.decline]) {
+        expect(refusal(c, a), contains('being checked'));
+      }
+      expect(TodoEntry.fromWire(ref, c.toWire()).toWire(), c.toWire());
     });
 
     test('snooze: only with a rule, and only while snoozes are left', () async {
@@ -180,7 +187,7 @@ void main() {
         return r;
       }
 
-      expect((await call('sync', {'characterRef': ref, 'items': [wire('a'), wire('p', extra: {'proof': 'photo'})]})).ok, isTrue);
+      expect((await call('sync', {'characterRef': ref, 'items': [wire('a'), wire('p', extra: {'proof': {'label': 'a photo'}})]})).ok, isTrue);
       expect((await call('upsert', {'characterRef': ref, 'items': [wire('b')]})).ok, isTrue);
       expect((await call('remove', {'characterRef': ref, 'ids': ['b']})).ok, isTrue);
       expect(h.core.todo.itemsOf(ref).map((e) => e.id), ['a', 'p']);
@@ -194,6 +201,12 @@ void main() {
       expect(e.toJson()['name'], 'todo-action');
       expect(e.toJson()['data'], {'characterRef': ref, 'id': 'a', 'action': 'done'});
       expect(h.core.todo.itemsOf(ref).map((e) => e.id), ['p']);
+      // A proof item stays, being checked, until the server says how its check went.
+      final ev2 = h.desktop.next<EventFrame>();
+      expect(await h.core.todoAction(ref, 'p', TodoActionKind.done), isNull);
+      expect((await ev2).toJson()['data'], {'characterRef': ref, 'id': 'p', 'action': 'done'});
+      expect(h.core.todo.find(ref, 'p')!.checking, isTrue);
+      expect(await h.core.todoAction(ref, 'p', TodoActionKind.done), contains('being checked'));
     });
 
     test('a due item shows a reminder with its shown title, unless switched off', () async {
@@ -216,15 +229,15 @@ void main() {
   });
 
   group('the screen', () {
-    testWidgets('the To-do tab lists items with the discreet title; ticking a photo item asks first', (tester) async {
+    testWidgets('the To-do tab lists items with the discreet title; a proof item is checking after a tick', (tester) async {
       late Harness h;
       await tester.runAsync(() async {
         h = await Harness.create();
         h.desktop.up = false;
         await h.core.init();
         await h.core.todo.sync(ref, [
-          entry('gym', extra: {'title': 'Glutes', 'discreetTitle': 'Workout', 'proof': 'photo', 'locked': true}),
-          entry('cam', extra: {'title': 'Show me', 'proof': 'webcam'}),
+          entry('gym', extra: {'title': 'Glutes', 'discreetTitle': 'Workout', 'proof': {'label': 'a gym selfie'}, 'locked': true}),
+          entry('cam', extra: {'title': 'Show me', 'checkFailed': 'too dark'}),
         ]);
       });
       addTearDown(() => tester.runAsync(h.dispose));
@@ -234,19 +247,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Workout'), findsOneWidget);
       expect(find.text('Glutes'), findsNothing);
-      await tester.tap(find.byKey(const Key('tick-cam')));
-      await tester.pump();
-      expect(find.textContaining('Tick it on the computer'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('tick-gym')));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('needs the camera update'), findsOneWidget);
+      expect(find.textContaining('proof: a gym selfie'), findsOneWidget);
+      expect(find.textContaining('not yet: too dark'), findsOneWidget);
       await tester.runAsync(() async {
-        await tester.tap(find.byKey(const Key('tick-anyway')));
+        await tester.tap(find.byKey(const Key('tick-gym')));
         await Future<void>.delayed(const Duration(milliseconds: 50));
       });
       await tester.pumpAndSettle();
-      expect(find.text('Workout'), findsNothing);
+      expect(find.text('Workout'), findsOneWidget);
+      expect(find.textContaining('checking…'), findsOneWidget);
       expect(h.core.queuedCount, 1, reason: 'the todo-action waits for the desktop');
+      await tester.tap(find.byKey(const Key('tick-gym')));
+      await tester.pump();
+      expect(find.textContaining('being checked'), findsOneWidget);
     });
   });
 }

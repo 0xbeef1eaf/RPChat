@@ -2,15 +2,15 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ActionContext, HostEvent } from '@rp/shared';
-import { TODO_OPEN_MAX, TodoHandler, TodoStore, parseFields, sortItems, todoFileName } from './todo.js';
+import type { ActionContext, HostEvent, Json } from '@rp/shared';
+import { TODO_CHECK_UNDECIDED, TODO_OPEN_MAX, TodoHandler, TodoStore, parseFields, parseProof, parseVerdict, sortItems, todoFileName } from './todo.js';
 
 const dirs: string[] = [];
 afterEach(() => {
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
 });
 
-function setup(opts: { webcam?: () => Promise<{ source: 'home'; path: string }> } = {}) {
+function setup() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-todo-'));
   dirs.push(dir);
   const emitted: HostEvent[] = [];
@@ -19,7 +19,6 @@ function setup(opts: { webcam?: () => Promise<{ source: 'home'; path: string }> 
     new TodoStore({
       dir,
       emit: (e) => emitted.push(e),
-      ...(opts.webcam ? { takeWebcamImage: opts.webcam } : {}),
       logger: { warn: () => undefined },
       now: () => now,
     });
@@ -39,13 +38,16 @@ describe('parsing', () => {
         { id: 's1', title: 'Hip thrust', sets: 4, reps: 10, restSec: 60 },
         { id: 's2', title: 'RDL' },
       ],
-      proof: 'none',
       locked: false,
       discreetTitle: undefined,
       snooze: { maxTimes: 2, minutes: 15 },
     });
     expect(() => parseFields({}, true)).toThrow(/title/);
-    expect(() => parseFields({ title: 'x', proof: 'selfie' }, true)).toThrow(/proof/);
+    expect(() => parseFields({ title: 'x', proof: 'photo' }, true)).toThrow(/proof must be \{ label\?, verify \}/);
+    expect(() => parseFields({ title: 'x', proof: { label: 'a photo' } }, true)).toThrow(/proof.verify is required/);
+    expect(() => parseFields({ title: 'x', proof: { kind: 'photo', verify: 'return true;' } }, true)).toThrow(/not "kind"/);
+    expect(parseProof({ label: ' a photo ', verify: 'return true;' })).toEqual({ label: 'a photo', verify: { code: 'return true;' } });
+    expect(parseFields({ proof: null }, false)).toEqual({ proof: undefined });
     expect(() => parseFields({ title: 'x', steps: [{ title: 'a', sets: 0 }] }, true)).toThrow(/sets/);
     expect(() => parseFields({ title: 'x', due: 'soon' }, true)).toThrow(/due/);
     expect(() => parseFields({ title: 'x', snooze: { maxTimes: 1 } }, true)).toThrow(/minutes/);
@@ -55,7 +57,7 @@ describe('parsing', () => {
 
   it('names files <pack>-<character>.json and sorts open items by due', () => {
     expect(todoFileName('pack.one/velvet')).toBe('pack.one-velvet.json');
-    const base = { proof: 'none' as const, locked: false, snoozedTimes: 0, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '' };
+    const base = { locked: false, snoozedTimes: 0, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '' };
     const items = sortItems([
       { ...base, id: 'c', title: 'closed', status: 'done', closedAt: '2026-01-02T00:00:00.000Z' },
       { ...base, id: 'b', title: 'no due', status: 'open' },
@@ -158,58 +160,6 @@ describe('the user side', () => {
     expect((await t.store.act(V, 'nap', 'snooze', { by: 'desktop' })).snoozedTimes).toBe(1);
   });
 
-  it('takes a webcam photo on a desktop tick and sends it with the event', async () => {
-    const shots: number[] = [];
-    const t = setup({
-      webcam: async () => {
-        shots.push(1);
-        return { source: 'home', path: 'webcam/shot.jpg' };
-      },
-    });
-    await t.store.add(V, { id: 'cam', title: 'Show me', proof: 'webcam' });
-    const done = await t.store.act(V, 'cam', 'done', { by: 'desktop' });
-    expect(shots).toEqual([1]);
-    expect(done.proofAsset).toEqual({ source: 'home', path: 'webcam/shot.jpg' });
-    expect(done.proofPending).toBeUndefined();
-    expect(t.emitted.at(-1)).toMatchObject({ name: 'todo-done', data: { characterRef: V, id: 'cam', by: 'desktop', proof: { source: 'home', path: 'webcam/shot.jpg' } } });
-  });
-
-  it('closes a webcam item with proofPending when ticked on the phone or with no webcam to reach', async () => {
-    const shots: number[] = [];
-    const t = setup({
-      webcam: async () => {
-        shots.push(1);
-        return undefined;
-      },
-    });
-    await t.store.add(V, { id: 'phone', title: 'Show me', proof: 'webcam' });
-    await t.store.add(V, { id: 'nodesk', title: 'Show me', proof: 'webcam' });
-    expect((await t.store.act(V, 'phone', 'done', { by: 'phone', device: 'Pixel 9' })).proofPending).toBe(true);
-    expect(shots).toEqual([]);
-    expect((await t.store.act(V, 'nodesk', 'done', { by: 'desktop' })).proofPending).toBe(true);
-    expect(shots).toEqual([1]);
-    expect(t.emitted.map((e) => e.data)).toEqual([
-      { characterRef: V, id: 'phone', by: 'phone', device: 'Pixel 9', proofPending: true },
-      { characterRef: V, id: 'nodesk', by: 'desktop', proofPending: true },
-    ]);
-  });
-
-  it('leaves the item open when the webcam fails', async () => {
-    const t = setup({ webcam: async () => Promise.reject(new Error('no camera command')) });
-    await t.store.add(V, { id: 'cam', title: 'Show me', proof: 'webcam' });
-    await expect(t.store.act(V, 'cam', 'done', { by: 'desktop' })).rejects.toThrow(/no camera/);
-    expect((await t.store.list(V)).items[0]!.status).toBe('open');
-    expect(t.emitted).toEqual([]);
-  });
-
-  it('ticks a photo item without the photo and flags proofPending (no phone camera yet)', async () => {
-    const t = setup();
-    await t.store.add(V, { id: 'gym', title: 'Mirror selfie', proof: 'photo' });
-    const done = await t.store.act(V, 'gym', 'done', { by: 'phone', device: 'Pixel 9' });
-    expect(done.proofPending).toBe(true);
-    expect(t.emitted.at(-1)!.data).toEqual({ characterRef: V, id: 'gym', by: 'phone', device: 'Pixel 9', proofPending: true });
-  });
-
   it('refuses to delete a locked item, deletes others without an event', async () => {
     const t = setup();
     await t.store.add(V, { id: 'l', title: 'Locked', locked: true });
@@ -246,24 +196,26 @@ describe('reset and uninstall', () => {
 });
 
 describe('hooks (on)', () => {
-  type Run = { ref: string; code: string; input: Record<string, unknown>; info: { itemId: string; hook: string } };
-  function hooked(opts: { fail?: boolean; askProof?: () => Promise<boolean> } = {}) {
+  type Run = { ref: string; code: string; input: Record<string, unknown>; info: { itemId: string; hook: string; deviceId?: string } };
+  function hooked(opts: { fail?: boolean; verify?: (input: Record<string, unknown>, info: { deviceId?: string }) => Promise<{ ok: boolean; error?: string; value?: Json }>; verifyTimeoutMs?: number } = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-todo-'));
     dirs.push(dir);
     const runs: Run[] = [];
+    const emitted: HostEvent[] = [];
     let now = Date.parse('2026-12-06T10:00:00.000Z');
     const store = new TodoStore({
       dir,
-      emit: () => undefined,
+      emit: (e) => emitted.push(e),
       runHook: async (ref, code, input, info) => {
         runs.push({ ref, code, input: input as Record<string, unknown>, info });
+        if (info.hook === 'verify' && opts.verify) return opts.verify(input as Record<string, unknown>, info);
         return opts.fail ? { ok: false, error: 'ReferenceError: x is not defined' } : { ok: true };
       },
-      ...(opts.askProof ? { askProof: opts.askProof } : {}),
+      ...(opts.verifyTimeoutMs ? { verifyTimeoutMs: opts.verifyTimeoutMs } : {}),
       logger: { warn: () => undefined },
       now: () => now,
     });
-    return { store, runs, advance: (ms: number) => (now += ms), now: () => now };
+    return { store, runs, emitted, dir, advance: (ms: number) => (now += ms), now: () => now };
   }
   const H = 'return await (async (input) => input)(input);';
 
@@ -366,22 +318,98 @@ describe('hooks (on)', () => {
     expect(t.runs.map((r) => [r.info.hook, r.input.by, r.input.reason])).toEqual([['failed', 'character', 'skipped it']]);
   });
 
-  it('a proof item runs done once the photo arrives, or when it will not', async () => {
-    const t = hooked({ askProof: async () => true });
-    await t.store.add(V, { id: 'a', title: 'A', proof: 'photo', on: { done: H } });
-    await t.store.add(V, { id: 'b', title: 'B', proof: 'photo', on: { done: H } });
-    await t.store.act(V, 'a', 'done', { by: 'phone', device: 'Pixel' });
-    await t.store.act(V, 'b', 'done', { by: 'phone', device: 'Pixel' });
+  it('reads a verify answer: true or { pass: true } pass, anything else fails', () => {
+    expect(parseVerdict(true)).toEqual({ pass: true });
+    expect(parseVerdict({ pass: true, extra: 1 })).toEqual({ pass: true });
+    expect(parseVerdict(false)).toEqual({ pass: false, why: 'that didn’t pass the check' });
+    expect(parseVerdict({ pass: false, why: ' too blurry ' })).toEqual({ pass: false, why: 'too blurry' });
+    expect(parseVerdict(null)).toEqual({ pass: false, why: TODO_CHECK_UNDECIDED });
+    expect(parseVerdict('yes')).toEqual({ pass: false, why: TODO_CHECK_UNDECIDED });
+    expect(parseVerdict({ ok: true })).toEqual({ pass: false, why: TODO_CHECK_UNDECIDED });
+  });
+
+  it('a proof tick is checking until verify passes, on the device it was ticked on; then it is a plain tick', async () => {
+    let answer!: (v: { ok: boolean; value?: Json }) => void;
+    const t = hooked({ verify: () => new Promise((r) => (answer = r)) });
+    await t.store.add(V, { id: 'gym', title: 'Gym', proof: { label: 'a gym selfie', verify: { handler: 'return true;', input: { want: 'mirror' } } }, on: { done: H } });
+    const ticked = await t.store.act(V, 'gym', 'done', { by: 'phone', device: 'Pixel 9', deviceId: 'dev-1' });
+    expect(ticked).toMatchObject({ status: 'checking', proof: { label: 'a gym selfie' }, checking: { by: 'phone', device: 'Pixel 9', deviceId: 'dev-1' } });
+    // The verify code never leaves the server.
+    expect(JSON.stringify(await t.store.list(V))).not.toContain('return true;');
+    expect(await t.store.openCount(V)).toBe(1);
+    // Nothing else while it is being checked.
+    await expect(t.store.act(V, 'gym', 'done', { by: 'desktop' })).rejects.toThrow(/being checked/);
+    await expect(t.store.act(V, 'gym', 'decline', { by: 'desktop' })).rejects.toThrow(/being checked/);
+    expect(t.emitted).toEqual([]);
+    await new Promise((r) => setImmediate(r));
+    expect(t.runs).toHaveLength(1);
+    expect(t.runs[0]!.info).toEqual({ itemId: 'gym', hook: 'verify', deviceId: 'dev-1' });
+    expect(t.runs[0]!.input).toMatchObject({ want: 'mirror', event: 'verify', by: 'phone', device: 'Pixel 9', item: { id: 'gym', status: 'checking' } });
+    answer({ ok: true, value: { pass: true } });
     await t.store.idle();
-    expect(t.runs).toHaveLength(0);
-    await t.store.attachProof(V, 'a', { source: 'home', path: 'companion/a.jpg' }, 'Pixel');
-    await t.store.proofMissed(V, 'b', 'declined');
-    await t.store.proofMissed(V, 'b', 'declined'); // once only
+    const item = (await t.store.list(V)).items[0]!;
+    expect(item).toMatchObject({ status: 'done', closedBy: 'phone' });
+    expect(item.checking).toBeUndefined();
+    expect(item.hookRuns!.map((r) => [r.hook, r.ok])).toEqual([['verify', true], ['done', true]]);
+    expect(t.emitted.map((e) => [e.name, e.data])).toEqual([['todo-done', { characterRef: V, id: 'gym', by: 'phone', device: 'Pixel 9' }]]);
+    expect(t.runs.map((r) => r.info.hook)).toEqual(['verify', 'done']);
+  });
+
+  it('a failed, thrown or unanswered check reopens the item and says why; a counted item counts on a pass', async () => {
+    const answers: Array<{ ok: boolean; error?: string; value?: Json } | 'hang'> = [{ ok: true, value: { pass: false, why: 'no plate in the photo' } }, { ok: false, error: 'Error: camera declined' }, 'hang', { ok: true, value: true }];
+    const t = hooked({ verify: async () => {
+      const a = answers.shift()!;
+      return a === 'hang' ? new Promise(() => undefined) : a;
+    }, verifyTimeoutMs: 20 });
+    await t.store.add(V, { id: 'eat', title: 'Eat', proof: { verify: 'return true;' }, progress: { of: 2 } });
+    await t.store.act(V, 'eat', 'done', { by: 'desktop' });
     await t.store.idle();
-    expect(t.runs.map((r) => [r.info.itemId, r.input.by, r.input.proof ?? null, r.input.proofMissed ?? null])).toEqual([
-      ['a', 'phone', { source: 'home', path: 'companion/a.jpg' }, null],
-      ['b', 'phone', null, 'declined'],
-    ]);
+    let item = (await t.store.list(V)).items[0]!;
+    expect(item).toMatchObject({ status: 'open', checkFailed: { why: 'no plate in the photo' }, progress: { done: 0, of: 2 } });
+    await t.store.act(V, 'eat', 'done', { by: 'desktop' });
+    await t.store.idle();
+    expect((await t.store.list(V)).items[0]!.checkFailed!.why).toBe(TODO_CHECK_UNDECIDED);
+    await t.store.act(V, 'eat', 'done', { by: 'desktop' });
+    await t.store.idle();
+    item = (await t.store.list(V)).items[0]!;
+    expect(item.checkFailed!.why).toBe(TODO_CHECK_UNDECIDED);
+    expect(item.hookRuns!.at(-1)).toMatchObject({ hook: 'verify', ok: false, error: 'no answer in 0s' });
+    expect(t.emitted).toEqual([]);
+    await t.store.act(V, 'eat', 'done', { by: 'desktop' });
+    await t.store.idle();
+    item = (await t.store.list(V)).items[0]!;
+    expect(item).toMatchObject({ status: 'open', progress: { done: 1, of: 2 } });
+    expect(item.checkFailed).toBeUndefined();
+    expect(t.emitted.map((e) => e.data)).toEqual([{ characterRef: V, id: 'eat', by: 'desktop', progress: { done: 1, of: 2 } }]);
+  });
+
+  it('reopens a check the host stopped in the middle of; the character can still close it', async () => {
+    const t = hooked({ verify: () => new Promise(() => undefined) });
+    await t.store.add(V, { id: 'a', title: 'A', proof: { verify: 'return true;' } });
+    await t.store.add(V, { id: 'b', title: 'B', proof: { verify: 'return true;' } });
+    await t.store.act(V, 'a', 'done', { by: 'phone' });
+    await t.store.act(V, 'b', 'done', { by: 'phone' });
+    expect(await new TodoHandler(t.store).invoke('complete', ['b'], ctx)).toEqual({ completed: true });
+    const restarted = new TodoStore({ dir: t.dir, emit: () => undefined, logger: { warn: () => undefined } });
+    await restarted.start();
+    restarted.stop();
+    const items = (await restarted.list(V)).items;
+    expect(items.find((i) => i.id === 'a')).toMatchObject({ status: 'open', checkFailed: { why: TODO_CHECK_UNDECIDED } });
+    expect(items.find((i) => i.id === 'b')).toMatchObject({ status: 'done', closedBy: 'character' });
+  });
+
+  it('cannot tick a proof item where nothing runs its verify, and drops an old proof kind', async () => {
+    const t = setup();
+    await t.store.add(V, { id: 'a', title: 'A', proof: { verify: 'return true;' } });
+    await expect(t.store.act(V, 'a', 'done', { by: 'desktop' })).rejects.toThrow(/cannot be checked/);
+    // A list an older host wrote: proof: 'photo' and its photo fields go.
+    const file = path.join(t.dir, todoFileName(V));
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { items: Array<Record<string, unknown>> };
+    Object.assign(raw.items[0]!, { proof: 'photo', proofPending: true });
+    fs.writeFileSync(file, JSON.stringify(raw));
+    const item = (await t.make().list(V)).items[0]!;
+    expect(item.proof).toBeUndefined();
+    expect(item).not.toHaveProperty('proofPending');
   });
 });
 
@@ -395,8 +423,7 @@ describe('the server-side list (data, showAt, asUser, progress)', () => {
     const s = new TodoStore({
       dir,
       emit: (e) => emitted.push(e),
-      runHook: async (_ref, _code, input, info) => (runs.push({ hook: info.hook, input: input as Record<string, unknown> }), { ok: true }),
-      askProof: async () => true,
+      runHook: async (_ref, _code, input, info) => (runs.push({ hook: info.hook, input: input as Record<string, unknown> }), info.hook === 'verify' ? { ok: true, value: true } : { ok: true }),
       logger: { warn: () => undefined },
       now: () => now,
     });
@@ -447,10 +474,12 @@ describe('the server-side list (data, showAt, asUser, progress)', () => {
   it('complete and decline asUser close it as a tap would, with by: pack, the event and the hook', async () => {
     const t = store();
     const h = new TodoHandler(t.s);
-    await t.s.add(V, { id: 'a', title: 'A', proof: 'photo', on: { done: H } });
+    await t.s.add(V, { id: 'a', title: 'A', proof: { verify: 'return true;' }, on: { done: H } });
     await t.s.add(V, { id: 'b', title: 'B', on: { declined: H } });
-    await t.s.add(V, { id: 'c', title: 'C', proof: 'photo', on: { done: H } });
-    expect(await h.invoke('complete', ['a', { asUser: true, proof: { source: 'home', path: 'telegram/a.jpg' } }], ctx)).toEqual({ completed: true });
+    await t.s.add(V, { id: 'c', title: 'C', on: { done: H } });
+    // A proof item is checked first, like a tap.
+    expect(await h.invoke('complete', ['a', { asUser: true }], ctx)).toEqual({ completed: false, checking: true });
+    await t.s.idle();
     expect(await h.invoke('decline', ['b', { asUser: true }], ctx)).toEqual({ declined: true });
     expect(await h.invoke('complete', ['c', { asUser: true }], ctx)).toEqual({ completed: true });
     await t.s.idle();
@@ -459,18 +488,14 @@ describe('the server-side list (data, showAt, asUser, progress)', () => {
       ['todo-declined', 'b', 'pack'],
       ['todo-done', 'c', 'pack'],
     ]);
-    expect(t.emitted[0]!.data).toMatchObject({ proof: { source: 'home', path: 'telegram/a.jpg' } });
-    expect(t.emitted[2]!.data).toMatchObject({ proofPending: true });
-    expect(t.runs.map((r) => [r.hook, r.input.by])).toEqual([['done', 'pack'], ['declined', 'pack'], ['done', 'pack']]);
+    expect(t.runs.map((r) => [r.hook, r.input.by])).toEqual([['verify', 'pack'], ['done', 'pack'], ['declined', 'pack'], ['done', 'pack']]);
     const items = (await t.s.list(V)).items;
-    expect(items.find((i) => i.id === 'a')).toMatchObject({ status: 'done', closedBy: 'pack', proofAsset: { path: 'telegram/a.jpg' } });
+    expect(items.find((i) => i.id === 'a')).toMatchObject({ status: 'done', closedBy: 'pack' });
     expect(items.find((i) => i.id === 'b')).toMatchObject({ status: 'declined', closedBy: 'pack' });
     // Without asUser: the character's own, quietly.
     await t.s.add(V, { id: 'd', title: 'D' });
     expect(await h.invoke('decline', ['d'], ctx)).toEqual({ declined: true });
     expect((await t.s.list(V)).items.find((i) => i.id === 'd')).toMatchObject({ status: 'declined', closedBy: 'character' });
-    await expect(h.invoke('complete', ['a', { proof: { source: 'home', path: 'x.jpg' } }], ctx)).rejects.toThrow(/asUser/);
-    await expect(h.invoke('complete', ['d', { asUser: true, proof: { source: 'home', path: '../x.jpg' } }], ctx)).rejects.toThrow(/inside your home/);
   });
 
   it('counts a counted item tick by tick; the last tick closes it and runs done', async () => {
@@ -487,7 +512,7 @@ describe('the server-side list (data, showAt, asUser, progress)', () => {
     await expect(t.s.add(V, { title: 'x', progress: { done: 4, of: 3 } })).rejects.toThrow(/progress.done/);
     // To a phone: progress where it is understood, else in the title.
     const { wireItem } = await import('./todo-sync.js');
-    const item = { id: 'r', title: 'Push-ups', proof: 'none' as const, locked: false, status: 'open' as const, createdAt: '', updatedAt: '', snoozedTimes: 0, progress: { done: 1, of: 3 } };
+    const item = { id: 'r', title: 'Push-ups', locked: false, status: 'open' as const, createdAt: '', updatedAt: '', snoozedTimes: 0, progress: { done: 1, of: 3 } };
     expect(wireItem(item, { progress: true })).toMatchObject({ title: 'Push-ups', progress: { done: 1, of: 3 } });
     expect(wireItem(item)).toMatchObject({ title: 'Push-ups (1 / 3)' });
     expect(wireItem(item)).not.toHaveProperty('progress');

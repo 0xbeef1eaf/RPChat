@@ -97,16 +97,17 @@ class TodoTile extends StatelessWidget {
     final sub = [
       ?due,
       if (e.steps.isNotEmpty) '${e.steps.length} step${e.steps.length == 1 ? '' : 's'}',
-      if (e.proof == TodoProof.photo) 'photo proof',
-      if (e.proof == TodoProof.webcam) 'webcam proof (on the computer)',
+      if (e.checking) 'checking…'
+      else if (e.checkFailed != null) 'not yet: ${e.checkFailed}'
+      else if (e.proof) e.proofLabel == null ? 'checked when ticked' : 'proof: ${e.proofLabel}',
     ].join(' · ');
     return ListTile(
       key: Key('todo-${e.characterRef}-${e.id}'),
       contentPadding: const EdgeInsets.only(left: 16, right: 8),
       leading: IconButton(
         key: Key('tick-${e.id}'),
-        tooltip: 'Done',
-        icon: Icon(e.canTickHere ? Icons.check_box_outline_blank : Icons.desktop_windows_outlined),
+        tooltip: e.checking ? 'Being checked' : 'Done',
+        icon: Icon(e.checking ? Icons.hourglass_top : Icons.check_box_outline_blank),
         onPressed: () => tick(context, e),
       ),
       title: Text(e.progressText == null ? e.shownTitle : '${e.shownTitle}  ·  ${e.progressText}'),
@@ -119,27 +120,13 @@ class TodoTile extends StatelessWidget {
 
 void _say(BuildContext context, String text) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
-/// Ticks an item: explains the webcam rule, and asks before ticking a photo item without the photo.
+/// Ticks an item. A proof item is then checked by the character (it may ask for a photo or a
+/// recording here); it stays on the list, "checking…", until that settles.
 Future<bool> tick(BuildContext context, TodoEntry e) async {
   final core = CompanionScope.of(context);
   if (!e.canTickHere) {
     _say(context, refusal(e, TodoActionKind.done)!);
     return false;
-  }
-  // A tick that only counts one needs no photo yet: the last one does.
-  if (e.proof == TodoProof.photo && !e.tickCounts) {
-    final yes = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('Photo proof'),
-        content: const Text('Photo proof needs the camera update, which is not in this app yet. Tick it without a photo? The character is told the photo is missing.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
-          TextButton(key: const Key('tick-anyway'), onPressed: () => Navigator.pop(c, true), child: const Text('Tick it')),
-        ],
-      ),
-    );
-    if (yes != true) return false;
   }
   final no = await core.todoAction(e.characterRef, e.id, TodoActionKind.done);
   if (no != null && context.mounted) _say(context, no);
@@ -174,6 +161,9 @@ class TodoDetailScreen extends StatelessWidget {
           body: ListView(padding: const EdgeInsets.all(16), children: [
             if (due != null) Text(due, style: Theme.of(context).textTheme.labelLarge),
             if (e.notes != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(e.notes!)),
+            if (e.proof) Padding(padding: const EdgeInsets.only(top: 8), child: Text(e.proofLabel == null ? 'Checked when you tick it.' : 'Checked when you tick it: ${e.proofLabel}.')),
+            if (e.checking) const Padding(padding: EdgeInsets.only(top: 8), child: Text('Being checked…')),
+            if (!e.checking && e.checkFailed != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text('Not yet: ${e.checkFailed}')),
             if (e.locked) Padding(padding: const EdgeInsets.only(top: 8), child: Text(core.canRemoveTodos ? 'Locked: it can only be ticked, snoozed or declined.' : 'Locked: it can only be ticked or snoozed.')),
             if (e.steps.isNotEmpty) ...[
               const SizedBox(height: 16),
@@ -209,21 +199,20 @@ class TodoDetailScreen extends StatelessWidget {
                   key: const Key('detail-snooze'),
                   icon: const Icon(Icons.snooze),
                   label: Text(e.canSnooze ? 'Snooze ${e.snoozeMinutes} min (${e.snoozesLeft} left)' : 'No snoozes left'),
-                  onPressed: e.canSnooze ? () => core.todoAction(characterRef, id, TodoActionKind.snooze) : null,
+                  onPressed: e.canSnooze && !e.checking ? () => core.todoAction(characterRef, id, TodoActionKind.snooze) : null,
                 ),
               if (core.canRemoveTodos)
               OutlinedButton.icon(
                 key: const Key('detail-decline'),
                 icon: const Icon(Icons.block),
                 label: const Text('Can’t do it'),
-                onPressed: () async {
+                onPressed: e.checking ? null : () async {
                   final nav = Navigator.of(context);
                   final no = await core.todoAction(characterRef, id, TodoActionKind.decline);
                   if (no == null) nav.pop();
                 },
               ),
             ]),
-            if (!e.canTickHere) Padding(padding: const EdgeInsets.only(top: 12), child: Text(refusal(e, TodoActionKind.done)!)),
           ]),
         );
       },

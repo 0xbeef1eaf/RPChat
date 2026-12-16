@@ -13,6 +13,7 @@
  * gets everything on its next connection.
  */
 import type { TodoItem, TodoList } from '@rp/shared';
+import { todoActive } from '@rp/shared';
 
 export const TODO_ABILITY = 'todo';
 /** Stay well under the frame limit (64 KiB) for one call's JSON. */
@@ -27,7 +28,12 @@ export interface WireTodoItem {
   notes?: string;
   due?: string;
   steps?: TodoItem['steps'];
-  proof: TodoItem['proof'];
+  /** A proof item: ticking it runs its check (the label says what it wants). */
+  proof?: { label?: string };
+  /** Its check is running: not tickable until it settles. */
+  checking?: boolean;
+  /** Why its last check did not pass (it is open again). */
+  checkFailed?: string;
   locked: boolean;
   snooze?: TodoItem['snooze'];
   snoozedTimes: number;
@@ -42,7 +48,10 @@ export const TODO_PROGRESS_ABILITY = 'todo-progress';
 export function wireItem(i: TodoItem, opts: { progress?: boolean } = {}): WireTodoItem {
   const counted = i.progress;
   const title = counted && !opts.progress ? `${i.title} (${counted.done} / ${counted.of})` : i.title;
-  const w: WireTodoItem = { id: i.id, title, proof: i.proof, locked: i.locked, snoozedTimes: i.snoozedTimes };
+  const w: WireTodoItem = { id: i.id, title, locked: i.locked, snoozedTimes: i.snoozedTimes };
+  if (i.proof) w.proof = i.proof.label ? { label: i.proof.label } : {};
+  if (i.status === 'checking') w.checking = true;
+  if (i.checkFailed) w.checkFailed = i.checkFailed.why;
   if (counted && opts.progress) w.progress = { done: counted.done, of: counted.of };
   if (i.discreetTitle) w.discreetTitle = counted && !opts.progress ? `${i.discreetTitle} (${counted.done} / ${counted.of})` : i.discreetTitle;
   if (i.notes) w.notes = i.notes.length > WIRE_NOTES_MAX ? `${i.notes.slice(0, WIRE_NOTES_MAX - 1)}…` : i.notes;
@@ -55,7 +64,7 @@ export function wireItem(i: TodoItem, opts: { progress?: boolean } = {}): WireTo
 
 /** Pure: a list's open items in calls that each fit the budget: one `sync`, then `upsert`s. */
 export function syncCalls(list: TodoList, budget = TODO_CALL_BUDGET, opts: { progress?: boolean } = {}): Array<{ method: 'sync' | 'upsert'; args: { characterRef: string; items: WireTodoItem[] } }> {
-  const items = list.items.filter((i) => i.status === 'open').map((i) => wireItem(i, opts));
+  const items = list.items.filter(todoActive).map((i) => wireItem(i, opts));
   const calls: Array<{ method: 'sync' | 'upsert'; args: { characterRef: string; items: WireTodoItem[] } }> = [];
   let batch: WireTodoItem[] = [];
   let size = 0;
@@ -100,7 +109,7 @@ export class TodoPhoneSync {
   deviceReady(deviceId: string): Promise<void> {
     return this.serial(async () => {
       if (!this.deps.gateway.liveDevices(TODO_ABILITY).includes(deviceId)) return;
-      const lists = (await this.deps.lists()).filter((l) => l.items.some((i) => i.status === 'open'));
+      const lists = (await this.deps.lists()).filter((l) => l.items.some(todoActive));
       await this.deps.gateway.call(deviceId, TODO_ABILITY, 'retain', { characterRefs: lists.map((l) => l.characterRef) });
       for (const list of lists) await this.send(deviceId, list);
     });
