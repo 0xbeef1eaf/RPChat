@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ActionContext } from '@rp/shared';
-import { assetFile, closePhoneMedia, phoneFlood, phoneOverlay, phonePip } from './routing.js';
+import { assetFile, closePhoneMedia, phoneFlood, phoneOverlay, phonePip, setRemoteFileResolver } from './routing.js';
 
 const context = { packId: 'com.example.pack', characterId: 'luna' } as ActionContext;
 const dirs: string[] = [];
@@ -34,6 +34,18 @@ describe('assetFile', () => {
     expect(() => assetFile('home:../x.wav', context, files)).toThrow(/leaves the character home/);
     expect(() => assetFile('remote:a/b/c', context, files)).toThrow(/remote media item/);
   });
+
+  it('serves a remote item from its local file once a source named one', () => {
+    const { files } = roots();
+    setRemoteFileResolver((p) => (p === 'rpchat.stash/library/scene:1' ? '/media/videos/1.mp4' : undefined));
+    try {
+      expect(assetFile('remote:rpchat.stash/library/scene:1', context, files)).toEqual({ file: '/media/videos/1.mp4', mime: 'video/mp4' });
+      expect(assetFile({ source: 'remote', path: 'rpchat.stash/library/scene:1' }, context, files).file).toBe('/media/videos/1.mp4');
+      expect(() => assetFile('remote:rpchat.stash/library/scene:2', context, files)).toThrow(/remote media item/);
+    } finally {
+      setRemoteFileResolver(undefined);
+    }
+  });
 });
 
 describe('phone windows', () => {
@@ -52,6 +64,7 @@ describe('phone windows', () => {
         return { id: args.id, muted: args.muted };
       },
       shareBlob: () => ({ blob: `asset:${++n}` }),
+      shareFile: () => ({ blob: `asset:${++n}` }),
       livePhones: (ability: string) => (abilities.includes(ability) ? [{ id: 'ph1', name: 'Pixel' }] : []),
       rememberPhoneMedia: (_d: string, windowId: string, info: Record<string, unknown>) => remembered.push({ windowId, info }),
     };

@@ -41,6 +41,7 @@ export const INVOKE_METHODS: { [K in Namespaces]: ReadonlyArray<keyof IpcApi[K] 
   senses: ['snapshot', 'ownCalendars'],
   companion: ['status', 'pair', 'cancelPairing', 'revoke'],
   toys: ['status', 'stopAll'],
+  stash: ['status', 'setApiKey'],
   todo: ['list', 'act', 'remove'],
   calendar: ['list', 'create', 'update', 'remove', 'answer'],
   sessions: ['list', 'create', 'get', 'update', 'remove', 'messages', 'removeMessage', 'clearMessages', 'resetState', 'setThreadMuted', 'closeThread'],

@@ -251,6 +251,8 @@ interface SharedBlob {
   deviceId?: string;
   expires: number;
   read: () => Promise<{ data: Uint8Array; mime?: string } | undefined>;
+  /** A share of a file on disk: streamed in the ranges asked for, never read whole. */
+  file?: { file: string; mime?: string };
 }
 
 type ConnState = 'hello' | 'confirm' | 'ready' | 'closed';
@@ -520,6 +522,11 @@ export class ClientGateway {
     const blobId = blobIdFromWire(wireId);
     const cache = blobCacheControl(blobId);
     this.pruneSharedBlobs();
+    const sharedFile = this.sharedFile(blobId, client.id);
+    if (sharedFile) {
+      await serveBlobFile(req, res, sharedFile, { cache });
+      return;
+    }
     if (!this.sharedBlobs.has(blobId) && this.deps.blobFile) {
       const file = await this.deps.blobFile(blobId).catch(() => undefined);
       if (file) {
@@ -852,13 +859,14 @@ export class ClientGateway {
     return this.pickPhone(undefined, ability) !== undefined;
   }
 
-  shareBlob(deviceId: string | undefined, read: () => Promise<{ data: Uint8Array; mime?: string } | undefined>): { blob: string } {
+  shareBlob(deviceId: string | undefined, read: () => Promise<{ data: Uint8Array; mime?: string } | undefined>, file?: { file: string; mime?: string }): { blob: string } {
     this.pruneSharedBlobs();
     const token = `asset:${randomUUID()}`;
     this.sharedBlobs.set(token, {
       ...(deviceId ? { deviceId } : {}),
       expires: this.now() + SHARED_BLOB_TTL_MS,
       read,
+      ...(file ? { file } : {}),
     });
     while (this.sharedBlobs.size > SHARED_BLOB_MAX) {
       const oldest = this.sharedBlobs.keys().next().value;
@@ -866,6 +874,29 @@ export class ClientGateway {
       else break;
     }
     return { blob: token };
+  }
+
+  /**
+   * One file shared with one device (or any, without one) for a while: streamed from disk in
+   * ranges like a pack file, so a large video is never read into memory.
+   */
+  shareFile(deviceId: string | undefined, file: string, mime?: string): { blob: string } {
+    return this.shareBlob(
+      deviceId,
+      async () => {
+        const buf = await fs.promises.readFile(file).catch(() => undefined);
+        return buf ? { data: new Uint8Array(buf), ...(mime ? { mime } : {}) } : undefined;
+      },
+      { file, ...(mime ? { mime } : {}) },
+    );
+  }
+
+  /** The file behind a file share, when `blobId` is one this client may read. */
+  private sharedFile(blobId: string, clientId: string): { file: string; mime?: string } | undefined {
+    const shared = this.sharedBlobs.get(blobId);
+    if (!shared?.file) return undefined;
+    if (shared.deviceId && shared.deviceId !== clientId) return undefined;
+    return shared.file;
   }
 
   presenceDevices(): PresenceDevice[] {
@@ -1760,8 +1791,15 @@ export class ClientGateway {
     this.pruneSharedBlobs();
     const phone = client.clientKind === 'phone';
     const streamTag = range ? { stream: range.stream } : {};
-    if (!this.sharedBlobs.has(blobId) && this.deps.blobFile) {
-      const file = await this.deps.blobFile(blobId).catch(() => undefined);
+    const sharedFile = this.sharedFile(blobId, client.id);
+    const sharedSize = sharedFile ? await fs.promises.stat(sharedFile.file).then((st) => st.size).catch(() => undefined) : undefined;
+    if (!this.sharedBlobs.has(blobId) || sharedSize !== undefined) {
+      const file =
+        sharedFile && sharedSize !== undefined
+          ? { file: sharedFile.file, size: sharedSize, ...(sharedFile.mime ? { mime: sharedFile.mime } : {}) }
+          : this.deps.blobFile && !this.sharedBlobs.has(blobId)
+            ? await this.deps.blobFile(blobId).catch(() => undefined)
+            : undefined;
       if (file) {
         if (phone && !range && file.size > MAX_BLOB_BYTES) {
           conn.send({ t: 'blob.chunk', id: wireId, offset: 0, total: 0, data: '', last: true, error: { code: 'TOO_LARGE', message: 'blob too large' } });

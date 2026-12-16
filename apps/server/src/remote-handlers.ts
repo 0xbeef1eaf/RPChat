@@ -1077,6 +1077,8 @@ export function buildServerHostHandlers(opts: {
   phoneWidgets?: PhoneWidgets;
   /** A pack asset's path from the pack root (see `ServerWidgetsDeps.packAssetPath`). */
   packAssetPath?: (packId: string, asset: string) => string | undefined;
+  /** A remote media item's local file as a home file of the character (widget pages). */
+  remoteToHome?: (assetPath: string, context: ActionContext) => Promise<string>;
   trayMenus?: ServerTrayMenus;
   cards?: RemoteDesktopHandlerOptions['cards'];
   threadOf?: RemoteDesktopHandlerOptions['threadOf'];
@@ -1152,6 +1154,7 @@ export function buildServerHostHandlers(opts: {
           pictureFile: (picture, context) => assetFile(picture, context, files),
           hasDesktop: () => opts.gateway()?.hasDesktopClient('widgets') === true,
           ...(opts.packAssetPath ? { packAssetPath: opts.packAssetPath } : {}),
+          ...(opts.remoteToHome ? { remoteToHome: opts.remoteToHome } : {}),
         }),
       );
     } else {
