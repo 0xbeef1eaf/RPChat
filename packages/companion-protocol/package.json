@@ -23,7 +23,7 @@
     "check:generated": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/generate.ts --check"
   },
   "dependencies": {
-    "@noble/ciphers": "2.4.0"
+    "@noble/ciphers": "2.5.0"
   },
   "devDependencies": {
     "@types/node": "^22",
