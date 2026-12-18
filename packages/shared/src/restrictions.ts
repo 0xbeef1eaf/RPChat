@@ -27,6 +27,8 @@ export const RESTRICTED_CHANNELS: Readonly<Record<string, ChannelRule | readonly
   'editor:*': { key: 'allowPackEditor', what: 'The pack editor' },
   // 2. Removing packs.
   'packs:uninstall': { key: 'allowPackRemove', what: 'Removing a pack' },
+  // Switching a pack off (or back on) takes its characters away like removing it does.
+  'packs:setEnabled': { key: 'allowPackRemove', what: 'Disabling or enabling a pack' },
   // 3. Writing packs to disk — installing one is how a pack is added *or replaced*.
   'packs:install': { key: 'allowPackInstall', what: 'Installing a pack' },
   'editor:installToApp': { key: 'allowPackInstall', what: 'Installing a pack' },

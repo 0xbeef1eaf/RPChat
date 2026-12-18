@@ -58,6 +58,45 @@ describe('PackService', () => {
     expect(() => t!.engine.packs.getLoaded(LUNA_ID)).toThrow(RpError);
   });
 
+  it('disables a pack without removing it, keeps it off across an update, and enables it again', async () => {
+    t = await createTestEngine();
+    await t.engine.packs.install(MINIMAL_DIR);
+    const luna = await t.engine.packs.install(LUNA_DIR);
+    const session = await t.engine.sessions.create({ characterRef: LUNA_REF });
+    const changed: string[] = [];
+    t.engine.packs.onPacksChanged((id) => void changed.push(id));
+
+    const off = await t.engine.packs.setEnabled(LUNA_ID, false);
+    expect(off.disabled).toBe(true);
+    expect(off.characters.map((c) => c.ref)).toEqual([LUNA_REF]);
+    expect(changed).toEqual([LUNA_ID]);
+    expect((await t.storage.packs.get(LUNA_ID))?.disabled).toBe(true);
+    await expect(fs.stat(path.join(luna.root, 'pack.json'))).resolves.toBeTruthy();
+    expect(t.engine.packs.isInstalled(LUNA_ID)).toBe(true);
+    expect(t.engine.packs.tryGetLoaded(LUNA_ID)).toBeUndefined();
+    expect(t.engine.packs.characters().map((c) => c.ref)).toEqual([ECHO_REF]);
+    expect((await t.engine.packs.list()).map((p) => p.packId).sort()).toEqual([LUNA_ID, MINIMAL_ID].sort());
+    await expect(t.engine.chat.send(session.id, 'hello?')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(await t.engine.sessions.get(session.id)).toBeDefined();
+    // Its timers wait for it instead of being dropped.
+    const timer = { id: 't1', sessionId: session.id, characterRef: LUNA_REF, kind: 'wake' as const, fireAt: new Date().toISOString(), payload: null, createdAt: new Date().toISOString() };
+    await expect(t.engine.chat.handleTimer(timer)).resolves.toBe('defer');
+
+    // An update is not a request to switch it back on.
+    expect((await t.engine.packs.install(LUNA_DIR)).disabled).toBe(true);
+    expect(t.engine.packs.tryGetLoaded(LUNA_ID)).toBeUndefined();
+
+    const on = await t.engine.packs.setEnabled(LUNA_ID, true);
+    expect(on).not.toHaveProperty('disabled');
+    expect(await t.storage.packs.get(LUNA_ID)).not.toHaveProperty('disabled');
+    expect(t.engine.packs.characters().map((c) => c.ref).sort()).toEqual([LUNA_REF, ECHO_REF].sort());
+    // Already on: nothing changes and nobody is told.
+    const before = changed.length;
+    await t.engine.packs.setEnabled(LUNA_ID, true);
+    expect(changed).toHaveLength(before);
+    await expect(t.engine.packs.setEnabled('com.example.nope', false)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
   it('re-installing the same pack replaces it and keeps the app-wide policy untouched', async () => {
     t = await createTestEngine();
     await t.engine.packs.install(LUNA_DIR);

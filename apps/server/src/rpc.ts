@@ -131,6 +131,7 @@ export const ADMIN_ONLY_RPC_METHODS: ReadonlySet<string> = new Set([
   'packs:install',
   'packs:installUpload',
   'packs:uninstall',
+  'packs:setEnabled',
   'packs:exportPack',
   // Settings
   'settings:update',
@@ -231,6 +232,11 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
       await todo.clearPack(packId);
       await calendars.clearPack(packId);
       deps.trayMenus?.clearPack(packId);
+    },
+    'packs:setEnabled': async (args) => {
+      const packId = requireString(args[0], 'packId');
+      if (typeof args[1] !== 'boolean') throw new RpError('INVALID_ARGUMENT', 'enabled must be a boolean');
+      return engine.packs.setEnabled(packId, args[1]);
     },
     'packs:exportPack': async (args) => engine.packs.exportPack(requireString(args[0], 'packId'), requireString(args[1], 'destinationFile')),
 

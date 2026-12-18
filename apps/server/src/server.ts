@@ -964,7 +964,8 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
 
   const offPacks = engine.packs.onPacksChanged(async (packId) => {
     gateway?.broadcastEvent(IPC_EVENT_CHANNELS.packsChanged, packId);
-    if (!engine.packs.tryGetLoaded(packId)) {
+    // Uninstalled, not merely disabled: a disabled pack keeps everything its characters own.
+    if (!engine.packs.isInstalled(packId)) {
       await secrets.clearPack(packId).catch(() => 0);
       await todo.clearPack(packId).catch(() => undefined);
       await calendars.clearPack(packId).catch(() => undefined);
