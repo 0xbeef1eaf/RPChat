@@ -337,6 +337,12 @@ export interface InstalledPackRecord {
   root: string;
   installedAt: string;
   characterIds: CharacterId[];
+  /**
+   * Switched off without being removed: the files, sessions, memories, state, secrets, to-dos and
+   * calendars all stay, but the pack is not loaded. Its characters are not listed, cannot be
+   * chatted with and run nothing; their timers wait until it is switched back on. Absent = on.
+   */
+  disabled?: true;
 }
 
 /** What the renderer needs to list characters. */

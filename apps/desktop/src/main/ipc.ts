@@ -206,6 +206,7 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
       },
       install: (_e, sourcePath) => engine.packs.install(requireString(sourcePath, 'sourcePath')),
       uninstall: (_e, packId) => engine.packs.uninstall(requireString(packId, 'packId')),
+      setEnabled: (_e, packId, enabled) => engine.packs.setEnabled(requireString(packId, 'packId'), enabled === true),
       exportPack: (_e, packId, destinationFile) => engine.packs.exportPack(requireString(packId, 'packId'), requireString(destinationFile, 'destinationFile')),
       // Only the main window shows these; any other page asking gets nothing and changes nothing.
       takeCliNotices: async (event) => (windows.kindOf(event.sender) === 'main' ? (opts.takeCliNotices?.() ?? []) : []),
@@ -729,8 +730,10 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
   // the policy pulled in by itself shows up at all.
   const offPacks = engine.packs.onPacksChanged(async (packId) => {
     windows.sendToMain(IPC_EVENT_CHANNELS.packsChanged, packId);
-    // Uninstalled (not updated): its characters' secrets and OAuth tokens go too.
-    if (!engine.packs.tryGetLoaded(packId)) {
+    // Disabled: whatever it was playing on the user's toys stops, and everything else it owns stays.
+    if (engine.packs.isDisabled(packId)) await services.toys.stopAll();
+    // Uninstalled (not updated or disabled): its characters' secrets and OAuth tokens go too.
+    if (!engine.packs.isInstalled(packId)) {
       // Whatever it was playing on the user's toys stops with it.
       await services.toys.stopAll();
       const removed = await services.secrets.clearPack(packId).catch(() => 0);

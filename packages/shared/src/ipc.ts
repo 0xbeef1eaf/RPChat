@@ -240,6 +240,8 @@ export interface IpcApi {
     inspect(sourcePath: string): Promise<PackInspection>;
     install(sourcePath: string): Promise<InstalledPackView>;
     uninstall(packId: string): Promise<void>;
+    /** Switch an installed pack off or back on; nothing is removed. See `InstalledPackRecord.disabled`. */
+    setEnabled(packId: string, enabled: boolean): Promise<InstalledPackView>;
     exportPack(packId: string, destinationFile: string): Promise<void>;
     /**
      * A pack was installed, updated or uninstalled — by this window, by another one, or by nobody

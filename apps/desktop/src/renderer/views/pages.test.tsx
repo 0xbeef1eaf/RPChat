@@ -408,6 +408,7 @@ function makeFakeApi(mode: FixtureMode): IpcApi {
       },
       install: async () => SAMPLE_PACKS[0]!,
       uninstall: async () => undefined,
+      setEnabled: async () => SAMPLE_PACKS[0]!,
       exportPack: async () => undefined,
       takeCliNotices: async () => [],
       onChanged: noopUnsub,

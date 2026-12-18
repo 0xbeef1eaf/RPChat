@@ -34,7 +34,7 @@ export const INVOKE_METHODS: { [K in Namespaces]: ReadonlyArray<keyof IpcApi[K] 
     'tailnetDelete',
   ],
   app: ['version', 'windowKind', 'openPath', 'setVisibleSession', 'activity', 'restrictions', 'readAsset', 'uiState', 'saveUiState'],
-  packs: ['list', 'pickInstallSource', 'inspect', 'install', 'uninstall', 'exportPack', 'takeCliNotices'],
+  packs: ['list', 'pickInstallSource', 'inspect', 'install', 'uninstall', 'setEnabled', 'exportPack', 'takeCliNotices'],
   capabilities: ['list', 'typings'],
   characters: ['list', 'status', 'resetState'],
   events: ['list', 'remove'],

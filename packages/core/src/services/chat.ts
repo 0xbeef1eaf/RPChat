@@ -571,6 +571,8 @@ export class ChatService {
       return;
     }
     const { packId } = parseCharacterRef(session.characterRef);
+    // A disabled pack keeps its timers: they wait (and catch up) until it is switched back on.
+    if (this.o.packs.isDisabled(packId)) return 'defer';
     if (!this.o.packs.tryGetLoaded(packId)) {
       this.o.logger.info(`[chat] timer ${timer.id} dropped: pack ${packId} is not installed`);
       return;
@@ -630,6 +632,7 @@ export class ChatService {
       this.o.logger.warn(`[chat] timer ${timer.id} dropped: character ${timer.characterRef} is not in pack ${packId}`);
       return;
     }
+    if (this.o.packs.isDisabled(packId)) return 'defer';
     if (!this.o.packs.tryGetLoaded(packId)) {
       this.o.logger.info(`[chat] timer ${timer.id} dropped: pack ${packId} is not installed`);
       return;

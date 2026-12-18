@@ -156,6 +156,7 @@ export function registerClientIpc(opts: RegisterClientIpcOptions): () => void {
       inspect: async (_e, sourcePath) => rpc('packs:inspect', requireString(sourcePath, 'sourcePath')),
       install: async (_e, sourcePath) => services.installLocalPackToServer(requireString(sourcePath, 'sourcePath')) as never,
       uninstall: async (_e, packId) => rpc('packs:uninstall', requireString(packId, 'packId')),
+      setEnabled: async (_e, packId, enabled) => rpc('packs:setEnabled', requireString(packId, 'packId'), enabled === true),
       exportPack: async (_e, packId, destinationFile) => rpc('packs:exportPack', requireString(packId, 'packId'), requireString(destinationFile, 'destinationFile')),
       takeCliNotices: async (event) => (windows.kindOf(event.sender) === 'main' ? (opts.takeCliNotices?.() ?? []) : []),
     },
