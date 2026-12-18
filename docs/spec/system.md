@@ -602,7 +602,7 @@ when a reply is genuinely being cut short, and retry/reset/delete keep working o
 | Key | Default | Effect | Channels refused |
 |---|---|---|---|
 | `allowPackEditor` | `true` | Pack editor closed; nav entry hidden, `navigate('editor')` is a no-op. | `editor:*` |
-| `allowPackRemove` | `true` | No *Uninstall* on a pack card. | `packs:uninstall` |
+| `allowPackRemove` | `true` | No *Uninstall* and no *Disable*/*Enable* on a pack card. | `packs:uninstall`, `packs:setEnabled` |
 | `allowPackInstall` | `true` | Installed packs frozen on disk — nothing added, replaced or rewritten. The editor still opens and still exports. | `packs:install`, `editor:installToApp` |
 | `allowStopGeneration` | `true` | *Stop* in the composer is disabled: a reply runs to the end. | `chat:abort`, plus `chat:retry`, `sessions:resetState`, `sessions:removeMessage`, `sessions:clearMessages` **only while a turn is running** (each aborts it first) |
 | `allowDeleteSession` | `true` | No *Delete session* in the session panel. | `sessions:remove` |

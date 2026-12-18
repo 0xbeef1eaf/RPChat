@@ -581,6 +581,16 @@ export async function uninstallPack(packId: string): Promise<void> {
   }
 }
 
+export async function setPackEnabled(packId: string, enabled: boolean): Promise<void> {
+  try {
+    const view = await api().packs.setEnabled(packId, enabled);
+    await Promise.all([refreshPacks(), refreshCharacters(), refreshSessions()]);
+    toast('info', `${view.manifest.name} ${enabled ? 'enabled' : 'disabled'}`);
+  } catch (err) {
+    reportError(enabled ? 'Could not enable the pack' : 'Could not disable the pack', err);
+  }
+}
+
 export async function closeAllMedia(): Promise<void> {
   try {
     await api().media.closeAll();

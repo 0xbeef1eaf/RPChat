@@ -10,11 +10,13 @@ interface PackCardProps {
   pack: InstalledPackView;
   /** Omitted while the policy forbids resetting state or deleting memories — the button is then not rendered. */
   onResetCharacter?: ((character: { ref: string; name: string }) => void) | undefined;
+  /** Switch the pack off or back on (nothing is removed). Omitted while the policy forbids removing packs. */
+  onSetEnabled?: ((enabled: boolean) => void) | undefined;
   /** Omitted while the policy forbids removing packs — the button is then not rendered. */
   onUninstall?: (() => void) | undefined;
 }
 
-export function PackCard({ pack, onUninstall, onResetCharacter }: PackCardProps) {
+export function PackCard({ pack, onUninstall, onSetEnabled, onResetCharacter }: PackCardProps) {
   const [readmeOpen, setReadmeOpen] = useState(false);
   const m = pack.manifest;
 
@@ -25,6 +27,7 @@ export function PackCard({ pack, onUninstall, onResetCharacter }: PackCardProps)
           <div className="pack-title">
             <h2>{m.name}</h2>
             <span className="badge">{m.version}</span>
+            {pack.disabled ? <span className="badge">Disabled</span> : null}
             <span className="muted small mono">{m.id}</span>
           </div>
           {m.description ? <p className="muted">{m.description}</p> : null}
@@ -39,6 +42,11 @@ export function PackCard({ pack, onUninstall, onResetCharacter }: PackCardProps)
           {pack.readme ? (
             <button type="button" className="btn btn-sm" onClick={() => setReadmeOpen((v) => !v)} aria-expanded={readmeOpen}>
               {readmeOpen ? 'Hide README' : 'README'}
+            </button>
+          ) : null}
+          {onSetEnabled ? (
+            <button type="button" className="btn btn-sm" onClick={() => onSetEnabled(pack.disabled === true)}>
+              {pack.disabled ? 'Enable' : 'Disable'}
             </button>
           ) : null}
           {onUninstall ? (
@@ -69,9 +77,11 @@ export function PackCard({ pack, onUninstall, onResetCharacter }: PackCardProps)
                     Reset
                   </button>
                 ) : null}
-                <button type="button" className="btn btn-sm btn-primary" onClick={() => createSession(c.ref)}>
-                  Start chat
-                </button>
+                {pack.disabled ? null : (
+                  <button type="button" className="btn btn-sm btn-primary" onClick={() => createSession(c.ref)}>
+                    Start chat
+                  </button>
+                )}
               </div>
             ))}
           </div>

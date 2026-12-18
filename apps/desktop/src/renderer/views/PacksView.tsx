@@ -4,7 +4,7 @@ import { EmptyState } from '../components/common/EmptyState';
 import { ConfirmDialog } from '../components/common/Modal';
 import { InspectModal } from '../components/packs/InspectModal';
 import { PackCard } from '../components/packs/PackCard';
-import { installPackFromPath, pickAndInspectPack, resetCharacterState, uninstallPack } from '../store/actions';
+import { installPackFromPath, pickAndInspectPack, resetCharacterState, setPackEnabled, uninstallPack } from '../store/actions';
 import { useAppState } from '../store/store';
 
 export function PacksView() {
@@ -69,6 +69,7 @@ export function PacksView() {
               key={p.packId}
               pack={p}
               onUninstall={canRemove ? () => setPendingUninstall(p.packId) : undefined}
+              onSetEnabled={canRemove ? (enabled) => void setPackEnabled(p.packId, enabled) : undefined}
               onResetCharacter={canReset ? setPendingReset : undefined}
             />
           ))}
