@@ -45,6 +45,22 @@ function countByKind(pack: LoadedPack): Record<string, number> {
   return counts;
 }
 
+/** The character list entries of one pack. */
+function summariesOf(pack: LoadedPack): CharacterSummary[] {
+  return pack.characters.map((c) => {
+    const summary: CharacterSummary = {
+      ref: characterRef(pack.manifest.id, c.definition.id),
+      packId: pack.manifest.id,
+      packName: pack.manifest.name,
+      characterId: c.definition.id,
+      name: c.definition.name,
+    };
+    if (c.definition.tagline !== undefined) summary.tagline = c.definition.tagline;
+    if (c.avatarPath !== undefined) summary.avatarUrl = assetUrl(pack.manifest.id, c.avatarPath);
+    return summary;
+  });
+}
+
 /** Copy a pack directory, skipping dotfiles, `node_modules` and symlinks. */
 async function copyPackDir(src: string, dest: string): Promise<void> {
   await fs.cp(src, dest, {
@@ -69,6 +85,8 @@ async function copyPackDir(src: string, dest: string): Promise<void> {
  */
 export class PackService {
   private readonly loaded = new Map<string, LoadedPack>();
+  /** Installed but switched off (`InstalledPackRecord.disabled`): read so it can be listed, never loaded. */
+  private readonly parked = new Map<string, LoadedPack>();
   private readonly changeListeners = new Set<(packId: string, previous?: LoadedPack) => void | Promise<void>>();
   private installHooks: InstallHookRunner | undefined;
 
@@ -110,6 +128,11 @@ export class PackService {
     for (const record of await this.storage.packs.list()) {
       try {
         const pack = await this.loadInstalled(record.root);
+        if (record.disabled) {
+          this.parked.set(record.packId, pack);
+          this.logger.info(`[packs] ${record.packId} is disabled: not loaded`);
+          continue;
+        }
         this.loaded.set(record.packId, pack);
         await this.runLegacyPendingInstallHook(pack);
       } catch (err) {
@@ -142,6 +165,16 @@ export class PackService {
     return this.loaded.get(packId);
   }
 
+  /** Installed, whether loaded or switched off. `tryGetLoaded` is the test for "can run". */
+  isInstalled(packId: string): boolean {
+    return this.loaded.has(packId) || this.parked.has(packId);
+  }
+
+  /** Installed but switched off: its characters' timers wait instead of being dropped. */
+  isDisabled(packId: string): boolean {
+    return this.parked.has(packId);
+  }
+
   /** Resolve `packId/characterId`. Throws `NOT_FOUND` when either is missing. */
   getCharacter(ref: string): { pack: LoadedPack; character: LoadedCharacter } {
     let parsed: { packId: string; characterId: string };
@@ -159,22 +192,7 @@ export class PackService {
   }
 
   characters(): CharacterSummary[] {
-    const out: CharacterSummary[] = [];
-    for (const pack of this.loaded.values()) {
-      for (const c of pack.characters) {
-        const summary: CharacterSummary = {
-          ref: characterRef(pack.manifest.id, c.definition.id),
-          packId: pack.manifest.id,
-          packName: pack.manifest.name,
-          characterId: c.definition.id,
-          name: c.definition.name,
-        };
-        if (c.definition.tagline !== undefined) summary.tagline = c.definition.tagline;
-        if (c.avatarPath !== undefined) summary.avatarUrl = assetUrl(pack.manifest.id, c.avatarPath);
-        out.push(summary);
-      }
-    }
-    return out;
+    return [...this.loaded.values()].flatMap((pack) => summariesOf(pack));
   }
 
   async list(): Promise<InstalledPackView[]> {
@@ -194,12 +212,12 @@ export class PackService {
   }
 
   private async viewFor(record: InstalledPackRecord): Promise<InstalledPackView | undefined> {
-    const pack = this.loaded.get(record.packId);
+    const pack = this.loaded.get(record.packId) ?? this.parked.get(record.packId);
     if (!pack) return undefined;
     const view: InstalledPackView = {
       ...record,
       manifest: pack.manifest,
-      characters: this.characters().filter((c) => c.packId === record.packId),
+      characters: summariesOf(pack),
       assetTags: summariseTags(showableAssets(pack.assets), pack.tagDescriptions ?? {}),
       assetCounts: countByKind(pack),
     };
@@ -267,6 +285,16 @@ export class PackService {
       installedAt: this.now().toISOString(),
       characterIds: pack.characters.map((c) => c.definition.id),
     };
+    // Updating a disabled pack keeps it off: an update is not a request to switch it back on.
+    if (previous?.disabled) {
+      record.disabled = true;
+      await this.storage.packs.upsert(record);
+      this.parked.set(manifest.id, pack);
+      await this.storage.state.clear(INSTALL_STATE_SCOPE(manifest.id));
+      this.logger.info(`[packs] ${manifest.id} ${manifest.version} installed but stays disabled; its onInstall hook does not run`);
+      await this.notifyChanged(manifest.id, replaced);
+      return this.view(manifest.id);
+    }
     await this.storage.packs.upsert(record);
     this.loaded.set(manifest.id, pack);
     await this.storage.state.clear(INSTALL_STATE_SCOPE(manifest.id));
@@ -283,8 +311,9 @@ export class PackService {
   async uninstall(packId: string): Promise<void> {
     const record = await this.storage.packs.get(packId);
     if (!record) throw new RpError('NOT_FOUND', `Pack "${packId}" is not installed`, { packId });
-    const removed = this.loaded.get(packId);
+    const removed = this.loaded.get(packId) ?? this.parked.get(packId);
     this.loaded.delete(packId);
+    this.parked.delete(packId);
     await this.storage.packs.remove(packId);
     await this.timers.removeForPack(packId);
     await this.storage.state.clear(INSTALL_STATE_SCOPE(packId));
@@ -297,6 +326,31 @@ export class PackService {
       if (remaining && remaining.length === 0) await fs.rm(idDir, { recursive: true, force: true }).catch(() => undefined);
     }
     await this.notifyChanged(packId, removed);
+  }
+
+  /**
+   * Switch an installed pack off or back on without removing anything. Off, it is unloaded for
+   * everything that runs (character list, chat, events, behaviours), but its files and all the data
+   * its characters own stay, and its timers wait for it. A no-op when it is already that way.
+   */
+  async setEnabled(packId: string, enabled: boolean): Promise<InstalledPackView> {
+    const record = await this.storage.packs.get(packId);
+    if (!record) throw new RpError('NOT_FOUND', `Pack "${packId}" is not installed`, { packId });
+    if (enabled === !record.disabled) return this.view(packId);
+    const pack = this.loaded.get(packId) ?? this.parked.get(packId) ?? (await this.loadInstalled(record.root));
+    if (enabled) {
+      const { disabled: _off, ...on } = record;
+      await this.storage.packs.upsert(on);
+      this.parked.delete(packId);
+      this.loaded.set(packId, pack);
+    } else {
+      await this.storage.packs.upsert({ ...record, disabled: true });
+      this.loaded.delete(packId);
+      this.parked.set(packId, pack);
+    }
+    this.logger.info(`[packs] ${packId} ${enabled ? 'enabled' : 'disabled'}`);
+    await this.notifyChanged(packId, pack);
+    return this.view(packId);
   }
 
   /** Read a pack directory or `.rppack` without installing it and report what it contains. */
