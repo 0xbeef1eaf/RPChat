@@ -197,7 +197,7 @@ describe('reset and uninstall', () => {
 
 describe('hooks (on)', () => {
   type Run = { ref: string; code: string; input: Record<string, unknown>; info: { itemId: string; hook: string; deviceId?: string } };
-  function hooked(opts: { fail?: boolean; verify?: (input: Record<string, unknown>, info: { deviceId?: string }) => Promise<{ ok: boolean; error?: string; value?: Json }>; verifyTimeoutMs?: number } = {}) {
+  function hooked(opts: { fail?: boolean; verify?: (input: Record<string, unknown>, info: { deviceId?: string }) => Promise<{ ok: boolean; error?: string; value?: Json }>; verifyTimeoutMs?: number; active?: (ref: string) => boolean } = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-todo-'));
     dirs.push(dir);
     const runs: Run[] = [];
@@ -212,6 +212,7 @@ describe('hooks (on)', () => {
         return opts.fail ? { ok: false, error: 'ReferenceError: x is not defined' } : { ok: true };
       },
       ...(opts.verifyTimeoutMs ? { verifyTimeoutMs: opts.verifyTimeoutMs } : {}),
+      ...(opts.active ? { active: opts.active } : {}),
       logger: { warn: () => undefined },
       now: () => now,
     });
@@ -293,6 +294,25 @@ describe('hooks (on)', () => {
     const a = (await t.store.list(V)).items.find((i) => i.id === 'a')!;
     expect(a.status).toBe('failed');
     expect(a.closedBy).toBe('character');
+  });
+
+  it('leaves a disabled character\'s list alone: off the clock, out of all(), not tickable; it catches up when back', async () => {
+    let on = false;
+    const t = hooked({ active: (ref) => on || ref !== V });
+    await t.store.add(V, { id: 'a', title: 'A', due: t.now() + 60_000, failAfterMs: 60_000, on: { overdue: H, failed: H } });
+    await t.store.add('p/other', { id: 'o', title: 'O' });
+    expect((await t.store.all()).map((l) => l.characterRef)).toEqual(['p/other']);
+    await expect(t.store.act(V, 'a', 'done', { by: 'phone' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    t.advance(10 * 60_000);
+    await t.store.checkDeadlines();
+    await t.store.idle();
+    expect(t.runs.map((r) => [r.info.hook, r.input.by])).toEqual([]);
+    expect((await t.store.list(V)).items[0]!.status).toBe('open');
+    on = true;
+    await t.store.checkDeadlines();
+    await t.store.idle();
+    expect(t.runs.map((r) => r.info.hook)).toEqual(['overdue', 'failed']);
+    expect((await t.store.all()).map((l) => l.characterRef).sort()).toEqual([V, 'p/other'].sort());
   });
 
   it('runs the clock by itself once started', async () => {
