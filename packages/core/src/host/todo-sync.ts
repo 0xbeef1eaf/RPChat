@@ -115,6 +115,11 @@ export class TodoPhoneSync {
     });
   }
 
+  /** Which lists exist changed without any list changing (a pack disabled or enabled): every phone starts over. */
+  resyncAll(): Promise<void> {
+    return Promise.all(this.deps.gateway.liveDevices(TODO_ABILITY).map((d) => this.deviceReady(d))).then(() => undefined);
+  }
+
   /** A character's list changed: send it to every connected phone. */
   listChanged(characterRef: string): Promise<void> {
     return this.serial(async () => {

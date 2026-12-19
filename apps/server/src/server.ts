@@ -252,6 +252,8 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
   const todo = new TodoStore({
     dir: todoDir,
     emit: (event) => engine.hostEvents.emit(event),
+    // A disabled pack's lists wait: off the deadline clock and the phones until it is enabled again.
+    active: (ref) => engine.packs.tryGetLoaded(parseCharacterRef(ref).packId) !== undefined,
     // An item's hook (`on`) or its proof's `verify`: its code as the character, no model turn, in
     // the character's main conversation (or sessionless before there is one, like an install
     // timer). Audited. The trigger names the device the user acted on: a verify's camera, recorder
@@ -977,7 +979,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
 
   const todoSync = new TodoPhoneSync({
     lists: () => todo.all(),
-    list: (ref) => todo.list(ref),
+    list: (ref) => (engine.packs.tryGetLoaded(parseCharacterRef(ref).packId) ? todo.list(ref) : Promise.resolve({ characterRef: ref, items: [] })),
     gateway: {
       liveDevices: (ability) => gateway?.livePhones(ability).map((d) => d.id) ?? [],
       call: (device, ability, method, args) => gateway!.call(device, ability, method, args),
@@ -987,6 +989,13 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
   const offTodo = todo.onChange((ref) => {
     gateway?.broadcastEvent(IPC_EVENT_CHANNELS.todoChanged, ref);
     void todoSync.listChanged(ref);
+  });
+  // A pack disabled or enabled: its to-dos leave or rejoin the phones, and the deadline clock
+  // catches up on what fell due while it was off.
+  const offPackTodos = engine.packs.onPacksChanged((packId) => {
+    if (!engine.packs.isInstalled(packId)) return;
+    void todoSync.resyncAll();
+    void todo.checkDeadlines().catch((err: unknown) => logger.warn('[todo] the deadline check failed', err));
   });
 
   calendarSync = new CalendarSync({
@@ -1216,6 +1225,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
       voiceCall.stopAll('shutdown');
       offPolicy();
       offPacks();
+      offPackTodos();
       offTodo();
       todo.stop();
       permissionPrompts.dispose();

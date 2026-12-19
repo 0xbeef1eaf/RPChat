@@ -353,6 +353,12 @@ export interface TodoStoreDeps {
    * stored but never run, and a proof item cannot be ticked.
    */
   runHook?(characterRef: string, code: string, input: Json, info: { itemId: string; hook: TodoHook | 'verify'; deviceId?: string }): Promise<{ ok: boolean; error?: string; value?: Json }>;
+  /**
+   * Whether a character can run now: false while its pack is disabled. Its list then sits out the
+   * deadline clock (nothing goes overdue or fails until the pack is back, then it catches up), is
+   * left out of `all()` (the phones and tray counts) and cannot be ticked by the user. Default: always.
+   */
+  active?(characterRef: string): boolean;
   logger: { warn(message: string, ...rest: unknown[]): void };
   now?: () => number;
   /** How long a proof's verify may take; {@link TODO_VERIFY_TIMEOUT_MS} by default (tests shorten it). */
@@ -384,6 +390,10 @@ export class TodoStore {
   private readonly checks = new Set<string>();
 
   constructor(private readonly deps: TodoStoreDeps) {}
+
+  private isActive(ref: string): boolean {
+    return this.deps.active?.(ref) ?? true;
+  }
 
   /** Start the clock that fires `overdue` and closes items `failAfterMs` past due. */
   async start(): Promise<void> {
@@ -426,6 +436,7 @@ export class TodoStore {
     this.clock = undefined;
     let soonest: number | undefined;
     for (const f of this.files.values()) {
+      if (!this.isActive(f.characterRef)) continue;
       for (const i of f.items) {
         const at = nextDeadline(i);
         if (at !== undefined && (soonest === undefined || at < soonest)) soonest = at;
@@ -447,6 +458,7 @@ export class TodoStore {
       const now = this.now();
       const fire: Array<() => void> = [];
       for (const file of [...this.files.values()]) {
+        if (!this.isActive(file.characterRef)) continue;
         let changed = false;
         for (const item of file.items) {
           if (item.status !== 'open') continue;
@@ -624,6 +636,7 @@ export class TodoStore {
     await this.scan();
     const now = this.now();
     return [...this.files.values()]
+      .filter((f) => this.isActive(f.characterRef))
       .map((f) => ({ characterRef: f.characterRef, items: sortItems(f.items.filter((i) => !hiddenAt(i, now))).map(publicItem) }))
       .filter((l) => l.items.length > 0);
   }
@@ -794,6 +807,7 @@ export class TodoStore {
       const file = await this.load(ref);
       const item = file.items.find((i) => i.id === itemId);
       if (!item) throw new RpError('NOT_FOUND', 'That to-do item is gone');
+      if (opts.by !== 'pack' && !this.isActive(ref)) throw new RpError('NOT_FOUND', 'That character is switched off (its pack is disabled)');
       // The user cannot act on what they cannot see yet; the pack may.
       if (opts.by !== 'pack' && hiddenAt(item, this.now())) throw new RpError('NOT_FOUND', 'That to-do item is not shown yet');
       const base = { characterRef: ref, id: item.id, by: opts.by, ...(opts.device ? { device: opts.device } : {}) };

@@ -486,6 +486,7 @@ export async function createApp(opts: CreateAppOptions): Promise<AppServices> {
   const todo = new TodoStore({
     dir: path.join(opts.userData, 'todo'),
     emit: (event) => engine.hostEvents.emit(event),
+    active: (ref) => engine.packs.tryGetLoaded(parseCharacterRef(ref).packId) !== undefined,
     logger,
   });
   // `sdk.lock`: keyholding on the phone; tasks are this character's to-do items. No phone here.

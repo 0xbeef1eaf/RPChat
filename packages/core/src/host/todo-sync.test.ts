@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TodoItem } from '@rp/shared';
-import { syncCalls, wireItem } from './todo-sync.js';
+import { TodoPhoneSync, syncCalls, wireItem } from './todo-sync.js';
 
 const item = (id: string, extra: Partial<TodoItem> = {}): TodoItem => ({
   id,
@@ -40,5 +40,25 @@ describe('to-do wire shape', () => {
     expect(calls.flatMap((c) => c.args.items.map((i) => i.id))).toEqual(items.slice(0, 200).map((i) => i.id));
     // An empty list is still one sync, so the phone clears it.
     expect(syncCalls({ characterRef: 'p/v', items: [] })).toEqual([{ method: 'sync', args: { characterRef: 'p/v', items: [] } }]);
+  });
+});
+
+describe('TodoPhoneSync.resyncAll', () => {
+  it('sends every live phone the current lists and has it drop the rest (a pack disabled)', async () => {
+    let lists = [
+      { characterRef: 'p/nyx', items: [item('a')] },
+      { characterRef: 'p/maddy', items: [item('b')] },
+    ];
+    const calls: Array<[string, string, unknown]> = [];
+    const sync = new TodoPhoneSync({
+      lists: async () => lists,
+      list: async (ref) => lists.find((l) => l.characterRef === ref) ?? { characterRef: ref, items: [] },
+      gateway: { liveDevices: (ability) => (ability === 'todo' ? ['phone1'] : []), call: async (d, _a, m, args) => void calls.push([d, m, args]) },
+      logger: { debug: () => undefined },
+    });
+    lists = lists.filter((l) => l.characterRef !== 'p/nyx');
+    await sync.resyncAll();
+    expect(calls[0]).toEqual(['phone1', 'retain', { characterRefs: ['p/maddy'] }]);
+    expect(calls.slice(1).map(([, m, a]) => [m, (a as { characterRef: string }).characterRef])).toEqual([['sync', 'p/maddy']]);
   });
 });
