@@ -17,7 +17,7 @@ interface LlmApi {
   /**
    * One-off completion, outside the conversation. Not shown to the user; not remembered.
    * @param prompt The user-side prompt. Include everything needed; the model has no context.
-   * @param opts system: optional system prompt (default: a neutral assistant); maxTokens default 512, max 2048; temperature 0..1.
+   * @param opts system: optional system prompt (default: a neutral assistant); maxTokens default 512, max 16000; temperature 0..1.
    * @returns The model's text.
    * @example const poem = await sdk.llm.ask("Write a four-line poem about rain on a window, gentle tone.");
    */
