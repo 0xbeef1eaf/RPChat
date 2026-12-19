@@ -39,7 +39,7 @@ Characters can act without the user typing. Contracts: `ScheduledTimer.kind` (`w
 
 ## `llm` handler (core, trusted)
 
-- `ask(prompt, { system, maxTokens ≤ 2048 (default 512), temperature })`: provider from the session
+- `ask(prompt, { system, maxTokens ≤ 16000 (default 512), temperature })`: provider from the session
   (or default), tool-less `chat()` with `system` (default "You are a helpful assistant. Answer concisely.")
   and one user message; returns text; 60 s abort; errors → CAPABILITY_FAILED with the provider message.
   Not written to the transcript; audited.

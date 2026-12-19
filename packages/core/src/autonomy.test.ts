@@ -288,7 +288,7 @@ describe('llm.ask', () => {
         if (request.context.trigger.kind !== 'llm') return;
         await expect(runner.call(request, 'llm', 'ask', '')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
         await expect(runner.call(request, 'llm', 'ask', 'x', { temperature: 3 })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-        return runner.call(request, 'llm', 'ask', 'ping?', { maxTokens: 9999, temperature: 0.2 });
+        return runner.call(request, 'llm', 'ask', 'ping?', { maxTokens: 99_999, temperature: 0.2 });
       },
     });
     await t.engine.packs.install(MINIMAL_DIR);
@@ -299,7 +299,7 @@ describe('llm.ask', () => {
     expect(asks).toHaveLength(1);
     const ask = asks[0]!;
     expect(ask.tools).toBeUndefined();
-    expect(ask.maxTokens).toBe(2048);
+    expect(ask.maxTokens).toBe(16_000);
     expect(ask.temperature).toBe(0.2);
     expect(ask.signal).toBeDefined();
     expect(ask.messages).toEqual([{ role: 'user', content: [{ type: 'text', text: 'ping?' }] }]);

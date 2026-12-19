@@ -13,14 +13,15 @@ import { timerInfo } from './timers.js';
 import type { ThreadService } from '../services/threads.js';
 
 export const ASK_DEFAULT_MAX_TOKENS = 512;
-export const ASK_MAX_TOKENS = 2048;
+/** A cap, not a target: a reasoning model spends part of it thinking before it answers. */
+export const ASK_MAX_TOKENS = 16_000;
 export const ASK_TIMEOUT_MS = 60_000;
 export const ASK_DEFAULT_SYSTEM = 'You are a helpful assistant. Answer concisely.';
 export const ASK_PROMPT_MAX_CHARS = 32_000;
 /** Local vision models are slow, and a video sends several frames. */
 export const VISION_TIMEOUT_MS = 180_000;
-/** A cap, not a target: reasoning models think before the JSON. */
-export const VISION_MAX_TOKENS = 3_000;
+/** A cap, not a target: reasoning models think before the JSON (a proof check can spend ~1,000 tokens thinking). */
+export const VISION_MAX_TOKENS = 16_000;
 /** Longest list `setPromptLibrary` takes. */
 export const PROMPT_LIBRARY_MAX = 200;
 
