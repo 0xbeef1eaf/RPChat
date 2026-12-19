@@ -18,18 +18,16 @@ import type { ActionContext, AppSettings, CapabilityHandler, CharacterRef, Json,
 import { RpError, characterRef, clampVisionMaxImagePx, parseAssetSource } from '@rp/shared';
 import { assetKindFor, resolveAssetPath } from '@rp/pack';
 import type { VisionImage, VisionRequest, VisionResult, VisionSubject } from '@rp/core';
-import { validateAnswerSpec, validateQuestion } from '@rp/core';
+import { parseLookOptions } from '@rp/core';
 import type { CommandResult } from '../commands.js';
 import { hasExecutable, spawnCapture } from '../commands.js';
 import type { RemoteMediaFiles } from './remote-media.js';
 import type { ImageMeta } from './image-meta.js';
 import { readImageMeta } from './image-meta.js';
+// Moved to @rp/core (the server's handler parses the same options); re-exported for this module's callers.
+export { parseLookOptions, VISION_DEFAULT_FRAMES, VISION_MAX_FRAMES, VISION_MAX_SIZE_MAX, VISION_MAX_SIZE_MIN } from '@rp/core';
+export type { LookOptions } from '@rp/core';
 
-export const VISION_DEFAULT_FRAMES = 4;
-export const VISION_MAX_FRAMES = 16;
-/** Per-call `maxSize` may go below the Settings range (a quick, coarse check) but not above it. */
-export const VISION_MAX_SIZE_MIN = 256;
-export const VISION_MAX_SIZE_MAX = 2048;
 const PROBE_TIMEOUT_MS = 20_000;
 /** `meta` reads at most this much of a file: EXIF and the size header sit at the start of every supported container. */
 export const META_READ_MAX_BYTES = 32 * 1024 * 1024;
@@ -63,36 +61,6 @@ export interface VisionCaptureInfo {
   device: string;
   /** The signature checked out again just now. */
   verified: boolean;
-}
-
-export interface LookOptions {
-  request: VisionRequest;
-  frames: number;
-  maxSize?: number;
-}
-
-/** `opts` of `look` → checked values. Unknown keys are ignored. */
-export function parseLookOptions(value: unknown): LookOptions {
-  if (value !== undefined && value !== null && (typeof value !== 'object' || Array.isArray(value))) throw new RpError('INVALID_ARGUMENT', 'opts must be an object');
-  const o = (value ?? {}) as Record<string, unknown>;
-  const request: VisionRequest = {};
-  const question = validateQuestion(o.question);
-  if (question !== undefined) request.question = question;
-  const answer = validateAnswerSpec(o.answer);
-  if (answer !== undefined) request.answer = answer;
-  let frames = VISION_DEFAULT_FRAMES;
-  if (o.frames !== undefined && o.frames !== null) {
-    if (typeof o.frames !== 'number' || !Number.isInteger(o.frames) || o.frames < 1 || o.frames > VISION_MAX_FRAMES) {
-      throw new RpError('INVALID_ARGUMENT', `opts.frames must be a whole number from 1 to ${VISION_MAX_FRAMES}`);
-    }
-    frames = o.frames;
-  }
-  const out: LookOptions = { request, frames };
-  if (o.maxSize !== undefined && o.maxSize !== null) {
-    if (typeof o.maxSize !== 'number' || !Number.isFinite(o.maxSize)) throw new RpError('INVALID_ARGUMENT', 'opts.maxSize must be a number of pixels');
-    out.maxSize = Math.min(VISION_MAX_SIZE_MAX, Math.max(VISION_MAX_SIZE_MIN, Math.round(o.maxSize)));
-  }
-  return out;
 }
 
 /** `count` timestamps (seconds) evenly spread through a clip: the middle of each of `count` equal slices. */

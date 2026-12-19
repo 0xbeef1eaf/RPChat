@@ -41,6 +41,7 @@ import { callHostDeps } from './voice-call-host.js';
 import { GpuQueue } from './comfy.js';
 import { ImageGenService } from './images.js';
 import { VideoJoinService } from './video-join.js';
+import { ffmpegDownscaler } from './vision-image.js';
 import { VideoGenService } from './videos.js';
 import { assetFile, setRemoteFileResolver } from './routing.js';
 import { StashSourceManager } from './stash.js';
@@ -460,6 +461,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     },
     // The voice director marks a line up for the speech engine with the session's own model.
     ...(speech ? { speech: { service: speech, character: characterVoice, complete: (sessionId, request) => engine.llm.complete(sessionId, request), logger } } : {}),
+    downscale: ffmpegDownscaler(logger),
     look: (sessionId, images, request, subject) =>
       engine.llm.look(
         sessionId,

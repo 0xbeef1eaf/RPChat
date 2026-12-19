@@ -45,6 +45,44 @@ export interface VisionResult {
   answer?: Record<string, Json>;
 }
 
+
+export const VISION_DEFAULT_FRAMES = 4;
+export const VISION_MAX_FRAMES = 16;
+/** Per-call `maxSize` may go below the Settings range (a quick, coarse check) but not above it. */
+export const VISION_MAX_SIZE_MIN = 256;
+export const VISION_MAX_SIZE_MAX = 2048;
+
+/** `sdk.vision.look`'s options, checked. Shared by the desktop's and the server's handlers so they cannot drift. */
+export interface LookOptions {
+  request: VisionRequest;
+  frames: number;
+  maxSize?: number;
+}
+
+/** `opts` of `look` → checked values. Unknown keys are ignored. */
+export function parseLookOptions(value: unknown): LookOptions {
+  if (value !== undefined && value !== null && (typeof value !== 'object' || Array.isArray(value))) throw new RpError('INVALID_ARGUMENT', 'opts must be an object');
+  const o = (value ?? {}) as Record<string, unknown>;
+  const request: VisionRequest = {};
+  const question = validateQuestion(o.question);
+  if (question !== undefined) request.question = question;
+  const answer = validateAnswerSpec(o.answer);
+  if (answer !== undefined) request.answer = answer;
+  let frames = VISION_DEFAULT_FRAMES;
+  if (o.frames !== undefined && o.frames !== null) {
+    if (typeof o.frames !== 'number' || !Number.isInteger(o.frames) || o.frames < 1 || o.frames > VISION_MAX_FRAMES) {
+      throw new RpError('INVALID_ARGUMENT', `opts.frames must be a whole number from 1 to ${VISION_MAX_FRAMES}`);
+    }
+    frames = o.frames;
+  }
+  const out: LookOptions = { request, frames };
+  if (o.maxSize !== undefined && o.maxSize !== null) {
+    if (typeof o.maxSize !== 'number' || !Number.isFinite(o.maxSize)) throw new RpError('INVALID_ARGUMENT', 'opts.maxSize must be a number of pixels');
+    out.maxSize = Math.min(VISION_MAX_SIZE_MAX, Math.max(VISION_MAX_SIZE_MIN, Math.round(o.maxSize)));
+  }
+  return out;
+}
+
 /** `opts.question` → trimmed string or undefined. */
 export function validateQuestion(value: unknown): string | undefined {
   if (value === undefined || value === null) return undefined;

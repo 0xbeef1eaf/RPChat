@@ -17,8 +17,8 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { CaptureOptions, NotificationCard, OwnCalendarStore, SensesProvider, TodoStore } from '@rp/core';
-import { CONTROL_SETTLE_MS, CalendarHandler, LocationHandler, LockHandler, PhoneHandler, TodoHandler, checkMediaUri, cleanNowPlaying, parseControlRequest, phoneDevice } from '@rp/core';
+import type { CaptureOptions, LookOptions, NotificationCard, OwnCalendarStore, SensesProvider, TodoStore, VisionRequest } from '@rp/core';
+import { CONTROL_SETTLE_MS, CalendarHandler, LocationHandler, LockHandler, PhoneHandler, TodoHandler, checkMediaUri, cleanNowPlaying, parseControlRequest, parseLookOptions, phoneDevice } from '@rp/core';
 import { mimeFor, normalizeRelativePath, resolveAssetPath } from '@rp/pack';
 import type {
   ActionContext,
@@ -28,7 +28,7 @@ import type {
   HostEventName,
   Json,
 } from '@rp/shared';
-import { RpError, parseCharacterRef } from '@rp/shared';
+import { RpError, clampVisionMaxImagePx, parseCharacterRef } from '@rp/shared';
 import { CameraHandler, type CameraService } from './camera.js';
 import { matchTranscript } from './transcript-match.js';
 import { assetFile, closeAllPhoneMedia, closePhoneMedia, deviceOption, withoutDevice, phoneAudio, phoneFlood, phoneOverlay, phonePip, type AssetFiles } from './routing.js';
@@ -42,6 +42,7 @@ import type { VoiceCallService } from './voice-call.js';
 import { ServerWidgetsHandler, type PhoneWidgets } from './phone-widgets.js';
 import { ServerImagesHandler, type ImageGenService } from './images.js';
 import type { VideoJoinService } from './video-join.js';
+import type { ImageDownscaler } from './vision-image.js';
 import { ServerVideosHandler, type VideoGenService } from './videos.js';
 import { ServerMessagingHandler, type ServerMessagingDeps } from './messaging.js';
 import type { ServerSecretStore } from './secrets.js';
@@ -588,24 +589,38 @@ export class ServerScreenHandler implements CapabilityHandler {
   }
 }
 
+export interface ServerVisionDeps {
+  packRoot: (packId: string) => string | undefined;
+  files: ServerFilesStore;
+  /** Core's `LlmHandler.look`, with the request (question and `answer` spec) as the pack gave it. */
+  look: ServerLook;
+  /** For `vision.maxImagePx`, the longest side a picture is sent at unless the call sets `maxSize`. */
+  settings: () => Promise<AppSettings>;
+  /** Shrinks a picture to fit `maxPx`; `undefined` sends the original. Absent: pictures go at full size. */
+  downscale?: ImageDownscaler;
+}
+
+export type ServerLook = (
+  sessionId: string,
+  images: Array<{ data: string; mime: string; label?: string }>,
+  request: VisionRequest,
+  subject: { kind: 'asset'; label: string },
+) => Promise<unknown>;
+
+/**
+ * `sdk.vision.look(asset, opts)` on the server. `opts` is the SDK's options object, parsed exactly
+ * as the desktop parses it (`parseLookOptions` in @rp/core: `question`, `answer`, `maxSize`, …).
+ * A bare string is still taken as the question, for older callers.
+ */
 export class ServerVisionHandler implements CapabilityHandler {
   readonly moduleId = 'vision';
 
-  constructor(
-    private readonly packRoot: (packId: string) => string | undefined,
-    private readonly files: ServerFilesStore,
-    private readonly look: (
-      sessionId: string,
-      images: Array<{ data: string; mime: string; label?: string }>,
-      request: { question?: string },
-      subject: { kind: 'asset'; label: string },
-    ) => Promise<unknown>,
-  ) {}
+  constructor(private readonly deps: ServerVisionDeps) {}
 
   async invoke(method: string, args: Json[], context: ActionContext): Promise<Json> {
     if (method !== 'look') throw new RpError('CAPABILITY_UNKNOWN', `Unknown vision method "${method}"`);
     const target = args[0];
-    const question = typeof args[1] === 'string' ? args[1] : undefined;
+    const opts: LookOptions = typeof args[1] === 'string' ? lookOptionsForQuestion(args[1]) : parseLookOptions(args[1]);
     const rawPath = typeof target === 'string' ? target : (target as { path?: string } | null)?.path;
     const source = typeof target === 'object' && target !== null ? (target as { source?: string }).source : undefined;
     if (!rawPath) throw new RpError('INVALID_ARGUMENT', 'vision.look requires an asset path');
@@ -616,12 +631,12 @@ export class ServerVisionHandler implements CapabilityHandler {
 
     if (source === 'home' || rawPath.startsWith('home:')) {
       const rel = rawPath.startsWith('home:') ? rawPath.slice('home:'.length) : rawPath;
-      const homeBytes = await this.files.readBinary(ref, rel);
+      const homeBytes = await this.deps.files.readBinary(ref, rel);
       if (!homeBytes) throw new RpError('NOT_FOUND', `"${rel}" is not a file in your home folder (sdk.files.list shows what is there)`);
       bytes = Buffer.from(homeBytes);
       label = rel;
     } else {
-      const root = this.packRoot(context.packId);
+      const root = this.deps.packRoot(context.packId);
       let loaded: Buffer | undefined;
       if (root) {
         try {
@@ -631,7 +646,7 @@ export class ServerVisionHandler implements CapabilityHandler {
         }
       }
       if (!loaded) {
-        const homeBytes = await this.files.readBinary(ref, rawPath);
+        const homeBytes = await this.deps.files.readBinary(ref, rawPath);
         if (homeBytes) loaded = Buffer.from(homeBytes);
       }
       if (!loaded) {
@@ -640,15 +655,23 @@ export class ServerVisionHandler implements CapabilityHandler {
       bytes = loaded;
     }
 
-    const mime = mimeFor(label);
-    const res = await this.look(
-      context.sessionId,
-      [{ data: bytes.toString('base64'), mime, label }],
-      question ? { question } : {},
-      { kind: 'asset', label },
-    );
+    let mime = mimeFor(label);
+    if (this.deps.downscale && mime.startsWith('image/')) {
+      const maxPx = opts.maxSize ?? clampVisionMaxImagePx((await this.deps.settings()).vision?.maxImagePx);
+      const small = await this.deps.downscale(bytes, maxPx);
+      if (small) {
+        bytes = small.data;
+        mime = small.mime;
+      }
+    }
+    const res = await this.deps.look(context.sessionId, [{ data: bytes.toString('base64'), mime, label }], opts.request, { kind: 'asset', label });
     return res as Json;
   }
+}
+
+/** `look(asset, "question")`, the older string form: the same checks as `opts.question`. */
+function lookOptionsForQuestion(question: string): LookOptions {
+  return parseLookOptions({ question });
 }
 
 // ---- Server Character Home Files Store & Handler ----------------------------
@@ -1082,12 +1105,9 @@ export function buildServerHostHandlers(opts: {
   trayMenus?: ServerTrayMenus;
   cards?: RemoteDesktopHandlerOptions['cards'];
   threadOf?: RemoteDesktopHandlerOptions['threadOf'];
-  look: (
-    sessionId: string,
-    images: Array<{ data: string; mime: string; label?: string }>,
-    request: { question?: string },
-    subject: { kind: 'asset'; label: string },
-  ) => Promise<unknown>;
+  look: ServerLook;
+  /** Shrinks pictures for `sdk.vision.look` (ffmpeg on the server). Absent: they are sent at full size. */
+  downscale?: ImageDownscaler;
 }): CapabilityHandler[] {
   const handlers: CapabilityHandler[] = [
     new ServerPresenceHandler(opts.presence),
@@ -1107,7 +1127,7 @@ export function buildServerHostHandlers(opts: {
       ...(opts.recordMessage ? { record: opts.recordMessage } : {}),
     }),
     new ServerScreenHandler(opts.gateway, opts.describeImage),
-    new ServerVisionHandler(opts.packRoot, opts.files, opts.look),
+    new ServerVisionHandler({ packRoot: opts.packRoot, files: opts.files, look: opts.look, settings: opts.settings, ...(opts.downscale ? { downscale: opts.downscale } : {}) }),
     ...(opts.images ? [new ServerImagesHandler(opts.images, { packRoot: opts.packRoot, homeDir: (ref) => opts.files.homeDir(ref) })] : []),
     ...(opts.videos ? [new ServerVideosHandler(opts.videos, { packRoot: opts.packRoot, homeDir: (ref) => opts.files.homeDir(ref) }, opts.videoJoin)] : []),
   ];
