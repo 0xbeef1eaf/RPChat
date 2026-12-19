@@ -94,13 +94,18 @@ export {
   coerceAnswerValue,
   looksLikeRefusal,
   parseVisionResponse,
+  parseLookOptions,
   validateAnswerSpec,
   validateQuestion,
   visionSchema,
   VISION_ANSWER_MAX_KEYS,
+  VISION_DEFAULT_FRAMES,
+  VISION_MAX_FRAMES,
+  VISION_MAX_SIZE_MAX,
+  VISION_MAX_SIZE_MIN,
   VISION_QUESTION_MAX_CHARS,
 } from './vision.js';
-export type { VisionAnswerSpec, VisionAnswerType, VisionRequest, VisionResult, VisionSubject } from './vision.js';
+export type { LookOptions, VisionAnswerSpec, VisionAnswerType, VisionRequest, VisionResult, VisionSubject } from './vision.js';
 export { normalizeTimer, validateDelay, minDelayOf, TIMER_CODE_MAX_BYTES, TIMER_PROMPT_MAX, TIMER_LABEL_MAX } from './services/timers.js';
 export type { RunLaterOptions, TimerLimits } from './services/timers.js';
 export { SELF_WAKE_PREFIX, sensesLine } from './prompt.js';
