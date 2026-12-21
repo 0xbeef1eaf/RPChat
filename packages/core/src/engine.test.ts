@@ -925,6 +925,34 @@ describe('timers', () => {
 });
 
 describe('history editing', () => {
+  it('edits the text of one message in place, keeping everything else, and emits message-updated', async () => {
+    t = await createTestEngine({ respond: () => ({ text: 'Hey ah, how was your day?' }) });
+    await t.engine.packs.install(LUNA_DIR);
+    const session = await t.engine.sessions.create({ characterRef: LUNA_REF });
+    await t.engine.chat.send(session.id, 'hello');
+    const before = await t.engine.sessions.messages(session.id);
+    const target = before.find((m) => m.role === 'assistant' && m.content === 'Hey ah, how was your day?')!;
+    expect(target).toBeDefined();
+    const updates: ChatEvent[] = [];
+    t.engine.events.on('chat', (e) => {
+      if (e.type === 'message-updated') updates.push(e);
+    });
+
+    const edited = await t.engine.sessions.editMessage(session.id, target.id, 'Hey Sam, how was your day?');
+    expect(edited).toEqual({ ...target, content: 'Hey Sam, how was your day?' });
+    const after = await t.engine.sessions.messages(session.id);
+    expect(after.map((m) => m.id)).toEqual(before.map((m) => m.id)); // same order, same ids
+    expect(after.find((m) => m.id === target.id)).toEqual({ ...target, content: 'Hey Sam, how was your day?' });
+    for (const m of after.filter((m) => m.id !== target.id)) expect(m).toEqual(before.find((b) => b.id === m.id));
+    expect(updates).toEqual([{ type: 'message-updated', sessionId: session.id, message: edited }]);
+    expect((await t.engine.sessions.get(session.id))?.lastMessagePreview).toContain('Hey Sam');
+
+    await expect(t.engine.sessions.editMessage(session.id, 'does-not-exist', 'x')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(t.engine.sessions.editMessage('nope', target.id, 'x')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(t.engine.sessions.editMessage(session.id, target.id, '   ')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect((await t.engine.sessions.messages(session.id)).find((m) => m.id === target.id)?.content).toBe('Hey Sam, how was your day?');
+  });
+
   it('removes one message or clears the session, emits events and keeps session state', async () => {
     t = await createTestEngine({ respond: () => ({ text: 'ok' }) });
     await t.engine.packs.install(LUNA_DIR);

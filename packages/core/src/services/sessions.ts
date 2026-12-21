@@ -246,6 +246,24 @@ export class SessionService {
     this.emitter.emit('chat', { type: 'message-removed', sessionId, messageId });
   }
 
+  /**
+   * Replace the text of one message in place and emit `message-updated`. Its id, role, timestamp,
+   * actions, attachments and everything else stay as they were, so the history reads as if it had
+   * always said this. Unknown ids are an error (`NOT_FOUND`), and so is empty text: delete the
+   * message instead. Meant for messages already written; a reply still streaming will overwrite it.
+   */
+  async editMessage(sessionId: string, messageId: string, content: string): Promise<ChatMessage> {
+    if (typeof content !== 'string' || content.trim().length === 0) {
+      throw new RpError('INVALID_ARGUMENT', 'A message cannot be edited to empty text; delete it instead', { sessionId, messageId });
+    }
+    const message = (await this.storage.messages.list(sessionId)).find((m) => m.id === messageId);
+    if (!message) throw new RpError('NOT_FOUND', `Message "${messageId}" does not exist in session "${sessionId}"`, { sessionId, messageId });
+    const edited: ChatMessage = { ...message, content };
+    await this.persistMessage(edited);
+    this.emitter.emit('chat', { type: 'message-updated', sessionId, message: edited });
+    return edited;
+  }
+
   /** Delete every message of the session (the session record, its state, timers and memories stay). */
   async clearMessages(sessionId: string): Promise<void> {
     const session = await this.storage.sessions.get(sessionId);

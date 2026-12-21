@@ -21,6 +21,8 @@ interface MessageListProps {
   /** `event-fired` markers, rendered inline at their time. */
   markers?: EventMarker[];
   onDeleteMessage?: (messageId: string) => void;
+  /** Replace a message's text; only given to a server admin. Resolves whether it saved. */
+  onEditMessage?: (messageId: string, text: string) => Promise<boolean>;
   /** Discard the last reply and generate another; offered on that reply and on a failed turn. */
   onRetry?: () => void;
   /** A tap on a button under a message. */
@@ -159,6 +161,7 @@ export function MessageList({
   error,
   markers = [],
   onDeleteMessage,
+  onEditMessage,
   onRetry,
   onButton,
   onAnswerQuestion,
@@ -232,6 +235,7 @@ export function MessageList({
                 userName={userName}
                 streaming={row.message.id === streamingId && row.message.role === 'assistant'}
                 onDelete={onDeleteMessage}
+                {...(onEditMessage ? { onEdit: onEditMessage } : {})}
                 onButton={onButton}
                 onAnswerQuestion={onAnswerQuestion}
                 {...(row.message.id === retryMessageId ? { onRetry } : {})}

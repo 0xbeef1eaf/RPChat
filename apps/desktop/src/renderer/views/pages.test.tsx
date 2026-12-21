@@ -467,6 +467,7 @@ function makeFakeApi(mode: FixtureMode): IpcApi {
       remove: async () => undefined,
       messages: async () => (populated ? SAMPLE_MESSAGES : []),
       removeMessage: async () => undefined,
+      editMessage: async () => SAMPLE_MESSAGES[0]!,
       clearMessages: async () => undefined,
       resetState: async () => undefined,
       setThreadMuted: async () => SAMPLE_SESSIONS[0]!,

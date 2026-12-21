@@ -444,6 +444,17 @@ export async function deleteMessage(sessionId: SessionId, messageId: string): Pr
   }
 }
 
+/** Replace one message's text (server admins). Resolves whether it saved; the change arrives as `message-updated`. */
+export async function editMessage(sessionId: SessionId, messageId: string, text: string): Promise<boolean> {
+  try {
+    await api().sessions.editMessage(sessionId, messageId, text);
+    return true;
+  } catch (err) {
+    reportError('Could not edit message', err);
+    return false;
+  }
+}
+
 export async function resetSessionState(sessionId: SessionId): Promise<void> {
   try {
     await api().sessions.resetState(sessionId);

@@ -245,6 +245,8 @@ export function registerClientIpc(opts: RegisterClientIpcOptions): () => void {
       remove: async (_e, sessionId) => rpc('sessions:remove', requireString(sessionId, 'sessionId')),
       messages: async (_e, sessionId) => rpc('sessions:messages', requireString(sessionId, 'sessionId')),
       removeMessage: async (_e, sessionId, messageId) => rpc('sessions:removeMessage', requireString(sessionId, 'sessionId'), requireString(messageId, 'messageId')),
+      editMessage: async (_e, sessionId, messageId, text) =>
+        rpc('sessions:editMessage', requireString(sessionId, 'sessionId'), requireString(messageId, 'messageId'), requireString(text, 'text')),
       clearMessages: async (_e, sessionId) => rpc('sessions:clearMessages', requireString(sessionId, 'sessionId')),
       resetState: async (_e, sessionId) => rpc('sessions:resetState', requireString(sessionId, 'sessionId')),
       setThreadMuted: async (_e, sessionId, muted) => rpc('sessions:setThreadMuted', requireString(sessionId, 'sessionId'), muted === true),
