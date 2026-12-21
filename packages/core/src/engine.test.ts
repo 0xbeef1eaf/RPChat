@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { FakeRunHandler } from './fake-runner.js';
 import { RpError } from '@rp/shared';
 import type { ChatEvent, ChatMessage, ContentPart } from '@rp/shared';
-import { ACTION_LIMIT_NOTICE, ACTION_REPAIR_NOTICE } from './action-loop.js';
+import { ACTION_LIMIT_NOTICE, ACTION_REPAIR_NOTICE, ALREADY_SAID_NOTICE } from './action-loop.js';
 import {
   ECHO_REF,
   LUNA_DIR,
@@ -300,12 +300,59 @@ describe('ChatService turns', () => {
     const second = t.provider.requests[1]!;
     const tail = second.messages.slice(-2);
     expect(tail[0]!.content[0]).toEqual({ type: 'text', text: 'One sec.\n\n```action\n// purpose: count\nreturn 42;\n```\n' });
-    expect(tail[1]!.content[0]).toEqual({ type: 'text', text: '<action_result>{"ok":true,"returnValue":42}</action_result>' });
+    expect(tail[1]!.content[0]).toEqual({ type: 'text', text: `<action_result>{"ok":true,"returnValue":42}</action_result>\n\n${ALREADY_SAID_NOTICE}` });
 
     const reply = (await t.engine.sessions.messages(session.id)).at(-1)!;
     expect(reply.content).toBe('One sec.\n\nIt is 42.');
     expect(reply.actions?.[0]).toMatchObject({ source: 'fenced', purpose: 'count', code: 'return 42;' });
     expect(reply.actions?.[0]?.result?.returnValue).toBe(42);
+  });
+
+  describe('a reply that repeats itself after an action', () => {
+    const SAID = 'One thing is missing, though. You have no trowel left in the shed.\n\nGo to the shop and check the shelf. It should be there.';
+
+    async function turn(second: string): Promise<{ reply: ChatMessage; streamed: string }> {
+      t = await createTestEngine({
+        script: [{ text: SAID, toolCalls: [runAction('return 1;', 'check', 'tu_1')] }, { text: second }],
+        runnerHandler: async () => 1,
+      });
+      await t.engine.packs.install(MINIMAL_DIR);
+      const session = await t.engine.sessions.create({ characterRef: ECHO_REF });
+      t.events.length = 0;
+      await t.engine.chat.send(session.id, 'can you lock me?');
+      const reply = (await t.engine.sessions.messages(session.id)).at(-1)!;
+      const streamed = t.events
+        .filter((e): e is Extract<ChatEvent, { type: 'text-delta' }> => e.type === 'text-delta')
+        .map((e) => e.delta)
+        .join('');
+      return { reply, streamed };
+    }
+
+    it('tells the model the user has seen the text so far', async () => {
+      await turn('Done.');
+      const results = t!.provider.requests[1]!.messages.at(-1)!;
+      expect(results.content[0]!.type).toBe('tool_result');
+      expect(results.content.at(-1)).toEqual({ type: 'text', text: ALREADY_SAID_NOTICE });
+    });
+
+    it('stores a word-for-word repeat once, and does not stream it', async () => {
+      const { reply, streamed } = await turn(SAID);
+      expect(reply.content).toBe(SAID);
+      expect(streamed).toBe(SAID);
+    });
+
+    it('keeps only the new paragraphs of a partial repeat, reworded or not', async () => {
+      const { reply } = await turn(
+        'One thing is missing though. You have no trowel left in the shed!\n\nOnce that is done, we can talk.\n\nGo to the shop and check the shelf, please. It should be there.',
+      );
+      expect(reply.content).toBe(`${SAID}\n\nOnce that is done, we can talk.`);
+    });
+
+    it('keeps new text from the later round', async () => {
+      const { reply, streamed } = await turn('Found it: the trowel is there now.\n\nGood. Start digging.');
+      expect(reply.content).toBe(`${SAID}\n\nFound it: the trowel is there now.\n\nGood. Start digging.`);
+      expect(streamed).toBe(`${SAID}Found it: the trowel is there now.\n\nGood. Start digging.`);
+    });
   });
 
   it('stops after maxActionRounds and asks for a text-only reply', async () => {

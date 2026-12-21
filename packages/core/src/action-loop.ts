@@ -30,6 +30,7 @@ import type {
   ThreadCastMember,
 } from '@rp/shared';
 import { RUN_ACTION_TOOL_NAME, RpError, capOf, serializeError, splitCastReply } from '@rp/shared';
+import { streamableAfter, withoutRepeats } from './repeat-text.js';
 import { recordExchange } from './services/exchanges.js';
 import type { Clock, EngineEmitter, Logger } from './types.js';
 import { NOOP_LOGGER } from './types.js';
@@ -117,6 +118,13 @@ export const ACTION_LIMIT_NOTICE = '[system] action limit reached, reply with te
 export const ACTION_REPAIR_NOTICE =
   '[system] that action failed. You have one more action round: fix the cause the result names (read its `fix`) and run the corrected code — nothing new. If the result says rewriting cannot fix it, reply with text only and tell the user what is wrong, in your own voice.';
 
+/**
+ * Sent with the results of a round when the reply already has text the user has read: some models
+ * write their whole reply beside the action and then write it again once the result is back.
+ */
+export const ALREADY_SAID_NOTICE =
+  '[system] The user has already seen the text you wrote earlier in this reply. Do not repeat it or reword it: reply only with what is new now that the action has run, or with nothing.';
+
 /** What the user sees on a turn whose reply came back empty twice (`ChatMessage.error`). */
 export const EMPTY_REPLY_ERROR =
   'The model returned an empty reply, even when asked again without thinking. If it is a thinking model, set its reasoning effort to "none" or raise the max tokens.';
@@ -146,6 +154,11 @@ function textOf(response: LlmChatResponse): string {
     .filter((p): p is Extract<ContentPart, { type: 'text' }> => p.type === 'text')
     .map((p) => p.text)
     .join('');
+}
+
+/** Whether the text holds anything the user sees once thinking is taken out. */
+function hasText(text: string): boolean {
+  return stripThinking(text).trim().length > 0;
 }
 
 function joinText(a: string, b: string): string {
@@ -406,6 +419,8 @@ export class ActionLoop {
       if (input.signal) request.signal = input.signal;
 
       const before = message.content;
+      /** Earlier rounds already wrote text: this round's is kept only where it says something new. */
+      const follows = hasText(before);
       let streamed = '';
       /** What has been sent to clients: the streamed text minus tool-call markup, held back until resolved. */
       let shown = '';
@@ -413,7 +428,8 @@ export class ActionLoop {
         input.provider.chat(request, {
           onTextDelta: (delta) => {
             streamed += delta;
-            const visible = visibleWhileStreaming(streamed);
+            // After earlier text, what repeats it is held back; the full response settles it (`settleText`).
+            const visible = follows ? streamableAfter(before, visibleWhileStreaming(streamed)) : visibleWhileStreaming(streamed);
             if (visible.length <= shown.length || !visible.startsWith(shown)) return;
             const out = visible.slice(shown.length);
             shown = visible;
@@ -445,7 +461,7 @@ export class ActionLoop {
 
     /** Reconcile the message text with the full response (markup and fences stripped, non-streamed text filled in). */
     const settleText = (before: string, clean: string): void => {
-      const next = joinText(before, clean);
+      const next = joinText(before, hasText(before) ? withoutRepeats(before, clean) : clean);
       if (next !== message.content) {
         message.content = next;
         emit({ type: 'message-updated', sessionId, message });
@@ -592,6 +608,7 @@ export class ActionLoop {
           }
         }
         if (fencedResults.length > 0) resultParts.push({ type: 'text', text: fencedResults.join('\n') });
+        if (hasText(message.content)) appendText(resultParts, ALREADY_SAID_NOTICE);
         round += 1;
 
         if (round >= budget) {
@@ -611,7 +628,9 @@ export class ActionLoop {
       }
 
       if (exhausted) {
-        conversation.push({ role: 'user', content: [{ type: 'text', text: ACTION_LIMIT_NOTICE }] });
+        const limit: ContentPart[] = [{ type: 'text', text: ACTION_LIMIT_NOTICE }];
+        if (hasText(message.content)) appendText(limit, ALREADY_SAID_NOTICE);
+        conversation.push({ role: 'user', content: limit });
         const before = message.content;
         const response = await callProvider(false, round);
         const { text } = readText(response);
