@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:camera_platform_interface/camera_platform_interface.dart';
 import 'package:companion/src/abilities/capture_countdown.dart';
+import 'package:companion/src/device/hold_orientation.dart';
 import 'package:companion/src/device/volume_keys.dart';
 import 'package:companion/src/media/media.dart';
 import 'package:companion/src/ui/camera_screen.dart';
@@ -82,6 +83,9 @@ void main() {
       return null;
     });
     addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel(VolumeKeys.channelName), null));
+    // The phone lies flat: the capture orientation is left to the plugin (camera_orientation_test).
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel(HoldOrientation.channelName), (call) async => call.method == 'angle' ? -1 : null);
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel(HoldOrientation.channelName), null));
     await tester.pumpWidget(MaterialApp(
       home: CameraScreen(
         request: request,
