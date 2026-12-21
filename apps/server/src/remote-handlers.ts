@@ -18,7 +18,7 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CaptureOptions, LookOptions, NotificationCard, OwnCalendarStore, SensesProvider, TodoStore, VisionRequest } from '@rp/core';
-import { CONTROL_SETTLE_MS, CalendarHandler, LocationHandler, LockHandler, PhoneHandler, TodoHandler, checkMediaUri, cleanNowPlaying, parseControlRequest, parseLookOptions, phoneDevice } from '@rp/core';
+import { CONTROL_SETTLE_MS, CalendarHandler, LocationHandler, LockHandler, PhoneHandler, TodoHandler, checkMediaUri, cleanNowPlaying, parseControlRequest, parseLookOptions, phoneDevice, readImageMeta } from '@rp/core';
 import { mimeFor, normalizeRelativePath, resolveAssetPath } from '@rp/pack';
 import type {
   ActionContext,
@@ -608,9 +608,14 @@ export type ServerLook = (
 ) => Promise<unknown>;
 
 /**
- * `sdk.vision.look(asset, opts)` on the server. `opts` is the SDK's options object, parsed exactly
- * as the desktop parses it (`parseLookOptions` in @rp/core: `question`, `answer`, `maxSize`, …).
- * A bare string is still taken as the question, for older callers.
+ * `sdk.vision` on the server.
+ *
+ * `look(asset, opts)`: `opts` is the SDK's options object, parsed exactly as the desktop parses it
+ * (`parseLookOptions` in @rp/core: `question`, `answer`, `maxSize`, …). A bare string is still taken
+ * as the question, for older callers. Pictures go through `downscale`, which turns them upright.
+ *
+ * `meta(asset)`: size as displayed, capture time, GPS and camera from the file's own bytes
+ * (`readImageMeta` in @rp/core, as on the desktop). No model, nothing leaves the server.
  */
 export class ServerVisionHandler implements CapabilityHandler {
   readonly moduleId = 'vision';
@@ -618,12 +623,34 @@ export class ServerVisionHandler implements CapabilityHandler {
   constructor(private readonly deps: ServerVisionDeps) {}
 
   async invoke(method: string, args: Json[], context: ActionContext): Promise<Json> {
+    if (method === 'meta') {
+      const { bytes } = await this.load(args[0], context, 'meta');
+      return readImageMeta(bytes) as unknown as Json;
+    }
     if (method !== 'look') throw new RpError('CAPABILITY_UNKNOWN', `Unknown vision method "${method}"`);
-    const target = args[0];
     const opts: LookOptions = typeof args[1] === 'string' ? lookOptionsForQuestion(args[1]) : parseLookOptions(args[1]);
+    const loaded = await this.load(args[0], context, 'look');
+    let bytes = loaded.bytes;
+    const label = loaded.label;
+
+    let mime = mimeFor(label);
+    if (this.deps.downscale && mime.startsWith('image/')) {
+      const maxPx = opts.maxSize ?? clampVisionMaxImagePx((await this.deps.settings()).vision?.maxImagePx);
+      const small = await this.deps.downscale(bytes, maxPx);
+      if (small) {
+        bytes = small.data;
+        mime = small.mime;
+      }
+    }
+    const res = await this.deps.look(context.sessionId, [{ data: bytes.toString('base64'), mime, label }], opts.request, { kind: 'asset', label });
+    return res as Json;
+  }
+
+  /** The bytes behind an AssetRef or path: `home:` (or an AssetRef from home) reads the character home; otherwise the pack, then home. */
+  private async load(target: Json | undefined, context: ActionContext, method: string): Promise<{ bytes: Buffer; label: string }> {
     const rawPath = typeof target === 'string' ? target : (target as { path?: string } | null)?.path;
     const source = typeof target === 'object' && target !== null ? (target as { source?: string }).source : undefined;
-    if (!rawPath) throw new RpError('INVALID_ARGUMENT', 'vision.look requires an asset path');
+    if (!rawPath) throw new RpError('INVALID_ARGUMENT', `vision.${method} requires an asset path`);
 
     const ref = `${context.packId}/${context.characterId}`;
     let bytes: Buffer;
@@ -654,18 +681,7 @@ export class ServerVisionHandler implements CapabilityHandler {
       }
       bytes = loaded;
     }
-
-    let mime = mimeFor(label);
-    if (this.deps.downscale && mime.startsWith('image/')) {
-      const maxPx = opts.maxSize ?? clampVisionMaxImagePx((await this.deps.settings()).vision?.maxImagePx);
-      const small = await this.deps.downscale(bytes, maxPx);
-      if (small) {
-        bytes = small.data;
-        mime = small.mime;
-      }
-    }
-    const res = await this.deps.look(context.sessionId, [{ data: bytes.toString('base64'), mime, label }], opts.request, { kind: 'asset', label });
-    return res as Json;
+    return { bytes, label };
   }
 }
 

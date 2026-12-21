@@ -5,15 +5,21 @@
 /// A countdown (off / 3 / 5 / 10 s, remembered in the settings; a request may suggest its own) runs
 /// before the shot or the recording, for hands-free poses. While the screen is open the volume keys
 /// (and Bluetooth selfie remotes, which send volume-up) are the shutter.
+///
+/// Before each shot the capture orientation is locked to how the phone is held ([HoldOrientation]),
+/// not to the screen's rotation, so a photo taken sideways with auto-rotate off is tagged right.
+/// The viewfinder still follows the screen.
 library;
 
 import 'dart:async';
 import 'dart:io';
 
 import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../device/hold_orientation.dart';
 import '../device/volume_keys.dart';
 import '../media/media.dart';
 
@@ -81,7 +87,7 @@ class NavigatorCaptureUi implements CaptureUi {
 const countdownChoices = [0, 3, 5, 10];
 
 class CameraScreen extends StatefulWidget {
-  const CameraScreen({super.key, required this.request, this.who, this.cameras, this.countdown = 0, this.onCountdownChanged, this.volumeKeys, this.tick});
+  const CameraScreen({super.key, required this.request, this.who, this.cameras, this.countdown = 0, this.onCountdownChanged, this.volumeKeys, this.holdOrientation, this.tick});
   final CaptureRequest request;
   final String? who;
 
@@ -93,6 +99,9 @@ class CameraScreen extends StatefulWidget {
 
   /// The volume keys as a shutter (default: [VolumeKeys.platform]).
   final VolumeKeys? volumeKeys;
+
+  /// How the phone is held, for the capture orientation (default: [HoldOrientation.platform]).
+  final HoldOrientation? holdOrientation;
 
   /// Each second of the countdown (default: a click and a light haptic).
   final void Function()? tick;
@@ -124,6 +133,7 @@ class _CameraScreenState extends State<CameraScreen> {
   Timer? _countTimer;
 
   late final VolumeKeys _keys;
+  late final HoldOrientation _hold;
   StreamSubscription<String>? _keySub;
 
   CaptureRequest get r => widget.request;
@@ -138,6 +148,8 @@ class _CameraScreenState extends State<CameraScreen> {
     _keys = widget.volumeKeys ?? VolumeKeys.platform;
     _keySub = _keys.presses.listen((_) => _volumeKey());
     unawaited(_keys.setEnabled(true));
+    _hold = widget.holdOrientation ?? HoldOrientation.platform;
+    unawaited(_hold.setEnabled(true));
     unawaited(_open());
   }
 
@@ -242,6 +254,7 @@ class _CameraScreenState extends State<CameraScreen> {
     _countTimer?.cancel();
     unawaited(_keySub?.cancel());
     unawaited(_keys.setEnabled(false));
+    unawaited(_hold.setEnabled(false));
     unawaited(_controller?.dispose());
     super.dispose();
   }
@@ -256,6 +269,18 @@ class _CameraScreenState extends State<CameraScreen> {
     return _fire();
   }
 
+  /// Locks the capture orientation to how the phone is held now. Unknown (flat, no sensor): the
+  /// plugin's own choice, the screen's rotation, is left alone.
+  Future<void> _lockToHold(CameraController c) async {
+    final held = await _hold.current();
+    if (held == null) return;
+    try {
+      await c.lockCaptureOrientation(held);
+    } on Object {
+      // A camera that cannot lock still takes the picture as the screen says.
+    }
+  }
+
   /// Takes the photo, or starts the recording.
   Future<void> _fire() async {
     final c = _controller;
@@ -264,6 +289,7 @@ class _CameraScreenState extends State<CameraScreen> {
       setState(() => _busy = true);
       final at = DateTime.now().millisecondsSinceEpoch;
       try {
+        await _lockToHold(c);
         final f = await c.takePicture();
         setState(() => _taken = CapturedMedia(path: f.path, mime: 'image/jpeg', takenAt: at));
       } on Object catch (e) {
@@ -276,6 +302,7 @@ class _CameraScreenState extends State<CameraScreen> {
     if (_recording) return;
     final at = DateTime.now().millisecondsSinceEpoch;
     try {
+      await _lockToHold(c);
       await c.startVideoRecording();
     } on Object catch (e) {
       setState(() => _error = 'Recording failed: $e');
@@ -396,7 +423,7 @@ class _CameraScreenState extends State<CameraScreen> {
     return Column(children: [
       Expanded(
         child: Stack(fit: StackFit.expand, children: [
-          if (c != null && c.value.isInitialized) Center(child: CameraPreview(c)) else const Center(child: CircularProgressIndicator()),
+          if (c != null && c.value.isInitialized) Center(child: _ScreenPreview(c)) else const Center(child: CircularProgressIndicator()),
           _overlay(),
           if (_counting case final n?)
             Center(
@@ -452,5 +479,32 @@ class _CameraScreenState extends State<CameraScreen> {
         ]),
       ),
     ]);
+  }
+}
+
+/// [CameraPreview], turned by the screen's rotation only. The plugin's own preview turns with a
+/// locked capture orientation, which here follows how the phone is held and not the screen, so it
+/// would show the viewfinder on its side while auto-rotate is off.
+class _ScreenPreview extends StatelessWidget {
+  const _ScreenPreview(this.controller);
+  final CameraController controller;
+
+  static const _turns = {DeviceOrientation.portraitUp: 0, DeviceOrientation.landscapeRight: 1, DeviceOrientation.portraitDown: 2, DeviceOrientation.landscapeLeft: 3};
+
+  @override
+  Widget build(BuildContext context) {
+    final preview = controller.buildPreview();
+    return ValueListenableBuilder<CameraValue>(
+      valueListenable: controller,
+      builder: (context, value, _) {
+        final o = value.deviceOrientation;
+        final landscape = o == DeviceOrientation.landscapeLeft || o == DeviceOrientation.landscapeRight;
+        final android = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+        return AspectRatio(
+          aspectRatio: landscape ? value.aspectRatio : 1 / value.aspectRatio,
+          child: android ? RotatedBox(quarterTurns: _turns[o]!, child: preview) : preview,
+        );
+      },
+    );
   }
 }

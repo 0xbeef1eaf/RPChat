@@ -170,3 +170,6 @@ export * from './host/phone.js';
 export * from './host/lock.js';
 export * from './host/message-attachments.js';
 export * from './host/media-control.js';
+export { cameraOf, detectFormat, exifDateToIso, exifOrientation, gpsOf, orientationOf, parseTiff, readImageMeta } from './image-meta.js';
+export type { ExifData, ImageFormat, ImageMeta } from './image-meta.js';
+export { orientBitmap } from './image-orient.js';
