@@ -1171,6 +1171,23 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
             run: (r) => engine.sandbox.run(r),
             logger,
           });
+        // `rpchat-server sessions …`: the control socket is the server host itself, so it acts with
+        // admin authority. It goes through the live engine, so connected clients see the change.
+        case 'sessions:list':
+          return engine.sessions.list();
+        case 'sessions:messages': {
+          const sessionId = typeof req.args?.sessionId === 'string' ? req.args.sessionId : '';
+          if (!sessionId) throw new RpError('INVALID_ARGUMENT', 'sessionId is required');
+          await engine.sessions.require(sessionId);
+          return engine.sessions.messages(sessionId);
+        }
+        case 'sessions:editMessage': {
+          const sessionId = typeof req.args?.sessionId === 'string' ? req.args.sessionId : '';
+          const messageId = typeof req.args?.messageId === 'string' ? req.args.messageId : '';
+          if (!sessionId || !messageId) throw new RpError('INVALID_ARGUMENT', 'sessionId and messageId are required');
+          if (typeof req.args?.text !== 'string') throw new RpError('INVALID_ARGUMENT', 'text is required');
+          return engine.sessions.editMessage(sessionId, messageId, req.args.text);
+        }
         case 'videos:get':
           return (await engine.settings.get()).videos;
         case 'videos:set': {

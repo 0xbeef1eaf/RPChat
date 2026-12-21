@@ -8,6 +8,7 @@ import WebSocket from 'ws';
 import { PROTOCOL_VERSION, decodeFrame } from '@rp/companion-protocol';
 import { parseServerPairPayload, type CompanionPairing, type LlmProvider, type ProviderConfig } from '@rp/shared';
 import { sendControlRequest } from './control.js';
+import { runSessionsCommand } from './sessions-command.js';
 import { renderTerminalQr } from './qr.js';
 import { createServer, type RpServer } from './server.js';
 
@@ -455,6 +456,12 @@ describe('@rp/server TLS (wss://) + Bearer Token architecture', () => {
     await expect(desktop.rpc('packs:uninstall', 'com.test.sample')).rejects.toThrow(/admin permission/i);
     await expect(desktop.rpc('server:setPolicy', '{}')).rejects.toThrow(/admin permission/i);
 
+    // Editing a message's text is admin-only: a standard client is refused and the text stays.
+    const chat = await server.engine.sessions.create({ characterRef: 'com.test.sample/aria' });
+    const said = await server.engine.sessions.addMessage({ sessionId: chat.id, role: 'assistant', content: 'Hi ah!' });
+    await expect(desktop.rpc('sessions:editMessage', chat.id, said.id, 'Hi Sam!')).rejects.toThrow(/admin permission/i);
+    expect((await server.engine.sessions.messages(chat.id)).find((m) => m.id === said.id)?.content).toBe('Hi ah!');
+
     // Grant admin on the server -> live config.sync pushes isAdmin: true and mutations immediately succeed
     const grantedCfgP = desktop.waitFor((f) => f.t === 'config.sync' && f.isAdmin === true);
     expect(await server.setClientAdmin('desk-std', true)).toBe(true);
@@ -465,6 +472,9 @@ describe('@rp/server TLS (wss://) + Bearer Token architecture', () => {
     const mem = await desktop.rpc<{ id: string }>('memories:add', 'com.test.sample/aria', 'Allowed as admin');
     expect(mem.id).toBeTruthy();
     await desktop.rpc('characters:resetState', 'com.test.sample/aria');
+    const edited = await desktop.rpc<{ id: string; role: string; createdAt: string; content: string }>('sessions:editMessage', chat.id, said.id, 'Hi Sam!');
+    expect(edited).toMatchObject({ id: said.id, role: 'assistant', createdAt: said.createdAt, content: 'Hi Sam!' });
+    expect((await server.engine.sessions.messages(chat.id)).find((m) => m.id === said.id)?.content).toBe('Hi Sam!');
 
     // Revoke admin on the server -> live config.sync pushes isAdmin: false and mutations are immediately blocked again
     const revokedCfgP = desktop.waitFor((f) => f.t === 'config.sync' && f.isAdmin === false);
@@ -474,6 +484,7 @@ describe('@rp/server TLS (wss://) + Bearer Token architecture', () => {
     await expect(desktop.rpc('settings:update', { closeToTray: false })).rejects.toThrow(/admin permission/i);
     await expect(desktop.rpc('memories:add', 'com.test.sample/aria', 'Blocked again')).rejects.toThrow(/admin permission/i);
     await expect(desktop.rpc('packs:uninstall', 'com.test.sample')).rejects.toThrow(/admin permission/i);
+    await expect(desktop.rpc('sessions:editMessage', chat.id, said.id, 'Hi again')).rejects.toThrow(/admin permission/i);
   });
 
   it('syncs sessions and messages with a phone client via sync.request over wss://', async () => {
@@ -569,6 +580,45 @@ describe('@rp/server TLS (wss://) + Bearer Token architecture', () => {
     cleanups.push(() => client.close());
     await client.connect(parsed.endpoints[0]!, { pairCode: parsed.code, tlsFingerprint: parsed.tlsFingerprint });
     expect(client.token).toBeTruthy();
+  });
+
+  it('lists a session\'s messages and edits one through the control socket (rpchat-server sessions)', async () => {
+    const { server, tmpDir } = await startTestServer();
+    await server.engine.packs.install(createTempPack(tmpDir));
+    const chat = await server.engine.sessions.create({ characterRef: 'com.test.sample/aria' });
+    const said = await server.engine.sessions.addMessage({ sessionId: chat.id, role: 'assistant', content: 'Morning, ah.' });
+    const updated: string[] = [];
+    server.engine.events.on('chat', (e) => {
+      if (e.type === 'message-updated') updated.push(e.message.content);
+    });
+    const run = async (positional: string[], extra: { file?: string } = {}) => {
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = await runSessionsCommand({ dataDir: server.dataDir, positional, out: (l) => out.push(l), err: (l) => err.push(l), ...extra });
+      return { code, out: out.join('\n'), err: err.join('\n') };
+    };
+
+    const listed = await run(['list']);
+    expect(listed.code).toBe(0);
+    expect(listed.out).toContain(chat.id);
+    const messages = await run(['messages', chat.id]);
+    expect(messages.code).toBe(0);
+    expect(messages.out).toContain(said.id);
+    expect(messages.out).toContain('    Morning, ah.');
+
+    expect((await run(['edit-message', chat.id, said.id, 'Morning, Sam.'])).code).toBe(0);
+    const file = path.join(tmpDir, 'fixed.txt');
+    fs.writeFileSync(file, 'Morning, Sam.\nCoffee?\n');
+    expect((await run(['edit-message', chat.id, said.id], { file })).code).toBe(0);
+    const after = (await server.engine.sessions.messages(chat.id)).find((m) => m.id === said.id);
+    expect(after).toEqual({ ...said, content: 'Morning, Sam.\nCoffee?' });
+    expect(updated).toEqual(['Morning, Sam.', 'Morning, Sam.\nCoffee?']);
+
+    const missing = await run(['edit-message', chat.id, 'no-such-id', 'x']);
+    expect(missing.code).toBe(1);
+    expect(missing.err).toMatch(/does not exist/);
+    expect((await run(['edit-message', chat.id])).code).toBe(2);
+    expect((await run(['messages', 'no-such-session'])).code).toBe(1);
   });
 
   it('acks reliable phone frames and turns a send.media voice message into a user message', async () => {

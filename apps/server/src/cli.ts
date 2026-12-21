@@ -7,6 +7,7 @@
  *   rpchat-server pair    Ask a running server (e.g. systemd) for a fresh pairing code & render QR
  *   rpchat-server status  Show status, tailnet URL/login link, and connected clients of a running server
  *   rpchat-server revoke <deviceId>  Revoke a paired client on the running server
+ *   rpchat-server sessions [list | messages <id> | edit-message <id> <msgId> <text>]  Read sessions, fix a message
  *   rpchat-server systemd [--user | --system]  Print a ready-to-install systemd service unit
  */
 import * as os from 'node:os';
@@ -20,9 +21,10 @@ import { runSetupWizard } from './setup-wizard.js';
 import { findTsnetBinary, formatTailscaleSetupGuide, type TailnetStatus } from './tailnet.js';
 import { UPDATE_RESTART_EXIT_CODE } from './updates.js';
 import { runSandboxCommand } from './sandbox-command.js';
+import { runSessionsCommand } from './sessions-command.js';
 
 interface ParsedArgs {
-  subcommand: 'run' | 'init' | 'pair' | 'status' | 'revoke' | 'admin' | 'systemd' | 'tailscale' | 'update' | 'sandbox' | 'videos' | 'help';
+  subcommand: 'run' | 'init' | 'pair' | 'status' | 'revoke' | 'admin' | 'systemd' | 'tailscale' | 'update' | 'sandbox' | 'videos' | 'sessions' | 'help';
   positional: string[];
   host: string;
   port: number;
@@ -66,7 +68,8 @@ function parseArgs(argv: string[]): ParsedArgs {
     first === 'tailscale' ||
     first === 'update' ||
     first === 'sandbox' ||
-    first === 'videos'
+    first === 'videos' ||
+    first === 'sessions'
   ) {
     subcommand = first;
     idx = 1;
@@ -309,6 +312,15 @@ Sandbox (runs on the running server, like the Sandbox tab; refused while the pol
                                 allowSandbox: false; the policy file is put back afterwards.
   --no-qr                       Omit ASCII/Unicode QR art
 
+Sessions (on the running server; the server host counts as admin):
+  rpchat-server sessions list [--json]          Every session: id, character, message count, title
+  rpchat-server sessions messages <sessionId> [--json]
+                                Every message of a session with its id, time and role
+  rpchat-server sessions edit-message <sessionId> <messageId> <text>
+  rpchat-server sessions edit-message <sessionId> <messageId> --file <path | ->
+                                Replace a message's text (id, role, time and the rest stay);
+                                connected clients update live. --file - reads stdin.
+
 Video limits (Settings → Images → Videos, on the running server):
   rpchat-server videos [status | unlimited | limited] [--json]
                                 unlimited: no daily limit on clips (a budget's own perDay still
@@ -510,6 +522,16 @@ async function main(): Promise<void> {
       ...(args.evalCode !== undefined ? { evalCode: args.evalCode } : {}),
       ...(args.inputJson !== undefined ? { inputJson: args.inputJson } : {}),
       ...(args.timeoutSec !== undefined ? { timeoutSec: args.timeoutSec } : {}),
+    });
+    return;
+  }
+
+  if (args.subcommand === 'sessions') {
+    process.exitCode = await runSessionsCommand({
+      dataDir: args.dataDir,
+      positional: args.positional,
+      json: args.jsonOnly,
+      ...(args.file !== undefined ? { file: args.file } : {}),
     });
     return;
   }

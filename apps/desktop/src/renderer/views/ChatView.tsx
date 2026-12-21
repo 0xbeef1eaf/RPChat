@@ -16,7 +16,7 @@ import { CharacterSettingsPanel } from '../components/chat/CharacterSettingsPane
 import { Avatar } from '../components/common/Avatar';
 import { TypingDots } from '../components/chat/TypingDots';
 import { ZoomControl } from '../components/chat/ZoomControl';
-import { abortTurn, tapButton, clearHistory, closeAllMedia, deleteMessage, deleteSession, navigate, openMemories, resetSessionState, respondUiPrompt, retryTurn, saveSession, sendMessage, setChatZoom, setDraft, unqueueMessage } from '../store/actions';
+import { abortTurn, tapButton, clearHistory, closeAllMedia, deleteMessage, deleteSession, editMessage, navigate, openMemories, resetSessionState, respondUiPrompt, retryTurn, saveSession, sendMessage, setChatZoom, setDraft, unqueueMessage } from '../store/actions';
 import { runtimeFor } from '../store/state';
 import { appStore, useAppState } from '../store/store';
 
@@ -54,6 +54,8 @@ export function ChatView() {
   }, [zoom]);
 
   const restrictions = useAppState((s) => s.restrictions);
+  // Editing a message's text is for server admins (`sessions:editMessage` is admin-only).
+  const isServerAdmin = useAppState((s) => s.serverStatus?.state === 'connected' && s.serverStatus.isAdmin === true);
   const session = useMemo(() => sessions.find((s) => s.id === activeSessionId), [sessions, activeSessionId]);
   // A locked thread open for an answer closes again at openUntil: draw again then.
   const [now, setNow] = useState(() => Date.now());
@@ -231,6 +233,7 @@ export function ChatView() {
         error={runtime.error}
         markers={runtime.eventMarkers}
         onDeleteMessage={restrictions.allowDeleteHistory ? (messageId) => void deleteMessage(session.id, messageId) : undefined}
+        {...(isServerAdmin ? { onEditMessage: (messageId: string, text: string) => editMessage(session.id, messageId, text) } : {})}
         onRetry={onRetry}
         onButton={(messageId, buttonId) => void tapButton(session.id, messageId, buttonId)}
         onAnswerQuestion={onAnswerQuestion}

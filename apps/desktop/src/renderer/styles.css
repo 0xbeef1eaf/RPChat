@@ -747,6 +747,21 @@ textarea:disabled {
   color: var(--accent);
   background: var(--bg-elev);
 }
+.msg-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: min(480px, 100%);
+}
+.msg-editor textarea {
+  width: 100%;
+  resize: vertical;
+}
+.msg-editor-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
 .bubble {
   padding: 9px 13px;
   border-radius: 14px;

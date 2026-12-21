@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import type { ChatMessage, ChatNotification, ChatQuestion, UiPromptAnswer } from '@rp/shared';
 import { formatTime } from '../../lib/format';
 import { Avatar } from '../common/Avatar';
@@ -25,6 +25,8 @@ interface MessageItemProps {
   streaming: boolean;
   /** Delete this message from the history (hidden while streaming). */
   onDelete?: (messageId: string) => void;
+  /** Replace this message's text (server admins only; hidden while streaming). Resolves whether it saved. */
+  onEdit?: (messageId: string, text: string) => Promise<boolean>;
   /** Generate this reply again (only given for the last one, and never while streaming). */
   onRetry?: () => void;
   /** A tap on one of the message's buttons (`ChatMessage.buttons`). */
@@ -54,9 +56,27 @@ export function isMessageTyping(message: ChatMessage, streaming: boolean): boole
   return !(message.actions ?? []).some((a) => !a.result);
 }
 
-export const MessageItem = memo(function MessageItem({ message, characterName: ownName, avatarUrl: ownAvatar, speaker, userName, streaming, onDelete, onRetry, onButton, onAnswerQuestion }: MessageItemProps) {
+export const MessageItem = memo(function MessageItem({ message, characterName: ownName, avatarUrl: ownAvatar, speaker, userName, streaming, onDelete, onEdit, onRetry, onButton, onAnswerQuestion }: MessageItemProps) {
   const characterName = speaker?.name ?? ownName;
   const avatarUrl = speaker ? speaker.avatarUrl : ownAvatar;
+  const [editing, setEditing] = useState(false);
+  const editable = Boolean(onEdit) && !streaming && !message.question && !message.notification;
+  const editButton =
+    editable && !editing ? (
+      <button type="button" className="msg-action" title="Edit the text of this message (server admin)" aria-label="Edit message" onClick={() => setEditing(true)}>
+        ✎
+      </button>
+    ) : null;
+  const editor =
+    editing && onEdit ? (
+      <MessageEditor
+        initial={message.content}
+        onCancel={() => setEditing(false)}
+        onSave={async (text) => {
+          if (await onEdit(message.id, text)) setEditing(false);
+        }}
+      />
+    ) : null;
   const deleteButton =
     onDelete && !streaming ? (
       <button type="button" className="msg-delete" title="Delete this message from the history" aria-label="Delete message" onClick={() => onDelete(message.id)}>
@@ -80,10 +100,12 @@ export const MessageItem = memo(function MessageItem({ message, characterName: o
       <div className="msg msg-emote">
         <div className="msg-body">
           <div className="emote">
-            {characterName} {message.content}
+            {characterName} {editor ? null : message.content}
             {retryButton}
+            {editButton}
             {deleteButton}
           </div>
+          {editor}
         </div>
       </div>
     );
@@ -122,6 +144,7 @@ export const MessageItem = memo(function MessageItem({ message, characterName: o
             </span>
           ) : null}
           {retryButton}
+          {editButton}
           {deleteButton}
         </div>
         {actions.length > 0 ? (
@@ -131,7 +154,9 @@ export const MessageItem = memo(function MessageItem({ message, characterName: o
             ))}
           </div>
         ) : null}
-        {message.question ? (
+        {editor ? (
+          editor
+        ) : message.question ? (
           <QuestionBubble question={message.question} onAnswer={onAnswerQuestion} />
         ) : message.notification ? (
           <NotificationBubble notification={message.notification} />
@@ -177,6 +202,46 @@ export const MessageItem = memo(function MessageItem({ message, characterName: o
     </div>
   );
 });
+
+/** The inline editor for a message's text: Save (or Ctrl+Enter) sends it, Cancel (or Escape) drops it. */
+function MessageEditor({ initial, onSave, onCancel }: { initial: string; onSave: (text: string) => Promise<void>; onCancel: () => void }) {
+  const [text, setText] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const canSave = !busy && text.trim().length > 0 && text !== initial;
+  const save = async () => {
+    if (!canSave) return;
+    setBusy(true);
+    try {
+      await onSave(text);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="msg-editor">
+      <textarea
+        aria-label="Message text"
+        value={text}
+        rows={Math.min(12, Math.max(3, text.split('\n').length + 1))}
+        autoFocus
+        disabled={busy}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') onCancel();
+          else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void save();
+        }}
+      />
+      <div className="msg-editor-actions">
+        <button type="button" className="btn btn-sm btn-primary" disabled={!canSave} onClick={() => void save()}>
+          Save
+        </button>
+        <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
 
 /**
  * A notification with buttons kept in the conversation. Until it is answered its buttons are the

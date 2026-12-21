@@ -142,6 +142,7 @@ export const ADMIN_ONLY_RPC_METHODS: ReadonlySet<string> = new Set([
   'characters:resetState',
   'sessions:remove',
   'sessions:removeMessage',
+  'sessions:editMessage',
   'sessions:clearMessages',
   'sessions:resetState',
   'sandbox:run',
@@ -511,6 +512,8 @@ export function createServerRpcRouter(deps: ServerRpcDeps): (method: string, arg
     },
     'sessions:messages': async (args) => engine.sessions.messages(requireString(args[0], 'sessionId')),
     'sessions:removeMessage': async (args) => engine.chat.removeMessage(requireString(args[0], 'sessionId'), requireString(args[1], 'messageId')),
+    'sessions:editMessage': async (args) =>
+      engine.sessions.editMessage(requireString(args[0], 'sessionId'), requireString(args[1], 'messageId'), requireString(args[2], 'text')),
     'sessions:clearMessages': async (args) => engine.chat.clearMessages(requireString(args[0], 'sessionId')),
     'sessions:resetState': async (args) => engine.chat.resetState(requireString(args[0], 'sessionId')),
     'sessions:setThreadMuted': async (args) => engine.threads.setMuted(requireString(args[0], 'sessionId'), args[1] === true),

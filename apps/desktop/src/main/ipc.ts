@@ -399,6 +399,8 @@ export function registerIpc(opts: RegisterIpcOptions): () => void {
         return out;
       },
       removeMessage: (_e, sessionId, messageId) => engine.chat.removeMessage(requireString(sessionId, 'sessionId'), requireString(messageId, 'messageId')),
+      editMessage: (_e, sessionId, messageId, text) =>
+        engine.sessions.editMessage(requireString(sessionId, 'sessionId'), requireString(messageId, 'messageId'), requireString(text, 'text')),
       clearMessages: (_e, sessionId) => engine.chat.clearMessages(requireString(sessionId, 'sessionId')),
       resetState: async (_e, sessionId) => {
         await services.toys.stopAll();

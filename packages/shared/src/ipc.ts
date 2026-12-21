@@ -338,6 +338,8 @@ export interface IpcApi {
     messages(sessionId: string): Promise<ChatMessage[]>;
     /** Delete one message from the history (aborts a running turn first). */
     removeMessage(sessionId: string, messageId: string): Promise<void>;
+    /** Replace one message's text, keeping its id, role, time and the rest (server admins only on a server). */
+    editMessage(sessionId: string, messageId: string, text: string): Promise<ChatMessage>;
     /** Delete every message of the session; the session, its state, timers and memories stay. */
     clearMessages(sessionId: string): Promise<void>;
     /**
