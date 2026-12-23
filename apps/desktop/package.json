@@ -64,7 +64,9 @@
       "resources/**",
       "!resources/bin/**",
       "!resources/system/**",
-      "!resources/extension/**"
+      "!resources/extension/**",
+      "!**/*.test.*",
+      "!node_modules/@rp/*/{src,test,fixtures,dart}/**"
     ],
     "extraResources": [
       {
@@ -113,6 +115,9 @@
         "nsis"
       ],
       "files": [
+        "out/**",
+        "resources/**",
+        "!resources/{bin,system,extension}/**",
         "!node_modules/onnxruntime-node/bin/napi-v6/{linux,darwin}/**"
       ]
     },
@@ -125,6 +130,9 @@
         "dmg"
       ],
       "files": [
+        "out/**",
+        "resources/**",
+        "!resources/{bin,system,extension}/**",
         "!node_modules/onnxruntime-node/bin/napi-v6/{linux,win32}/**"
       ],
       "category": "public.app-category.entertainment",
@@ -139,6 +147,9 @@
         "deb"
       ],
       "files": [
+        "out/**",
+        "resources/**",
+        "!resources/{bin,system,extension}/**",
         "!node_modules/onnxruntime-node/bin/napi-v6/{win32,darwin}/**"
       ],
       "category": "Utility",
