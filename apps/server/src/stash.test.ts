@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { MediaSourceProvider } from '@rp/shared';
-import { STASH_SOURCE_ID, StashClient, StashSourceManager, oshash, serverPath, stashPathCriterion, stashSort, type StashFetch } from './stash.js';
+import { STASH_SOURCE_ID, StashClient, StashSourceManager, oshash, serverPath, stashPathCriterion, stashPathMap, stashSort, type StashFetch } from './stash.js';
 import { remoteFileToHome } from './media-home.js';
 
 const dirs: string[] = [];
@@ -189,15 +189,23 @@ describe('remoteFileToHome', () => {
 });
 
 describe('Stash paths', () => {
+  const map = stashPathMap('/srv/stash-packs/', '/srv/rpchat/packs');
+
   it('maps Stash pack paths to the server and matches any version folder', () => {
-    expect(serverPath('/srv/stash-packs/com.x.nyx/2.0.0/media/a.gif')).toBe('/srv/rpchat/packs/com.x.nyx/2.0.0/media/a.gif');
-    expect(serverPath('/media/videos/a.mp4')).toBe('/media/videos/a.mp4');
-    const c = stashPathCriterion('/srv/rpchat/packs/com.x.nyx/2.0.0/media/images/a (1).jpg');
+    expect(serverPath('/srv/stash-packs/com.x.nyx/2.0.0/media/a.gif', map)).toBe('/srv/rpchat/packs/com.x.nyx/2.0.0/media/a.gif');
+    expect(serverPath('/media/videos/a.mp4', map)).toBe('/media/videos/a.mp4');
+    const c = stashPathCriterion('/srv/rpchat/packs/com.x.nyx/2.0.0/media/images/a (1).jpg', map);
     expect(c.modifier).toBe('MATCHES_REGEX');
     const re = new RegExp(c.value);
     expect(re.test('/srv/stash-packs/com.x.nyx/2.1.0/media/images/a (1).jpg')).toBe(true);
     expect(re.test('/srv/stash-packs/com.x.nyx/2.1.0/media/images/a 1.jpg')).toBe(false);
-    expect(stashPathCriterion('/media/videos/b.jpg')).toEqual({ value: '/media/videos/b.jpg', modifier: 'EQUALS' });
+    expect(stashPathCriterion('/media/videos/b.jpg', map)).toEqual({ value: '/media/videos/b.jpg', modifier: 'EQUALS' });
+  });
+
+  it('without a Stash folder keeps the paths but still matches any version folder', () => {
+    const same = stashPathMap(undefined, '/srv/rpchat/packs');
+    expect(serverPath('/srv/rpchat/packs/p/1.0.0/a.gif', same)).toBe('/srv/rpchat/packs/p/1.0.0/a.gif');
+    expect(new RegExp(stashPathCriterion('/srv/rpchat/packs/p/1.0.0/a.gif', same).value).test('/srv/rpchat/packs/p/2.0.0/a.gif')).toBe(true);
   });
 
   it('looks an image up by MD5, then by its path', async () => {
@@ -206,7 +214,7 @@ describe('Stash paths', () => {
     fs.writeFileSync(file, 'jpeg bytes');
     const image = { id: '7', visual_files: [{ __typename: 'ImageFile', path: '/srv/stash-packs/p/1.0.0/media/a.jpg' }] };
     const { fetch, calls } = fakeStash((_q, v) => ({ findImages: { images: (v.i as Record<string, unknown>).path ? [image] : [] } }));
-    const client = new StashClient({ url: 'http://s', apiKey: 'k' }, fetch);
+    const client = new StashClient({ url: 'http://s', apiKey: 'k' }, fetch, undefined, map);
     const item = await client.lookup(file);
     expect(calls.map((c) => Object.keys(c.variables.i as object))).toEqual([['checksum'], ['path']]);
     expect((calls[0]!.variables.i as { checksum: { value: string } }).checksum.value).toMatch(/^[0-9a-f]{32}$/);

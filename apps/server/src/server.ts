@@ -44,7 +44,7 @@ import { VideoJoinService } from './video-join.js';
 import { ffmpegDownscaler } from './vision-image.js';
 import { VideoGenService } from './videos.js';
 import { assetFile, setRemoteFileResolver } from './routing.js';
-import { StashSourceManager } from './stash.js';
+import { StashSourceManager, stashPathMap } from './stash.js';
 import { remoteFileToHome } from './media-home.js';
 import { handleSendMedia } from './phone-media.js';
 import { SpeechService, type SpeechServiceOptions } from './speech.js';
@@ -516,7 +516,7 @@ export async function createServer(opts: CreateServerOptions): Promise<RpServer>
     return assetFile(home ? { source: 'home', path: asset.slice(HOME_ASSET_PREFIX.length) } : asset, context, { packRoot, homeDir: (r) => files.homeDir(r) }).file;
   });
   setRemoteFileResolver((assetPath) => engine.mediaSources.localFile(assetPath));
-  const stash = new StashSourceManager({ sources: engine.mediaSources, settings: () => engine.settings.get(), secrets, logger });
+  const stash = new StashSourceManager({ sources: engine.mediaSources, settings: () => engine.settings.get(), secrets, logger, pathMap: stashPathMap(process.env.RP_STASH_PACKS_DIR, packsDir) });
   void stash.refresh();
 
   // Which character a phone's chat on screen belongs to (presence chatOpen): sessions are cached and

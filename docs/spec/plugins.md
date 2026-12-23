@@ -129,7 +129,7 @@ pictures, video and sound. Contracts: `PluginMediaSourceManifest`, `MediaSourceP
   (`sfw`, `safe`, `selfie`, `cute`, …) find nothing. `lookup`: videos by oshash
   (`findSceneByHash`), images by MD5 (`checksum`, which Stash always keeps for
   images), then by path. Stash sees the packs as
-  `/srv/stash-packs/<id>/<version>/…` (`STASH_PATH_MAP`): its paths are mapped back to the
+  `$RP_STASH_PACKS_DIR/<id>/<version>/…` (`stashPathMap`): its paths are mapped back to the
   server's, and a pack file is matched in any version folder.
 
 ## Renderer

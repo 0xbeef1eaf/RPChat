@@ -129,16 +129,22 @@ async function md5(file: string): Promise<string> {
   return hash.digest('hex');
 }
 
+/** Folders Stash sees under another name than the server does (its own read-only binds). */
+export type StashPathMap = ReadonlyArray<{ stash: string; server: string; versioned?: boolean }>;
+
 /**
- * Folders Stash sees under another name than the server does (its own read-only binds). The packs
- * are `/srv/stash-packs/<id>/<version>/…` to Stash and `/srv/rpchat/packs/…` here.
+ * The installed packs, `<id>/<version>/…`: `stashPacksDir` (RP_STASH_PACKS_DIR) is where Stash
+ * sees them, `packsDir` where the server keeps them. Unset: both see the same paths.
  */
-export const STASH_PATH_MAP: ReadonlyArray<{ stash: string; server: string; versioned?: boolean }> = [{ stash: '/srv/stash-packs', server: '/srv/rpchat/packs', versioned: true }];
+export function stashPathMap(stashPacksDir: string | undefined, packsDir: string): StashPathMap {
+  const stash = stashPacksDir?.trim().replace(/\/+$/, '') || packsDir;
+  return [{ stash, server: packsDir, versioned: true }];
+}
 
 const reEscape = (t: string): string => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** A path as Stash reports it, as the server can open it. */
-export function serverPath(p: string, map = STASH_PATH_MAP): string {
+export function serverPath(p: string, map: StashPathMap = []): string {
   for (const m of map) if (p === m.stash || p.startsWith(`${m.stash}/`)) return m.server + p.slice(m.stash.length);
   return p;
 }
@@ -147,7 +153,7 @@ export function serverPath(p: string, map = STASH_PATH_MAP): string {
  * How Stash would name a server file: the exact path, or for a pack file a regex that takes any
  * version folder (`<id>/<version>/<rest>`), since each install has its own.
  */
-export function stashPathCriterion(file: string, map = STASH_PATH_MAP): { value: string; modifier: 'EQUALS' | 'MATCHES_REGEX' } {
+export function stashPathCriterion(file: string, map: StashPathMap = []): { value: string; modifier: 'EQUALS' | 'MATCHES_REGEX' } {
   for (const m of map) {
     if (!file.startsWith(`${m.server}/`)) continue;
     const rel = file.slice(m.server.length + 1).split('/');
@@ -185,6 +191,7 @@ export class StashClient {
     private readonly config: StashConfig,
     private readonly fetchImpl: StashFetch = globalThis.fetch as unknown as StashFetch,
     private readonly now: () => number = Date.now,
+    private readonly pathMap: StashPathMap = [],
   ) {}
 
   async gql<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
@@ -296,20 +303,20 @@ export class StashClient {
     // Images carry an MD5 in Stash (`checksum`); else the same file by its path.
     const find = async (i: Record<string, unknown>): Promise<StashImage | undefined> =>
       (await this.gql<{ findImages: { images: StashImage[] } }>(`query($i: ImageFilterType) { findImages(filter: { per_page: 1 }, image_filter: $i) { images { ${IMAGE_FIELDS} } } }`, { i })).findImages.images[0];
-    const image = (await find({ checksum: { value: await md5(file), modifier: 'EQUALS' } })) ?? (await find({ path: stashPathCriterion(file) }));
+    const image = (await find({ checksum: { value: await md5(file), modifier: 'EQUALS' } })) ?? (await find({ path: stashPathCriterion(file, this.pathMap) }));
     return image ? (this.imageItem(image) ?? null) : null;
   }
 
   private sceneItem(s: StashScene): RemoteMediaItem | undefined {
     const f = s.files?.[0];
     if (!f?.path) return undefined;
-    return this.toItem(`scene:${s.id}`, 'video', s, { ...f, path: serverPath(f.path) });
+    return this.toItem(`scene:${s.id}`, 'video', s, { ...f, path: serverPath(f.path, this.pathMap) });
   }
 
   private imageItem(i: StashImage): RemoteMediaItem | undefined {
     const f = i.visual_files?.[0];
     if (!f?.path) return undefined;
-    return this.toItem(`image:${i.id}`, f.__typename === 'VideoFile' ? 'video' : 'image', i, { ...f, path: serverPath(f.path) });
+    return this.toItem(`image:${i.id}`, f.__typename === 'VideoFile' ? 'video' : 'image', i, { ...f, path: serverPath(f.path, this.pathMap) });
   }
 
   /** The item as the host gets it. */
@@ -362,6 +369,7 @@ export interface StashSourceDeps {
   secrets: { get(owner: string, name: string): Promise<string | undefined>; set(owner: string, name: string, value: string): Promise<void>; remove(owner: string, name: string): Promise<unknown> };
   logger: { info(m: string): void; warn(m: string, ...rest: unknown[]): void };
   fetchImpl?: StashFetch;
+  pathMap?: StashPathMap;
 }
 
 /**
@@ -412,7 +420,7 @@ export class StashSourceManager {
       this.client = undefined;
     }
     if (!config) return;
-    this.client = new StashClient(config, this.deps.fetchImpl);
+    this.client = new StashClient(config, this.deps.fetchImpl, undefined, this.deps.pathMap);
     this.deps.sources.register(STASH_SOURCE_INFO, stashProvider(this.client));
     this.deps.logger.info(`[stash] source ${STASH_SOURCE_ID} on (${config.url})`);
   }
