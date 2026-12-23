@@ -194,10 +194,25 @@ jobs:
             echo "keyAlias=$KEY_ALIAS"
           } > android/key.properties
           echo "signed=true" >> "$GITHUB_OUTPUT"
+      # android/gradle.properties lets Gradle and its Kotlin daemon take 8 GB each, for machines that
+      # have it. On a runner with 8 GB in total that swaps until the job times out, or fills the disk
+      # with a heap dump. The user's Gradle properties win over the project's.
+      - name: Fit Gradle to a small runner
+        run: |
+          free -m; df -h /
+          if [ "$(awk '/MemTotal/ {print int($2/1048576)}' /proc/meminfo)" -lt 12 ]; then
+            mkdir -p ~/.gradle
+            {
+              echo "org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=1G -XX:ReservedCodeCacheSize=256m"
+              echo "org.gradle.workers.max=2"
+              echo "kotlin.compiler.execution.strategy=in-process"
+            } >> ~/.gradle/gradle.properties
+          fi
       # One APK for phones (arm64 and 32-bit arm); x86 is only for emulators. Pull requests build
       # arm64 only: their APK is debug-signed and only for trying the change on a phone, and each
       # extra ABI is another AOT compile and native build. Releases always carry both.
       - name: Build the release APK
+        timeout-minutes: 30
         env:
           TARGETS: ${{ github.event_name == 'pull_request' && 'android-arm64' || 'android-arm,android-arm64' }}
         run: >-
