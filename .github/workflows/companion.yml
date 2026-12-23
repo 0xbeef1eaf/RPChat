@@ -65,6 +65,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+      # With cold caches the Flutter SDK, Gradle, Go and the native builds outgrow the runner's disk.
+      # Nothing in this job uses these preinstalled toolchains (the Android SDK stays).
+      - name: Free disk space
+        working-directory: ${{ runner.temp }}
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: temurin
