@@ -1,8 +1,8 @@
 name: CI
 
-# Pull requests only. A push to `main` is covered by the Release workflow, which builds, tests and
-# packages the commit before publishing it (and is also what writes the shared Rust and Electron
-# caches on the default branch that pull requests restore from).
+# Pull requests only, and the only place tests run: `main` accepts nothing else, and only once these
+# jobs pass on a branch that is up to date with it (.github/rulesets). The caches restored here are
+# written on `main`: Rust and native binaries by warm-caches.yml, Electron and Go by release.yml.
 on:
   pull_request:
 
@@ -45,9 +45,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
-          # Shared with the release workflow: without a shared key the cache key
-          # carries the job id, so the two workflows could never reuse each
-          # other's artifacts for the same crates. The prefix must match Release's.
+          # Written on main by warm-caches.yml: the prefix and key must match it.
           prefix-key: v3-rust
           shared-key: native-linux
           workspaces: |
@@ -80,7 +78,7 @@ jobs:
         run: pnpm --filter @rp/companion-protocol run check:generated
       # The native binaries this build last produced, keyed on their inputs (build-native.mjs): a pull
       # request that changes no native code compiles none of them. Restored from the newest entry
-      # (main's, written by Release, or this branch's own) and saved only when something was built.
+      # (main's, written by warm-caches.yml, or this branch's own) and saved only when something was built.
       - name: Restore the native binary cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -145,8 +143,8 @@ jobs:
 
   # The Rust unit tests and lints, split out of the job above so they run alongside the Node
   # build and the smoke tests instead of after them. They build in the debug (`test`/`dev`)
-  # profile, which the release build above never touches: the Release workflow compiles the same
-  # targets on main (see "Warm the Rust test and clippy cache" there) so the shared cache this
+  # profile, which the build above never touches: warm-caches.yml compiles the same
+  # targets on main so the shared cache this
   # job restores already holds every dependency, and only the workspace crates are rebuilt here.
   native:
     name: Native unit tests and lint
@@ -155,7 +153,7 @@ jobs:
     env:
       # RP_REQUIRE_BPF turns a missing clang into a build failure instead of a daemon that
       # silently cannot mediate connect(); see native/rpchatd/build.rs. Set for the whole job
-      # (and in Release's warm-up step) because build.rs reruns whenever it changes.
+      # (and in warm-caches.yml) because build.rs reruns whenever it changes.
       RP_REQUIRE_BPF: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

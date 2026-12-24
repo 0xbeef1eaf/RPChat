@@ -2,7 +2,7 @@ name: Companion
 
 # The phone companion (apps/companion): analyze, test and build an APK. Pull requests that touch
 # the app or its protocol run it directly; the Release workflow calls it (workflow_call) for every
-# release, so each desktop release carries the matching APK.
+# release, to build only, so each desktop release carries the matching APK.
 #
 # - Signing: with the repository secrets (COMPANION_KEYSTORE_BASE64, a PKCS12 keystore in base64,
 #   COMPANION_KEYSTORE_PASSWORD, COMPANION_KEY_PASSWORD, COMPANION_KEY_ALIAS) the APK is signed with
@@ -158,8 +158,11 @@ jobs:
           ls -lh android/app/libs/rp_tsnet.aar
           test -s android/app/libs/rp_tsnet.aar
       - run: flutter pub get
+      # Not when called by a release: the pull request already ran them.
       - run: flutter analyze
+        if: inputs.version == ''
       - run: flutter test
+        if: inputs.version == ''
       - id: v
         name: Version
         env:
